@@ -5,7 +5,30 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
-## [Unreleased]
+## [0.1.0] - 2026-12-15
+
+Primera versión propia de Native Code; reinicia la numeración respecto a la
+base heredada `0.16.0`.
+
+### Añadido (F1 — identidad visual)
+
+- Identidad visual propia de Native Code: símbolo `N_` (N geométrica con
+  diagonal cian-azul y cursor de terminal), logotipo claro/oscuro y símbolo
+  monocromo en SVG bajo `assets/branding/`.
+- Iconos generados: `icon.ico` con 9 resoluciones (16–256), `icon.icns` con 7
+  (16–1024), `icon.png`, plantilla monocroma para la barra de menú de macOS y
+  el icono embebido `crates/native-code-gpui/assets/native-code.png`.
+- Generador reproducible `npm run branding` (`scripts/generate-branding.mjs`) y
+  documentación de marca, paleta y uso en `docs/BRANDING.md`.
+- Logotipo en el README (adaptado a tema claro/oscuro) y marca `N_` en la
+  pantalla vacía de una conversación.
+
+### Cambiado (F1 — identidad visual)
+
+- Tema por defecto azul grafito en oscuro (`hue 220`, saturación 18 %,
+  luminosidad 8 %) y papel frío con azul de acción `#0F6FCB` en claro.
+- Los SVG, el icono embebido y la documentación sustituyen a los recursos
+  heredados; `Assets.car` y `monocode.png` se eliminan del repositorio.
 
 ### Añadido (F0 — rebranding interno)
 

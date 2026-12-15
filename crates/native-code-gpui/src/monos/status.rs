@@ -49,7 +49,9 @@ impl Status {
         let mtm = MainThreadMarker::new()?;
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.);
         if let Some(button) = item.button(mtm) {
-            let data = NSData::with_bytes(include_bytes!("../../../../assets/branding/icon.png"));
+            let data = NSData::with_bytes(include_bytes!(
+                "../../../../assets/branding/native-code-menubar.png"
+            ));
             if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
                 image.setSize(NSSize::new(18., 18.));
                 image.setTemplate(true);

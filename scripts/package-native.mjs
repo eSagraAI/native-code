@@ -21,7 +21,7 @@ export function previewVersion(version) {
     );
   if (!match || match.slice(1).some((n) => Number(n) > 65535))
     throw new Error(
-      "Expected a native preview version such as 0.16.0-preview.1",
+      "Expected a native preview version such as 0.1.0-preview.1",
     );
   return {
     version,

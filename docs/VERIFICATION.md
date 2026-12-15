@@ -58,6 +58,49 @@ sustituida por esta pasada.
 - Correcciones previas de Windows (`secondary-`, rutas nativas, terminal,
   limpieza de temporales y gates de plataforma) conservadas.
 
+## Resultados de F1 (2026-12-15)
+
+Pasada de identidad visual sobre la rama `feat/f1-identidad-visual`, con la
+versión reiniciada a `0.1.0`. Resultados observados:
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Generador de marca | `npm run branding` | **OK** — regenera `icon.png` 1024, `icon.ico` con 9 resoluciones (16–256), `icon.icns` con 7 (16–1024), `native-code-menubar.png` 64 y `crates/native-code-gpui/assets/native-code.png`. |
+| Metadatos de iconos | `file assets/branding/icon.*` + `PIL.Image` | **OK** — ICO/ICNS/PNG válidos; 0 píxeles semitransparentes claros en el borde tras recortar el borde interior al cuadrado redondeado. |
+| SVG fuente | `xml.etree.ElementTree` | **OK** — los 5 SVG de `assets/branding/` parsean sin errores. |
+| Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario `native-code.exe` actualizado; `--version` devuelve `Native Code 0.1.0`. |
+| Icono incrustado en el `.exe` | `ExtractAssociatedIcon` de Windows sobre `native-code.exe` | **OK** — extrae 32×32 RGBA con el símbolo `N_` nuevo; sin halo claro en las esquinas. |
+| Arranque y pantalla vacía | `NATIVE_CODE_DATA_DIR=<tmp> native-code.exe --dev-data --cwd .` | **OK** — ventana titulada `Native Code`, icono `N_` de 52 px centrado sobre la pregunta de inicio; capturas en tema oscuro y claro. |
+| Ajustes de apariencia | UI real (Settings → Appearance) | **OK** — tema por defecto muestrado como grafito frío (hue 220°, saturación 18 %, luminosidad 8 %); cambio a claro reversible y legible. |
+| Contraste de paleta | Cálculo WCAG | **OK** — acento oscuro `#4DA3F5` sobre `#111318` = 6,97:1; acento claro `#0F6FCB` sobre `#F4F6F9` = 4,67:1; texto claro `#1B2432` sobre `#F4F6F9` = 14,42:1. |
+| Higiene del repositorio | `npm run check:repo` | **OK** — 53 archivos obligatorios, 197 includes literales en 477 `.rs`, 201 enlaces locales en 31 Markdown. |
+| Suite completa | `npm run check` | **OK** — 1.046,18 s; `native-code-core` 665 correctos (2 ignorados), `native-code-gpui` 860 + 3 de integración, scripts 14 correctos + 2 omitidos (macOS), `cargo fmt --check` y Clippy estricto sin avisos. |
+
+### Capturas de la UI
+
+Pantalla vacía con la marca nueva en tema oscuro (`empty-session-brand`):
+
+![Pantalla vacía en tema oscuro](screenshots/f1-empty-dark.png)
+
+La misma vista en tema claro tras cambiar el tema en Settings → Appearance:
+
+![Pantalla vacía en tema claro](screenshots/f1-empty-light.png)
+
+En ambas capturas se comprueba que el icono `N_` mantiene contraste sobre las
+dos superficies, que el acento claro no pierde legibilidad y que el layout de
+la pantalla vacía sigue centrando título y composer sin recortes.
+
+### Corrección del halo de esquinas
+
+La primera versión del icono dibujaba el borde interior blanco sobre el mismo
+límite del cuadrado redondeado; el antialias dejaba píxeles blancos de alpha 1
+fuera del borde (visibles en la barra de tareas como un halo en las esquinas).
+Los SVG ahora recortan el fondo y el borde con `clip-path` al cuadrado
+redondeado y el borde interior queda 8 px dentro del límite. Tras regenerar,
+`icon.png` y los 9 frames de `icon.ico` tienen 0 píxeles semitransparentes
+claros en el borde, y el icono extraído del `.exe` se muestra limpio en oscuro y
+claro.
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta
@@ -88,8 +131,8 @@ sustituida por esta pasada.
 - La allowlist de `rg -i "monocode|usemono"` tras F0 está documentada en
   [`adr/0007-nomenclatura-y-datos-native-code.md`](adr/0007-nomenclatura-y-datos-native-code.md);
   las coincidencias restantes se limitan a atribución/historial, compatibilidad
-  explícita, móvil/host (F4), bundle JS (F2), recursos visuales (F1) y
-  comentarios del fork GPUI (F3).
+  explícita, móvil/host (F4), bundle JS (F2) y comentarios del fork GPUI (F3).
+  Los recursos visuales heredados se retiraron en F1.
 - El hook global de `commit-check` de esta máquina no forma parte del repo; el
   hook versionado es `.githooks/pre-push` (instalación opcional con
   `npm run hooks:install`).

@@ -94,7 +94,7 @@ npm run build   # perfil release; en Windows no abre la app
   formato `x.y.z-preview.N` en `NATIVE_CODE_VERSION`:
 
   ```powershell
-  $env:NATIVE_CODE_VERSION = "0.16.0-preview.1"
+  $env:NATIVE_CODE_VERSION = "0.1.0-preview.1"
   node scripts/package-native.mjs windows crates/native-code-gpui/target/release/native-code.exe dist
   ```
 
@@ -119,8 +119,8 @@ npm run build   # perfil release; en Windows no abre la app
 - `npm run dev` y `npm run build` empaquetan el bundle con
   `scripts/bundle-native-macos.sh`, que:
   - copia el ejecutable en `Contents/MacOS/native-code`;
-  - copia los iconos temporales de `assets/branding/` (`icon.icns`,
-    `Assets.car`);
+  - copia el icono propio `assets/branding/icon.icns` (el `Assets.car` Liquid
+    Glass de macOS 26 se generará al verificar el port);
   - copia `LICENSE`, `NOTICE`, las licencias de `docs/licenses/` y las licencias
     de assets a `Contents/Resources/licenses/`;
   - escribe `Info.plist` con `CFBundleIdentifier = ai.esagra.nativecode` y
@@ -177,7 +177,7 @@ El script `scripts/package-native.mjs` empaqueta un binario ya compilado (no
 compila ni publica nada):
 
 ```bash
-NATIVE_CODE_VERSION=0.16.0-preview.1 \
+NATIVE_CODE_VERSION=0.1.0-preview.1 \
   node scripts/package-native.mjs linux crates/native-code-gpui/target/release/native-code dist
 ```
 
@@ -188,7 +188,7 @@ NATIVE_CODE_VERSION=0.16.0-preview.1 \
 - La versión debe tener el formato `x.y.z-preview.N`; el script ejecuta el
   binario con `--version` y comprueba que coincide con `Native Code <versión>`.
 - El paquete Linux instala en `/usr/lib/native-code`, crea el lanzador
-  `/usr/bin/native-code`, el `.desktop` y el icono temporal de
+  `/usr/bin/native-code`, el `.desktop` y el icono propio de
   `assets/branding/icon.png`.
 
 No hay paquetes oficiales de Native Code.

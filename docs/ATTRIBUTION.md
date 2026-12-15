@@ -23,9 +23,10 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 - `vendor/gpui-pre*` — framework GPUI 0.3.9 fijado y parcheado (Apache-2.0).
 - `scripts/` de desarrollo, empaquetado y rendimiento del binario nativo.
-- Recursos de marca **temporales** en `assets/branding/` y
-  `crates/native-code-gpui/assets/monocode.png`, pendientes de sustitución en la
-  fase F1 (identidad visual).
+- Recursos de marca: los logotipos, iconos y SVG actuales de
+  `assets/branding/` y `crates/native-code-gpui/assets/native-code.png` son obra
+  propia de Native Code bajo la licencia MIT del repositorio (ver
+  [`BRANDING.md`](BRANDING.md)); sustituyen a los recursos heredados en F1.
 
 Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 [`docs/licenses/`](licenses/).
@@ -58,6 +59,12 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
   empaquetado.
 
 ## Identificadores
+
+F1 sustituyó los recursos visuales provisionales por la identidad propia de
+Native Code (`assets/branding/native-code-*.svg`, `icon.ico`, `icon.icns`,
+`icon.png` y el icono embebido `crates/native-code-gpui/assets/native-code.png`).
+El antiguo `Assets.car` y `monocode.png` se eliminaron; el icono Liquid Glass de
+macOS 26 se generará al verificar ese port.
 
 F0 completó el rebranding interno según el
 [ADR 0007](adr/0007-nomenclatura-y-datos-native-code.md): crates

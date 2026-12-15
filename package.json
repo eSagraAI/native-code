@@ -1,7 +1,7 @@
 {
   "name": "native-code",
   "private": true,
-  "version": "0.16.0",
+  "version": "0.1.0",
   "type": "module",
   "description": "Native Code — ADE nativo en Rust + GPUI",
   "scripts": {
@@ -12,6 +12,7 @@
     "check:fast": "node scripts/check.mjs --fast",
     "check:scripts": "node scripts/check.mjs --scripts-only",
     "check:repo": "node scripts/check-repo.mjs",
+    "branding": "node scripts/generate-branding.mjs",
     "hooks:install": "node scripts/install-hooks.mjs"
   }
 }

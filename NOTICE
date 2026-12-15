@@ -73,10 +73,11 @@ generated artifacts; their upstream generator sources depended on the original
 React UI and are not part of this repository. Prettier dependency notices are
 included alongside the package licenses.
 
-Temporary branding assets under assets/branding (application icons, macOS
-Assets.car and entitlements) come from the original native codebase and remain
-provisional until the Native Code visual identity replaces them. The embedded
-image crates/native-code-gpui/assets/monocode.png is kept for the same reason.
+Native Code visual identity assets under assets/branding (SVG logo and mark,
+generated icon.png/icon.ico/icon.icns/native-code-menubar.png and
+Entitlements.plist) and the embedded image
+crates/native-code-gpui/assets/native-code.png are original works of the Native
+Code project, licensed under the repository's MIT License.
 
 Cuelume sound recipes
 ---------------------

@@ -40,7 +40,7 @@ use crate::{
 pub(crate) use accounts::UsageResumed;
 use gpui::{
     AnyElement, Context, CursorStyle, Entity, EventEmitter, Focusable, MouseButton, Role,
-    SharedString, StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
+    SharedString, StyleRefinement, Subscription, Window, canvas, div, img, prelude::*, px,
 };
 pub(crate) use mobile::{
     Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
@@ -3413,6 +3413,15 @@ impl Conversation {
                     .child(div().flex_grow(1.).flex_basis(px(0.)))
                     .when(!docked, |d| {
                         d.child(
+                            div()
+                                .id("empty-session-brand")
+                                .debug_selector(|| "empty-session-brand".into())
+                                .flex()
+                                .justify_center()
+                                .mb_3()
+                                .child(img("native-code.png").size(px(52.))),
+                        )
+                        .child(
                             div()
                                 .id("empty-session-title")
                                 .role(Role::Heading)

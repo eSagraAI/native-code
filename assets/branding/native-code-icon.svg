@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Native Code</title>
+  <desc id="desc">Icono de Native Code: una N geométrica en blanco con diagonal azul cian y un cursor de terminal inferior.</desc>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14243F"/>
+      <stop offset="0.45" stop-color="#0B1424"/>
+      <stop offset="1" stop-color="#050A13"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.27" cy="0.18" r="0.92">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.34"/>
+      <stop offset="0.52" stop-color="#2563EB" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-corner" cx="0.82" cy="0.88" r="0.56">
+      <stop offset="0" stop-color="#3B82F6" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="diagonal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7DE3F9"/>
+      <stop offset="0.46" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="stems" gradientUnits="userSpaceOnUse" x1="512" y1="246" x2="512" y2="700">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D5E5FA"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="0.48" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
+    </linearGradient>
+    <filter id="mark-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#020617" flood-opacity="0.42"/>
+    </filter>
+    <clipPath id="tile-clip">
+      <rect x="56" y="56" width="912" height="912" rx="212"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#tile-clip)">
+    <rect x="56" y="56" width="912" height="912" rx="212" fill="url(#tile)"/>
+    <rect x="56" y="56" width="912" height="912" rx="212" fill="url(#glow)"/>
+    <rect x="56" y="56" width="912" height="912" rx="212" fill="url(#glow-corner)"/>
+    <rect x="64" y="64" width="896" height="896" rx="204" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  </g>
+  <g filter="url(#mark-shadow)">
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="112">
+      <path d="M306 642V302" stroke="url(#stems)"/>
+      <path d="M670 642V302" stroke="url(#stems)"/>
+      <path d="M306 302L670 642" stroke="url(#diagonal)"/>
+    </g>
+    <rect x="604" y="716" width="170" height="62" rx="31" fill="#38BDF8"/>
+  </g>
+</svg>

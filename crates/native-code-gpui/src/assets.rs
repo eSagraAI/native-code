@@ -158,7 +158,7 @@ impl AssetSource for Assets {
    "inbox-hi"=>include_bytes!("../assets/hugeicons/inbox-hi.svg"),
    "chevron-down-hi"=>include_bytes!("../assets/hugeicons/chevron-down-hi.svg"),
    "check-hi"=>include_bytes!("../assets/hugeicons/check-hi.svg"),
-   "monocode.png"=>include_bytes!("../assets/monocode.png"),
+   "native-code.png"=>include_bytes!("../assets/native-code.png"),
    "codex.svg"=>include_bytes!("../assets/codex.svg"),
    "codex-glyph.svg"=>include_bytes!("../assets/codex-glyph.svg"),
    "prompt.svg"=>include_bytes!("../assets/prompt.svg"),

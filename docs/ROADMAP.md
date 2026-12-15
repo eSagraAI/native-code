@@ -28,8 +28,9 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
   Android podría abordarse desde Windows). `host/` se conserva como fuente para
   decidir en F4 cómo hacerlo operativo.
 - F0 (2026-12-15) renombró los identificadores internos según el
-  [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md); F1 sustituirá los
-  recursos visuales temporales. Las coincidencias heredadas restantes están
+  [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md); F1 sustituyó los
+  recursos visuales temporales por la identidad propia documentada en
+  [`BRANDING.md`](BRANDING.md). Las coincidencias heredadas restantes están
   acotadas en la allowlist del ADR.
 
 ## Cómo se trabaja el roadmap
@@ -53,8 +54,8 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
 | Fase | Tema | Objetivo principal | Estado |
 | --- | --- | --- | --- |
 | **F0** | Rebranding interno | Eliminar identificadores, rutas y textos heredados `monocode`/`usemono`. | Completada (2026-12-15, ADR 0007) |
-| **F1** | Identidad visual y diseño | Nuevo logo, iconos de Windows, recursos de marca y ajustes visuales. | Siguiente |
-| **F2** | Tooling del editor | Recuperar la regeneración de bundles JS/paletas del editor. | Planificada |
+| **F1** | Identidad visual y diseño | Nuevo logo, iconos de Windows, recursos de marca y ajustes visuales. | Completada (2026-12-15) |
+| **F2** | Tooling del editor | Recuperar la regeneración de bundles JS/paletas del editor. | Siguiente |
 | **F3** | Fork GPUI gestionado | Documentar y automatizar parches y actualizaciones de `vendor/gpui-pre*`. | Planificada |
 | **F4** | Remoto, host, móvil y proveedores | Decidir y hacer operativo el host, adaptar el móvil y verificar proveedores en vivo. | Planificada |
 | **F5** | Releases y updater sin Tauri | Empaquetado, firma, instalador y actualizaciones propias en Windows. | Planificada |
@@ -134,14 +135,19 @@ protocolo con el móvil o el host (F4).
 
 ## F1 — Identidad visual y diseño
 
+**Estado:** Completada el 2026-12-15. Símbolo `N_` (N geométrica + cursor de
+terminal), logotipo claro/oscuro, iconos Windows de 9 resoluciones, tema por
+defecto azul grafito y recursos macOS/Linux documentados en
+[`BRANDING.md`](BRANDING.md).
+
 **Objetivo:** sustituir la marca provisional y definir la nueva identidad visual
 de Native Code, empezando por Windows.
 
-**Punto de partida:** `assets/branding/*` (`icon.ico`, `icon.png`, `icon.icns`,
-`Assets.car`, `Entitlements.plist`) y `crates/native-code-gpui/assets/monocode.png`
-son heredados; `build.rs` incrusta `assets/branding/icon.ico` en el ejecutable
-de Windows y `monos/status.rs` usa `icon.png` en macOS. El diseño general de la
-UI (colores, tipografía, espaciados, iconografía) sigue el aspecto heredado.
+**Punto de partida (histórico):** `assets/branding/*` (`icon.ico`, `icon.png`,
+`icon.icns`, `Assets.car`, `Entitlements.plist`) y
+`crates/native-code-gpui/assets/monocode.png` eran heredados; `build.rs`
+incrustaba `assets/branding/icon.ico` en el ejecutable de Windows y
+`monos/status.rs` usaba `icon.png` en macOS.
 
 **Tareas:**
 

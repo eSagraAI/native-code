@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="576" height="584" viewBox="232 224 576 584" role="img" aria-labelledby="title">
+  <title id="title">Native Code mark</title>
+  <defs>
+    <linearGradient id="diagonal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7DE3F9"/>
+      <stop offset="0.46" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#3B82F6"/>
+    </linearGradient>
+    <linearGradient id="stems" gradientUnits="userSpaceOnUse" x1="512" y1="246" x2="512" y2="700">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D5E5FA"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="112">
+    <path d="M306 642V302" stroke="url(#stems)"/>
+    <path d="M670 642V302" stroke="url(#stems)"/>
+    <path d="M306 302L670 642" stroke="url(#diagonal)"/>
+  </g>
+  <rect x="604" y="716" width="170" height="62" rx="31" fill="#38BDF8"/>
+</svg>

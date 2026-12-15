@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/native-code-wordmark-inverse.svg">
+    <img src="assets/branding/native-code-wordmark.svg" alt="Native Code" width="380">
+  </picture>
+</p>
+
 # Native Code
 
 **Native Code** es un entorno de desarrollo para agentes (ADE, _Agent Development
@@ -19,8 +26,10 @@ procedencia y las obligaciones de licencia están documentadas en
 > **puertos futuros** para cuando la app esté lista. El rebranding interno (F0)
 > ya está aplicado: crates `native-code-*`, binario `native-code`, app id
 > `ai.esagra.nativecode`, rutas `ai.esagra.nativecode/native-code.db` y textos
-> «Native Code». La nueva identidad visual (F1) y los componentes pendientes de
-> F4 conservan una allowlist documentada en
+> «Native Code». La identidad visual (F1) es propia: icono `N_`, logotipo,
+> tema por defecto azul grafito y recursos de Windows documentados en
+> [`docs/BRANDING.md`](docs/BRANDING.md). Los componentes pendientes de F4
+> conservan la allowlist de
 > [`docs/adr/0007-nomenclatura-y-datos-native-code.md`](docs/adr/0007-nomenclatura-y-datos-native-code.md).
 > Consulta [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) y
 > [`docs/VERIFICATION.md`](docs/VERIFICATION.md) para el estado real de
@@ -38,7 +47,7 @@ procedencia y las obligaciones de licencia están documentadas en
 - [Estructura del repositorio](#estructura-del-repositorio)
 - [Flujo de trabajo y CI local](#flujo-de-trabajo-y-ci-local)
 - [Documentación](#documentación)
-- [Marca e identificadores heredados](#marca-e-identificadores-heredados)
+- [Marca e identidad](#marca-e-identidad)
 - [Atribución y licencia](#atribución-y-licencia)
 
 ## Qué incluye
@@ -122,6 +131,7 @@ npm run dev -- --cwd /ruta/al/proyecto
 | `npm run dev` | Compila el binario con el perfil `native-dev`, lo empaqueta en macOS y lo ejecuta con datos de desarrollo. Acepta argumentos tras `--` (`--cwd RUTA`, `--fixture`, `--chat-fixture`, `--visual-fixture`, `--native-code-data`…). |
 | `npm run build` | Compila en perfil `release`; en macOS construye el bundle `.app` con firma local ad-hoc. No lanza la app. |
 | `npm test` | Ejecuta las pruebas de los scripts (`scripts/*.test.mjs`) con `node --test`. |
+| `npm run branding` | Regenera `icon.png`, `icon.ico`, `icon.icns`, la plantilla de barra de menú y el icono embebido desde los SVG de `assets/branding/` (requiere Edge/Chrome). |
 | `npm run check` | Comprobación completa local: higiene del repositorio, pruebas de scripts y Rust (`cargo fmt`, `clippy` estricto y tests de `native-code-core` y `native-code-gpui`). Requiere Rust. |
 | `npm run check:fast` | Higiene del repositorio + pruebas de scripts, sin Rust. Útil en iteraciones rápidas o máquinas sin toolchain. |
 | `npm run check:scripts` | Solo las pruebas de scripts Node.js. |
@@ -252,7 +262,7 @@ de la app.
 ├── vendor/
 │   ├── gpui-pre/          GPUI 0.3.9 (instantánea de Zed) con parches locales
 │   └── gpui-pre-*/        Backends de plataforma (apple, linux, macos, windows)
-├── assets/branding/       Iconos, Assets.car y entitlements TEMPORALES (F1)
+├── assets/branding/       Logotipo SVG, iconos ICO/ICNS/PNG y entitlements
 ├── crates/native-code-gpui/assets/
 │                          Iconos, paletas, bundles JS embebidos y licencias
 ├── scripts/               dev/build-native, check*, hooks, empaquetado, perf
@@ -305,8 +315,9 @@ Las reglas completas, plantillas y convenciones están en
 | [`CHANGELOG.md`](CHANGELOG.md) | Cambios por versión. |
 | [`NOTICE`](NOTICE) | Avisos de componentes y marcas de terceros. |
 | [`docs/licenses/`](docs/licenses/) | Textos de licencias de terceros (GPUI Apache-2.0, Mermaid MIT). |
+| [`docs/BRANDING.md`](docs/BRANDING.md) | Identidad visual, paleta, recursos y regeneración de iconos. |
 
-## Marca e identificadores
+## Marca e identidad
 
 F0 completó el rebranding interno según el
 [ADR 0007](docs/adr/0007-nomenclatura-y-datos-native-code.md):
@@ -321,12 +332,16 @@ F0 completó el rebranding interno según el
 - bundle `Native Code.app`, instalador `NativeCode_*` y textos visibles
   «Native Code»; `--version` muestra `Native Code <versión>`.
 
+La identidad visual (F1) usa un símbolo propio `N_`: una N geométrica con
+diagonal cian-azul y cursor de terminal. Los SVG, iconos multirresolución y
+paleta están en [`assets/branding/`](assets/branding/) y
+[`docs/BRANDING.md`](docs/BRANDING.md); `npm run branding` regenera los
+recursos rasterizados.
+
 Quedan coincidencias heredadas únicamente en la allowlist del ADR 0007:
 atribución legal e historial, compatibilidad explícita de datos/preferencias,
 componentes y protocolo móvil/host pendientes de F4, comentarios de atribución
-del fork GPUI (F3), recursos visuales temporales hasta F1
-(`assets/branding/*`, `assets/monocode.png`) y los nombres globales de los
-bundles JS del editor hasta F2.
+del fork GPUI (F3) y los nombres globales de los bundles JS del editor hasta F2.
 
 ## Atribución y licencia
 

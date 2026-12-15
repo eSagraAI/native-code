@@ -1,21 +1,30 @@
-# Branding (temporal)
+# Branding de Native Code
 
-Esta carpeta contiene los recursos de marca **heredados** de la base original
-del proyecto (iconos `.ico` / `.icns` / `.png`, catálogo de iconos de macOS
-`Assets.car` y `Entitlements.plist`).
+Recursos definitivos de identidad visual de Native Code (F1, 2026-12-15). La
+fuente de verdad son los SVG de esta carpeta; los PNG, ICO e ICNS se generan
+desde ellos.
 
-Se han movido aquí para poder eliminar por completo la antigua carpeta
-`src-tauri/` y para que los scripts de compilación y empaquetado sigan
-funcionando sin depender de nada del proyecto original.
+- `native-code-icon.svg`: icono de aplicación (cuadrado redondeado + símbolo).
+- `native-code-mark.svg`: símbolo suelto para superficies oscuras.
+- `native-code-mark-mono.svg`: símbolo monocromo (`currentColor`).
+- `native-code-wordmark.svg` / `native-code-wordmark-inverse.svg`: logotipo
+  horizontal para fondo claro y oscuro.
+- `icon.png`, `icon.ico`, `icon.icns`: iconos empaquetados.
+- `native-code-menubar.png`: plantilla monocroma para la barra de menú de macOS.
+- `Entitlements.plist`: permisos de firma de macOS.
 
-> **Pendiente (fase F1 — Identidad visual):** sustituir todos estos recursos por
-> el logotipo, iconos y nombre definitivos de Native Code. Hasta entonces son
-> activos provisionales y no deben considerarse la identidad de la aplicación.
+Consumidores:
 
-Consumidores de estos archivos:
+- `crates/native-code-gpui/build.rs` → `icon.ico` (recurso del `.exe`).
+- `crates/native-code-gpui/src/assets.rs` → usa
+  `crates/native-code-gpui/assets/native-code.png` (icono embebido en la UI).
+- `crates/native-code-gpui/src/monos/status.rs` → `native-code-menubar.png`
+  (barra de menú de macOS).
+- `scripts/package-native.mjs` → `icon.png` (Linux), `icon.ico` (NSIS).
+- `scripts/bundle-native-macos.sh` → `icon.icns`, `Entitlements.plist`.
 
-- `crates/native-code-gpui/build.rs` → `icon.ico` (icono del ejecutable en Windows).
-- `crates/native-code-gpui/src/monos/status.rs` → `icon.png` (icono de la barra de menú en macOS).
-- `crates/native-code-gpui/src/assets.rs` → usa `crates/native-code-gpui/assets/monocode.png` (icono incrustado en la app).
-- `scripts/package-native.mjs` → `icon.png` (Linux), `icon.ico` (instalador NSIS).
-- `scripts/bundle-native-macos.sh` → `icon.icns`, `Assets.car`, `Entitlements.plist`.
+Regeneración: `npm run branding` (requiere Edge/Chrome; ver
+[`docs/BRANDING.md`](../../docs/BRANDING.md)). El diseño, la paleta y el uso se
+documentan en [`docs/BRANDING.md`](../../docs/BRANDING.md).
+
+Licencia: obra propia de Native Code bajo la licencia MIT del repositorio.

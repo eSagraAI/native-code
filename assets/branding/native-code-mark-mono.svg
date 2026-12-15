@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="576" height="584" viewBox="232 224 576 584" role="img" aria-labelledby="title">
+  <title id="title">Native Code monochrome mark</title>
+  <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="112">
+    <path d="M306 642V302"/>
+    <path d="M670 642V302"/>
+    <path d="M306 302L670 642"/>
+  </g>
+  <rect x="604" y="716" width="170" height="62" rx="31" fill="currentColor"/>
+</svg>

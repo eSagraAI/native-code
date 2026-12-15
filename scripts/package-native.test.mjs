@@ -28,7 +28,7 @@ test(
     const binary = join(release, "native-code");
     await writeFile(
       binary,
-      "#!/bin/sh\nprintf 'Native Code 0.16.0-preview.2\\n'\n",
+      "#!/bin/sh\nprintf 'Native Code 0.1.0-preview.2\\n'\n",
     );
     await chmod(binary, 0o755);
     const fakeTool = `#!/usr/bin/env node
@@ -103,7 +103,7 @@ if (name === 'xcrun' && args[0] === 'stapler' && process.env.NATIVE_TEST_STAPLER
       kind: "macos",
       binary,
       out,
-      version: "0.16.0-preview.2",
+      version: "0.1.0-preview.2",
       arch: "aarch64",
     });
     assert.equal(artifacts.length, 2);
@@ -137,13 +137,13 @@ if (name === 'xcrun' && args[0] === 'stapler' && process.env.NATIVE_TEST_STAPLER
     );
     assert.ok(
       plist.includes(
-        "<key>CFBundleShortVersionString</key><string>0.16.0</string>",
+        "<key>CFBundleShortVersionString</key><string>0.1.0</string>",
       ),
     );
     assert.ok(plist.includes("<key>CFBundleVersion</key><string>2</string>"));
     assert.ok(
       plist.includes(
-        "<key>NativeCodeVersion</key><string>0.16.0-preview.2</string>",
+        "<key>NativeCodeVersion</key><string>0.1.0-preview.2</string>",
       ),
     );
     assert.ok(plist.includes("<string>ai.esagra.nativecode</string>"));
@@ -213,14 +213,14 @@ if (name === 'xcrun' && args[0] === 'stapler' && process.env.NATIVE_TEST_STAPLER
           kind: "macos",
           binary,
           out: join(directory, "mismatched"),
-          version: "0.16.0-preview.3",
+          version: "0.1.0-preview.3",
           arch: "aarch64",
         }),
       /executable version does not match/,
     );
     await writeFile(
       binary,
-      "#!/bin/sh\nprintf 'Native Code 0.16.0-preview.3\\n'\n",
+      "#!/bin/sh\nprintf 'Native Code 0.1.0-preview.3\\n'\n",
     );
     await assert.rejects(
       () =>
@@ -228,7 +228,7 @@ if (name === 'xcrun' && args[0] === 'stapler' && process.env.NATIVE_TEST_STAPLER
           kind: "macos",
           binary,
           out: join(directory, "rejected"),
-          version: "0.16.0-preview.3",
+          version: "0.1.0-preview.3",
           arch: "aarch64",
         }),
       /Apple did not accept/,

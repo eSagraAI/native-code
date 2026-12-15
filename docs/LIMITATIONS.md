@@ -17,10 +17,10 @@ resume el estado real; el registro de verificaciones está en
   únicas coincidencias heredadas están en la allowlist del
   [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md) (atribución,
   compatibilidad explícita de datos, móvil/host F4, comentarios del fork GPUI
-  F3, bundles JS F2 y recursos visuales F1).
-- **Marca provisional**: iconos, `Assets.car` y el icono embebido
-  `crates/native-code-gpui/assets/monocode.png` son heredados. Está planificado en
-  F1.
+  F3 y bundles JS F2).
+- **Identidad visual (F1)**: logotipo, iconos de Windows y tema por defecto son
+  propios (ver [`BRANDING.md`](BRANDING.md)). El `Assets.car` Liquid Glass de
+  macOS 26 se generará al verificar ese port; el bundle usa `icon.icns`.
 - **Sin GitHub Actions ni releases propias**: las Actions están desactivadas y
   no hay feed de actualizaciones ni publicación de binarios. Está planificado en
   F5. La CI es local (`npm run check`).

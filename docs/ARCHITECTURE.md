@@ -2,8 +2,9 @@
 
 > Documento vivo. Refleja el estado de la base importada. El rebranding interno
 > (F0) está completado según el
-> [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md); el diseño visual
-> (F1) está planificado en [`ROADMAP.md`](ROADMAP.md).
+> [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md) y la identidad
+> visual (F1) está definida en [`BRANDING.md`](BRANDING.md); el plan de fases
+> vive en [`ROADMAP.md`](ROADMAP.md).
 
 ## Principios
 
@@ -52,7 +53,7 @@
 | `host/` | Fuente heredada del host remoto Node.js/TypeScript. No es autónoma (importa módulos de la antigua app web) y no forma parte del build de escritorio; se decidirá en F4. |
 | `vendor/gpui-pre/` | Framework GPUI (`gpui-pre` 0.3.9) con parches locales y guardas de dependencias. |
 | `vendor/gpui-pre-apple/`, `-linux/`, `-windows/`, `-macos/` | Backends de plataforma de GPUI fijados a la misma instantánea de Zed. |
-| `assets/branding/` | Recursos de marca temporales (iconos, `Assets.car`, entitlements) usados por build y empaquetado. |
+| `assets/branding/` | Identidad visual de Native Code: SVG fuente, iconos ICO/ICNS/PNG, plantilla de barra de menú y entitlements. |
 | `crates/native-code-gpui/assets/` | Iconos, paletas, bundles JS embebidos (editor, formateo, arcade), ejemplos de visuales y sus licencias. |
 | `scripts/` | `dev-native.mjs`, `build-native.mjs`, `bundle-native-macos.sh`, `package-native.mjs`, `native-installer.nsi`, `perf/` y pruebas de scripts. |
 | `docs/` | Documentación del proyecto, ADR, licencias y guías. |
@@ -73,7 +74,8 @@
   - Expone la versión y configuración del updater vía variables de entorno en
     tiempo de compilación (`NATIVE_CODE_VERSION`,
     `NATIVE_CODE_UPDATER_ENDPOINT`, `NATIVE_CODE_UPDATER_PUBKEY`).
-  - En Windows incrusta `assets/branding/icon.ico` como recurso del ejecutable.
+  - En Windows incrusta `assets/branding/icon.ico` (9 resoluciones) como recurso
+    del ejecutable.
   - Ejecuta `dependency_guard::check`, que rechaza cualquier aparición de
     `zed-scap` (captura de pantalla) en el lockfile.
 - `vendor/gpui-pre/build.rs` rechaza la feature `screen-capture` antes de
@@ -153,8 +155,8 @@ preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
 
 ## Deuda técnica conocida (ver ROADMAP)
 
-- Recursos de marca temporales en `assets/branding/` y
-  `crates/native-code-gpui/assets/monocode.png` (F1).
+- El icono Liquid Glass `Assets.car` de macOS 26 se generará cuando se verifique
+  el port de macOS (F6); el bundle actual usa el `icon.icns` propio.
 - El aprovisionamiento SSH del host remoto (`crates/native-code-core/src/remote/ssh.rs`)
   descarga paquetes del host desde los releases del proyecto original. La
   fuente de `host/` se conserva, pero no es compilable de forma autónoma porque

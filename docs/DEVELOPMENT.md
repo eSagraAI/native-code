@@ -232,11 +232,15 @@ reescribe en Rust. Ver [`host/README.md`](../host/README.md).
   `crates/native-code-gpui/assets/` y se incrustan en el binario. Sus generadores
   dependían del frontend React eliminado; no se regeneran hasta F2. No los
   edites a mano.
-- **Marca**: `assets/branding/*` y `crates/native-code-gpui/assets/monocode.png`
-  son temporales hasta F1. `crates/native-code-gpui/build.rs` incrusta
-  `assets/branding/icon.ico` en el `.exe` de Windows.
-- **Versión**: `package.json` (raíz) y los `Cargo.toml` usan la versión
-  heredada `0.16.0`. El updater y `--version` dependen de
+- **Marca**: `assets/branding/` contiene los SVG fuente (logotipo y símbolo) y
+  los iconos generados; `crates/native-code-gpui/assets/native-code.png` es el
+  icono embebido en la app. `npm run branding` regenera PNG/ICO/ICNS desde los
+  SVG (requiere Edge/Chrome). `crates/native-code-gpui/build.rs` incrusta
+  `assets/branding/icon.ico` en el `.exe` de Windows. Ver
+  [`BRANDING.md`](BRANDING.md).
+- **Versión**: `package.json` (raíz) y el workspace Cargo usan `0.1.0`, el
+  primer número propio de Native Code (la base importada partía de `0.16.0`).
+  El updater y `--version` dependen de
   `NATIVE_CODE_VERSION` en tiempo de compilación y de los encabezados de
   [`CHANGELOG.md`](../CHANGELOG.md) (`## [versión]`).
 - **Actualizaciones**: solo se activan si el build define

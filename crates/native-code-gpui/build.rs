@@ -24,8 +24,7 @@ fn main() {
 /// which Explorer and the installer shortcuts also show.
 fn embed_windows_icon(manifest_dir: &std::path::Path) {
     // Branding assets live outside the crates so packaging scripts can reuse
-    // them. These are provisional legacy icons until the Native Code identity
-    // lands (see assets/branding/README.md).
+    // the same Native Code identity (see assets/branding/README.md).
     let icon = manifest_dir.join("../../assets/branding/icon.ico");
     println!("cargo:rerun-if-changed={}", icon.display());
     assert!(
