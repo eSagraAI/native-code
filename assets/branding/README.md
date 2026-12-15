@@ -14,8 +14,8 @@ funcionando sin depender de nada del proyecto original.
 
 Consumidores de estos archivos:
 
-- `crates/monocode-gpui/build.rs` → `icon.ico` (icono del ejecutable en Windows).
-- `crates/monocode-gpui/src/monos/status.rs` → `icon.png` (icono de la barra de menú en macOS).
-- `crates/monocode-gpui/src/assets.rs` → usa `crates/monocode-gpui/assets/monocode.png` (icono incrustado en la app).
+- `crates/native-code-gpui/build.rs` → `icon.ico` (icono del ejecutable en Windows).
+- `crates/native-code-gpui/src/monos/status.rs` → `icon.png` (icono de la barra de menú en macOS).
+- `crates/native-code-gpui/src/assets.rs` → usa `crates/native-code-gpui/assets/monocode.png` (icono incrustado en la app).
 - `scripts/package-native.mjs` → `icon.png` (Linux), `icon.ico` (instalador NSIS).
 - `scripts/bundle-native-macos.sh` → `icon.icns`, `Assets.car`, `Entitlements.plist`.

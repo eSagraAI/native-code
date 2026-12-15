@@ -2,23 +2,23 @@
 # Measure frames and main-thread CPU while a replayed reply streams, hands-off.
 # The binary path, env vars and profiler names below are legacy (pre-F0).
 #
-#   scripts/perf/frame-run.sh [path/to/monocode-gpui] [seconds]
+#   scripts/perf/frame-run.sh [path/to/native-code] [seconds]
 #   MODE=scroll scripts/perf/frame-run.sh ...   # scroll a finished reply instead
 #
-# Like stream-profile.sh, but nobody has to click: MONOCODE_PERF_PROMPT makes
-# the first chat send a message by itself, and MONOCODE_FRAME_LOG records one
+# Like stream-profile.sh, but nobody has to click: NATIVE_CODE_PERF_PROMPT makes
+# the first chat send a message by itself, and NATIVE_CODE_FRAME_LOG records one
 # line per second (frames, draw time, main-thread CPU, which views asked for
 # frames). Prints the log and its averages, then closes the window it started.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-app=${1:-"/Applications/Monocode Native.app/Contents/MacOS/monocode-gpui"}
+app=${1:-"/Applications/Native Code.app/Contents/MacOS/native-code"}
 seconds=${2:-20}
 replay="$here/fake-claude-stream.py"
 
 [ -x "$app" ] || { echo "No native binary at $app" >&2; exit 1; }
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/monocode-frame-run.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/native-code-frame-run.XXXXXX")
 mkdir -p "$work/data" "$work/project"
 log="$work/frames.log"
 
@@ -26,13 +26,13 @@ log="$work/frames.log"
 # transcript scrolls up and down at SCROLL_SPEED pixels per second.
 mode=${MODE:-stream}
 if [ "$mode" = scroll ]; then
-    export REPLAY_SECONDS=${SCROLL_REPLY_SECONDS:-25} MONOCODE_PERF_SCROLL=${SCROLL_SPEED:-1500}
+    export REPLAY_SECONDS=${SCROLL_REPLY_SECONDS:-25} NATIVE_CODE_PERF_SCROLL=${SCROLL_SPEED:-1500}
 else
     export REPLAY_SECONDS=$((seconds + 15))
 fi
 export REPLAY_MARK="$work/streaming"
-MONOCODE_NATIVE_DATA_DIR="$work/data" MONOCODE_CLAUDE_BINARY="$replay" \
-    MONOCODE_PERF_PROMPT="stream" MONOCODE_FRAME_LOG="$log" \
+NATIVE_CODE_DATA_DIR="$work/data" NATIVE_CODE_CLAUDE_BINARY="$replay" \
+    NATIVE_CODE_PERF_PROMPT="stream" NATIVE_CODE_FRAME_LOG="$log" \
     "$app" --dev-data --cwd "$work/project" >"$work/app.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT INT TERM
@@ -51,8 +51,8 @@ else
     sleep "${PROFILE_DELAY:-3}"
 fi
 : >"$log"
-# PROFILE=1 also samples stacks over the same window with Monocode Performance.
-profiler=${MONOCODE_PROFILER:-"$HOME/code/mono-perf-chip/dist/Monocode Performance.app/Contents/MacOS/MonocodePerformance"}
+# PROFILE=1 also samples stacks over the same window with Native Code Performance.
+profiler=${NATIVE_CODE_PROFILER:-"$HOME/code/mono-perf-chip/dist/NativeCode Performance.app/Contents/MacOS/NativeCodePerformance"}
 if [ "${PROFILE:-0}" = 1 ] && [ -x "$profiler" ]; then
     mkdir -p "$work/profile"
     "$profiler" --profile "$seconds" --pid "$pid" --output "$work/profile" >"$work/profile/summary.json"

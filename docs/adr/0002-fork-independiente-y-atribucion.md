@@ -7,7 +7,7 @@
 
 ## Contexto
 
-Native Code parte del motor nativo (Rust + GPUI) de Monocode
+Native Code parte del motor nativo (Rust + GPUI) de Native Code
 (`https://github.com/hardbeat920/monocode`), publicado bajo licencia MIT con
 copyright de Nick (2026). El objetivo es construir un proyecto privado
 independiente en `eSagraAI/native-code`, sin arrastrar el historial ni la pila
@@ -31,9 +31,9 @@ sin apropiarse de la identidad ni del trabajo ajeno.
    [`docs/ATTRIBUTION.md`](../ATTRIBUTION.md) con el origen, lo conservado, lo
    retirado y las obligaciones.
 4. **Sin afiliación:** Native Code es un proyecto independiente y no está
-   afiliado, respaldado ni patrocinado por los creadores de Monocode ni por los
+   afiliado, respaldado ni patrocinado por los creadores de Native Code ni por los
    titulares de las marcas de los agentes que controla.
-5. **Rebranding planificado:** la marca `Monocode` y los identificadores
+5. **Rebranding planificado:** la marca `Native Code` y los identificadores
    heredados se sustituyen por los de Native Code en F0/F1; no se reutilizan
    logotipos ni nombres de producto del upstream en la distribución.
 

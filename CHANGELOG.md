@@ -7,10 +7,22 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido (F0 — rebranding interno)
+
+- ADR 0007 con la nomenclatura definitiva, la estrategia de datos (corte
+  limpio con acceso explícito a la base heredada) y la allowlist de
+  identificadores heredados.
+- Acceso explícito a la base de datos de Monocode mediante `--legacy-data` /
+  `--legacy-db RUTA`; la base nueva de escritorio vive en
+  `ai.esagra.nativecode/native-code.db` y la de desarrollo en
+  `Native Code Development/native-code.db`.
+- Pruebas de separación de rutas nativas/heredadas y del corte limpio de
+  preferencias web.
+
 ### Añadido
 
-- Base inicial de Native Code: motor `monocode-core`, shell nativo GPUI
-  `monocode-gpui`, enlace móvil `mobile-link` y framework GPUI vendorizado.
+- Base inicial de Native Code: motor `native-code-core`, shell nativo GPUI
+  `native-code-gpui`, enlace móvil `mobile-link` y framework GPUI vendorizado.
 - `mobile/` (app Expo/React Native) y `host/` (fuente TypeScript del host
   remoto) recuperados del proyecto original como componentes complementarios
   para F4, con su estado real documentado.
@@ -22,6 +34,17 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   `%USERPROFILE%\.cargo\bin`, hook `pre-push` opcional y plantillas de PR e
   issues.
 
+### Cambiado
+
+- Rebranding interno completo: crates `native-code-core`, `native-code-gpui` y
+  `native-code-mobile-link`; binario `native-code`; variables `NATIVE_CODE_*`;
+  app id `ai.esagra.nativecode`; bundle `Native Code.app`; instalador y
+  artefactos `NativeCode_*`; textos visibles «Native Code» y `--version` con
+  `Native Code <versión>`.
+- Preferencias nativas y marcadores propios renombrados a `native-code.*` y
+  `native-code-*`; scripts de desarrollo, empaquetado y pruebas adaptados a los
+  nombres nuevos.
+
 ### Corregido
 
 - Adaptación de la base a Windows: los tests de atajos usan el modificador
@@ -31,7 +54,7 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   cierre de ventanas y la limpieza de temporales en tests toleran bloqueos de
   archivos de Windows.
 - Correcciones de formato y de Clippy estricto (`-D warnings`) en
-  `monocode-core` y `monocode-gpui` (gates de plataforma, imports y constantes
+  `native-code-core` y `native-code-gpui` (gates de plataforma, imports y constantes
   no usados en Windows).
 
 ### Eliminado

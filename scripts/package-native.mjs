@@ -84,45 +84,45 @@ async function notices(directory) {
     "NOTICE",
     "docs/licenses/LICENSE-GPUI-APACHE",
     "docs/licenses/LICENSE-MERMAID-MIT",
-    "crates/monocode-gpui/assets/hugeicons.LICENSE",
-    "crates/monocode-gpui/assets/dark-plus.LICENSE",
-    "crates/monocode-gpui/assets/native-editor.LICENSE.txt",
+    "crates/native-code-gpui/assets/hugeicons.LICENSE",
+    "crates/native-code-gpui/assets/dark-plus.LICENSE",
+    "crates/native-code-gpui/assets/native-editor.LICENSE.txt",
   ]) {
     await cp(join(root, file), join(directory, file.split("/").at(-1)));
   }
   await cp(
-    join(root, "crates/monocode-gpui/assets/material/LICENSE"),
+    join(root, "crates/native-code-gpui/assets/material/LICENSE"),
     join(directory, "material-icons.LICENSE"),
   );
 }
 async function linuxTree(directory, binary, kind) {
-  const app = join(directory, "usr/lib/monocode-native");
+  const app = join(directory, "usr/lib/native-code");
   await mkdir(app, { recursive: true });
-  await cp(binary, join(app, "monocode-gpui"));
-  await chmod(join(app, "monocode-gpui"), 0o755);
+  await cp(binary, join(app, "native-code"));
+  await chmod(join(app, "native-code"), 0o755);
   await writeFile(
     join(app, "native-install.json"),
-    JSON.stringify({ app_id: "dev.usemono.gpui", kind }),
+    JSON.stringify({ app_id: "ai.esagra.nativecode", kind }),
   );
   await notices(join(app, "licenses"));
   await mkdir(join(directory, "usr/bin"), { recursive: true });
   await writeFile(
-    join(directory, "usr/bin/monocode-native"),
-    '#!/bin/sh\nexec /usr/lib/monocode-native/monocode-gpui "$@"\n',
+    join(directory, "usr/bin/native-code"),
+    '#!/bin/sh\nexec /usr/lib/native-code/native-code "$@"\n',
     { mode: 0o755 },
   );
   await mkdir(join(directory, "usr/share/applications"), { recursive: true });
   const desktop =
-    "[Desktop Entry]\nType=Application\nName=Monocode Native\nExec=monocode-native %F\nIcon=monocode-native\nCategories=Development;\nTerminal=false\nStartupWMClass=dev.usemono.gpui\n";
+    "[Desktop Entry]\nType=Application\nName=Native Code\nExec=native-code %F\nIcon=native-code\nCategories=Development;\nTerminal=false\nStartupWMClass=ai.esagra.nativecode\n";
   await writeFile(
-    join(directory, "usr/share/applications/monocode-native.desktop"),
+    join(directory, "usr/share/applications/native-code.desktop"),
     desktop,
   );
   const icons = join(directory, "usr/share/icons/hicolor/256x256/apps");
   await mkdir(icons, { recursive: true });
   await cp(
     join(root, "assets/branding/icon.png"),
-    join(icons, "monocode-native.png"),
+    join(icons, "native-code.png"),
   );
   return { app, desktop };
 }
@@ -141,7 +141,7 @@ export async function packageNative({
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
   }).stdout.trim();
-  if (embedded !== `Monocode Native ${version}`)
+  if (embedded !== `Native Code ${version}`)
     throw new Error(`Native executable version does not match ${version}`);
   await mkdir(out, { recursive: true });
   const work = join(out, "work");
@@ -166,17 +166,17 @@ export async function packageNative({
         "release",
         dirname(dirname(binary)),
         version,
-        "monocode-data",
+        "native-code-data",
       ],
       {
         env: {
           ...process.env,
-          MONOCODE_NATIVE_SIGNING_IDENTITY:
+          NATIVE_CODE_SIGNING_IDENTITY:
             process.env.APPLE_SIGNING_IDENTITY || "",
         },
       },
     );
-    const app = join(dirname(binary), "Monocode Native.app");
+    const app = join(dirname(binary), "Native Code.app");
     if (
       !process.env.APPLE_SIGNING_IDENTITY ||
       process.env.APPLE_SIGNING_IDENTITY === "-"
@@ -219,23 +219,23 @@ export async function packageNative({
     run("spctl", ["--assess", "--type", "execute", app]);
     const name = arch === "aarch64" ? "aarch64" : "x64";
     const archive = add(
-      `MonocodeNative_${version}_${name}.app.tar.gz`,
+      `NativeCode_${version}_${name}.app.tar.gz`,
       `darwin-${arch}-app`,
     );
-    run("tar", ["-czf", archive, "-C", dirname(app), "Monocode Native.app"], {
+    run("tar", ["-czf", archive, "-C", dirname(app), "Native Code.app"], {
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
     const imageRoot = join(work, "dmg");
     await mkdir(imageRoot);
-    run("ditto", [app, join(imageRoot, "Monocode Native.app")]);
+    run("ditto", [app, join(imageRoot, "Native Code.app")]);
     run("ln", ["-s", "/Applications", join(imageRoot, "Applications")]);
-    const dmg = add(`MonocodeNative_${version}_${name}.dmg`);
+    const dmg = add(`NativeCode_${version}_${name}.dmg`);
     const imageSizeMiB =
       Math.ceil((await logicalBytes(imageRoot)) / 1048576) + 64;
     run("hdiutil", [
       "create",
       "-volname",
-      "Monocode Native",
+      "Native Code",
       "-srcfolder",
       imageRoot,
       "-ov",
@@ -260,27 +260,27 @@ export async function packageNative({
     await mkdir(join(debRoot, "DEBIAN"));
     await writeFile(
       join(debRoot, "DEBIAN/control"),
-      `Package: monocode-native\nVersion: ${version.replace("-preview.", "~preview.")}\nArchitecture: amd64\nMaintainer: Monocode maintainers\nSection: devel\nPriority: optional\nDepends: libasound2, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-xcb1, libxcb1, libxcb-shape0, libxcb-xfixes0, libxcb-randr0, libegl1, libvulkan1, libdbus-1-3, pkexec | policykit-1\nDescription: Monocode Native experimental preview\n`,
+      `Package: native-code\nVersion: ${version.replace("-preview.", "~preview.")}\nArchitecture: amd64\nMaintainer: Native Code maintainers\nSection: devel\nPriority: optional\nDepends: libasound2, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-xcb1, libxcb1, libxcb-shape0, libxcb-xfixes0, libxcb-randr0, libegl1, libvulkan1, libdbus-1-3, pkexec | policykit-1\nDescription: Native Code experimental preview\n`,
     );
     run("dpkg-deb", [
       "--build",
       "--root-owner-group",
       debRoot,
-      add(`monocode-native_${version}_amd64.deb`, "linux-x86_64-deb"),
+      add(`native-code_${version}_amd64.deb`, "linux-x86_64-deb"),
     ]);
-    const appDir = join(work, "MonocodeNative.AppDir");
+    const appDir = join(work, "NativeCode.AppDir");
     const { desktop } = await linuxTree(appDir, binary, "appimage");
     await writeFile(
-      join(appDir, "monocode-native.desktop"),
-      desktop.replace("Exec=monocode-native %F", "Exec=monocode-gpui %F"),
+      join(appDir, "native-code.desktop"),
+      desktop.replace("Exec=native-code %F", "Exec=native-code %F"),
     );
     await cp(
       join(root, "assets/branding/icon.png"),
-      join(appDir, "monocode-native.png"),
+      join(appDir, "native-code.png"),
     );
     await writeFile(
       join(appDir, "AppRun"),
-      '#!/bin/sh\nexec "$APPDIR/usr/lib/monocode-native/monocode-gpui" "$@"\n',
+      '#!/bin/sh\nexec "$APPDIR/usr/lib/native-code/native-code" "$@"\n',
       { mode: 0o755 },
     );
     run(
@@ -288,7 +288,7 @@ export async function packageNative({
       [
         appDir,
         add(
-          `MonocodeNative_${version}_amd64.AppImage`,
+          `NativeCode_${version}_amd64.AppImage`,
           "linux-x86_64-appimage",
         ),
       ],
@@ -302,10 +302,10 @@ export async function packageNative({
       await mkdir(join(top, name), { recursive: true });
     const tree = join(top, "SOURCES/tree");
     await linuxTree(tree, binary, "rpm");
-    const spec = join(top, "SPECS/monocode-native.spec");
+    const spec = join(top, "SPECS/native-code.spec");
     await writeFile(
       spec,
-      `Name: monocode-native\nVersion: ${parsed.base}\nRelease: 0.preview.${parsed.sequence}%{?dist}\nSummary: Monocode Native experimental preview\nLicense: MIT AND Apache-2.0\nBuildArch: x86_64\nRequires: polkit\n%description\nMonocode Native experimental preview.\n%install\nmkdir -p %{buildroot}\ncp -a %{_sourcedir}/tree/. %{buildroot}/\n%files\n/usr/bin/monocode-native\n/usr/lib/monocode-native\n/usr/share/applications/monocode-native.desktop\n/usr/share/icons/hicolor/256x256/apps/monocode-native.png\n`,
+      `Name: native-code\nVersion: ${parsed.base}\nRelease: 0.preview.${parsed.sequence}%{?dist}\nSummary: Native Code experimental preview\nLicense: MIT AND Apache-2.0\nBuildArch: x86_64\nRequires: polkit\n%description\nNative Code experimental preview.\n%install\nmkdir -p %{buildroot}\ncp -a %{_sourcedir}/tree/. %{buildroot}/\n%files\n/usr/bin/native-code\n/usr/lib/native-code\n/usr/share/applications/native-code.desktop\n/usr/share/icons/hicolor/256x256/apps/native-code.png\n`,
     );
     run("rpmbuild", [
       "--define",
@@ -329,14 +329,14 @@ export async function packageNative({
   } else if (kind === "windows") {
     const stage = join(work, "windows");
     await mkdir(stage);
-    await cp(binary, join(stage, "monocode-gpui.exe"));
+    await cp(binary, join(stage, "native-code.exe"));
     await writeFile(
       join(stage, "native-install.json"),
-      JSON.stringify({ app_id: "dev.usemono.gpui", kind: "nsis" }),
+      JSON.stringify({ app_id: "ai.esagra.nativecode", kind: "nsis" }),
     );
     await notices(join(stage, "licenses"));
     const installer = add(
-      `MonocodeNative_${version}_x64-setup.exe`,
+      `NativeCode_${version}_x64-setup.exe`,
       "windows-x86_64-nsis",
     );
     const quote = (value) =>
@@ -372,6 +372,6 @@ if (
     binary,
     out,
     arch,
-    version: process.env.MONOCODE_NATIVE_VERSION,
+    version: process.env.NATIVE_CODE_VERSION,
   });
 }

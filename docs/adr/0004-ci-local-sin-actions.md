@@ -25,8 +25,8 @@ pruebas).
      literales de `crates/**/*.rs` y enlaces locales de Markdown;
    - pruebas Node.js (`scripts/*.test.mjs`);
    - Rust: `cargo fmt --check`, `cargo clippy --locked ... -D warnings`,
-     `cargo test --locked -p monocode-core --profile native-dev` y
-     `cargo test --locked -p monocode-gpui --profile native-dev -- --test-threads=1`.
+     `cargo test --locked -p native-code-core --profile native-dev` y
+     `cargo test --locked -p native-code-gpui --profile native-dev -- --test-threads=1`.
 3. **Modos ligeros:** `npm run check:fast` (higiene + scripts) y
    `npm run check:scripts` (solo scripts) permiten comprobar sin toolchain Rust
    o durante iteraciones rápidas; `npm run check:repo` aísla la higiene.

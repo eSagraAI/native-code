@@ -28,7 +28,7 @@ if (flags.has("--help") || flags.has("-h")) {
 const fast = flags.has("--fast");
 const scriptsOnly = flags.has("--scripts-only");
 const env = withCargoInPath(process.env);
-const manifest = join(root, "crates", "monocode-gpui", "Cargo.toml");
+const manifest = join(root, "crates", "native-code-gpui", "Cargo.toml");
 
 function section(title) {
   console.log(`\n==> ${title}`);
@@ -109,9 +109,9 @@ run("Rust · Clippy estricto", "cargo", [
   "--locked",
   ...common,
   "-p",
-  "monocode-core",
+  "native-code-core",
   "-p",
-  "monocode-gpui",
+  "native-code-gpui",
   "--all-targets",
   "--profile",
   "native-dev",
@@ -120,22 +120,22 @@ run("Rust · Clippy estricto", "cargo", [
   "warnings",
 ]);
 
-run("Rust · tests de monocode-core", "cargo", [
+run("Rust · tests de native-code-core", "cargo", [
   "test",
   "--locked",
   ...common,
   "-p",
-  "monocode-core",
+  "native-code-core",
   "--profile",
   "native-dev",
 ]);
 
-run("Rust · tests de monocode-gpui", "cargo", [
+run("Rust · tests de native-code-gpui", "cargo", [
   "test",
   "--locked",
   ...common,
   "-p",
-  "monocode-gpui",
+  "native-code-gpui",
   "--profile",
   "native-dev",
   "--",

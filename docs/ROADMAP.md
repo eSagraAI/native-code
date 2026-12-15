@@ -1,7 +1,7 @@
 # Hoja de ruta de Native Code
 
 Plan de evolución de la base nativa (Rust + GPUI) desde la importación inicial
-de Monocode hasta una aplicación propia, estable y distribuible. El roadmap se
+de Native Code hasta una aplicación propia, estable y distribuible. El roadmap se
 divide en fases **F0–F6**; cada fase tiene alcance, tareas, criterios de
 aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
 
@@ -27,8 +27,10 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
   conservan para F4 (el móvil iOS requerirá un Mac cuando llegue el momento;
   Android podría abordarse desde Windows). `host/` se conserva como fuente para
   decidir en F4 cómo hacerlo operativo.
-- Los identificadores `monocode*` y los recursos de marca heredados se mantienen
-  hasta F0/F1; cualquier documento nuevo debe señalarlo así.
+- F0 (2026-12-15) renombró los identificadores internos según el
+  [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md); F1 sustituirá los
+  recursos visuales temporales. Las coincidencias heredadas restantes están
+  acotadas en la allowlist del ADR.
 
 ## Cómo se trabaja el roadmap
 
@@ -50,8 +52,8 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
 
 | Fase | Tema | Objetivo principal | Estado |
 | --- | --- | --- | --- |
-| **F0** | Rebranding interno | Eliminar identificadores, rutas y textos heredados `monocode`/`usemono`. | Planificada (primera) |
-| **F1** | Identidad visual y diseño | Nuevo logo, iconos de Windows, recursos de marca y ajustes visuales. | Planificada |
+| **F0** | Rebranding interno | Eliminar identificadores, rutas y textos heredados `monocode`/`usemono`. | Completada (2026-12-15, ADR 0007) |
+| **F1** | Identidad visual y diseño | Nuevo logo, iconos de Windows, recursos de marca y ajustes visuales. | Siguiente |
 | **F2** | Tooling del editor | Recuperar la regeneración de bundles JS/paletas del editor. | Planificada |
 | **F3** | Fork GPUI gestionado | Documentar y automatizar parches y actualizaciones de `vendor/gpui-pre*`. | Planificada |
 | **F4** | Remoto, host, móvil y proveedores | Decidir y hacer operativo el host, adaptar el móvil y verificar proveedores en vivo. | Planificada |
@@ -62,19 +64,22 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
 
 ## F0 — Rebranding interno
 
+**Estado:** Completada el 2026-12-15. Nomenclatura, corte limpio de datos y
+allowlist en [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md).
+
 **Objetivo:** que el proyecto deje de llamarse `monocode` en todo lo que no sea
 atribución legal, historial documentado o compatibilidad explícita.
 
-**Punto de partida (deuda heredada):**
+**Punto de partida (deuda heredada, histórica):**
 
 - Crates y binario: `monocode-core`, `monocode-gpui`, `crates/mobile-link`
   (este último nombre neutro), `Monocode Native.app` (macOS), NSIS
   `MonocodeNative_*`, paquetes Linux.
-- Variables de entorno `MONOCODE_*` (datos, versión, updater, firma, proveedores,
-  rendimiento, `MONOCODE_DEV_RELOAD`, etc.).
-- App IDs y rutas: `dev.usemono.gpui` en `Info.plist`, `com.monocode.desktop` y
-  `monocode.db`, directorios `Monocode Development` (Windows
-  `%LOCALAPPDATA%\Monocode Development\`), `com.monocode.desktop` en
+- Variables de entorno `MONOCODE_*` (datos, versión, updater, firma,
+  proveedores, rendimiento, `MONOCODE_DEV_RELOAD`, etc.).
+- App IDs y rutas: `dev.usemono.gpui` en `Info.plist`,
+  `com.monocode.desktop` y `monocode.db`, directorios `Monocode Development`
+  (Windows `%LOCALAPPDATA%\Monocode Development\`), `com.monocode.desktop` en
   preferencias de escritorio, archivos `*.gpui.sqlite3`, `remote-machines.json`.
 - Textos visibles: título/versión (`Monocode Native`), pistas de proveedores,
   menús, diálogos, README de la app, `CHANGELOG` visible en actualizaciones.
@@ -83,9 +88,8 @@ atribución legal, historial documentado o compatibilidad explícita.
   `scripts/perf/*` (rutas y variables), `scripts/native-installer.nsi`.
 - En componentes complementarios: `mobile/` (`monocode-mobile`,
   `com.hardbeat920.monocode-mobile`, scheme `monocode`, textos) y `host/`
-  (`monocode-host`, `~/.monocode-host`) cuando se adapten en F4.
-- Tests y fixtures que mencionan la marca heredada (`unavailable_hint_matches_the_react_copy`,
-  URL de `hardbeat920/monocode` en tests de enlaces de usuario, etc.).
+  (`monocode-host`, `~/.monocode-host`), aplazados a F4.
+- Tests y fixtures que mencionaban la marca heredada.
 
 **Tareas:**
 
@@ -134,7 +138,7 @@ protocolo con el móvil o el host (F4).
 de Native Code, empezando por Windows.
 
 **Punto de partida:** `assets/branding/*` (`icon.ico`, `icon.png`, `icon.icns`,
-`Assets.car`, `Entitlements.plist`) y `crates/monocode-gpui/assets/monocode.png`
+`Assets.car`, `Entitlements.plist`) y `crates/native-code-gpui/assets/monocode.png`
 son heredados; `build.rs` incrusta `assets/branding/icon.ico` en el ejecutable
 de Windows y `monos/status.rs` usa `icon.png` en macOS. El diseño general de la
 UI (colores, tipografía, espaciados, iconografía) sigue el aspecto heredado.
@@ -177,7 +181,7 @@ futuro sin bloquear F1.
 **Objetivo:** recuperar la capacidad de regenerar de forma reproducible los
 bundles JavaScript y datos que el editor y los ajustes incrustan en el binario.
 
-**Punto de partida:** `crates/monocode-gpui/assets/native-editor.js`,
+**Punto de partida:** `crates/native-code-gpui/assets/native-editor.js`,
 `native-format.js`, `editor-palettes.json` y `settings-arcade.js` se conservan
 versionados, pero sus generadores (`scripts/native-editor/`,
 `scripts/native-settings/`) dependían del frontend React eliminado y no están
@@ -187,7 +191,7 @@ el resto.
 **Tareas:**
 
 1. Inventariar los bundles, sus fuentes, licencias y cómo se cargan en
-   `crates/monocode-gpui/assets/`.
+   `crates/native-code-gpui/assets/`.
 2. Recuperar del upstream las fuentes/generadores que sean útiles (adaptando
    licencias y evitando reintroducir React en runtime) o reimplementar los
    generadores como scripts Node.js independientes en `scripts/`.
@@ -258,7 +262,7 @@ móvil, y verificar los proveedores de agentes en Windows.
 **Punto de partida:**
 
 - El cliente SSH, el túnel y el protocolo remoto viven en
-  `crates/monocode-core/src/remote/`. El bootstrap descarga paquetes del host
+  `crates/native-code-core/src/remote/`. El bootstrap descarga paquetes del host
   desde los releases del proyecto original (`hardbeat920/monocode`) y espera
   rutas `~/.monocode-host` y el binario `monocode-host`.
 - `host/` se recuperó como fuente TypeScript, pero depende de módulos
@@ -334,9 +338,9 @@ empaquetado, firma y actualizaciones, sin Tauri ni GitHub Actions.
 
 **Punto de partida:** `scripts/package-native.mjs` genera paquetes con nombres
 heredados y exige una versión `x.y.z-preview.N`; `scripts/native-installer.nsi`
-es la base del instalador NSIS. El updater de `monocode-core`/`monocode-gpui`
-solo se activa con `MONOCODE_NATIVE_UPDATER_ENDPOINT` y
-`MONOCODE_NATIVE_UPDATER_PUBKEY` y está pensado para el feed del proyecto
+es la base del instalador NSIS. El updater de `native-code-core`/`native-code-gpui`
+solo se activa con `NATIVE_CODE_UPDATER_ENDPOINT` y
+`NATIVE_CODE_UPDATER_PUBKEY` y está pensado para el feed del proyecto
 original. No hay releases propias.
 
 **Tareas:**
@@ -394,7 +398,7 @@ está orientado a macOS.
 
 1. Mantener `npm run check` en verde de forma sostenida en Windows y eliminar
    los avisos restantes (por ejemplo, la dependencia `tar` declarada en
-   `monocode-core`, usada solo en macOS y en tests).
+   `native-code-core`, usada solo en macOS y en tests).
 2. Revisar la experiencia Windows: ventana, escalado DPI, IME, atajos,
    portapapeles, terminal (PowerShell 7 / Windows PowerShell / cmd), bandeja y
    notificaciones nativas, accesibilidad básica y navegación por teclado.

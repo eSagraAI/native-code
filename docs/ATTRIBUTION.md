@@ -6,15 +6,15 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
 
 ## Qué se conserva de la base
 
-- `crates/monocode-core/` — motor: proveedores, persistencia SQLite, cuentas,
+- `crates/native-code-core/` — motor: proveedores, persistencia SQLite, cuentas,
   Git/archivos, conexiones remotas, inbox, automatizaciones y servicios
   compartidos.
-- `crates/monocode-gpui/` — shell de escritorio nativo en GPUI.
+- `crates/native-code-gpui/` — shell de escritorio nativo en GPUI.
 - `crates/mobile-link/` — enlace con la app móvil (transporte y empaquetado).
 - `mobile/` — app móvil Expo/React Native recuperada del proyecto original
   (con su propio `package.json`, lockfile y licencia de plantilla). Depende de
   `crates/mobile-link`; sus identificadores y textos siguen siendo heredados
-  (pendiente de F0/F4). El README conserva el texto original en inglés con una
+  (pendiente de F4). El README conserva el texto original en inglés con una
   nota de estado en español.
 - `host/` — instantánea del host remoto Node.js/TypeScript del proyecto
   original, conservada como fuente para F4. No es autónoma todavía: importa
@@ -24,7 +24,7 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
 - `vendor/gpui-pre*` — framework GPUI 0.3.9 fijado y parcheado (Apache-2.0).
 - `scripts/` de desarrollo, empaquetado y rendimiento del binario nativo.
 - Recursos de marca **temporales** en `assets/branding/` y
-  `crates/monocode-gpui/assets/monocode.png`, pendientes de sustitución en la
+  `crates/native-code-gpui/assets/monocode.png`, pendientes de sustitución en la
   fase F1 (identidad visual).
 
 Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
@@ -39,7 +39,7 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 - Los generadores de bundles que dependían del código React eliminado
   (`scripts/native-editor/`, `scripts/native-settings/`). Los bundles generados
   necesarios en tiempo de ejecución siguen versionados en
-  `crates/monocode-gpui/assets/` con sus licencias.
+  `crates/native-code-gpui/assets/` con sus licencias.
 - La infraestructura de publicación y actualizaciones (feed R2, firma con CLI
   de Tauri, workflows de release) y el script de prueba SSH
   `scripts/test-remote-ssh.py` (se adaptará al recuperar el host en F4).
@@ -57,10 +57,12 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
   en `docs/licenses/` y se copian en los paquetes que generan los scripts de
   empaquetado.
 
-## Identificadores heredados
+## Identificadores
 
-La base inicial y la recuperación de `host/` y `mobile/` mantienen los
-identificadores técnicos originales (`monocode-core`, `monocode-gpui`,
-`MONOCODE_*`, `dev.usemono.gpui`, rutas de datos `Monocode Development`, etc.)
-como deuda planificada. Su renombrado completo forma parte de la primera fase
-(F0, ver [`ROADMAP.md`](ROADMAP.md)).
+F0 completó el rebranding interno según el
+[ADR 0007](adr/0007-nomenclatura-y-datos-native-code.md): crates
+`native-code-core`, `native-code-gpui`, `native-code-mobile-link`, binario
+`native-code`, variables `NATIVE_CODE_*` y app id `ai.esagra.nativecode`. Los
+identificadores originales (`monocode-*`, `MONOCODE_*`, `dev.usemono.gpui`, etc.)
+solo permanecen en atribución, historial, compatibilidad explícita y los
+componentes `mobile/`/`host/` pendientes de F4, según la allowlist del ADR 0007.

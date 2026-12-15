@@ -12,7 +12,7 @@ instantánea vendorizada: `vendor/gpui-pre/` (GPUI 0.3.9) y los backends
 `vendor/gpui-pre-apple/`, `-linux/`, `-macos/` y `-windows/`. El workspace Cargo
 los redirige con `[patch.crates-io]`. El fork incluye parches locales, tiene
 licencia Apache-2.0 (con avisos en `NOTICE`/`docs/licenses/`) y añade guardas de
-seguridad: `crates/monocode-gpui/dependency_guard.rs` rechaza dependencias
+seguridad: `crates/native-code-gpui/dependency_guard.rs` rechaza dependencias
 `zed-scap`, y `vendor/gpui-pre/build.rs` impide activar la feature
 `screen-capture`. La app móvil y otras partes no dependen de GPUI.
 
@@ -67,8 +67,8 @@ deseadas.
 ## Referencias
 
 - `vendor/gpui-pre/`, `vendor/gpui-pre-*/`
-- `crates/monocode-gpui/dependency_guard.rs`
-- `crates/monocode-gpui/build.rs`
+- `crates/native-code-gpui/dependency_guard.rs`
+- `crates/native-code-gpui/build.rs`
 - `scripts/native-dependencies.test.mjs`
 - [`docs/ATTRIBUTION.md`](../ATTRIBUTION.md), [`NOTICE`](../../NOTICE)
 - [`docs/ROADMAP.md`](../ROADMAP.md) — F3

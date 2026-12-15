@@ -194,7 +194,7 @@ problemas de seguridad no se abren como issue público: sigue
 | `npm run check:repo` | Higiene: archivos obligatorios, ausencia de workflows, includes literales de Rust y enlaces locales de Markdown. |
 | `npm run check:scripts` | Solo las pruebas Node.js de `scripts/*.test.mjs`. |
 | `npm run check:fast` | `check:repo` + pruebas Node.js (sin Rust). |
-| `npm run check` | `check:repo` + pruebas Node.js + `cargo fmt --check`, `cargo clippy -D warnings` y tests de `monocode-core` y `monocode-gpui`. |
+| `npm run check` | `check:repo` + pruebas Node.js + `cargo fmt --check`, `cargo clippy -D warnings` y tests de `native-code-core` y `native-code-gpui`. |
 | `npm test` | Equivalente directo a las pruebas Node.js (`node --test`). |
 
 Más detalle en [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md). El registro de lo
@@ -213,14 +213,14 @@ que está realmente verificado y lo que queda pendiente está en
 - **Scripts Node.js**: ESM (`.mjs`), solo módulos integrados de Node 22+, rutas
   con `node:path` (sin suposiciones de separadores), y ejecutables tanto en
   PowerShell como en Git Bash. No añadas dependencias a la raíz.
-- **Bundles del editor**: `crates/monocode-gpui/assets/native-editor.js`,
+- **Bundles del editor**: `crates/native-code-gpui/assets/native-editor.js`,
   `native-format.js`, `editor-palettes.json` y `settings-arcade.js` están
   versionados; sus generadores se perdieron con el frontend y se recuperarán en
   F2. No los sustituyas a mano.
 - **Documentación**: en español, UTF-8, saltos de línea LF y enlaces relativos
-  válidos (los comprueba `check:repo`). Los identificadores heredados
-  (`monocode-*`, `MONOCODE_*`, etc.) se mantienen hasta F0 y deben señalarse
-  como tales cuando aparezcan en documentos nuevos.
+  válidos (los comprueba `check:repo`). F0 completó el rebranding interno: usa
+  los nombres de `docs/adr/0007-nomenclatura-y-datos-native-code.md` y no
+  introduzcas identificadores fuera de su allowlist.
 - **Activos y licencias**: cualquier recurso de terceros nuevo debe incluir su
   licencia en `docs/licenses/` y su aviso en [`NOTICE`](NOTICE). No copies
   código o assets con licencias incompatibles con MIT.

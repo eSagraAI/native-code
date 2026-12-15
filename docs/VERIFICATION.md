@@ -24,41 +24,47 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 del sistema en esta máquina. Los scripts lo detectan con
 `scripts/cargo-env.mjs`; para ejecutar Rust a mano se añade al `PATH`.
 
-## Resultados de esta base
+## Resultados de F0 (2026-12-15)
 
-Ejecución completa del **2026-12-15** sobre el estado de `dev` que se integra en
-`main` (commits `c853fc4` y `22d65ab` más la documentación, scripts y CI local).
-Duración total de `npm run check`: **~22 minutos** (14:53:32–15:15:29), con
-salida final `[check] Comprobación completa: OK` y código de salida `0`.
+Ejecución completa sobre la rama `feat/f0-rebranding-interno` (rebranding
+interno, ADR 0007). Duración total de `npm run check`: **1.136 s (~18,9 min)**,
+con salida final `[check] Comprobación completa: OK` y código de salida `0`.
+La ejecución anterior de la base (22 min, estado de `dev` sin F0) quedó
+sustituida por esta pasada.
 
 | Comprobación | Comando | Resultado |
 | --- | --- | --- |
-| Higiene del repositorio | `npm run check:repo` | **OK** — 47 archivos obligatorios presentes, sin workflows de GitHub Actions, 197 includes literales en 477 `.rs` y 172 enlaces locales válidos en 29 Markdown. |
-| Pruebas de scripts Node.js | `npm run check:scripts` | **OK** — 16 tests: 14 correctos, 2 omitidos (solo macOS), 0 fallos (7,99 s). Incluye `native-dependencies.test.mjs` con `cargo`/`rustc` reales. |
-| Formato Rust | `cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
-| Clippy estricto | `cargo clippy --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos de `rustc`/Clippy (32,70 s de comprobación). |
-| Tests de `monocode-core` | `cargo test --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-core --profile native-dev` | **OK** — 663 correctos, 0 fallos, 2 ignorados (75,96 s). |
-| Tests de `monocode-gpui` | `cargo test --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-gpui --profile native-dev -- --test-threads=1` | **OK** — 860 correctos, 0 fallos, 0 ignorados (1.027,86 s) más 3 correctos de la integración `review_wheel_tmp.rs` (0,58 s). |
-| `npm run check` completo | `npm run check` | **OK** — exit `0`, `[check] Comprobación completa: OK`. |
+| Higiene del repositorio | `npm run check:repo` | **OK** — 47 archivos obligatorios presentes, sin workflows de GitHub Actions, 197 includes literales en 477 `.rs` y 183 enlaces locales válidos en 30 Markdown. |
+| Pruebas de scripts Node.js | `npm run check:scripts` | **OK** — 16 tests: 14 correctos, 2 omitidos (solo macOS), 0 fallos. Incluye `native-dependencies.test.mjs` con `cargo`/`rustc` reales. |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos de `rustc`/Clippy. |
+| Tests de `native-code-core` | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev` | **OK** — 665 correctos, 0 fallos, 2 ignorados (52,24 s). Incluye la separación de rutas nativas/heredadas y el corte limpio de preferencias web. |
+| Tests de `native-code-gpui` | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1` | **OK** — 860 correctos, 0 fallos, 0 ignorados (785,75 s) más 3 correctos de la integración `review_wheel_tmp.rs` (0,58 s). |
+| `npm run check` completo | `npm run check` | **OK** — exit `0`, `[check] Comprobación completa: OK` (1.136,01 s). |
+| Binario y versión | `cargo build --profile native-dev --bin native-code` + `native-code.exe --version` | **OK** — salida `Native Code 0.16.0`; `--help` documenta `--dev-data`, `--native-code-data`, `--native-code-db`, `--legacy-data` y `--legacy-db`. |
+| Arranque aislado | `NATIVE_CODE_DATA_DIR=<tmp> native-code.exe --dev-data --cwd .` | **OK** — el proceso siguió vivo tras 6 s y creó `native-code.db` y `native-code.db.gpui.sqlite3` en el directorio temporal; se cerró el proceso. |
 
-### Correcciones de Windows incluidas en esta verificación
+### Correcciones de F0 incluidas en esta verificación
 
-Los fallos y avisos iniciales al ejecutar la suite en Windows se corrigieron en
-el commit `22d65ab` (`fix(windows): adaptar pruebas y Clippy de Rust a Windows`):
-
-- tests de atajos con el modificador nativo `secondary-` en lugar de `cmd-`
-  (`cmd-` sigue siendo exclusivo de macOS);
-- fixtures de enlaces a archivos y worktrees con separadores y rutas nativas;
-- terminal: PID del shell en Windows y comandos de prueba válidos en
-  PowerShell/cmd;
-- limpieza tolerante de ventanas y temporales bloqueados en tests;
-- gates de plataforma, imports y constantes no usados en Windows para
-  `cargo fmt --check` y Clippy `-D warnings`.
+- Rebranding completo de crates, binario, variables, app id, rutas, textos,
+  scripts, empaquetado NSIS/Linux/macOS y pruebas de scripts.
+- Separación de datos: base de escritorio nueva
+  `ai.esagra.nativecode/native-code.db`, base de desarrollo
+  `Native Code Development/native-code.db`, y acceso explícito a la heredada
+  con `--legacy-data` / `--legacy-db`.
+- Preferencias web de la app original restringidas al modo de base heredada.
+- Fixture firmado del updater regenerado con app id `ai.esagra.nativecode` y
+  firmas prehashed para `verify_stream`.
+- Correcciones previas de Windows (`secondary-`, rutas nativas, terminal,
+  limpieza de temporales y gates de plataforma) conservadas.
 
 ## Qué no se ha ejecutado
 
-- `npm run build` (release) ni `npm run dev` interactivo en esta pasada.
-- Empaquetado NSIS, firma, instalación o actualizaciones (F5).
+- `npm run build` (release) ni un flujo interactivo completo de la UI en esta
+  pasada; el arranque de desarrollo se comprobó de forma aislada durante 6 s.
+- Empaquetado NSIS, firma, instalación o actualizaciones (F5). En esta máquina
+  no está instalado `makensis`, así que el instalador se revisó por código y
+  pruebas de scripts, no se generó el `.exe`.
 - Pruebas en vivo con proveedores de agentes (requieren CLIs y sesiones
   autenticadas; F4).
 - Conexiones SSH remotas: el bootstrap actual apunta a los releases del
@@ -72,13 +78,18 @@ el commit `22d65ab` (`fix(windows): adaptar pruebas y Clippy de Rust a Windows`)
 ## Limitaciones y avisos observados
 
 - `cargo` muestra el aviso no bloqueante `unused dependency tar` en
-  `crates/monocode-core/Cargo.toml` al compilar los tests en Windows: la
+  `crates/native-code-core/Cargo.toml` al compilar los tests en Windows: la
   dependencia solo se usa en macOS y en tests. No hace fallar ni `clippy -D
   warnings` ni `npm run check`; queda pendiente para F6 (moverla a
   `dev-dependencies` y a dependencias específicas de macOS).
 - Los fallos históricos de tests GPUI en Windows (enlaces a archivos, worktrees,
-  terminal y layout) están corregidos y cubiertos por la ejecución completa de
+  terminal y layout) siguen corregidos y cubiertos por la ejecución completa de
   arriba.
+- La allowlist de `rg -i "monocode|usemono"` tras F0 está documentada en
+  [`adr/0007-nomenclatura-y-datos-native-code.md`](adr/0007-nomenclatura-y-datos-native-code.md);
+  las coincidencias restantes se limitan a atribución/historial, compatibilidad
+  explícita, móvil/host (F4), bundle JS (F2), recursos visuales (F1) y
+  comentarios del fork GPUI (F3).
 - El hook global de `commit-check` de esta máquina no forma parte del repo; el
   hook versionado es `.githooks/pre-push` (instalación opcional con
   `npm run hooks:install`).

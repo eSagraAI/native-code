@@ -15,15 +15,14 @@ procedencia y las obligaciones de licencia están documentadas en
 
 > **Estado y plataforma objetivo**
 >
-> Esta es la base inicial de Native Code, recién separada del proyecto original.
 > El **objetivo activo es Windows 10/11 x64**; macOS y Linux se conservan como
-> **puertos futuros** para cuando la app esté lista. El código importado está
-> limpio de la pila web/Tauri, pero el rebranding interno (identificadores
-> `monocode-*`, variables `MONOCODE_*`, app id, rutas de datos y textos
-> visibles) y la nueva identidad visual están planificados como las primeras
-> fases de [`docs/ROADMAP.md`](docs/ROADMAP.md) (F0 y F1). Hasta entonces se
-> conservan esos identificadores heredados. Consulta
-> [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) y
+> **puertos futuros** para cuando la app esté lista. El rebranding interno (F0)
+> ya está aplicado: crates `native-code-*`, binario `native-code`, app id
+> `ai.esagra.nativecode`, rutas `ai.esagra.nativecode/native-code.db` y textos
+> «Native Code». La nueva identidad visual (F1) y los componentes pendientes de
+> F4 conservan una allowlist documentada en
+> [`docs/adr/0007-nomenclatura-y-datos-native-code.md`](docs/adr/0007-nomenclatura-y-datos-native-code.md).
+> Consulta [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) y
 > [`docs/VERIFICATION.md`](docs/VERIFICATION.md) para el estado real de
 > verificación.
 
@@ -96,8 +95,7 @@ Desde la raíz del repositorio:
 # de datos de desarrollo aislada. Escribe "r" + Enter para reconstruir y reiniciar.
 npm run dev
 
-# Compila en release. En macOS genera "Monocode Native.app" (nombre heredado,
-# pendiente de F0/F1); no abre la app.
+# Compila en release. En macOS genera "Native Code.app"; no abre la app.
 npm run build
 
 # Pruebas de los scripts Node.js (no requieren Rust; las que necesitan cargo o
@@ -111,22 +109,20 @@ Para abrir un proyecto concreto en desarrollo:
 npm run dev -- --cwd /ruta/al/proyecto
 ```
 
-> **Atención con los datos**: las builds de **desarrollo** usan una base de datos
-> separada (directorio `Monocode Development` heredado), pero las builds de
-> **release** abren la base de datos de escritorio instalada
-> (`com.monocode.desktop/monocode.db`), igual que hacía el proyecto original.
-> Haz una copia de seguridad antes de probar builds release y no uses a la vez la
-> app original y Native Code sobre la misma base de datos. Más detalles en
-> [Datos y configuración](#datos-y-configuración).
+> **Datos separados**: desarrollo usa `Native Code Development/native-code.db`;
+> release usa `ai.esagra.nativecode/native-code.db`. Native Code no lee ni
+> modifica automáticamente los datos de Monocode: si quieres abrir la base
+> heredada, hazlo explícitamente con `--legacy-data` o `--legacy-db RUTA`. Más
+> detalles en [Datos y configuración](#datos-y-configuración).
 
 ## Comandos
 
 | Comando | Qué hace |
 | --- | --- |
-| `npm run dev` | Compila el binario con el perfil `native-dev`, lo empaqueta en macOS y lo ejecuta con datos de desarrollo. Acepta argumentos tras `--` (`--cwd RUTA`, `--fixture`, `--chat-fixture`, `--visual-fixture`, `--monocode-data`…). |
+| `npm run dev` | Compila el binario con el perfil `native-dev`, lo empaqueta en macOS y lo ejecuta con datos de desarrollo. Acepta argumentos tras `--` (`--cwd RUTA`, `--fixture`, `--chat-fixture`, `--visual-fixture`, `--native-code-data`…). |
 | `npm run build` | Compila en perfil `release`; en macOS construye el bundle `.app` con firma local ad-hoc. No lanza la app. |
 | `npm test` | Ejecuta las pruebas de los scripts (`scripts/*.test.mjs`) con `node --test`. |
-| `npm run check` | Comprobación completa local: higiene del repositorio, pruebas de scripts y Rust (`cargo fmt`, `clippy` estricto y tests de `monocode-core` y `monocode-gpui`). Requiere Rust. |
+| `npm run check` | Comprobación completa local: higiene del repositorio, pruebas de scripts y Rust (`cargo fmt`, `clippy` estricto y tests de `native-code-core` y `native-code-gpui`). Requiere Rust. |
 | `npm run check:fast` | Higiene del repositorio + pruebas de scripts, sin Rust. Útil en iteraciones rápidas o máquinas sin toolchain. |
 | `npm run check:scripts` | Solo las pruebas de scripts Node.js. |
 | `npm run check:repo` | Solo higiene: archivos obligatorios, sin workflows, includes de Rust y enlaces Markdown. |
@@ -135,26 +131,29 @@ npm run dev -- --cwd /ruta/al/proyecto
 Scripts de empaquetado y rendimiento:
 
 - `node scripts/package-native.mjs <macos|linux|windows> <binario> <salida> [arch]`
-  empaqueta un binario ya compilado (requiere `MONOCODE_NATIVE_VERSION` con una
+  empaqueta un binario ya compilado (requiere `NATIVE_CODE_VERSION` con una
   versión `x.y.z-preview.N`). Ver [`docs/INSTALL.md`](docs/INSTALL.md).
 - `scripts/perf/` contiene utilidades para medir frames y CPU durante streaming
   (ver [`scripts/perf/README.md`](scripts/perf/README.md)).
 
-Opciones útiles del binario (`monocode-gpui`, nombre heredado):
+Opciones útiles del binario (`native-code`):
 
 ```text
-monocode-gpui [--cwd RUTA] [--dev-data | --monocode-data | --monocode-db RUTA]
-              [--fixture | --chat-fixture | --visual-fixture]
-              [--check-data]
-monocode-gpui --version
-monocode-gpui visual docs
-monocode-gpui visual check --input archivo.js
-monocode-gpui visual show --input archivo.js --title "Título"
+native-code [--cwd RUTA] [--dev-data | --native-code-data | --native-code-db RUTA]
+            [--legacy-data | --legacy-db RUTA]
+            [--fixture | --chat-fixture | --visual-fixture]
+            [--check-data]
+native-code --version
+native-code visual docs
+native-code visual check --input archivo.js
+native-code visual show --input archivo.js --title "Título"
 ```
 
 - `--dev-data` abre la base de datos de desarrollo aislada.
-- `--monocode-data` abre la base de datos de escritorio instalada.
-- `--monocode-db RUTA` abre una base de datos concreta.
+- `--native-code-data` abre la base de datos de escritorio instalada.
+- `--native-code-db RUTA` abre una base de datos concreta.
+- `--legacy-data` / `--legacy-db RUTA` abren explícitamente la base heredada
+  de Monocode (`com.monocode.desktop/monocode.db`) o una ruta indicada.
 - `--check-data` valida y lista la base de datos en modo solo lectura y sale.
 - `--fixture`, `--chat-fixture` y `--visual-fixture` añaden datos de ejemplo
   **solo** con `--dev-data`.
@@ -174,7 +173,7 @@ Comandos y funciones destacadas:
 - `/operator`: habilita el acceso controlado de la app para que el agente pueda
   crear sesiones, moverlas a carpetas, leer y escribir notas o gestionar
   worktrees. La verificación y el detalle están en el código
-  (`crates/monocode-core/src/app_access/`).
+  (`crates/native-code-core/src/app_access/`).
 - `/visualize`: pide un visual interactivo en una conversación local inactiva
   (ver [`docs/VISUALS.md`](docs/VISUALS.md)).
 - **Monos**: chats con memoria persistente por proyecto, pestaña de resumen con
@@ -196,40 +195,43 @@ proveedores están en [`docs/PROVIDERS.md`](docs/PROVIDERS.md). En resumen:
   (Codex), HTTP/SSE (OpenCode), ACP (Cursor, Grok Build, Antigravity, fx, Hermes
   Agent, Devin) y RPC (Pi, omp).
 - El catálogo de modelos, permisos, modo plan, preguntas, compactación, rewind y
-  MCP se gestionan desde el motor (`crates/monocode-core/src/provider/`).
+  MCP se gestionan desde el motor (`crates/native-code-core/src/provider/`).
 - Las builds locales no requieren claves ni servicios de Native Code.
 
 ## Datos y configuración
-
-> Los nombres de esta sección son **heredados** del proyecto original y se
-> renombrarán en F0. Hasta entonces, Native Code comparte formato de base de
-> datos con el proyecto original.
 
 **Desarrollo** (`npm run dev`, `--dev-data`) en Windows (objetivo activo):
 
 | Plataforma | Directorio |
 | --- | --- |
-| Windows | `%LOCALAPPDATA%\Monocode Development\` |
-| macOS (puerto futuro) | `~/Library/Application Support/Monocode Development/` |
-| Linux (puerto futuro) | `$XDG_DATA_HOME/Monocode Development/` o `~/.local/share/Monocode Development/` |
+| Windows | `%LOCALAPPDATA%\Native Code Development\` |
+| macOS (puerto futuro) | `~/Library/Application Support/Native Code Development/` |
+| Linux (puerto futuro) | `$XDG_DATA_HOME/Native Code Development/` o `~/.local/share/Native Code Development/` |
 
-La base de datos es `monocode.db` dentro de ese directorio. La variable de
-entorno `MONOCODE_NATIVE_DATA_DIR` sobrescribe el directorio de desarrollo.
+La base de datos es `native-code.db` dentro de ese directorio. La variable de
+entorno `NATIVE_CODE_DATA_DIR` sobrescribe el directorio de desarrollo.
 
-**Release** (binario compilado en release; en macOS el bundle `Monocode Native.app`
-heredado):
+**Release** (binario compilado en release; en macOS el bundle `Native Code.app`):
 
-- Abre `com.monocode.desktop/monocode.db` dentro del directorio de datos de
+- Abre `ai.esagra.nativecode/native-code.db` dentro del directorio de datos de
   aplicación del usuario (en Windows `%APPDATA%`; en macOS
   `~/Library/Application Support/`; en Linux `$XDG_DATA_HOME` o
   `~/.local/share`).
 - En macOS, el bundle indica el modo de datos en `Info.plist` con la clave
-  `MonocodeDataMode` (`monocode-data` o `dev-data`).
+  `NativeCodeDataMode` (`native-code-data` o `dev-data`).
+
+**Migración de datos**: F0 adopta un corte limpio. Native Code no lee, mueve ni
+sobrescribe `Monocode Development` ni `com.monocode.desktop/monocode.db`. Para
+consultar o reutilizar datos anteriores se abre la base heredada de forma
+explícita con `--legacy-data` o `--legacy-db RUTA`; las preferencias web de la
+app original solo se leen en ese modo de compatibilidad. La decisión y su
+allowlist están en
+[`docs/adr/0007-nomenclatura-y-datos-native-code.md`](docs/adr/0007-nomenclatura-y-datos-native-code.md).
 
 **Preferencias nativas**: se guardan junto a la base de datos en un archivo
-`*.gpui.sqlite3` (por ejemplo `monocode.db.gpui.sqlite3`). En macOS y Linux se
-leen preferencias del escritorio instalado (el lector de WebView2 en Windows
-existe pero no está verificado con perfiles reales).
+`*.gpui.sqlite3` (por ejemplo `native-code.db.gpui.sqlite3`). Las claves
+`monocode.*` del almacenamiento web original solo se leen como compatibilidad al
+abrir la base heredada.
 
 **Otras rutas**: sesiones y estado de Monos, notas, hábitos y automatizaciones
 viven en la misma base de datos SQLite; los archivos auxiliares (por ejemplo
@@ -241,9 +243,9 @@ de la app.
 ```text
 .
 ├── crates/
-│   ├── monocode-core/     Motor Rust sin dependencia de UI (proveedores, SQLite,
+│   ├── native-code-core/     Motor Rust sin dependencia de UI (proveedores, SQLite,
 │   │                      Git, archivos, cuentas, remoto, inbox, orquestación…)
-│   ├── monocode-gpui/     Shell GPUI + workspace Cargo raíz (Cargo.toml/lock)
+│   ├── native-code-gpui/     Shell GPUI + workspace Cargo raíz (Cargo.toml/lock)
 │   └── mobile-link/       Transporte TLS/QUIC del enlace móvil
 ├── mobile/                App Expo/React Native heredada (complementaria, F4)
 ├── host/                  Fuente TypeScript del host remoto heredado (F4)
@@ -251,7 +253,7 @@ de la app.
 │   ├── gpui-pre/          GPUI 0.3.9 (instantánea de Zed) con parches locales
 │   └── gpui-pre-*/        Backends de plataforma (apple, linux, macos, windows)
 ├── assets/branding/       Iconos, Assets.car y entitlements TEMPORALES (F1)
-├── crates/monocode-gpui/assets/
+├── crates/native-code-gpui/assets/
 │                          Iconos, paletas, bundles JS embebidos y licencias
 ├── scripts/               dev/build-native, check*, hooks, empaquetado, perf
 ├── docs/                  Documentación, ADR, guías y licencias de terceros
@@ -262,9 +264,9 @@ de la app.
 └── CHANGELOG.md           Historial de cambios
 ```
 
-Los nombres `monocode-*` se renombrarán en F0; consulta
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) para la responsabilidad de cada
-crate y [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) para el flujo de trabajo.
+Consulta [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) para la responsabilidad
+de cada crate y [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) para el flujo de
+trabajo.
 
 ## Flujo de trabajo y CI local
 
@@ -297,36 +299,34 @@ Las reglas completas, plantillas y convenciones están en
 | [`docs/VISUALS.md`](docs/VISUALS.md) | API de visuales interactivos para agentes y límites del intérprete. |
 | [`docs/MERMAID.md`](docs/MERMAID.md) | Renderizado nativo de diagramas Mermaid y sus límites. |
 | [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md) | Origen del código, qué se conserva y compromisos de licencia. |
-| [`docs/adr/`](docs/adr/) | Registros de decisiones de arquitectura (ADR 0001–0006). |
+| [`docs/adr/`](docs/adr/) | Registros de decisiones de arquitectura (ADR 0001–0007). |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Cómo contribuir, ramas, PRs y revisiones. |
 | [`SECURITY.md`](SECURITY.md) | Cómo reportar vulnerabilidades. |
 | [`CHANGELOG.md`](CHANGELOG.md) | Cambios por versión. |
 | [`NOTICE`](NOTICE) | Avisos de componentes y marcas de terceros. |
 | [`docs/licenses/`](docs/licenses/) | Textos de licencias de terceros (GPUI Apache-2.0, Mermaid MIT). |
 
-## Marca e identificadores heredados
+## Marca e identificadores
 
-Para que la primera base compile y se pueda verificar sin riesgo, esta
-importación mantiene deliberadamente los identificadores técnicos originales:
+F0 completó el rebranding interno según el
+[ADR 0007](docs/adr/0007-nomenclatura-y-datos-native-code.md):
 
-- crates y binario: `monocode-core`, `monocode-gpui` y el binario
-  `monocode-gpui`;
-- variables de entorno: `MONOCODE_NATIVE_DATA_DIR`, `MONOCODE_NATIVE_VERSION`,
-  `MONOCODE_NATIVE_UPDATER_ENDPOINT`, `MONOCODE_NATIVE_UPDATER_PUBKEY`,
-  `MONOCODE_NATIVE_SIGNING_IDENTITY`, `MONOCODE_*` de proveedores y rendimiento;
-- app id `dev.usemono.gpui`, rutas de datos `Monocode Development` y base de
-  datos `monocode.db`;
-- textos visibles heredados como el nombre del bundle `Monocode Native.app`, la
-  salida de `--version` o algunas pistas de proveedores no instalados;
-- identificadores heredados en `mobile/` (`monocode-mobile`,
-  `com.hardbeat920.monocode-mobile`, scheme `monocode`) y en `host/`
-  (`monocode-host`, `~/.monocode-host`), que se revisarán en F0/F4;
-- recursos de marca temporales en `assets/branding/` y
-  `crates/monocode-gpui/assets/monocode.png`.
+- crates `native-code-core`, `native-code-gpui`, `native-code-mobile-link`;
+  binario `native-code` (`native-code.exe` en Windows);
+- variables de entorno `NATIVE_CODE_*` (`NATIVE_CODE_DATA_DIR`,
+  `NATIVE_CODE_VERSION`, `NATIVE_CODE_UPDATER_*`, `NATIVE_CODE_SIGNING_IDENTITY`,
+  proveedores y rendimiento);
+- app id `ai.esagra.nativecode`, directorio de desarrollo
+  `Native Code Development` y base `native-code.db`;
+- bundle `Native Code.app`, instalador `NativeCode_*` y textos visibles
+  «Native Code»; `--version` muestra `Native Code <versión>`.
 
-El rebranding interno (F0) y la nueva identidad visual (F1) están planificados en
-[`docs/ROADMAP.md`](docs/ROADMAP.md). Los enlaces del menú de ayuda y del
-repositorio ya apuntan a `eSagraAI/native-code`.
+Quedan coincidencias heredadas únicamente en la allowlist del ADR 0007:
+atribución legal e historial, compatibilidad explícita de datos/preferencias,
+componentes y protocolo móvil/host pendientes de F4, comentarios de atribución
+del fork GPUI (F3), recursos visuales temporales hasta F1
+(`assets/branding/*`, `assets/monocode.png`) y los nombres globales de los
+bundles JS del editor hasta F2.
 
 ## Atribución y licencia
 

@@ -10,7 +10,7 @@
 *.ps1 text eol=crlf
 
 # Signature verification requires identical package bytes on every platform.
-crates/monocode-core/src/app_update/fixtures/package.txt text eol=lf
+crates/native-code-core/src/app_update/fixtures/package.txt text eol=lf
 
 # Binary branding assets.
 *.png binary

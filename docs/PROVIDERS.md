@@ -5,7 +5,7 @@ que instales y reutiliza sus sesiones y su autenticación. Basta con tener al me
 uno instalado e iniciado sesión.
 
 La lista canónica de proveedores, binarios y transportes vive en
-`crates/monocode-core/src/provider/kind.rs`. Al arrancar, la app sondea cada CLI
+`crates/native-code-core/src/provider/kind.rs`. Al arrancar, la app sondea cada CLI
 y deshabilita los que no encuentra mostrando una pista de instalación; un
 proveedor ausente no impide usar los demás. Las rutas de los binarios se pueden
 ajustar en **Settings → Providers**.
@@ -36,8 +36,8 @@ Notas:
   (`.grok/bin`, `.opencode/bin`, `.fx/bin`, `.local/share/agy-acp` y los entornos
   virtuales de Hermes). Tras instalar un CLI nuevo, reinicia la app o ajusta la
   ruta en Ajustes.
-- Los textos de las pistas de proveedor ausente aún dicen «restart MonoCode…» en
-  inglés; es copy heredado pendiente de F0 y no afecta al funcionamiento.
+- Las pistas de proveedor ausente dicen «restart Native Code…» en inglés y no
+  afectan al funcionamiento.
 - La app original tenía un host remoto Node.js para ejecutar proveedores en otra
   máquina. Ese host ya **no** forma parte de este repositorio; consulta
   [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) antes de intentar usar conexiones
@@ -45,7 +45,7 @@ Notas:
 
 ## Transportes
 
-El motor abstrae cada protocolo en `crates/monocode-core/src/provider/`:
+El motor abstrae cada protocolo en `crates/native-code-core/src/provider/`:
 
 - **`stream-json`**: Claude Code.
 - **app-server**: Codex (incluye catálogo, streaming, reanudación, preguntas,

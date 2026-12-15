@@ -7,7 +7,7 @@
 
 ## Contexto
 
-La base importada de Monocode contiene un motor nativo en Rust y un shell de
+La base importada de Native Code contiene un motor nativo en Rust y un shell de
 escritorio dibujado con GPUI (fork vendorizado `gpui-pre`), además de una
 aplicación web React, un shell Tauri y un host Node.js. Native Code nace como
 un ADE (_Agent Development Environment_) propio, privado y de escritorio, con
@@ -22,7 +22,7 @@ objetivo del producto.
 Native Code será una aplicación de escritorio **nativa**:
 
 - La interfaz se dibuja con **GPUI** y toda la lógica de producto vive en
-  **Rust** (`crates/monocode-core` y `crates/monocode-gpui` mientras no se
+  **Rust** (`crates/native-code-core` y `crates/native-code-gpui` mientras no se
   complete F0).
 - No habrá webview, React, Tauri ni Node.js en el tiempo de ejecución del
   escritorio.

@@ -1,7 +1,7 @@
 # Limitaciones conocidas
 
-Native Code parte de una base experimental (el antiguo «Monocode Native
-preview»). Que una función exista en el código **no** implica que esté verificada
+Native Code parte de una base experimental (el antiguo proyecto original). Que
+una función exista en el código **no** implica que esté verificada
 en todas las plataformas ni en vivo contra todos los proveedores. Este documento
 resume el estado real; el registro de verificaciones está en
 [`VERIFICATION.md`](VERIFICATION.md) y el plan de cierre en
@@ -13,25 +13,26 @@ resume el estado real; el registro de verificaciones está en
   realiza en Windows; macOS y Linux se conservan como puertos futuros (ver más
   abajo). Los resultados concretos de la última pasada están en
   [`VERIFICATION.md`](VERIFICATION.md).
-- **Identificadores y textos heredados**: crates `monocode-*`, binario
-  `monocode-gpui`, variables `MONOCODE_*`, app id `dev.usemono.gpui`, rutas
-  `Monocode Development` y textos como «Monocode Native» siguen presentes. Está
-  planificado en F0.
+- **Identificadores tras F0**: el rebranding interno está completado; las
+  únicas coincidencias heredadas están en la allowlist del
+  [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md) (atribución,
+  compatibilidad explícita de datos, móvil/host F4, comentarios del fork GPUI
+  F3, bundles JS F2 y recursos visuales F1).
 - **Marca provisional**: iconos, `Assets.car` y el icono embebido
-  `crates/monocode-gpui/assets/monocode.png` son heredados. Está planificado en
+  `crates/native-code-gpui/assets/monocode.png` son heredados. Está planificado en
   F1.
 - **Sin GitHub Actions ni releases propias**: las Actions están desactivadas y
   no hay feed de actualizaciones ni publicación de binarios. Está planificado en
   F5. La CI es local (`npm run check`).
 - **Bundles del editor no regenerables aún**: `native-editor.js`,
   `native-format.js`, `editor-palettes.json` y `settings-arcade.js` se
-  conservan versionados en `crates/monocode-gpui/assets/`, pero sus generadores
+  conservan versionados en `crates/native-code-gpui/assets/`, pero sus generadores
   dependían del frontend React eliminado (`scripts/native-editor/` y
   `scripts/native-settings/` ya no existen). Su regeneración se abordará en F2.
 - **App móvil heredada, sin verificar**: `mobile/` recupera la app
   Expo/React Native original y `crates/mobile-link` conserva su transporte
   TLS/QUIC, pero la app no se compila ni se prueba en `npm run check` y tiene
-  identificadores y pruebas heredados pendientes de F0/F4. Ver
+  identificadores y pruebas heredados pendientes de F4. Ver
   [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 - **Conexiones remotas no operativas**: la fuente del host (`host/`) se
   recuperó, pero **no compila de forma autónoma** porque importa ~202 módulos
@@ -109,14 +110,18 @@ Advertencias:
   los paneles HTML usan un fallback de texto y la entrega de notificaciones
   nativas no está disponible; el alojamiento de medios necesita soporte de
   plataforma.
-- **Preferencias de escritorio**: el lector de localStorage de WebView2 abre una
-  copia temporal; copiar mientras la app original escribe es _best-effort_ y
-  puede dejar preferencias incompletas. En macOS/Linux se lee el almacén del
-  escritorio instalado. Las preferencias nativas editadas se guardan aparte.
+- **Preferencias de escritorio heredadas**: solo se leen en modo de
+  compatibilidad cuando se abre la base heredada con `--legacy-data` o
+  `--legacy-db RUTA`. El lector de localStorage de WebView2 abre una copia
+  temporal; copiar mientras la app original escribe es _best-effort_ y puede
+  dejar preferencias incompletas. En macOS/Linux se lee el almacén del
+  escritorio original. Las bases nuevas (`native-code.db`) no leen esas
+  preferencias; las preferencias nativas editadas se guardan en su sidecar
+  `*.gpui.sqlite3`.
 - **Distribución**: no hay binarios oficiales de Native Code, ni notarización, ni
   actualizaciones automáticas configuradas. Las builds locales quedan con el
-  updater desactivado salvo que se definan `MONOCODE_NATIVE_UPDATER_ENDPOINT` y
-  `MONOCODE_NATIVE_UPDATER_PUBKEY`.
+  updater desactivado salvo que se definan `NATIVE_CODE_UPDATER_ENDPOINT` y
+  `NATIVE_CODE_UPDATER_PUBKEY`.
 
 ## Limitaciones de funciones integradas
 

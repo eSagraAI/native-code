@@ -9,10 +9,6 @@ explica cómo compilarlo y ejecutarlo desde el código fuente.
 > conservan como **referencia para los puertos futuros** cuando la app esté
 > lista; no son objetivo de trabajo ni de verificación ahora.
 
-> Los nombres de binarios, instaladores y rutas de esta guía son heredados de la
-> base (`monocode-gpui`, `Monocode Native.app`, `dev.usemono.gpui`,
-> `MonocodeNative_*`, etc.) y se renombrarán en la fase F0.
-
 ## Requisitos comunes
 
 1. **Node.js 22 o superior** (probado con 24). Solo se usa para los scripts de
@@ -26,7 +22,7 @@ explica cómo compilarlo y ejecutarlo desde el código fuente.
    rustup component add rustfmt clippy
    ```
 
-   La base se verificó con Rust 1.100.1; la edición de `monocode-gpui` es 2024,
+   La base se verificó con Rust 1.100.1; la edición de `native-code-gpui` es 2024,
    por lo que se recomienda una versión estable actual.
 3. **Al menos un proveedor de agentes** instalado e iniciado sesión (ver
    [`PROVIDERS.md`](PROVIDERS.md)).
@@ -34,7 +30,7 @@ explica cómo compilarlo y ejecutarlo desde el código fuente.
 
 No hay que instalar dependencias del frontend ni compilar JavaScript: los únicos
 bundles JS que usa la app (editor, formateo, arcade) están versionados en
-`crates/monocode-gpui/assets/`.
+`crates/native-code-gpui/assets/`.
 
 > **Si `cargo` no está en tu `PATH`:** en Windows es común que rustup lo instale
 > en `%USERPROFILE%\.cargo\bin` sin añadirlo al `PATH`. Los scripts
@@ -61,17 +57,17 @@ npm run build   # perfil release; en Windows no abre la app
   en caliente ni recompilación al guardar.
 - `npm run build` compila con el perfil `release` y **no** abre la app. En
   Windows deja el ejecutable en
-  `crates\monocode-gpui\target\release\monocode-gpui.exe` (las variables
+  `crates\native-code-gpui\target\release\native-code.exe` (las variables
   `CARGO_TARGET_DIR` y `CARGO_BUILD_TARGET` cambian la ruta de salida).
 - Para ejecutar la build release:
 
   ```powershell
-  .\crates\monocode-gpui\target\release\monocode-gpui.exe
+  .\crates\native-code-gpui\target\release\native-code.exe
   ```
 
-> **Datos**: una build release abre la base de datos de escritorio instalada
-> `com.monocode.desktop/monocode.db` (la misma que usaba el proyecto original).
-> Haz copia de seguridad antes de probarla. `npm run dev` usa un directorio de
+> **Datos**: una build release abre `ai.esagra.nativecode/native-code.db`; no
+> lee ni modifica datos de Monocode. Para abrir la base heredada se usa
+> `--legacy-data` o `--legacy-db RUTA`. `npm run dev` usa un directorio de
 > desarrollo separado. Detalles en el
 > [README](../README.md#datos-y-configuración).
 
@@ -81,31 +77,31 @@ npm run build   # perfil release; en Windows no abre la app
   `stable-x86_64-pc-windows-msvc` de Rust y **Visual Studio Build Tools** con
   la carga de trabajo «Desarrollo para escritorio con C++» (enlazador
   `link.exe` y compilador de recursos `rc.exe`). El `build.rs` de
-  `monocode-gpui` incrusta `assets/branding/icon.ico` como recurso del
+  `native-code-gpui` incrusta `assets/branding/icon.ico` como recurso del
   ejecutable.
 - **Compilación y ejecución**:
 
   ```powershell
   npm run dev     # datos de desarrollo
   npm run build   # release
-  .\crates\monocode-gpui\target\release\monocode-gpui.exe
+  .\crates\native-code-gpui\target\release\native-code.exe
   ```
 
 - **Terminal integrada**: prefiere PowerShell 7 (`pwsh.exe`), luego Windows
   PowerShell (`powershell.exe`) y por último `cmd.exe`; puede sobrescribirse con
   `SHELL` apuntando a un ejecutable nativo instalado.
 - **Instalador NSIS (opcional)**: requiere `makensis` instalado y una versión con
-  formato `x.y.z-preview.N` en `MONOCODE_NATIVE_VERSION` (nombre heredado):
+  formato `x.y.z-preview.N` en `NATIVE_CODE_VERSION`:
 
   ```powershell
-  $env:MONOCODE_NATIVE_VERSION = "0.16.0-preview.1"
-  node scripts/package-native.mjs windows crates/monocode-gpui/target/release/monocode-gpui.exe dist
+  $env:NATIVE_CODE_VERSION = "0.16.0-preview.1"
+  node scripts/package-native.mjs windows crates/native-code-gpui/target/release/native-code.exe dist
   ```
 
-  Genera `MonocodeNative_<versión>_x64-setup.exe` a partir de
+  Genera `NativeCode_<versión>_x64-setup.exe` a partir de
   `scripts/native-installer.nsi`, con instalación por usuario en
-  `%LOCALAPPDATA%\Programs\Monocode Native` (nombres heredados). El proceso de
-  release, firma y updater propio se definirá en F5.
+  `%LOCALAPPDATA%\Programs\Native Code`. El proceso de release, firma y updater
+  propio se definirá en F5.
 - **Estado de las pruebas**: la suite Rust se ejecuta en Windows con
   `npm run check`; los resultados reales y limitaciones conocidas están en
   [`VERIFICATION.md`](VERIFICATION.md) y [`LIMITATIONS.md`](LIMITATIONS.md). La
@@ -122,23 +118,23 @@ npm run build   # perfil release; en Windows no abre la app
   `ditto`, `lipo` y `xcrun` del sistema.
 - `npm run dev` y `npm run build` empaquetan el bundle con
   `scripts/bundle-native-macos.sh`, que:
-  - copia el ejecutable en `Contents/MacOS/monocode-gpui`;
+  - copia el ejecutable en `Contents/MacOS/native-code`;
   - copia los iconos temporales de `assets/branding/` (`icon.icns`,
     `Assets.car`);
   - copia `LICENSE`, `NOTICE`, las licencias de `docs/licenses/` y las licencias
     de assets a `Contents/Resources/licenses/`;
-  - escribe `Info.plist` con `CFBundleIdentifier = dev.usemono.gpui` y
-    `MonocodeDataMode` (`dev-data` o `monocode-data`);
+  - escribe `Info.plist` con `CFBundleIdentifier = ai.esagra.nativecode` y
+    `NativeCodeDataMode` (`dev-data` o `native-code-data`);
   - firma con identidad ad-hoc (`-`) salvo que se defina
-    `MONOCODE_NATIVE_SIGNING_IDENTITY` (en ese caso firma con endurecimiento de
+    `NATIVE_CODE_SIGNING_IDENTITY` (en ese caso firma con endurecimiento de
     runtime y `assets/branding/Entitlements.plist`).
-- En macOS `npm run build` deja `crates/monocode-gpui/target/release/Monocode Native.app`.
+- En macOS `npm run build` deja `crates/native-code-gpui/target/release/Native Code.app`.
 - Empaquetado avanzado:
   `scripts/package-native.mjs macos <binario> <salida> [x64|aarch64]` exige una
   identidad **Developer ID** y credenciales de notarización (`APPLE_SIGNING_IDENTITY`,
   `APPLE_API_KEY_PATH`, `APPLE_API_KEY`, `APPLE_API_ISSUER`) y rechaza firmas
-  ad-hoc. Genera `.dmg` y `.app.tar.gz` con nombres heredados `MonocodeNative_*`.
-  No guardes credenciales de firma en el repositorio.
+  ad-hoc. Genera `.dmg` y `.app.tar.gz` con nombres `NativeCode_*`. No guardes
+  credenciales de firma en el repositorio.
 
 ## Linux (puerto futuro — referencia heredada)
 
@@ -170,19 +166,19 @@ compilan ese enlace.
 npm run dev
 # o
 npm run build
-./crates/monocode-gpui/target/release/monocode-gpui
+./crates/native-code-gpui/target/release/native-code
 ```
 
 `npm run dev` lanza el ejecutable directamente (sin bundle `.app`). La build
 release usa la base de datos instalada; para aislar datos en desarrollo se puede
-usar `MONOCODE_NATIVE_DATA_DIR`.
+usar `NATIVE_CODE_DATA_DIR`.
 
 El script `scripts/package-native.mjs` empaqueta un binario ya compilado (no
 compila ni publica nada):
 
 ```bash
-MONOCODE_NATIVE_VERSION=0.16.0-preview.1 \
-  node scripts/package-native.mjs linux crates/monocode-gpui/target/release/monocode-gpui dist
+NATIVE_CODE_VERSION=0.16.0-preview.1 \
+  node scripts/package-native.mjs linux crates/native-code-gpui/target/release/native-code dist
 ```
 
 - `kind = linux`: genera `.deb` y `.AppImage` (requiere `dpkg-deb` y
@@ -190,10 +186,9 @@ MONOCODE_NATIVE_VERSION=0.16.0-preview.1 \
 - `kind = rpm`: genera `.rpm` con `rpmbuild` (necesita el árbol de herramientas
   de empaquetado RPM).
 - La versión debe tener el formato `x.y.z-preview.N`; el script ejecuta el
-  binario con `--version` y comprueba que coincide con `Monocode Native <versión>`
-  (texto heredado).
-- El paquete Linux instala en `/usr/lib/monocode-native`, crea el lanzador
-  `/usr/bin/monocode-native`, el `.desktop` y el icono temporal de
+  binario con `--version` y comprueba que coincide con `Native Code <versión>`.
+- El paquete Linux instala en `/usr/lib/native-code`, crea el lanzador
+  `/usr/bin/native-code`, el `.desktop` y el icono temporal de
   `assets/branding/icon.png`.
 
 No hay paquetes oficiales de Native Code.

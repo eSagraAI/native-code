@@ -59,8 +59,8 @@ Ejecuta siempre desde la raíz del repositorio, salvo que se indique lo contrari
 
 | Comando | Qué hace |
 | --- | --- |
-| `npm run dev` | Compila con el perfil `native-dev` y lanza la app con datos de desarrollo aislados. Acepta argumentos tras `--` (`--cwd RUTA`, `--fixture`, `--monocode-data`, etc.). En Windows lanza `crates\monocode-gpui\target\native-dev\monocode-gpui.exe`. |
-| `npm run build` | Compila en perfil `release` y no abre la app. En Windows deja `crates\monocode-gpui\target\release\monocode-gpui.exe`. |
+| `npm run dev` | Compila con el perfil `native-dev` y lanza la app con datos de desarrollo aislados. Acepta argumentos tras `--` (`--cwd RUTA`, `--fixture`, `--native-code-data`, etc.). En Windows lanza `crates\native-code-gpui\target\native-dev\native-code.exe`. |
+| `npm run build` | Compila en perfil `release` y no abre la app. En Windows deja `crates\native-code-gpui\target\release\native-code.exe`. |
 | `npm test` | Pruebas de los scripts Node.js (`scripts/*.test.mjs`) con `node --test`. |
 | `npm run check` | Comprobación completa: higiene, pruebas Node.js y Rust (`fmt`, `clippy` y tests). |
 | `npm run check:fast` | Higiene + pruebas Node.js, sin Rust. |
@@ -71,8 +71,8 @@ Ejecuta siempre desde la raíz del repositorio, salvo que se indique lo contrari
 Scripts adicionales:
 
 - `node scripts/package-native.mjs windows <exe> <salida>` genera el instalador
-  NSIS (requiere `makensis` y `MONOCODE_NATIVE_VERSION`; nombres heredados).
-  Detalle en [`INSTALL.md`](INSTALL.md).
+  NSIS (requiere `makensis` y `NATIVE_CODE_VERSION`). Detalle en
+  [`INSTALL.md`](INSTALL.md).
 - `scripts/perf/` contiene utilidades heredadas de perfilado orientadas a macOS;
   su portada a Windows está pendiente (F6). Ver
   [`scripts/perf/README.md`](../scripts/perf/README.md).
@@ -92,20 +92,20 @@ Scripts adicionales:
    pruebas que necesitan `cargo`/`rustc` se omiten si no están instalados; en
    Windows las pruebas exclusivas de macOS se omiten solas.
 3. Si **no** se pasa `--fast` ni `--scripts-only`:
-   - `cargo fmt --manifest-path crates/monocode-gpui/Cargo.toml --all --check`
-   - `cargo clippy --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-core -p monocode-gpui --all-targets --profile native-dev -- -D warnings`
-   - `cargo test --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-core --profile native-dev`
-   - `cargo test --locked --manifest-path crates/monocode-gpui/Cargo.toml -p monocode-gpui --profile native-dev -- --test-threads=1`
+   - `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`
+   - `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`
+   - `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev`
+   - `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1`
 
 El perfil `native-dev` (`opt-level = 1`, `debug = 0`, `incremental = false`)
-está definido en `crates/monocode-gpui/Cargo.toml`. La primera compilación
+está definido en `crates/native-code-gpui/Cargo.toml`. La primera compilación
 descarga y compila las dependencias (puede tardar varios minutos); las
 siguientes son incrementales. El workspace usa `--locked`: si cambias una
 dependencia, actualiza el lockfile con Cargo y commitea ambos archivos.
 
-Las pruebas de `monocode-gpui` se ejecutan en serie (`--test-threads=1`)
+Las pruebas de `native-code-gpui` se ejecutan en serie (`--test-threads=1`)
 porque varias tocan estado global de la UI y de la plataforma. Las pruebas de
-`monocode-core` pueden ejecutarse en paralelo.
+`native-code-core` pueden ejecutarse en paralelo.
 
 ## Hook `pre-push`
 
@@ -163,13 +163,13 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
 
 ### Rust
 
-- `monocode-core`: motor sin UI. Cubre proveedores, store SQLite, Git/SCM,
+- `native-code-core`: motor sin UI. Cubre proveedores, store SQLite, Git/SCM,
   checkpoints, búsqueda, cuentas, automatizaciones, visuales, enlace móvil, etc.
-- `monocode-gpui`: shell GPUI. Cubre vistas, análisis de editor, menús,
+- `native-code-gpui`: shell GPUI. Cubre vistas, análisis de editor, menús,
   terminal, notificaciones, preferencias y plataforma.
 - Algunas pruebas requieren un entorno real y están marcadas `#[ignore]` (por
   ejemplo, lectura de preferencias del escritorio instalado o SSH loopback con
-  variables `MONOCODE_TEST_*`). No se ejecutan en `npm run check`.
+  variables `NATIVE_CODE_TEST_*`). No se ejecutan en `npm run check`.
 - Las pruebas no hacen llamadas en vivo a los proveedores de agentes: usan
   fixtures y procesos simulados. La verificación en vivo es manual y se anota en
   [`VERIFICATION.md`](VERIFICATION.md).
@@ -213,8 +213,8 @@ npm run ios       # requiere macOS con Xcode; no disponible en Windows
   React eliminados; esa prueba no está recuperada y la suite necesita ajuste en
   F4.
 - No se ejecuta desde el `check` raíz. Los identificadores `monocode-mobile`,
-  `com.hardbeat920.monocode-mobile` y los textos visibles son heredados
-  (F0/F4). Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
+  `com.hardbeat920.monocode-mobile` y los textos visibles están en la allowlist
+  de F0 y se adaptarán en F4. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 
 ### Host remoto (`host/`)
 
@@ -229,18 +229,18 @@ reescribe en Rust. Ver [`host/README.md`](../host/README.md).
 
 - **Bundles del editor**: `native-editor.js`, `native-format.js`,
   `editor-palettes.json` y `settings-arcade.js` están en
-  `crates/monocode-gpui/assets/` y se incrustan en el binario. Sus generadores
+  `crates/native-code-gpui/assets/` y se incrustan en el binario. Sus generadores
   dependían del frontend React eliminado; no se regeneran hasta F2. No los
   edites a mano.
-- **Marca**: `assets/branding/*` y `crates/monocode-gpui/assets/monocode.png`
-  son temporales hasta F1. `crates/monocode-gpui/build.rs` incrusta
+- **Marca**: `assets/branding/*` y `crates/native-code-gpui/assets/monocode.png`
+  son temporales hasta F1. `crates/native-code-gpui/build.rs` incrusta
   `assets/branding/icon.ico` en el `.exe` de Windows.
 - **Versión**: `package.json` (raíz) y los `Cargo.toml` usan la versión
   heredada `0.16.0`. El updater y `--version` dependen de
-  `MONOCODE_NATIVE_VERSION` en tiempo de compilación y de los encabezados de
+  `NATIVE_CODE_VERSION` en tiempo de compilación y de los encabezados de
   [`CHANGELOG.md`](../CHANGELOG.md) (`## [versión]`).
 - **Actualizaciones**: solo se activan si el build define
-  `MONOCODE_NATIVE_UPDATER_ENDPOINT` y `MONOCODE_NATIVE_UPDATER_PUBKEY`; las
+  `NATIVE_CODE_UPDATER_ENDPOINT` y `NATIVE_CODE_UPDATER_PUBKEY`; las
   builds locales quedan sin updater. La estrategia propia es F5.
 
 ## Resolución de problemas

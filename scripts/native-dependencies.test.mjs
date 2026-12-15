@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { withCargoInPath } from "./cargo-env.mjs";
 
-const guard = new URL("../crates/monocode-gpui/dependency_guard.rs", import.meta.url);
+const guard = new URL("../crates/native-code-gpui/dependency_guard.rs", import.meta.url);
 // The first Cargo build on a fresh Windows runner can exceed one minute.
 const cargoTimeout = process.platform === "win32" ? 180_000 : 60_000;
 // These tests exercise the Rust toolchain. Without it they are skipped instead
@@ -19,7 +19,7 @@ const skipCargo = hasCargo ? false : "cargo is not installed";
 const skipRustc = hasRustc ? false : "rustc is not installed";
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "monocode-dependency-guard-"));
+  const root = await mkdtemp(join(tmpdir(), "native-code-dependency-guard-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "src"));
   await writeFile(join(root, "src/lib.rs"), "");
@@ -98,5 +98,5 @@ test("GPUI refuses to enable screen capture before compiling its implementation"
   ], { env: toolchainEnv, encoding: "utf8", timeout: 60_000 });
   assert.ifError(result.error);
   assert.notEqual(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stderr, /Screen capture is disabled in Monocode/);
+  assert.match(result.stderr, /Screen capture is disabled in Native Code/);
 });

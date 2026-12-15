@@ -15,8 +15,8 @@
 
 <!-- Marca las áreas tocadas y describe lo relevante. -->
 
-- [ ] Motor Rust (`crates/monocode-core`)
-- [ ] Shell GPUI (`crates/monocode-gpui`)
+- [ ] Motor Rust (`crates/native-code-core`)
+- [ ] Shell GPUI (`crates/native-code-gpui`)
 - [ ] Enlace móvil (`crates/mobile-link`)
 - [ ] Scripts de desarrollo / empaquetado / CI local
 - [ ] Documentación, plantillas o ADR

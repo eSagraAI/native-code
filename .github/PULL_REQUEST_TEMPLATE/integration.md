@@ -20,7 +20,7 @@
 
 Marca lo ejecutado y adjunta evidencia (resumen de comandos, fechas y plataforma):
 
-- [ ] `npm run check` completo en Windows (higiene + scripts + `cargo fmt`, `clippy`, tests de `monocode-core` y `monocode-gpui`)
+- [ ] `npm run check` completo en Windows (higiene + scripts + `cargo fmt`, `clippy`, tests de `native-code-core` y `native-code-gpui`)
 - [ ] `npm run build` en Windows y prueba de arranque/uso básico
 - [ ] Empaquetado o instalador probado (si aplica)
 - [ ] Pruebas manuales específicas del hito (si aplica): <!-- describe -->

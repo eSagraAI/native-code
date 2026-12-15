@@ -29,7 +29,7 @@ con una indicación de abrirlo en escritorio.
   con `visual_docs`.
 - Claude Code recibe una guía breve en su prompt de sistema añadido y Codex en
   sus instrucciones de desarrollador cuando el puente visual de la sesión está
-  configurado. Las herramientas de sesión `monocode_visual` de Claude se permiten
+  configurado. Las herramientas de sesión `native_code_visual` de Claude se permiten
   sin pedir permiso adicional, incluso en turnos de solo lectura o planificación;
   no se modifica la configuración permanente del proveedor.
 - Pi, omp y OpenCode usan el respaldo ejecutable (el binario con subcomandos
@@ -58,18 +58,18 @@ de guardar el visual y confirmar la petición.
 ### Comandos equivalentes con archivo
 
 ```sh
-monocode-gpui visual docs
-monocode-gpui visual check --input /ruta/al/explicacion.js
-monocode-gpui visual show --input /ruta/al/explicacion.js --title "Explicación"
+native-code visual docs
+native-code visual check --input /ruta/al/explicacion.js
+native-code visual show --input /ruta/al/explicacion.js --title "Explicación"
 ```
 
 (también se puede ejecutar con
-`cargo run --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-gpui --profile native-dev -- visual ...`).
+`cargo run --manifest-path crates/native-code-gpui/Cargo.toml --locked -p native-code-gpui --profile native-dev -- visual ...`).
 
 Leer la referencia y comprobar funcionan también fuera de una app en ejecución.
 `show` requiere la capacidad heredada del agente de una sesión viva. El
 descubrimiento del CLI proporciona la ruta del ejecutable, que el agente también
-recibe en `MONOCODE_VISUAL_EXECUTABLE` (variable heredada).
+recibe en `NATIVE_CODE_VISUAL_EXECUTABLE`.
 
 ## Documentos de Mono
 
@@ -189,16 +189,16 @@ puede restablecer.
 
 ## Ejemplos locales
 
-- [Dashboard de ejemplo](../crates/monocode-gpui/assets/examples/visual-dashboard.js):
+- [Dashboard de ejemplo](../crates/native-code-gpui/assets/examples/visual-dashboard.js):
   gráficos, pestañas, estadísticas, deslizadores, interruptores y tablas.
-- [Escena de ejemplo](../crates/monocode-gpui/assets/examples/visual-scene.js):
+- [Escena de ejemplo](../crates/native-code-gpui/assets/examples/visual-scene.js):
   primitivas 3D, órbita, controles de geometría y dibujo 2D.
 
 Ambos ejemplos se comprueban contra el intérprete real en las pruebas. Para
 cargarlos en una conversación de desarrollo aislada:
 
 ```sh
-cargo run --manifest-path crates/monocode-gpui/Cargo.toml --locked -p monocode-gpui --profile native-dev -- --dev-data --visual-fixture
+cargo run --manifest-path crates/native-code-gpui/Cargo.toml --locked -p native-code-gpui --profile native-dev -- --dev-data --visual-fixture
 ```
 
 El fixture no puede escribirse en la base de datos de producción.

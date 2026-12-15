@@ -17,10 +17,10 @@ Native Code tiene dos vías de acceso complementarias al escritorio:
 
 ### Qué hay en el repositorio
 
-- `crates/monocode-core/src/remote/`: cliente SSH, detección de plataforma
+- `crates/native-code-core/src/remote/`: cliente SSH, detección de plataforma
   remota, bootstrap, túnel de puertos, protocolo y almacén de máquinas
   (`remote-machines.json` en el directorio de datos).
-- `crates/monocode-gpui/` y `crates/monocode-core/src/store/remote*`: UI y
+- `crates/native-code-gpui/` y `crates/native-code-core/src/store/remote*`: UI y
   persistencia de conexiones remotas heredadas.
 - `host/`: instantánea completa del host remoto original en TypeScript/Node.js
   (`cli.ts`, `server.ts`, `engine.ts`, `store.ts`, `providers.ts`, `service.ts`,
@@ -42,7 +42,7 @@ Native Code tiene dos vías de acceso complementarias al escritorio:
 - `host/build.mjs` y `host/package.mjs` asumen la raíz del repositorio y leen la
   versión del `package.json` raíz.
 - El motor de escritorio todavía **descarga el host de los releases del proyecto
-  original**: `crates/monocode-core/src/remote/ssh.rs` construye una URL
+  original**: `crates/native-code-core/src/remote/ssh.rs` construye una URL
   `https://github.com/hardbeat920/monocode/releases/download/v{version}/...`.
   Eso no es aceptable para una instalación propia y debe sustituirse en F4.
 - El bootstrap y los comandos esperan rutas y nombres heredados
@@ -76,7 +76,7 @@ En cualquiera de las dos:
    migración para instalaciones existentes.
 3. Adaptar `scripts/test-remote-ssh.py` y ejecutar en Windows la prueba de túnel
    loopback (`remote::ssh::tests::loopback_transport_preserves_host_and_reconnects`,
-   marcada para requerir variables `MONOCODE_TEST_*`).
+   marcada para requerir variables `NATIVE_CODE_TEST_*`).
 4. Verificar el flujo completo (emparejar, conectar, reconectar, revocar,
    desinstalar) y documentarlo.
 
@@ -86,14 +86,14 @@ En cualquiera de las dos:
 
 - `crates/mobile-link/`: biblioteca Rust del protocolo de enlace (QUIC y TLS
   1.3 mutuo), transporte, *transcript* y FFI para iOS/Android. Es dependencia de
-  `monocode-core` y forma parte del workspace Cargo.
+  `native-code-core` y forma parte del workspace Cargo.
 - `mobile/`: app Expo/React Native (~Expo 57, React Native 0.86) con su propio
   `package.json`, `package-lock.json`, `app.json`, rutas en `src/app/`, pruebas
   en `tests/` y módulo nativo local `modules/monocode-link`.
 - `mobile/scripts/build-native-link.mjs`: compila `crates/mobile-link` para iOS
   (Xcode) y Android (NDK) y copia las librerías al módulo Expo.
-- En el escritorio: ajustes y UI de acceso móvil en `crates/monocode-gpui/` y
-  `crates/monocode-core/`.
+- En el escritorio: ajustes y UI de acceso móvil en `crates/native-code-gpui/` y
+  `crates/native-code-core/`.
 
 ### Estado real y deuda
 
@@ -104,7 +104,7 @@ En cualquiera de las dos:
 - Identificadores y textos heredados en `mobile/app.json` y código:
   `name`/`slug` `monocode-mobile`, `owner: hardbeat920`, bundle identifier
   `com.hardbeat920.monocode-mobile`, scheme `monocode`, nombre visible
-  `Monocode`, permisos y textos en inglés. Se actualizarán en F0/F4 (el README
+  `Monocode`, permisos y textos en inglés. Se actualizarán en F4 (el README
   original se conserva en inglés con una nota de estado en español).
 - El `MonocodeLink.podspec` apunta a `https://github.com/hardbeat920/monocode.git`
   como `source`; hay que cambiarlo al repositorio propio en F4.
@@ -142,11 +142,11 @@ En cualquiera de las dos:
   listas para producción** hasta completar F4.
 - Los nombres de archivos y rutas de datos remotos (`remote-machines.json`,
   `~/.monocode-host`, etc.) son heredados; su renombrado y migración se
-  coordinará con F0.
+  abordarán en F4.
 
 ## 4. Referencias
 
-- [`ROADMAP.md`](ROADMAP.md) — F0, F4 y criterios de aceptación.
+- [`ROADMAP.md`](ROADMAP.md) — F4 y criterios de aceptación.
 - [`host/README.md`](../host/README.md) — estado del snapshot del host.
 - [`mobile/README.md`](../mobile/README.md) — guía original de la app móvil
   (inglés, con nota de estado en español).
