@@ -3,6 +3,9 @@
 # Shell scripts are executed on Unix hosts and embedded in the app.
 *.sh text eol=lf
 
+# Git hooks run under sh (including Git Bash on Windows).
+.githooks/* text eol=lf
+
 # Windows batch/PowerShell helpers, if added later, keep CRLF.
 *.ps1 text eol=crlf
 

@@ -5,14 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { withCargoInPath } from "./cargo-env.mjs";
 
 const guard = new URL("../crates/monocode-gpui/dependency_guard.rs", import.meta.url);
 // The first Cargo build on a fresh Windows runner can exceed one minute.
 const cargoTimeout = process.platform === "win32" ? 180_000 : 60_000;
 // These tests exercise the Rust toolchain. Without it they are skipped instead
 // of failing, so the JavaScript checks still run on machines without Cargo.
-const hasCargo = spawnSync("cargo", ["--version"], { encoding: "utf8" }).status === 0;
-const hasRustc = spawnSync("rustc", ["--version"], { encoding: "utf8" }).status === 0;
+const toolchainEnv = withCargoInPath(process.env);
+const hasCargo = spawnSync("cargo", ["--version"], { env: toolchainEnv, encoding: "utf8" }).status === 0;
+const hasRustc = spawnSync("rustc", ["--version"], { env: toolchainEnv, encoding: "utf8" }).status === 0;
 const skipCargo = hasCargo ? false : "cargo is not installed";
 const skipRustc = hasRustc ? false : "rustc is not installed";
 
@@ -39,7 +41,7 @@ edition = "2024"
   const cargo = (...args) => {
     const result = spawnSync("cargo", [...args, "--offline"], {
       cwd: root,
-      env: { ...process.env, CARGO_TARGET_DIR: join(root, "target"), CARGO_TERM_COLOR: "never" },
+      env: { ...toolchainEnv, CARGO_TARGET_DIR: join(root, "target"), CARGO_TERM_COLOR: "never" },
       encoding: "utf8",
       timeout: cargoTimeout,
     });
@@ -93,7 +95,7 @@ test("GPUI refuses to enable screen capture before compiling its implementation"
   const result = spawnSync("rustc", [
     fileURLToPath(new URL("../vendor/gpui-pre/build.rs", import.meta.url)),
     "--edition", "2024", "--cfg", 'feature="screen-capture"', "--out-dir", f.root,
-  ], { encoding: "utf8", timeout: 60_000 });
+  ], { env: toolchainEnv, encoding: "utf8", timeout: 60_000 });
   assert.ifError(result.error);
   assert.notEqual(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stderr, /Screen capture is disabled in Monocode/);

@@ -1066,13 +1066,13 @@ mod file_link_tests {
         let Part::Text { runs, .. } = row.part else {
             panic!()
         };
+        let native = |path: &str| path.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let main_link = format!("{}:5:1", native("/project/main.rs"));
+        let lib_link = native("/project/docs/src/lib.rs");
         assert_eq!(runs[0].text, "source");
-        assert_eq!(runs[0].style.link.as_deref(), Some("/project/main.rs:5:1"));
+        assert_eq!(runs[0].style.link.as_deref(), Some(main_link.as_str()));
         assert_eq!(runs[1].text, "src/lib.rs");
-        assert_eq!(
-            runs[1].style.link.as_deref(),
-            Some("/project/docs/src/lib.rs")
-        );
+        assert_eq!(runs[1].style.link.as_deref(), Some(lib_link.as_str()));
         assert_eq!(runs[2].style.link.as_deref(), Some("https://example.com"));
     }
 }

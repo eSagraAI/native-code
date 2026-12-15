@@ -6,20 +6,23 @@ lógica vive en **Rust**. No hay webview, React, Tauri ni Node.js en tiempo de
 ejecución.
 
 Native Code parte del motor nativo (Rust + GPUI) de Monocode como base
-independiente y evoluciona en su propio repositorio privado. La aplicación web,
-el shell Tauri, la app móvil y el host Node.js del proyecto original **no** forman
-parte de este repositorio. La procedencia y las obligaciones de licencia están
-documentadas en [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md).
+independiente y evoluciona en su propio repositorio privado. La aplicación web y
+el shell Tauri del proyecto original **no** forman parte de este repositorio; sí
+se conservan como componentes complementarios la app móvil (`mobile/`) y la
+fuente del host remoto (`host/`), pendientes de adaptar en la fase F4. La
+procedencia y las obligaciones de licencia están documentadas en
+[`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md).
 
-> **Estado del proyecto**
+> **Estado y plataforma objetivo**
 >
 > Esta es la base inicial de Native Code, recién separada del proyecto original.
-> El código importado está limpio de la pila web/Tauri, pero el rebranding
-> interno (identificadores `monocode-*`, variables `MONOCODE_*`, app id, rutas de
-> datos y textos visibles) y la nueva identidad visual están planificados como
-> las primeras fases de [`docs/ROADMAP.md`](docs/ROADMAP.md) (F0 y F1). Hasta
-> entonces se conservan esos identificadores heredados para no introducir
-> cambios de código sin el toolchain Rust disponible. Consulta
+> El **objetivo activo es Windows 10/11 x64**; macOS y Linux se conservan como
+> **puertos futuros** para cuando la app esté lista. El código importado está
+> limpio de la pila web/Tauri, pero el rebranding interno (identificadores
+> `monocode-*`, variables `MONOCODE_*`, app id, rutas de datos y textos
+> visibles) y la nueva identidad visual están planificados como las primeras
+> fases de [`docs/ROADMAP.md`](docs/ROADMAP.md) (F0 y F1). Hasta entonces se
+> conservan esos identificadores heredados. Consulta
 > [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) y
 > [`docs/VERIFICATION.md`](docs/VERIFICATION.md) para el estado real de
 > verificación.
@@ -56,10 +59,13 @@ documentadas en [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md).
   tablas, controles, escenas 3D) dentro de la conversación.
 - **Monos**: agentes experimentales que trabajan entre proyectos, con memoria,
   hábitos programados y delegación en segundo plano.
-- **Inbox, notas, automatizaciones y conexiones remotas** (estas últimas
-  pendientes de rediseño; ver [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md)).
+- **Inbox, notas, automatizaciones y conexiones remotas**: el cliente SSH está
+  en el motor, pero el host remoto (`host/`) es una fuente heredada que aún no
+  compila de forma autónoma y las conexiones no están operativas; ver
+  [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) y la fase F4.
 - **Enlace móvil**: el protocolo y el transporte TLS viven en
-  `crates/mobile-link`; la app móvil no forma parte de este repositorio.
+  `crates/mobile-link`; la app Expo/React Native se conserva en `mobile/` como
+  componente complementario heredado, pendiente de adaptar y verificar en F4.
 
 La arquitectura detallada está en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -67,21 +73,19 @@ La arquitectura detallada está en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md
 
 | Herramienta | Versión | Notas |
 | --- | --- | --- |
-| **Node.js** | 22+ (recomendado 24) | Solo para los scripts de desarrollo, empaquetado y comprobaciones. **No** hace falta `npm install`: el repositorio no tiene dependencias npm. |
-| **Rust** | Stable reciente (`rustup`) | Imprescindible para compilar y ejecutar la app. Se necesita `cargo`, `rustc`, `rustfmt` y `clippy`. |
+| **Node.js** | 22+ (recomendado 24) | Solo para los scripts de desarrollo, empaquetado y comprobaciones. **No** hace falta `npm install` en la raíz: no tiene dependencias npm. `mobile/` tiene su propio proyecto npm. |
+| **Rust** | Stable reciente (`rustup`) | Imprescindible para compilar y ejecutar la app. Se necesita `cargo`, `rustc`, `rustfmt` y `clippy`. Si `cargo` está en `%USERPROFILE%\.cargo\bin` pero no en `PATH`, los scripts lo detectan; para usarlo a mano, añádelo al `PATH`. |
 | **Al menos un agente** | — | Instala e inicia sesión en un CLI soportado (ver [`docs/PROVIDERS.md`](docs/PROVIDERS.md)). |
 
 Dependencias por sistema operativo (detalle en [`docs/INSTALL.md`](docs/INSTALL.md)):
 
-- **macOS**: Xcode o Command Line Tools (SDK de macOS). Es la plataforma de
-  referencia y la mejor verificada históricamente.
-- **Linux**: compilador de C/C++, `cmake`, `ninja-build`, `pkg-config` y las
-  librerías de desarrollo de X11/XCB, Wayland, xkbcommon, fontconfig, freetype,
-  EGL/Vulkan, ALSA y D-Bus (imprescindible `libdbus-1-dev` para las pruebas del
-  motor).
-- **Windows**: toolchain MSVC de Rust y Visual Studio Build Tools con la carga de
-  trabajo de C++ (el recurso de icono usa `rc.exe`). La experiencia de escritorio
-  en Windows aún requiere validación.
+- **Windows 10/11 x64 (objetivo activo)**: toolchain MSVC de Rust y Visual
+  Studio Build Tools con la carga de trabajo «Desarrollo para escritorio con
+  C++» (enlazador `link.exe` y compilador de recursos `rc.exe` para el icono).
+- **macOS y Linux (puertos futuros)**: el código y los scripts se conservan,
+  pero no son objetivo de trabajo ni de verificación hasta que la app esté
+  lista. Las instrucciones heredadas (Xcode, librerías X11/Wayland/D-Bus, etc.)
+  quedan como referencia en [`docs/INSTALL.md`](docs/INSTALL.md).
 
 ## Inicio rápido
 
@@ -123,8 +127,9 @@ npm run dev -- --cwd /ruta/al/proyecto
 | `npm run build` | Compila en perfil `release`; en macOS construye el bundle `.app` con firma local ad-hoc. No lanza la app. |
 | `npm test` | Ejecuta las pruebas de los scripts (`scripts/*.test.mjs`) con `node --test`. |
 | `npm run check` | Comprobación completa local: higiene del repositorio, pruebas de scripts y Rust (`cargo fmt`, `clippy` estricto y tests de `monocode-core` y `monocode-gpui`). Requiere Rust. |
-| `npm run check:fast` | Higiene del repositorio + pruebas de scripts, sin Rust. Útil en máquinas sin toolchain. |
+| `npm run check:fast` | Higiene del repositorio + pruebas de scripts, sin Rust. Útil en iteraciones rápidas o máquinas sin toolchain. |
 | `npm run check:scripts` | Solo las pruebas de scripts Node.js. |
+| `npm run check:repo` | Solo higiene: archivos obligatorios, sin workflows, includes de Rust y enlaces Markdown. |
 | `npm run hooks:install` | Configura Git para usar los hooks versionados en `.githooks/` (`pre-push`). |
 
 Scripts de empaquetado y rendimiento:
@@ -200,22 +205,24 @@ proveedores están en [`docs/PROVIDERS.md`](docs/PROVIDERS.md). En resumen:
 > renombrarán en F0. Hasta entonces, Native Code comparte formato de base de
 > datos con el proyecto original.
 
-**Desarrollo** (`npm run dev`, `--dev-data`):
+**Desarrollo** (`npm run dev`, `--dev-data`) en Windows (objetivo activo):
 
 | Plataforma | Directorio |
 | --- | --- |
-| macOS | `~/Library/Application Support/Monocode Development/` |
-| Linux | `$XDG_DATA_HOME/Monocode Development/` o `~/.local/share/Monocode Development/` |
 | Windows | `%LOCALAPPDATA%\Monocode Development\` |
+| macOS (puerto futuro) | `~/Library/Application Support/Monocode Development/` |
+| Linux (puerto futuro) | `$XDG_DATA_HOME/Monocode Development/` o `~/.local/share/Monocode Development/` |
 
 La base de datos es `monocode.db` dentro de ese directorio. La variable de
 entorno `MONOCODE_NATIVE_DATA_DIR` sobrescribe el directorio de desarrollo.
 
-**Release** (binario compilado en release o bundle `Monocode Native.app`):
+**Release** (binario compilado en release; en macOS el bundle `Monocode Native.app`
+heredado):
 
 - Abre `com.monocode.desktop/monocode.db` dentro del directorio de datos de
-  aplicación del usuario (macOS `~/Library/Application Support/`, Linux
-  `$XDG_DATA_HOME` o `~/.local/share`, Windows `%APPDATA%`).
+  aplicación del usuario (en Windows `%APPDATA%`; en macOS
+  `~/Library/Application Support/`; en Linux `$XDG_DATA_HOME` o
+  `~/.local/share`).
 - En macOS, el bundle indica el modo de datos en `Info.plist` con la clave
   `MonocodeDataMode` (`monocode-data` o `dev-data`).
 
@@ -237,14 +244,16 @@ de la app.
 │   ├── monocode-core/     Motor Rust sin dependencia de UI (proveedores, SQLite,
 │   │                      Git, archivos, cuentas, remoto, inbox, orquestación…)
 │   ├── monocode-gpui/     Shell GPUI + workspace Cargo raíz (Cargo.toml/lock)
-│   └── mobile-link/       Transporte TLS del enlace móvil
+│   └── mobile-link/       Transporte TLS/QUIC del enlace móvil
+├── mobile/                App Expo/React Native heredada (complementaria, F4)
+├── host/                  Fuente TypeScript del host remoto heredado (F4)
 ├── vendor/
 │   ├── gpui-pre/          GPUI 0.3.9 (instantánea de Zed) con parches locales
 │   └── gpui-pre-*/        Backends de plataforma (apple, linux, macos, windows)
 ├── assets/branding/       Iconos, Assets.car y entitlements TEMPORALES (F1)
 ├── crates/monocode-gpui/assets/
 │                          Iconos, paletas, bundles JS embebidos y licencias
-├── scripts/               dev-native.mjs, build-native.mjs, empaquetado, perf
+├── scripts/               dev/build-native, check*, hooks, empaquetado, perf
 ├── docs/                  Documentación, ADR, guías y licencias de terceros
 ├── .github/               Plantillas de PR e issues (sin workflows)
 ├── .githooks/             Hook pre-push opcional (CI local)
@@ -280,11 +289,11 @@ Las reglas completas, plantillas y convenciones están en
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Crates, workspace Cargo, proveedores, persistencia, empaquetado y deuda técnica. |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Entorno, comandos, flujo de ramas, CI local, pruebas y convenciones. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Plan por fases F0–F6 con alcance, criterios de aceptación y estrategia de PRs. |
-| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Registro honesto de lo verificado y lo pendiente, con resultados históricos. |
+| [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Registro honesto de lo verificado y lo pendiente, con los resultados reales de la última ejecución. |
 | [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | Instalación y acceso de los 11 proveedores de agentes. |
 | [`docs/INSTALL.md`](docs/INSTALL.md) | Compilación e instalación desde código fuente por sistema operativo. |
 | [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) | Limitaciones conocidas de la base importada. |
-| [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Estado de las conexiones remotas tras eliminar el host Node.js. |
+| [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Estado de las conexiones SSH/host y del enlace móvil; deuda y plan F4. |
 | [`docs/VISUALS.md`](docs/VISUALS.md) | API de visuales interactivos para agentes y límites del intérprete. |
 | [`docs/MERMAID.md`](docs/MERMAID.md) | Renderizado nativo de diagramas Mermaid y sus límites. |
 | [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md) | Origen del código, qué se conserva y compromisos de licencia. |
@@ -300,7 +309,8 @@ Las reglas completas, plantillas y convenciones están en
 Para que la primera base compile y se pueda verificar sin riesgo, esta
 importación mantiene deliberadamente los identificadores técnicos originales:
 
-- crates y binario: `monocode-core`, `monocode-gpui`, `monocode-gpui`;
+- crates y binario: `monocode-core`, `monocode-gpui` y el binario
+  `monocode-gpui`;
 - variables de entorno: `MONOCODE_NATIVE_DATA_DIR`, `MONOCODE_NATIVE_VERSION`,
   `MONOCODE_NATIVE_UPDATER_ENDPOINT`, `MONOCODE_NATIVE_UPDATER_PUBKEY`,
   `MONOCODE_NATIVE_SIGNING_IDENTITY`, `MONOCODE_*` de proveedores y rendimiento;
@@ -308,6 +318,9 @@ importación mantiene deliberadamente los identificadores técnicos originales:
   datos `monocode.db`;
 - textos visibles heredados como el nombre del bundle `Monocode Native.app`, la
   salida de `--version` o algunas pistas de proveedores no instalados;
+- identificadores heredados en `mobile/` (`monocode-mobile`,
+  `com.hardbeat920.monocode-mobile`, scheme `monocode`) y en `host/`
+  (`monocode-host`, `~/.monocode-host`), que se revisarán en F0/F4;
 - recursos de marca temporales en `assets/branding/` y
   `crates/monocode-gpui/assets/monocode.png`.
 

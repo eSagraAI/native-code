@@ -147,7 +147,11 @@ mod tests {
     fn registry_has_unique_ids_and_round_trips() {
         let mut ids = std::collections::BTreeSet::new();
         for kind in Kind::ALL {
-            assert!(ids.insert(kind.id()), "duplicate provider id: {}", kind.id());
+            assert!(
+                ids.insert(kind.id()),
+                "duplicate provider id: {}",
+                kind.id()
+            );
             assert_eq!(Kind::parse(kind.id()), Some(kind));
             assert!(!kind.install_name().trim().is_empty());
         }

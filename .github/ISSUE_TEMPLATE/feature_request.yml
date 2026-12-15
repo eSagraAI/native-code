@@ -1,0 +1,81 @@
+name: Propuesta de funcionalidad
+description: Propón una mejora o funcionalidad para Native Code.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe el problema antes que la solución. Si la propuesta encaja en una fase del
+        roadmap (`docs/ROADMAP.md`), indícalo.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o necesidad
+      description: ¿Qué te impide hacer o qué resulta incómodo hoy?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Propuesta
+      description: ¿Cómo te gustaría que se resolviera desde la app nativa (Rust + GPUI)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas
+      description: Otras formas de resolverlo o soluciones actuales.
+    validations:
+      required: false
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Fase del roadmap relacionada
+      options:
+        - Base / no asignada
+        - F0 — Rebranding interno
+        - F1 — Identidad visual y diseño
+        - F2 — Tooling del editor
+        - F3 — Fork GPUI
+        - F4 — Remoto, host, móvil y proveedores
+        - F5 — Releases y updater
+        - F6 — Calidad, rendimiento y ports
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área
+      options:
+        - Interfaz / GPUI
+        - Motor / proveedores de agentes
+        - Sesiones, historial o base de datos
+        - Archivos, editor, Git o worktrees
+        - Terminal
+        - Visuales, Mermaid o Markdown
+        - Monos, inbox, notas o automatizaciones
+        - Conexiones remotas / host
+        - Enlace móvil
+        - Build, empaquetado o instalador
+        - Documentación
+        - Otra
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Contexto adicional
+      description: Capturas, enlaces o notas de uso. Sin datos privados.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Comprobaciones
+      options:
+        - label: He revisado `docs/ROADMAP.md` y `docs/LIMITATIONS.md`.
+          required: true
+        - label: La propuesta evita reintroducir Tauri, React o Node en el runtime de escritorio.
+          required: true

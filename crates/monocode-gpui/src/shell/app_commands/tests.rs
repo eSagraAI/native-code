@@ -627,7 +627,12 @@ fn operator_creates_selects_and_validates_real_worktrees(cx: &mut TestAppContext
             )
         })
         .unwrap();
-    std::fs::remove_dir_all(root).unwrap();
+    // The open store still holds the database on Windows; close the window
+    // first and tolerate any remaining handle so the test's cleanup matches
+    // the rest of the suite.
+    let _ = window.update(cx, |_, window, _| window.remove_window());
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[gpui::test]

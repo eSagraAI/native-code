@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withCargoInPath } from "./cargo-env.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const env = {
+const env = withCargoInPath({
   ...process.env,
   CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "1",
-};
+});
 
 function run(command, args, capture = false) {
   const result = spawnSync(command, args, {

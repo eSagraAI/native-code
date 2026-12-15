@@ -46,6 +46,8 @@
 | `crates/monocode-core/` | Motor: transportes de proveedores, persistencia, cuentas, Git/archivos, conexiones remotas y servicios compartidos. Sin dependencia de GPUI ni Tauri. |
 | `crates/monocode-gpui/` | Shell nativo GPUI: composer, transcript, editor, ajustes, terminal, visuales y UI de plataforma. Incluye el workspace Cargo raíz (`Cargo.toml` + `Cargo.lock`). |
 | `crates/mobile-link/` | Transporte/encriptación del enlace con la app móvil; dependencia de `monocode-core`. |
+| `mobile/` | App móvil Expo/React Native heredada que usa `crates/mobile-link`. Tiene su propio proyecto npm; no interviene en el build de escritorio. Estado en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md). |
+| `host/` | Fuente heredada del host remoto Node.js/TypeScript. No es autónoma (importa módulos de la antigua app web) y no forma parte del build de escritorio; se decidirá en F4. |
 | `vendor/gpui-pre/` | Framework GPUI (`gpui-pre` 0.3.9) con parches locales y guardas de dependencias. |
 | `vendor/gpui-pre-apple/`, `-linux/`, `-windows/`, `-macos/` | Backends de plataforma de GPUI fijados a la misma instantánea de Zed. |
 | `assets/branding/` | Recursos de marca temporales (iconos, `Assets.car`, entitlements) usados por build y empaquetado. |
@@ -153,13 +155,19 @@ preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
 - Recursos de marca temporales en `assets/branding/` y
   `crates/monocode-gpui/assets/monocode.png` (F1).
 - El aprovisionamiento SSH del host remoto (`crates/monocode-core/src/remote/ssh.rs`)
-  descarga paquetes del host desde los releases del proyecto original. El host
-  Node.js se eliminó de este repositorio; la función remota queda pendiente de
-  rediseño o retirada (F4).
+  descarga paquetes del host desde los releases del proyecto original. La
+  fuente de `host/` se conserva, pero no es compilable de forma autónoma porque
+  importa módulos TypeScript de la antigua app web; la función remota queda
+  pendiente de desacoplar el host o reescribirlo en Rust (F4).
+- `mobile/` conserva identificadores, copy y configuración heredados
+  (`monocode-mobile`, `com.hardbeat920.monocode-mobile`); su suite de tests
+  apunta a `../tests/mobile/watchFrames.test.ts`, que dependía de `src/` y no se
+  recuperó (F0/F4).
 - Los generadores de `native-editor.js`, `native-format.js`,
   `editor-palettes.json` y `settings-arcade.js` dependían del frontend React
   eliminado; los bundles versionados siguen operativos, pero su regeneración
   necesita una alternativa propia (F2).
 - No hay feed de actualizaciones ni automatización de releases propio (F5).
-- La verificación de plataforma es desigual: macOS es el objetivo principal;
-  Linux y Windows necesitan más validación (ver [`LIMITATIONS.md`](LIMITATIONS.md)).
+- El objetivo activo es Windows 10/11 x64; macOS y Linux quedan como puertos
+  futuros. La verificación de plataforma es desigual (ver
+  [`LIMITATIONS.md`](LIMITATIONS.md) y [`VERIFICATION.md`](VERIFICATION.md)).

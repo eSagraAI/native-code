@@ -1,0 +1,80 @@
+name: Tarea de integración / fase
+description: Planifica o desglosa una fase del roadmap (F0–F6) o un hito de integración.
+title: "[Integración]: "
+labels: ["integration"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Usa esta plantilla para tareas amplias que después se integran con un PR `dev → main`.
+        Divide el trabajo en PRs pequeños enlazados a este issue.
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Fase del roadmap
+      options:
+        - Base / bootstrap
+        - F0 — Rebranding interno
+        - F1 — Identidad visual y diseño
+        - F2 — Tooling del editor
+        - F3 — Fork GPUI
+        - F4 — Remoto, host, móvil y proveedores
+        - F5 — Releases y updater
+        - F6 — Calidad, rendimiento y ports
+    validations:
+      required: true
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objetivo
+      description: Resultado que se quiere conseguir y por qué.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Alcance y tareas
+      description: Lista de tareas concretas; indica qué queda fuera.
+      placeholder: |
+        - [ ] Tarea 1
+        - [ ] Tarea 2
+        Fuera de alcance:
+        - ...
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Criterios de aceptación
+      description: Condiciones verificables para cerrar la fase/hito y abrir el PR de integración.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verificación requerida
+      description: Comandos y pruebas manuales (recordar: Windows es el objetivo activo; sin GitHub Actions).
+      placeholder: |
+        - [ ] npm run check
+        - [ ] Prueba manual en Windows: ...
+        - [ ] Actualizar docs/VERIFICATION.md
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencias, riesgos y notas
+      description: Fases previas, decisiones (ADR) pendientes, riesgos conocidos.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Recordatorios
+      options:
+        - label: La fase se divide en PRs pequeños hacia `dev`.
+          required: true
+        - label: Se actualizarán `CHANGELOG.md` y la documentación afectada.
+          required: true
+        - label: No se añadirán workflows de GitHub Actions.
+          required: true

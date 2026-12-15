@@ -11,6 +11,16 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   compartidos.
 - `crates/monocode-gpui/` — shell de escritorio nativo en GPUI.
 - `crates/mobile-link/` — enlace con la app móvil (transporte y empaquetado).
+- `mobile/` — app móvil Expo/React Native recuperada del proyecto original
+  (con su propio `package.json`, lockfile y licencia de plantilla). Depende de
+  `crates/mobile-link`; sus identificadores y textos siguen siendo heredados
+  (pendiente de F0/F4). El README conserva el texto original en inglés con una
+  nota de estado en español.
+- `host/` — instantánea del host remoto Node.js/TypeScript del proyecto
+  original, conservada como fuente para F4. No es autónoma todavía: importa
+  módulos TypeScript de la antigua app web (`../src/`), que no están en este
+  repositorio. Ver [`host/README.md`](../host/README.md) y
+  [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 - `vendor/gpui-pre*` — framework GPUI 0.3.9 fijado y parcheado (Apache-2.0).
 - `scripts/` de desarrollo, empaquetado y rendimiento del binario nativo.
 - Recursos de marca **temporales** en `assets/branding/` y
@@ -22,16 +32,19 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 
 ## Qué NO forma parte de este repositorio
 
-- La aplicación web React (`src/`), el shell Tauri (`src-tauri/`), la app móvil
-  Expo (`mobile/`), el host Node.js (`host/`), las pruebas web y los flujos de
-  GitHub Actions del proyecto original.
+- La aplicación web React (`src/`), el shell Tauri (`src-tauri/`), las pruebas
+  web (incluida `tests/mobile/watchFrames.test.ts`, que importaba modelos del
+  escritorio React) y los flujos de GitHub Actions del proyecto original.
 - El historial de Git original y las ramas remotas del proyecto original.
 - Los generadores de bundles que dependían del código React eliminado
   (`scripts/native-editor/`, `scripts/native-settings/`). Los bundles generados
   necesarios en tiempo de ejecución siguen versionados en
   `crates/monocode-gpui/assets/` con sus licencias.
 - La infraestructura de publicación y actualizaciones (feed R2, firma con CLI
-  de Tauri, workflows de release).
+  de Tauri, workflows de release) y el script de prueba SSH
+  `scripts/test-remote-ssh.py` (se adaptará al recuperar el host en F4).
+- Los módulos TypeScript compartidos que necesitaría `host/` para compilar
+  (`src/integrations/harness/`, `src/features/connections/model/`, etc.).
 
 ## Compromisos de licencia
 
@@ -46,8 +59,8 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 
 ## Identificadores heredados
 
-Durante la fase 0 de preparación se mantienen los identificadores técnicos
-originales (`monocode-core`, `monocode-gpui`, `MONOCODE_*`, `dev.usemono.gpui`,
-rutas de datos `Monocode Development`, etc.) para no introducir cambios de
-código sin verificación del toolchain Rust. Su renombrado completo forma parte
-de la primera integración planificada (F0, ver [`ROADMAP.md`](ROADMAP.md)).
+La base inicial y la recuperación de `host/` y `mobile/` mantienen los
+identificadores técnicos originales (`monocode-core`, `monocode-gpui`,
+`MONOCODE_*`, `dev.usemono.gpui`, rutas de datos `Monocode Development`, etc.)
+como deuda planificada. Su renombrado completo forma parte de la primera fase
+(F0, ver [`ROADMAP.md`](ROADMAP.md)).

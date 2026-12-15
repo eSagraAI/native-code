@@ -56,9 +56,7 @@ fn streamed_indexed_mono_load_preserves_projection_and_revision_guards() {
     let mut store = Store::open_monocode(Path::new(":memory:")).unwrap();
     store
         .conn
-        .execute_batch(include_str!(
-            "fixtures/legacy_mono_transcript_schema.sql"
-        ))
+        .execute_batch(include_str!("fixtures/legacy_mono_transcript_schema.sql"))
         .unwrap();
     let blocks = (0..1_000)
         .map(|i| {
@@ -98,9 +96,7 @@ fn streamed_indexed_mono_load_preserves_projection_and_revision_guards() {
 fn indexed_mono(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
     store
         .conn
-        .execute_batch(include_str!(
-            "fixtures/legacy_mono_transcript_schema.sql"
-        ))
+        .execute_batch(include_str!("fixtures/legacy_mono_transcript_schema.sql"))
         .unwrap();
     let blocks = (0..turns)
         .flat_map(|turn| {
@@ -380,9 +376,7 @@ fn indexed_mono_history_stays_in_its_desktop_tables_with_block_ids_intact() {
     let (id, source) = saved(&store, json!([]));
     store
         .conn
-        .execute_batch(include_str!(
-            "fixtures/legacy_mono_transcript_schema.sql"
-        ))
+        .execute_batch(include_str!("fixtures/legacy_mono_transcript_schema.sql"))
         .unwrap();
     store
         .conn
@@ -1086,9 +1080,7 @@ fn indexed_mono_turn_receipts_restore_and_save_in_the_original_block_table() {
     let (id, original) = saved(&store, json!([]));
     store
         .conn
-        .execute_batch(include_str!(
-            "fixtures/legacy_mono_transcript_schema.sql"
-        ))
+        .execute_batch(include_str!("fixtures/legacy_mono_transcript_schema.sql"))
         .unwrap();
     store
         .conn

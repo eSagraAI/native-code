@@ -811,7 +811,14 @@ mod tests {
                 std::process::id()
             ));
             std::fs::create_dir_all(&dir).unwrap();
-            Self(dir.canonicalize().unwrap())
+            let mut canonical = dir.canonicalize().unwrap();
+            // Git for Windows rejects the `\\?\` extended-length prefix when
+            // creating a linked worktree's `.git` file.
+            #[cfg(windows)]
+            if let Some(rest) = canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+                canonical = PathBuf::from(rest);
+            }
+            Self(canonical)
         }
     }
     impl Drop for Temp {
@@ -880,9 +887,12 @@ mod tests {
             ],
         );
         let result = worktrees(root).unwrap();
+        let listed = result["worktrees"].as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["name"], "feature/mobile");
         assert_eq!(
-            result["worktrees"],
-            json!([{ "path": linked, "name": "feature/mobile" }])
+            files::path_key(listed[0]["path"].as_str().unwrap()),
+            files::path_key(linked.to_str().unwrap())
         );
         assert_eq!(resolve_root(root, linked.to_str()).unwrap(), linked);
         let mut branches = HashMap::new();

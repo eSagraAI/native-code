@@ -9,11 +9,9 @@ resume el estado real; el registro de verificaciones está en
 
 ## Estado de esta base
 
-- **Sin verificación Rust en este repositorio todavía**: la limpieza inicial
-  (eliminación de React/Tauri/móvil/host, adaptación de includes, tests y rutas)
-  se hizo en una máquina sin `cargo`/`rustc`. Las pruebas de scripts Node.js sí
-  se ejecutaron; las de Rust, el formateo, Clippy y la compilación GPUI quedan
-  pendientes de ejecutar cuando se instale el toolchain. Ver
+- **Plataforma objetivo: Windows 10/11 x64**. La verificación de la base se
+  realiza en Windows; macOS y Linux se conservan como puertos futuros (ver más
+  abajo). Los resultados concretos de la última pasada están en
   [`VERIFICATION.md`](VERIFICATION.md).
 - **Identificadores y textos heredados**: crates `monocode-*`, binario
   `monocode-gpui`, variables `MONOCODE_*`, app id `dev.usemono.gpui`, rutas
@@ -24,18 +22,22 @@ resume el estado real; el registro de verificaciones está en
   F1.
 - **Sin GitHub Actions ni releases propias**: las Actions están desactivadas y
   no hay feed de actualizaciones ni publicación de binarios. Está planificado en
-  F5.
+  F5. La CI es local (`npm run check`).
 - **Bundles del editor no regenerables aún**: `native-editor.js`,
   `native-format.js`, `editor-palettes.json` y `settings-arcade.js` se
   conservan versionados en `crates/monocode-gpui/assets/`, pero sus generadores
   dependían del frontend React eliminado (`scripts/native-editor/` y
   `scripts/native-settings/` ya no existen). Su regeneración se abordará en F2.
-- **App móvil fuera del repositorio**: `crates/mobile-link` conserva el
-  transporte TLS, pero no hay app móvil ni instrucciones de compilación móvil en
-  este repositorio.
-- **Conexiones remotas no operativas**: el host Node.js (`host/`) y sus scripts
-  de empaquetado se eliminaron; el código SSH del motor aún apunta a releases del
-  proyecto original. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y F4.
+- **App móvil heredada, sin verificar**: `mobile/` recupera la app
+  Expo/React Native original y `crates/mobile-link` conserva su transporte
+  TLS/QUIC, pero la app no se compila ni se prueba en `npm run check` y tiene
+  identificadores y pruebas heredados pendientes de F0/F4. Ver
+  [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
+- **Conexiones remotas no operativas**: la fuente del host (`host/`) se
+  recuperó, pero **no compila de forma autónoma** porque importa ~202 módulos
+  TypeScript de la antigua app web eliminada; el código SSH del motor aún apunta
+  a releases del proyecto original. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y
+  F4.
 
 ## Proveedores
 
@@ -81,29 +83,32 @@ Advertencias:
 | Notas | Comprobaciones de ejecución/visuales y presentación de tarjetas de notas en el composer. |
 | Automatizaciones | Comprobaciones de planificador, proveedor y recuperación; la implementación actual solo tiene revisión de código. |
 | Monos | Comprobaciones con datos existentes, heartbeat y delegación en segundo plano en vivo, accesibilidad de visuales/documentos nativos, interacciones de documentos flotantes y recuperación duradera de orquestación. |
-| Conexiones remotas | Instalación/actualización en máquina real, restauración de datos existentes y comprobaciones multiplataforma; además, el host Node.js ya no está en el repositorio. |
+| Conexiones remotas | Instalación/actualización en máquina real, restauración de datos existentes y comprobaciones multiplataforma; además, el host (`host/`) es una fuente heredada que aún no compila de forma autónoma (F4). |
 | Integraciones | Notificaciones de finalización/aprobación, sonidos y badges del Dock; adjuntos y atajos de Quick Composer; MCP/skills y endpoints restantes de control de la app. La entrega de recordatorios de macOS y el enrutado al hacer clic pasaron el 22 oct. |
 | Datos compartidos | El uso concurrente con la app original (Tauri) y tareas programadas o conexiones de teléfono activas sigue sin verificar; además, la app original ya no está en este repositorio. |
 
 ## Plataforma y distribución
 
-- **macOS** es el objetivo principal verificado históricamente. Quedan
-  pendientes: accesibilidad, IME, perfilado de scroll, pruebas de fallo y
-  recuperación, y actualizaciones empaquetadas reales.
-- **Linux**: el 25 de octubre se compiló y arrancó desde código una build ARM64
-  en una VM Ubuntu 24.04 (con Rust 1.98 y un ajuste gráfico específico de la VM),
-  cubriendo arranque e interacción básica de UI, no peticiones en vivo ni
-  instalación/actualización de los paquetes x64. En Linux y Windows los paneles
-  HTML usan un fallback de texto y la entrega de notificaciones nativas no está
-  disponible; el alojamiento de medios necesita soporte de plataforma.
-- **Windows**: el 27 de octubre una build `native-dev` pasó pruebas manuales de
-  la barra de título en Windows 10 x64. En la suite GPUI de entonces, 684 tests
-  en serie dieron 668 correctos y 16 fallos preexistentes en fixtures de enlaces
-  a archivos, worktrees, terminal y layout de paneles; Clippy estricto fallaba
-  por avisos preexistentes en el build de Windows. La lectura de preferencias
-  WebView2 solo tiene cobertura con fixtures sintéticos; la compatibilidad con un
-  perfil real de Windows no está verificada. El cierre a la bandeja (close-to-tray)
-  en Windows sigue sin implementar/verificar.
+- **Windows 10/11 x64** es el objetivo activo de desarrollo y verificación.
+  Estado actual de la suite, Clippy y formateo en [`VERIFICATION.md`](VERIFICATION.md).
+  Sigue pendiente: compilación release e instalador NSIS probados de extremo a
+  extremo, prueba interactiva con datos reales, lectura de preferencias WebView2
+  con un perfil real de Windows (solo hay cobertura con fixtures sintéticos),
+  cierre a la bandeja (close-to-tray) y pruebas manuales de la UI más allá de
+  las cubiertas por la suite. En Windows los paneles HTML usan un fallback de
+  texto y la entrega de notificaciones nativas no está disponible; el alojamiento
+  de medios necesita soporte de plataforma.
+- **macOS (puerto futuro)**: fue la plataforma de referencia histórica del
+  proyecto original, pero en esta etapa no es objetivo de trabajo ni de
+  verificación. Quedan pendientes: accesibilidad, IME, perfilado de scroll,
+  pruebas de fallo y recuperación, y actualizaciones empaquetadas reales.
+- **Linux (puerto futuro)**: el 25 de octubre se compiló y arrancó desde código
+  una build ARM64 en una VM Ubuntu 24.04 (con Rust 1.98 y un ajuste gráfico
+  específico de la VM), cubriendo arranque e interacción básica de UI, no
+  peticiones en vivo ni instalación/actualización de los paquetes x64. En Linux
+  los paneles HTML usan un fallback de texto y la entrega de notificaciones
+  nativas no está disponible; el alojamiento de medios necesita soporte de
+  plataforma.
 - **Preferencias de escritorio**: el lector de localStorage de WebView2 abre una
   copia temporal; copiar mientras la app original escribe es _best-effort_ y
   puede dejar preferencias incompletas. En macOS/Linux se lee el almacén del
@@ -117,8 +122,9 @@ Advertencias:
 
 - **Visuales interactivos**: sin sistema de archivos, red, procesos, DOM, módulos
   ni temporizadores; presupuesto de 16 MiB y 60 ms por llamada, 64 KiB de código,
-  512 componentes y 16 niveles de anidamiento. Solo escritorio; la app móvil (no
-  incluida) mostraba el título. Detalle en [`VISUALS.md`](VISUALS.md).
+  512 componentes y 16 niveles de anidamiento. Solo escritorio; la app móvil
+  heredada (`mobile/`, pendiente de F4) mostraba el título. Detalle en
+  [`VISUALS.md`](VISUALS.md).
 - **Mermaid**: implementación nativa con cobertura distinta a Mermaid.js; sin
   directivas de configuración de Mermaid.js, CSS personalizado ni enlaces
   interactivos. Límites de 32 KiB, 512 líneas y 256 nodos/aristas combinados.

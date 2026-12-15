@@ -195,7 +195,9 @@ fn spawn(cwd: &str, size: GridSize, id: u64) -> Spawned {
         cell_width: 8,
         cell_height: 16,
     };
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut master_fd = -1;
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut shell_pid = 0;
     let sender = match tty::new(&options, window, id) {
         Ok(pty) => {
@@ -204,6 +206,10 @@ fn spawn(cwd: &str, size: GridSize, id: u64) -> Spawned {
                 use std::os::fd::AsRawFd;
                 master_fd = pty.file().as_raw_fd();
                 shell_pid = pty.child().id();
+            }
+            #[cfg(windows)]
+            {
+                shell_pid = pty.child_watcher().pid().map(|pid| pid.get()).unwrap_or(0);
             }
             match EventLoop::new(term.clone(), listener, pty, false, false) {
                 Ok(event_loop) => {
@@ -1455,6 +1461,7 @@ impl Terminal {
         agent_cli(self.foreground.as_deref()?)
     }
 }
+#[cfg(any(unix, test))]
 fn is_shell_name(name: &str) -> bool {
     matches!(
         name,
@@ -1676,7 +1683,26 @@ mod tests {
         let spawned = spawn(&dir, size, 1);
         let sender = spawned.sender.expect("the shell started");
         assert!(spawned.shell_pid > 1);
+        #[cfg(unix)]
         let _ = sender.send(Msg::Input(Cow::Borrowed(b"printf 'mono%scode\\n' -\r")));
+        #[cfg(windows)]
+        {
+            let (program, _) = default_shell(&monocode_core::scm::terminal_search_path());
+            let stem = std::path::Path::new(&program)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if stem == "cmd" {
+                let _ = sender.send(Msg::Input(Cow::Borrowed(b"set \"x=-\"\r")));
+                std::thread::sleep(Duration::from_millis(100));
+                let _ = sender.send(Msg::Input(Cow::Borrowed(b"echo mono%x%code\r")));
+            } else {
+                let _ = sender.send(Msg::Input(Cow::Borrowed(
+                    b"$x='-'; Write-Output \"mono${x}code\"\r",
+                )));
+            }
+        }
         let screen = || {
             let term = spawned.term.lock();
             let grid = term.grid();

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentación de Native Code
+    url: https://github.com/eSagraAI/native-code/tree/main/docs
+    about: Arquitectura, desarrollo, roadmap, verificación y límites conocidos.
+  - name: Cómo contribuir
+    url: https://github.com/eSagraAI/native-code/blob/main/CONTRIBUTING.md
+    about: Flujo de ramas, PRs, comprobaciones locales y convenciones.
+  - name: Seguridad
+    url: https://github.com/eSagraAI/native-code/blob/main/SECURITY.md
+    about: Cómo reportar vulnerabilidades de forma privada.

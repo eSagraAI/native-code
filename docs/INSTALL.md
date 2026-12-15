@@ -1,30 +1,33 @@
-# Instalación y compilación
+# Instalación y compilación (Windows primero)
 
 Native Code todavía no publica binarios propios: el repositorio es privado y no
 tiene pipeline de releases (ver [`ROADMAP.md`](ROADMAP.md), fase F5). Esta guía
-explica cómo compilarlo y ejecutarlo desde el código fuente en macOS, Linux y
-Windows.
+explica cómo compilarlo y ejecutarlo desde el código fuente.
 
-> Los nombres de binarios, bundles y rutas de esta guía son heredados de la base
-> (`monocode-gpui`, `Monocode Native.app`, `dev.usemono.gpui`) y se renombrarán
-> en la fase F0.
+> **Plataforma objetivo actual: Windows 10/11 x64.** El desarrollo y la
+> verificación se centran en Windows. Las secciones de macOS y Linux se
+> conservan como **referencia para los puertos futuros** cuando la app esté
+> lista; no son objetivo de trabajo ni de verificación ahora.
+
+> Los nombres de binarios, instaladores y rutas de esta guía son heredados de la
+> base (`monocode-gpui`, `Monocode Native.app`, `dev.usemono.gpui`,
+> `MonocodeNative_*`, etc.) y se renombrarán en la fase F0.
 
 ## Requisitos comunes
 
-1. **Node.js 22 o superior** (recomendado 24). Solo se usa para los scripts de
-   `scripts/`; **no** hace falta ejecutar `npm install`, porque el proyecto no
-   tiene dependencias npm.
+1. **Node.js 22 o superior** (probado con 24). Solo se usa para los scripts de
+   `scripts/`; **no** hace falta ejecutar `npm install`, porque la raíz no tiene
+   dependencias npm.
 2. **Rust estable reciente** mediante [rustup](https://rustup.rs), con los
    componentes `rustfmt` y `clippy`:
 
-   ```bash
-   rustup default stable
+   ```powershell
+   rustup default stable-x86_64-pc-windows-msvc
    rustup component add rustfmt clippy
    ```
 
-   La verificación histórica del proyecto original se hizo con Rust 1.97–1.99.
-   La edición del crate `monocode-gpui` es 2024, por lo que se recomienda una
-   versión estable actual.
+   La base se verificó con Rust 1.100.1; la edición de `monocode-gpui` es 2024,
+   por lo que se recomienda una versión estable actual.
 3. **Al menos un proveedor de agentes** instalado e iniciado sesión (ver
    [`PROVIDERS.md`](PROVIDERS.md)).
 4. **Git**, si vas a trabajar con ramas y PRs.
@@ -33,38 +36,86 @@ No hay que instalar dependencias del frontend ni compilar JavaScript: los único
 bundles JS que usa la app (editor, formateo, arcade) están versionados en
 `crates/monocode-gpui/assets/`.
 
+> **Si `cargo` no está en tu `PATH`:** en Windows es común que rustup lo instale
+> en `%USERPROFILE%\.cargo\bin` sin añadirlo al `PATH`. Los scripts
+> `npm run dev`, `npm run build`, `npm run check` y las pruebas de scripts lo
+> detectan automáticamente. Para invocar `cargo` a mano:
+>
+> ```powershell
+> $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+> ```
+
 ## Compilar y ejecutar
 
 Desde la raíz del repositorio:
 
-```bash
+```powershell
 npm run dev     # perfil native-dev + datos de desarrollo aislados
-npm run build   # perfil release; en macOS genera el bundle .app
+npm run build   # perfil release; en Windows no abre la app
 ```
 
 - `npm run dev` compila con el perfil `native-dev` (`opt-level = 1`,
-  `debug = 0`, `incremental = false`), empaqueta el bundle en macOS y lanza la
-  app con una base de datos de desarrollo separada. En la terminal, escribe `r` y
-  pulsa Enter para reconstruir y reiniciar; `Ctrl+C` detiene el runner y la app.
-  No hay recarga en caliente ni recompilación al guardar.
-- `npm run build` compila con el perfil `release` y **no** abre la app. En macOS
-  construye `crates/monocode-gpui/target/release/Monocode Native.app` con firma
-  local ad-hoc; en Linux y Windows deja el ejecutable en
-  `crates/monocode-gpui/target/release/` (`monocode-gpui` o
-  `monocode-gpui.exe`). Las variables `CARGO_TARGET_DIR` y
-  `CARGO_BUILD_TARGET` cambian la ruta de salida.
-- Para abrir el bundle de macOS:
+  `debug = 0`, `incremental = false`) y lanza la app con una base de datos de
+  desarrollo separada. En la terminal, escribe `r` y pulsa Enter para
+  reconstruir y reiniciar; `Ctrl+C` detiene el runner y la app. No hay recarga
+  en caliente ni recompilación al guardar.
+- `npm run build` compila con el perfil `release` y **no** abre la app. En
+  Windows deja el ejecutable en
+  `crates\monocode-gpui\target\release\monocode-gpui.exe` (las variables
+  `CARGO_TARGET_DIR` y `CARGO_BUILD_TARGET` cambian la ruta de salida).
+- Para ejecutar la build release:
 
-  ```bash
-  open "crates/monocode-gpui/target/release/Monocode Native.app"
+  ```powershell
+  .\crates\monocode-gpui\target\release\monocode-gpui.exe
   ```
 
 > **Datos**: una build release abre la base de datos de escritorio instalada
 > `com.monocode.desktop/monocode.db` (la misma que usaba el proyecto original).
 > Haz copia de seguridad antes de probarla. `npm run dev` usa un directorio de
-> desarrollo separado. Detalles en el [README](../README.md#datos-y-configuración).
+> desarrollo separado. Detalles en el
+> [README](../README.md#datos-y-configuración).
 
-## macOS
+## Windows (objetivo activo)
+
+- **Requisitos**: Windows 10/11 x64, toolchain
+  `stable-x86_64-pc-windows-msvc` de Rust y **Visual Studio Build Tools** con
+  la carga de trabajo «Desarrollo para escritorio con C++» (enlazador
+  `link.exe` y compilador de recursos `rc.exe`). El `build.rs` de
+  `monocode-gpui` incrusta `assets/branding/icon.ico` como recurso del
+  ejecutable.
+- **Compilación y ejecución**:
+
+  ```powershell
+  npm run dev     # datos de desarrollo
+  npm run build   # release
+  .\crates\monocode-gpui\target\release\monocode-gpui.exe
+  ```
+
+- **Terminal integrada**: prefiere PowerShell 7 (`pwsh.exe`), luego Windows
+  PowerShell (`powershell.exe`) y por último `cmd.exe`; puede sobrescribirse con
+  `SHELL` apuntando a un ejecutable nativo instalado.
+- **Instalador NSIS (opcional)**: requiere `makensis` instalado y una versión con
+  formato `x.y.z-preview.N` en `MONOCODE_NATIVE_VERSION` (nombre heredado):
+
+  ```powershell
+  $env:MONOCODE_NATIVE_VERSION = "0.16.0-preview.1"
+  node scripts/package-native.mjs windows crates/monocode-gpui/target/release/monocode-gpui.exe dist
+  ```
+
+  Genera `MonocodeNative_<versión>_x64-setup.exe` a partir de
+  `scripts/native-installer.nsi`, con instalación por usuario en
+  `%LOCALAPPDATA%\Programs\Monocode Native` (nombres heredados). El proceso de
+  release, firma y updater propio se definirá en F5.
+- **Estado de las pruebas**: la suite Rust se ejecuta en Windows con
+  `npm run check`; los resultados reales y limitaciones conocidas están en
+  [`VERIFICATION.md`](VERIFICATION.md) y [`LIMITATIONS.md`](LIMITATIONS.md). La
+  lectura de preferencias desde WebView2 existe pero no está verificada con
+  perfiles reales; el cierre a la bandeja (close-to-tray) sigue pendiente.
+
+## macOS (puerto futuro — referencia heredada)
+
+> Sin trabajo ni verificación activos en esta fase. El código y los scripts se
+> conservan para cuando se aborde el port.
 
 - Requisitos: Xcode o Command Line Tools con SDK de macOS (`xcode-select
   --install`). Para el empaquetado y la firma se usan `codesign`, `hdiutil`,
@@ -81,11 +132,18 @@ npm run build   # perfil release; en macOS genera el bundle .app
   - firma con identidad ad-hoc (`-`) salvo que se defina
     `MONOCODE_NATIVE_SIGNING_IDENTITY` (en ese caso firma con endurecimiento de
     runtime y `assets/branding/Entitlements.plist`).
-- Las builds locales no están notarizadas ni llevan actualizaciones automáticas.
-- macOS es la plataforma de referencia y la mejor cubierta por las pruebas
-  históricas.
+- En macOS `npm run build` deja `crates/monocode-gpui/target/release/Monocode Native.app`.
+- Empaquetado avanzado:
+  `scripts/package-native.mjs macos <binario> <salida> [x64|aarch64]` exige una
+  identidad **Developer ID** y credenciales de notarización (`APPLE_SIGNING_IDENTITY`,
+  `APPLE_API_KEY_PATH`, `APPLE_API_KEY`, `APPLE_API_ISSUER`) y rechaza firmas
+  ad-hoc. Genera `.dmg` y `.app.tar.gz` con nombres heredados `MonocodeNative_*`.
+  No guardes credenciales de firma en el repositorio.
 
-## Linux
+## Linux (puerto futuro — referencia heredada)
+
+> Sin trabajo ni verificación activos en esta fase. El código y los scripts se
+> conservan para cuando se aborde el port.
 
 ### Dependencias de compilación (Debian/Ubuntu)
 
@@ -102,12 +160,11 @@ sudo apt-get install -y \
   libegl1-mesa-dev libvulkan-dev libasound2-dev libdbus-1-dev
 ```
 
-En otras distribuciones instala los paquetes equivalentes (cabeceras de
-XCB/Wayland/xkbcommon, fontconfig, freetype, EGL, Vulkan, ALSA y D-Bus). Para
-`npm run check` hace falta además `pkg-config` y `libdbus-1-dev`, porque las
-pruebas del motor compilan ese enlace.
+En otras distribuciones instala los paquetes equivalentes. Para `npm run check`
+hace falta además `pkg-config` y `libdbus-1-dev`, porque las pruebas del motor
+compilan ese enlace.
 
-### Compilación y ejecución
+### Compilación y empaquetado (referencia)
 
 ```bash
 npm run dev
@@ -119,8 +176,6 @@ npm run build
 `npm run dev` lanza el ejecutable directamente (sin bundle `.app`). La build
 release usa la base de datos instalada; para aislar datos en desarrollo se puede
 usar `MONOCODE_NATIVE_DATA_DIR`.
-
-### Empaquetado opcional
 
 El script `scripts/package-native.mjs` empaqueta un binario ya compilado (no
 compila ni publica nada):
@@ -141,63 +196,14 @@ MONOCODE_NATIVE_VERSION=0.16.0-preview.1 \
   `/usr/bin/monocode-native`, el `.desktop` y el icono temporal de
   `assets/branding/icon.png`.
 
-El estado de ejecución real en Linux es limitado (ver
-[`LIMITATIONS.md`](LIMITATIONS.md)); no hay paquetes oficiales de Native Code.
-
-## Windows
-
-- Requisitos: Windows 10/11 x64, toolchain `stable-x86_64-pc-windows-msvc` de
-  Rust y **Visual Studio Build Tools** con la carga de trabajo «Desarrollo para
-  escritorio con C++» (enlazador `link.exe` y compilador de recursos `rc.exe`).
-  El `build.rs` de `monocode-gpui` incrusta `assets/branding/icon.ico` como
-  recurso del ejecutable.
-- Compilación:
-
-  ```powershell
-  npm run dev     # datos de desarrollo
-  npm run build   # release
-  .\crates\monocode-gpui\target\release\monocode-gpui.exe
-  ```
-
-- La terminal integrada prefiere PowerShell 7 (`pwsh.exe`), luego Windows
-  PowerShell (`powershell.exe`) y por último `cmd.exe`; puede sobrescribirse con
-  `SHELL` apuntando a un ejecutable nativo instalado.
-- Empaquetado opcional del instalador NSIS (requiere `makensis` instalado):
-
-  ```powershell
-  $env:MONOCODE_NATIVE_VERSION = "0.16.0-preview.1"
-  node scripts/package-native.mjs windows crates/monocode-gpui/target/release/monocode-gpui.exe dist
-  ```
-
-  Genera `MonocodeNative_<versión>_x64-setup.exe` a partir de
-  `scripts/native-installer.nsi`, con instalación por usuario en
-  `%LOCALAPPDATA%\Programs\Monocode Native` (nombres heredados).
-- La lectura de preferencias desde WebView2 existe pero no está verificada con
-  perfiles reales de Windows; históricamente 16 pruebas GPUI fallaban en Windows
-  (ver [`LIMITATIONS.md`](LIMITATIONS.md) y [`VERIFICATION.md`](VERIFICATION.md)).
-
-## Empaquetado de macOS (avanzado)
-
-`scripts/package-native.mjs macos <binario> <salida> [x64|aarch64]` exige una
-identidad **Developer ID** y credenciales de notarización, y rechaza firmas
-ad-hoc:
-
-- `APPLE_SIGNING_IDENTITY` (se pasa como `MONOCODE_NATIVE_SIGNING_IDENTITY` al
-  script de bundle);
-- `APPLE_API_KEY_PATH`, `APPLE_API_KEY` y `APPLE_API_ISSUER` para
-  `xcrun notarytool`.
-
-Genera `.dmg` y `.app.tar.gz` con nombres heredados `MonocodeNative_*`. Es
-infraestructura heredada de la etapa de previews del proyecto original; Native
-Code definirá su propio proceso de release y updater en la fase F5
-([`ROADMAP.md`](ROADMAP.md)). No guardes credenciales de firma en el repositorio.
+No hay paquetes oficiales de Native Code.
 
 ## Comprobaciones
 
 Con el toolchain instalado:
 
-```bash
-npm run check        # completo: higiene + scripts + Rust (fmt, clippy, tests)
+```powershell
+npm run check         # completo: higiene + scripts + Rust (fmt, clippy, tests)
 npm run check:fast    # higiene + scripts, sin Rust
 npm run check:scripts # solo pruebas Node.js
 ```

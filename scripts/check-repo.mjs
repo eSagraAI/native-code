@@ -1,0 +1,222 @@
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const errors = [];
+let checks = 0;
+
+function ok(message) {
+  checks += 1;
+  console.log(`[ok] ${message}`);
+}
+
+function fail(message) {
+  errors.push(message);
+  console.error(`[error] ${message}`);
+}
+
+function walk(dir, accept, output = []) {
+  const full = join(root, dir);
+  if (!existsSync(full)) return output;
+  for (const entry of readdirSync(full, { withFileTypes: true })) {
+    const rel = join(dir, entry.name);
+    if (entry.isDirectory()) walk(rel, accept, output);
+    else if (entry.isFile() && accept(rel)) output.push(rel);
+  }
+  return output;
+}
+
+function display(path) {
+  return path.split(sep).join("/");
+}
+
+// 1. Archivos obligatorios -------------------------------------------------
+const requiredFiles = [
+  "LICENSE",
+  "NOTICE",
+  "README.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+  "CHANGELOG.md",
+  "package.json",
+  ".gitattributes",
+  ".gitignore",
+  ".githooks/pre-push",
+  ".github/PULL_REQUEST_TEMPLATE.md",
+  ".github/PULL_REQUEST_TEMPLATE/integration.md",
+  ".github/ISSUE_TEMPLATE/bug_report.yml",
+  ".github/ISSUE_TEMPLATE/feature_request.yml",
+  ".github/ISSUE_TEMPLATE/integration_task.yml",
+  ".github/ISSUE_TEMPLATE/config.yml",
+  "docs/ARCHITECTURE.md",
+  "docs/ATTRIBUTION.md",
+  "docs/DEVELOPMENT.md",
+  "docs/INSTALL.md",
+  "docs/LIMITATIONS.md",
+  "docs/MERMAID.md",
+  "docs/PROVIDERS.md",
+  "docs/REMOTE_ACCESS.md",
+  "docs/ROADMAP.md",
+  "docs/VERIFICATION.md",
+  "docs/VISUALS.md",
+  "docs/licenses/LICENSE-GPUI-APACHE",
+  "docs/licenses/LICENSE-MERMAID-MIT",
+  "docs/adr/0001-ade-nativo-rust-gpui.md",
+  "docs/adr/0002-fork-independiente-y-atribucion.md",
+  "docs/adr/0003-flujo-main-dev-y-prs.md",
+  "docs/adr/0004-ci-local-sin-actions.md",
+  "docs/adr/0005-rebranding-por-fases.md",
+  "docs/adr/0006-gestion-fork-gpui.md",
+  "crates/monocode-gpui/Cargo.toml",
+  "crates/monocode-gpui/Cargo.lock",
+  "crates/monocode-core/Cargo.toml",
+  "crates/mobile-link/Cargo.toml",
+  "assets/branding/icon.icns",
+  "assets/branding/Assets.car",
+  "assets/branding/icon.ico",
+  "assets/branding/icon.png",
+  "assets/branding/Entitlements.plist",
+  "crates/monocode-gpui/assets/monocode.png",
+  "host/README.md",
+  "mobile/package.json",
+];
+const missing = requiredFiles.filter((file) => !existsSync(join(root, file)));
+if (missing.length) {
+  fail(`Faltan archivos obligatorios: ${missing.join(", ")}`);
+} else {
+  ok(`Archivos obligatorios presentes (${requiredFiles.length})`);
+}
+
+// 2. Sin workflows de GitHub Actions --------------------------------------
+const workflows = ["workflows"].filter((name) =>
+  existsSync(join(root, ".github", name)),
+);
+const workflowYaml = walk(".github", (file) => {
+  if (!/\.(ya?ml)$/i.test(file)) return false;
+  // Las plantillas de issues son YAML, pero no son workflows.
+  return !display(file).startsWith(".github/ISSUE_TEMPLATE/");
+});
+if (workflows.length || workflowYaml.length) {
+  fail(
+    "No debe haber workflows de GitHub Actions (.github/workflows o YAML de workflow): " +
+      [...workflows.map((name) => `.github/${name}`), ...workflowYaml.map(display)].join(", "),
+  );
+} else {
+  ok("Sin workflows de GitHub Actions");
+}
+
+// 3. Includes literales de Rust -------------------------------------------
+const literalInclude = /\binclude_(?:str|bytes)!\s*\(\s*"([^"\r\n]+)"\s*\)/g;
+const rustFiles = walk("crates", (file) => file.endsWith(".rs"));
+let includeCount = 0;
+const includeErrors = [];
+for (const file of rustFiles) {
+  const text = readFileSync(join(root, file), "utf8");
+  for (const match of text.matchAll(literalInclude)) {
+    includeCount += 1;
+    const target = resolve(root, dirname(file), match[1]);
+    if (!existsSync(target) || !statSync(target).isFile()) {
+      const line = text.slice(0, match.index).split("\n").length;
+      includeErrors.push(`${display(file)}:${line} → ${match[1]}`);
+    }
+  }
+}
+if (includeErrors.length) {
+  fail(`Includes literales rotos:\n  ${includeErrors.join("\n  ")}`);
+} else {
+  ok(`Includes literales de crates/ presentes (${includeCount} en ${rustFiles.length} archivos .rs)`);
+}
+
+// 4. Enlaces locales en Markdown -----------------------------------------
+const markdownFiles = walk(
+  ".",
+  (file) => file.endsWith(".md"),
+).filter((file) => {
+  const parts = display(file).split("/");
+  return !parts.some((part) =>
+    [".git", "node_modules", "target", "vendor", "dist", "build", ".expo"].includes(part),
+  );
+});
+
+function stripCode(text) {
+  const lines = text.split(/\r?\n/);
+  const out = [];
+  let fence = null;
+  for (const line of lines) {
+    const match = line.match(/^\s*(```+|~~~+)/);
+    if (match) {
+      const marker = match[1][0];
+      if (!fence) fence = marker;
+      else if (fence === marker) fence = null;
+      out.push("");
+      continue;
+    }
+    if (fence) {
+      out.push("");
+      continue;
+    }
+    out.push(line.replace(/`[^`\n]*`/g, ""));
+  }
+  return out.join("\n");
+}
+
+function checkTarget(source, original, destination) {
+  let target = destination.trim();
+  if (!target) return;
+  if (target.startsWith("<") && target.endsWith(">")) target = target.slice(1, -1).trim();
+  if (
+    !target ||
+    target.startsWith("#") ||
+    target.startsWith("//") ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target)
+  ) {
+    return;
+  }
+  const hash = target.indexOf("#");
+  if (hash !== -1) target = target.slice(0, hash);
+  const query = target.indexOf("?");
+  if (query !== -1) target = target.slice(0, query);
+  if (!target) return;
+  try {
+    target = decodeURIComponent(target);
+  } catch {
+    // Si no es un porcentaje válido, se comprueba tal cual.
+  }
+  const resolved = target.startsWith("/")
+    ? resolve(root, target.slice(1))
+    : resolve(root, dirname(source), target);
+  if (!existsSync(resolved)) {
+    fail(`Enlace local roto en ${display(source)}: "${original}"`);
+  }
+}
+
+let linkCount = 0;
+for (const file of markdownFiles) {
+  const text = stripCode(readFileSync(join(root, file), "utf8"));
+  const inline = /!?\[[^\]]*\]\(([^)]+)\)/g;
+  for (const match of text.matchAll(inline)) {
+    const inside = match[1].trim();
+    if (!inside) continue;
+    const target = inside.startsWith("<")
+      ? inside.slice(0, inside.indexOf(">") + 1)
+      : inside.split(/\s+/)[0];
+    linkCount += 1;
+    checkTarget(file, match[0], target);
+  }
+  const reference = /^\s*\[[^\]]+\]:\s*(\S+)/gm;
+  for (const match of text.matchAll(reference)) {
+    linkCount += 1;
+    checkTarget(file, match[0], match[1]);
+  }
+}
+if (errors.length === 0) {
+  ok(`Enlaces locales en Markdown válidos (${linkCount} enlaces en ${markdownFiles.length} archivos)`);
+}
+
+// Resultado ----------------------------------------------------------------
+if (errors.length) {
+  console.error(`\n[check-repo] ${errors.length} problema(s) encontrado(s).`);
+  process.exit(1);
+}
+console.log(`[check-repo] Higiene correcta (${checks} comprobaciones).`);
