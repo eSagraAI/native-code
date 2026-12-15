@@ -55,8 +55,8 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
 | --- | --- | --- | --- |
 | **F0** | Rebranding interno | Eliminar identificadores, rutas y textos heredados `monocode`/`usemono`. | Completada (2026-12-15, ADR 0007) |
 | **F1** | Identidad visual y diseño | Nuevo logo, iconos de Windows, recursos de marca y ajustes visuales. | Completada (2026-12-15) |
-| **F2** | Tooling del editor | Recuperar la regeneración de bundles JS/paletas del editor. | Siguiente |
-| **F3** | Fork GPUI gestionado | Documentar y automatizar parches y actualizaciones de `vendor/gpui-pre*`. | Planificada |
+| **F2** | Tooling del editor | Recuperar la regeneración de bundles JS/paletas del editor. | Completada (2026-12-15) |
+| **F3** | Fork GPUI gestionado | Documentar y automatizar parches y actualizaciones de `vendor/gpui-pre*`. | Siguiente |
 | **F4** | Remoto, host, móvil y proveedores | Decidir y hacer operativo el host, adaptar el móvil y verificar proveedores en vivo. | Planificada |
 | **F5** | Releases y updater sin Tauri | Empaquetado, firma, instalador y actualizaciones propias en Windows. | Planificada |
 | **F6** | Calidad, rendimiento y ports | Estabilizar Windows, rendimiento, accesibilidad y ports futuros macOS/Linux. | Planificada |
@@ -184,10 +184,15 @@ futuro sin bloquear F1.
 
 ## F2 — Tooling y regeneración de bundles del editor
 
+**Estado:** Completada el 2026-12-15. Proyecto `scripts/editor-tools/`,
+comandos `npm run editor:build` / `editor:check`, globals `nativeCode*` y
+`NativeArcade`, licencias generadas y manifiesto de deriva; ver
+[`scripts/editor-tools/README.md`](../scripts/editor-tools/README.md).
+
 **Objetivo:** recuperar la capacidad de regenerar de forma reproducible los
 bundles JavaScript y datos que el editor y los ajustes incrustan en el binario.
 
-**Punto de partida:** `crates/native-code-gpui/assets/native-editor.js`,
+**Punto de partida (histórico):** `crates/native-code-gpui/assets/native-editor.js`,
 `native-format.js`, `editor-palettes.json` y `settings-arcade.js` se conservan
 versionados, pero sus generadores (`scripts/native-editor/`,
 `scripts/native-settings/`) dependían del frontend React eliminado y no están

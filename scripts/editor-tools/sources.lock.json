@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "tool": "native-code-editor-tools",
+  "sources": {
+    "scripts/editor-tools/build.mjs": "e9d2d0a0124b85d1b0867e4f9033b75af7fea14bbf7c13bdd87c6a4df3920b72",
+    "scripts/editor-tools/check.mjs": "e23c06431d96e1a978fa6ffb44f08fbd31e7cfee9e6d8296b067ea94ec7e8c10",
+    "scripts/editor-tools/package-lock.json": "1c7a7dd99da030f5022e1f370863bb831b37c0380e1dde1a725ce16b8ebff248",
+    "scripts/editor-tools/package.json": "d041d0537c9ff7c4a088b72a6d241eedb64340e29421b97d9a4ca9e118dc968f",
+    "scripts/editor-tools/README.md": "c108e74132979f3b919b09f7a81e7e868578c465f15f069c262a92a819f52482",
+    "scripts/editor-tools/src/features/files/editor/editorEditing.ts": "4da59de6fff79d20bdcad7fc6ccb4b338c42d5c1a698549bc83f9c38c3bfeb5f",
+    "scripts/editor-tools/src/features/files/editor/editorGit.ts": "9e138861425be13f55c6313ac61c54751049696b805300558586d42d05817468",
+    "scripts/editor-tools/src/features/files/editor/editorLanguage.ts": "d14a2073a53ed5965f9569d3b6cc874fffb592fa5d80f5afdf59a654e7a86b49",
+    "scripts/editor-tools/src/features/files/editor/editorLint.ts": "b961f3968f799894f56ffbb74b65f590d2a9b87df9b5efb3441a192187741ac4",
+    "scripts/editor-tools/src/features/files/editor/editorMetrics.ts": "fe66ef9979e9ccce362412ae52db2f7fa3d9317fdd973df786eadf1300ab4591",
+    "scripts/editor-tools/src/features/projects/model/projectMascots.ts": "5c9bc232f2e3bc2f12c79da8f7c393b75271d57fd5a335e00bf1af7ad97e9273",
+    "scripts/editor-tools/src/features/sessions/model/composerRunner.ts": "33b78d8c6fc60db5427ede19e06403ca2dcbb4b3bb97ad24579bcf765bf9895d",
+    "scripts/editor-tools/src/features/sessions/model/session.ts": "b156659a01812aa30c0bd77c95969c9852c12f8b47ebe4649c3a6312dc10ca01",
+    "scripts/editor-tools/src/features/settings/model/workspaceThemes.ts": "7af511376f32f6384941802cbee9189f7634c8dad2ddef25d6e27e73cf125a72",
+    "scripts/editor-tools/src/features/source-control/model/lineDiff.ts": "16325c6e00b44cc8874bdfa18f33b86cdc6b12701965f2974ddf2d47170de102",
+    "scripts/editor-tools/src/features/source-control/model/unifiedDiff.ts": "e06c1070802339263fa881e33f5296d28f2b876d1f665a21d4055d44a60d969f",
+    "scripts/editor-tools/src/features/terminal/arcade/gridArcade.ts": "6ad1a46d1a1af649053baf77c4fc052552dce27b165dd39628b031d6bb0c6a32",
+    "scripts/editor-tools/src/features/terminal/arcade/gridGames.ts": "abb66dd45e22f07cc0defd35a377539a901df7cda5964b92769ab78c0667d817",
+    "scripts/editor-tools/src/features/terminal/arcade/pacmanArcade.ts": "e33681222f18c13adaa17adf01a5f40db00ec01df62ab4a160e1dc10dcff925e",
+    "scripts/editor-tools/src/features/terminal/arcade/snakeArcade.ts": "5484774dbc088206d9ff0eee9dc4472f727487f87eb57f7e99d76e408ccb7610",
+    "scripts/editor-tools/src/platform/tauri/fs.ts": "0dd28969b052364ede5b28fd56a59be9f4642aac14528952ab2f1465ea9cf618",
+    "scripts/editor-tools/tools/native-editor/format.ts": "6652744174ad7fa6b2eac28ff932ed1adc17c46fb3338699500b28876b32f3d2",
+    "scripts/editor-tools/tools/native-editor/index.ts": "f1922c75b65b5a6691043361b7ffdfa937cd96faa622567c7a6f330fedb17ce2",
+    "scripts/editor-tools/tools/native-settings/arcade.ts": "bfa9044779ff9409ccbd24d48301fdd08e02081d74aad8b04d19df8df439189c"
+  },
+  "outputs": {
+    "crates/native-code-gpui/assets/native-editor.js": "e9eecef38802ddb3e1545d9653d72161f5e2b3ce7ecb4c8af504976ef24a1f11",
+    "crates/native-code-gpui/assets/native-format.js": "dd284d53b5af5020e914b92b8ad4bc8a061242fca27620482655d619a1b57f98",
+    "crates/native-code-gpui/assets/editor-palettes.json": "1e98d52619336a19a9665abca7ef8c6c89697d0928cace7743bdf2b226e829ef",
+    "crates/native-code-gpui/assets/settings-arcade.js": "96958dfbad250741fad7c18182c75a85afb870755822790c9d03a2dfc7ed816b",
+    "crates/native-code-gpui/assets/native-editor.LICENSE.txt": "0840e72a74ed8a1efcb06d90ec7a0f623ec6e2ad9e93b604808a429bf575050b"
+  }
+}

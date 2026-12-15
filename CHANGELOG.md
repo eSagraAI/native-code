@@ -10,6 +10,22 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 Primera versión propia de Native Code; reinicia la numeración respecto a la
 base heredada `0.16.0`.
 
+### Añadido (F2 — tooling del editor)
+
+- Proyecto Node separado `scripts/editor-tools/` con versiones fijadas
+  (`esbuild` 0.28.2, CodeMirror/Lezer, Prettier 3.9.6) para regenerar
+  `native-editor.js`, `native-format.js`, `editor-palettes.json`,
+  `settings-arcade.js` y `native-editor.LICENSE.txt` sin React ni la app web.
+- Comandos `npm run editor:build` y `npm run editor:check`; el segundo detecta
+  deriva de fuentes/artefactos y licencia ausente sin necesitar
+  `node_modules`, y se integra en `npm run check`.
+- Manifiesto `scripts/editor-tools/sources.lock.json` con hashes SHA-256 de las
+  fuentes y artefactos, y comprobaciones de humo en QuickJS para análisis,
+  resaltado, autocompletado, búsqueda, formateo y arcade.
+- Globals propios `nativeCodeAnalyze`, `nativeCodeComplete`, `nativeCodeSearch`,
+  `nativeCodeChunkAction`, `nativeCodeEmmet`, `nativeCodeFormat` y
+  `NativeArcade`; `editor_analysis.rs` usa los nuevos nombres.
+
 ### Añadido (F1 — identidad visual)
 
 - Identidad visual propia de Native Code: símbolo `N_` (N geométrica con

@@ -56,6 +56,7 @@
 | `assets/branding/` | Identidad visual de Native Code: SVG fuente, iconos ICO/ICNS/PNG, plantilla de barra de menú y entitlements. |
 | `crates/native-code-gpui/assets/` | Iconos, paletas, bundles JS embebidos (editor, formateo, arcade), ejemplos de visuales y sus licencias. |
 | `scripts/` | `dev-native.mjs`, `build-native.mjs`, `bundle-native-macos.sh`, `package-native.mjs`, `native-installer.nsi`, `perf/` y pruebas de scripts. |
+| `scripts/editor-tools/` | Proyecto Node.js separado (npm ci propio) que regenera `native-editor.js`, `native-format.js`, `editor-palettes.json`, `settings-arcade.js` y `native-editor.LICENSE.txt`; su manifiesto `sources.lock.json` permite detectar deriva sin dependencias npm. |
 | `docs/` | Documentación del proyecto, ADR, licencias y guías. |
 
 ## Workspace Cargo y build
@@ -132,7 +133,9 @@ preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
   (16 MiB de memoria y 60 ms por llamada, entre otros límites; ver
   [`VISUALS.md`](VISUALS.md)).
 - El análisis del editor usa tree-sitter en Rust y un bundle QuickJS
-  (`native-editor.js` / `native-format.js`) para lenguajes sin gramática nativa.
+  (`native-editor.js` / `native-format.js`) para lenguajes sin gramática nativa;
+  ambos se regeneran desde `scripts/editor-tools/` con `npm run editor:build` y
+  exponen globals `nativeCode*`.
 - Mermaid se renderiza en Rust con `mermaid-rs-renderer` y el rasterizador SVG
   de GPUI, fuera del hilo de UI (ver [`MERMAID.md`](MERMAID.md)).
 
@@ -168,10 +171,9 @@ preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
   recuperó (F4).
 - Los identificadores heredados permitidos tras F0 están acotados en la
   allowlist del [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md).
-- Los generadores de `native-editor.js`, `native-format.js`,
-  `editor-palettes.json` y `settings-arcade.js` dependían del frontend React
-  eliminado; los bundles versionados siguen operativos, pero su regeneración
-  necesita una alternativa propia (F2).
+- Los bundles del editor y de ajustes se regeneran desde el proyecto Node
+  separado `scripts/editor-tools/` (F2); no forman parte del build de la app y
+  requieren `npm ci --prefix scripts/editor-tools` solo para regenerarlos.
 - No hay feed de actualizaciones ni automatización de releases propio (F5).
 - El objetivo activo es Windows 10/11 x64; macOS y Linux quedan como puertos
   futuros. La verificación de plataforma es desigual (ver

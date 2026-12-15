@@ -68,10 +68,12 @@ alongside the assets in crates/native-code-gpui/assets.
 The native editor's analysis and formatting bundles reuse CodeMirror, Lezer,
 the Replit Svelte grammar and Prettier under their MIT licenses. Package
 versions and complete license notices are included in
-crates/native-code-gpui/assets/native-editor.LICENSE.txt. The bundles are checked-in
-generated artifacts; their upstream generator sources depended on the original
-React UI and are not part of this repository. Prettier dependency notices are
-included alongside the package licenses.
+crates/native-code-gpui/assets/native-editor.LICENSE.txt. The bundles are
+generated deterministically from the standalone tool project in
+scripts/editor-tools (pinned npm lockfile outside the runtime) and expose
+nativeCode* globals for the QuickJS bridge. The arcade/settings bundle is built
+from Native Code's own MIT-licensed adapters of the original Monocode arcade
+and composer-runner helpers, without React. No React UI is bundled or required.
 
 Native Code visual identity assets under assets/branding (SVG logo and mark,
 generated icon.png/icon.ico/icon.icns/native-code-menubar.png and

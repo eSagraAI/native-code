@@ -17,18 +17,19 @@ resume el estado real; el registro de verificaciones está en
   únicas coincidencias heredadas están en la allowlist del
   [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md) (atribución,
   compatibilidad explícita de datos, móvil/host F4, comentarios del fork GPUI
-  F3 y bundles JS F2).
+  F3 y comentarios de atribución en `scripts/editor-tools`).
 - **Identidad visual (F1)**: logotipo, iconos de Windows y tema por defecto son
   propios (ver [`BRANDING.md`](BRANDING.md)). El `Assets.car` Liquid Glass de
   macOS 26 se generará al verificar ese port; el bundle usa `icon.icns`.
 - **Sin GitHub Actions ni releases propias**: las Actions están desactivadas y
   no hay feed de actualizaciones ni publicación de binarios. Está planificado en
   F5. La CI es local (`npm run check`).
-- **Bundles del editor no regenerables aún**: `native-editor.js`,
-  `native-format.js`, `editor-palettes.json` y `settings-arcade.js` se
-  conservan versionados en `crates/native-code-gpui/assets/`, pero sus generadores
-  dependían del frontend React eliminado (`scripts/native-editor/` y
-  `scripts/native-settings/` ya no existen). Su regeneración se abordará en F2.
+- **Regeneración de bundles del editor**: `native-editor.js`, `native-format.js`,
+  `editor-palettes.json`, `settings-arcade.js` y su licencia se regeneran con
+  `npm run editor:build` desde `scripts/editor-tools/` (F2). Para regenerarlos
+  hace falta instalar una vez sus dependencias con
+  `npm ci --prefix scripts/editor-tools`; compilar y ejecutar la app no requiere
+  npm ni Node en runtime.
 - **App móvil heredada, sin verificar**: `mobile/` recupera la app
   Expo/React Native original y `crates/mobile-link` conserva su transporte
   TLS/QUIC, pero la app no se compila ni se prueba en `npm run check` y tiene

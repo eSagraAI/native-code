@@ -13,6 +13,8 @@
     "check:scripts": "node scripts/check.mjs --scripts-only",
     "check:repo": "node scripts/check-repo.mjs",
     "branding": "node scripts/generate-branding.mjs",
+    "editor:build": "node scripts/editor-tools/build.mjs",
+    "editor:check": "node scripts/editor-tools/check.mjs",
     "hooks:install": "node scripts/install-hooks.mjs"
   }
 }

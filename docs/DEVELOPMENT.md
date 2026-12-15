@@ -229,9 +229,20 @@ reescribe en Rust. Ver [`host/README.md`](../host/README.md).
 
 - **Bundles del editor**: `native-editor.js`, `native-format.js`,
   `editor-palettes.json` y `settings-arcade.js` están en
-  `crates/native-code-gpui/assets/` y se incrustan en el binario. Sus generadores
-  dependían del frontend React eliminado; no se regeneran hasta F2. No los
-  edites a mano.
+  `crates/native-code-gpui/assets/` y se incrustan en el binario. Se regeneran
+  desde `scripts/editor-tools/` (proyecto Node separado con su propio
+  `package.json`/`package-lock.json`; nunca en la raíz de runtime) con:
+  - `npm ci --prefix scripts/editor-tools` (una vez, con red);
+  - `npm run editor:build` (regenera los cinco artefactos y
+    `scripts/editor-tools/sources.lock.json`);
+  - `npm run editor:check` (detecta deriva sin necesitar `node_modules`; ya se
+    ejecuta dentro de `npm run check`).
+
+  No edites los bundles a mano. El proyecto de herramientas usa `esbuild`
+  0.28.2, CodeMirror/Lezer, Prettier y las fuentes locales adaptadas de
+  `scripts/editor-tools/src/`; los globals del intérprete son `nativeCode*` y
+  `NativeArcade`. La licencia generada es
+  `crates/native-code-gpui/assets/native-editor.LICENSE.txt`.
 - **Marca**: `assets/branding/` contiene los SVG fuente (logotipo y símbolo) y
   los iconos generados; `crates/native-code-gpui/assets/native-code.png` es el
   icono embebido en la app. `npm run branding` regenera PNG/ICO/ICNS desde los

@@ -28,8 +28,10 @@ procedencia y las obligaciones de licencia están documentadas en
 > `ai.esagra.nativecode`, rutas `ai.esagra.nativecode/native-code.db` y textos
 > «Native Code». La identidad visual (F1) es propia: icono `N_`, logotipo,
 > tema por defecto azul grafito y recursos de Windows documentados en
-> [`docs/BRANDING.md`](docs/BRANDING.md). Los componentes pendientes de F4
-> conservan la allowlist de
+> [`docs/BRANDING.md`](docs/BRANDING.md). Los bundles JS del editor y de ajustes
+> se regeneran de forma determinista con `npm run editor:build` desde
+> [`scripts/editor-tools`](scripts/editor-tools/README.md) (F2). Los componentes
+> pendientes de F4 conservan la allowlist de
 > [`docs/adr/0007-nomenclatura-y-datos-native-code.md`](docs/adr/0007-nomenclatura-y-datos-native-code.md).
 > Consulta [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) y
 > [`docs/VERIFICATION.md`](docs/VERIFICATION.md) para el estado real de
@@ -132,8 +134,10 @@ npm run dev -- --cwd /ruta/al/proyecto
 | `npm run build` | Compila en perfil `release`; en macOS construye el bundle `.app` con firma local ad-hoc. No lanza la app. |
 | `npm test` | Ejecuta las pruebas de los scripts (`scripts/*.test.mjs`) con `node --test`. |
 | `npm run branding` | Regenera `icon.png`, `icon.ico`, `icon.icns`, la plantilla de barra de menú y el icono embebido desde los SVG de `assets/branding/` (requiere Edge/Chrome). |
-| `npm run check` | Comprobación completa local: higiene del repositorio, pruebas de scripts y Rust (`cargo fmt`, `clippy` estricto y tests de `native-code-core` y `native-code-gpui`). Requiere Rust. |
-| `npm run check:fast` | Higiene del repositorio + pruebas de scripts, sin Rust. Útil en iteraciones rápidas o máquinas sin toolchain. |
+| `npm run editor:build` | Regenera `native-editor.js`, `native-format.js`, `editor-palettes.json`, `settings-arcade.js` y `native-editor.LICENSE.txt` desde `scripts/editor-tools` (requiere `npm ci --prefix scripts/editor-tools` una vez). |
+| `npm run editor:check` | Comprueba sin dependencias npm que las fuentes del editor y los bundles versionados coinciden con `sources.lock.json` y que la licencia está presente. `npm run check` ya lo ejecuta. |
+| `npm run check` | Comprobación completa local: higiene del repositorio, deriva de bundles del editor, pruebas de scripts y Rust (`cargo fmt`, `clippy` estricto y tests de `native-code-core` y `native-code-gpui`). Requiere Rust. |
+| `npm run check:fast` | Higiene del repositorio + deriva de bundles del editor + pruebas de scripts, sin Rust. Útil en iteraciones rápidas o máquinas sin toolchain. |
 | `npm run check:scripts` | Solo las pruebas de scripts Node.js. |
 | `npm run check:repo` | Solo higiene: archivos obligatorios, sin workflows, includes de Rust y enlaces Markdown. |
 | `npm run hooks:install` | Configura Git para usar los hooks versionados en `.githooks/` (`pre-push`). |
@@ -266,10 +270,11 @@ de la app.
 ├── crates/native-code-gpui/assets/
 │                          Iconos, paletas, bundles JS embebidos y licencias
 ├── scripts/               dev/build-native, check*, hooks, empaquetado, perf
+│   └── editor-tools/      Proyecto Node separado para regenerar bundles del editor (npm ci propio)
 ├── docs/                  Documentación, ADR, guías y licencias de terceros
 ├── .github/               Plantillas de PR e issues (sin workflows)
 ├── .githooks/             Hook pre-push opcional (CI local)
-├── package.json           Scripts Node.js (sin dependencias externas)
+├── package.json           Scripts Node.js de raíz (el proyecto de herramientas tiene su propio package.json)
 ├── LICENSE / NOTICE       Licencia MIT y avisos de terceros
 └── CHANGELOG.md           Historial de cambios
 ```
@@ -341,7 +346,9 @@ recursos rasterizados.
 Quedan coincidencias heredadas únicamente en la allowlist del ADR 0007:
 atribución legal e historial, compatibilidad explícita de datos/preferencias,
 componentes y protocolo móvil/host pendientes de F4, comentarios de atribución
-del fork GPUI (F3) y los nombres globales de los bundles JS del editor hasta F2.
+del fork GPUI (F3) y comentarios de atribución en las fuentes de
+`scripts/editor-tools`. Los bundles regenerados exponen `nativeCode*` y
+`NativeArcade` sin nombres globales heredados.
 
 ## Atribución y licencia
 

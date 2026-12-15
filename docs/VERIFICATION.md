@@ -101,6 +101,33 @@ redondeado y el borde interior queda 8 px dentro del límite. Tras regenerar,
 claros en el borde, y el icono extraído del `.exe` se muestra limpio en oscuro y
 claro.
 
+## Resultados de F2 (2026-12-15)
+
+Pasada de tooling del editor sobre la rama `feat/f2-tooling-editor`:
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Dependencias de herramientas | `npm ci --prefix scripts/editor-tools` | **OK** — 49 paquetes fijados por `package-lock.json` en el proyecto separado (no en la raíz de runtime). |
+| Regeneración de bundles | `npm run editor:build` | **OK** — 5 artefactos desde 24 fuentes; comprobaciones de humo en QuickJS de análisis, resaltado de TSX grande, autocompletado, búsqueda, formateo y arcade. |
+| Reproducibilidad byte a byte | `node scripts/editor-tools/build.mjs --check` | **OK** — los 5 artefactos regenerados en memoria coinciden byte a byte con los versionados. |
+| Deriva y licencia | `npm run editor:check` | **OK** — 24 fuentes y 5 artefactos coinciden con `sources.lock.json`; falla al modificar una fuente sin regenerar (probado modificando `fs.ts` y restaurándolo) y si falta un artefacto/licencia. |
+| Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario `Native Code 0.1.0` con los bundles regenerados. |
+| Resaltado en la UI real (Windows) | abrir `scripts/editor-tools/src/platform/tauri/fs.ts` en el editor | **OK** — resaltado TS/JS de CodeMirror/Lezer con colores de sintaxis del tema; sin errores en el puente QuickJS. |
+| Formateo manual (Windows) | archivo TS temporal sin formatear + `Alt+Shift+F` en el editor | **OK** — `const value={a:1,b:[2,3]}` pasó a `const value = { a: 1, b: [2, 3] };`; archivo temporal eliminado. |
+| Ajustes y arcade (Windows) | Settings → Chat → Empty session → Games | **OK** — el motor `NativeArcade` dibujó la rejilla de Pac-Man y el mensaje `take control · pac-man`; ajustes de Chat cargados sin errores. |
+| Corrección durante la integración | test `editor_analysis::parity_tests::large_tsx_analysis_highlights_the_end_of_the_current_and_original_file` | **OK** — la primera reconstrucción omitía la directiva de modo estricto del IIFE y QuickJS bloqueaba el análisis grande; el generador ahora antepone `"use strict";` y el test pasa (9,94 s). |
+| Higiene del repositorio | `npm run check:repo` | **OK** — 64 archivos obligatorios, 197 includes literales en 477 `.rs`, 203 enlaces locales en 32 Markdown. |
+| Suite completa | `npm run check` | **OK** — 864,03 s; higiene (64 archivos, 203 enlaces), deriva de bundles (24 fuentes/5 artefactos), scripts 14 correctos + 2 omitidos (macOS), `native-code-core` 665 correctos (2 ignorados), `native-code-gpui` 860 + 3 de integración, `cargo fmt --check` y Clippy estricto sin avisos. |
+
+Los bundles `native-editor.js` y `native-format.js` regenerados son funcionalmente
+idénticos a los heredados salvo los globals renombrados
+(`nativeCodeAnalyze`, `nativeCodeComplete`, `nativeCodeSearch`,
+`nativeCodeChunkAction`, `nativeCodeEmmet` y `nativeCodeFormat`), la directiva
+estricta y el orden de resolución fijado del proyecto de herramientas. Las
+dependencias del bundle siguen siendo las mismas versiones fijadas por el
+lockfile original (CodeMirror/Lezer/Replit MIT, Prettier 3.9.6 MIT); la licencia
+generada se versiona en `crates/native-code-gpui/assets/native-editor.LICENSE.txt`.
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta

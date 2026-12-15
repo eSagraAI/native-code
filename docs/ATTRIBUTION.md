@@ -27,6 +27,10 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   `assets/branding/` y `crates/native-code-gpui/assets/native-code.png` son obra
   propia de Native Code bajo la licencia MIT del repositorio (ver
   [`BRANDING.md`](BRANDING.md)); sustituyen a los recursos heredados en F1.
+- `scripts/editor-tools/`: subconjunto de fuentes y generadores del editor y de
+  los ajustes adaptado de la base original (MIT) para regenerar los bundles sin
+  React ni la app web; las licencias de dependencias embebidas se distribuyen
+  en `crates/native-code-gpui/assets/native-editor.LICENSE.txt`.
 
 Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 [`docs/licenses/`](licenses/).
@@ -37,9 +41,9 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
   web (incluida `tests/mobile/watchFrames.test.ts`, que importaba modelos del
   escritorio React) y los flujos de GitHub Actions del proyecto original.
 - El historial de Git original y las ramas remotas del proyecto original.
-- Los generadores de bundles que dependían del código React eliminado
-  (`scripts/native-editor/`, `scripts/native-settings/`). Los bundles generados
-  necesarios en tiempo de ejecución siguen versionados en
+- El frontend y los generadores de la app web React que arrastraban más código
+  del necesario. En su lugar, `scripts/editor-tools/` conserva el subconjunto
+  mínimo y propio para regenerar los bundles versionados en
   `crates/native-code-gpui/assets/` con sus licencias.
 - La infraestructura de publicación y actualizaciones (feed R2, firma con CLI
   de Tauri, workflows de release) y el script de prueba SSH
@@ -59,6 +63,11 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
   empaquetado.
 
 ## Identificadores
+
+F2 recuperó la regeneración determinista de los bundles del editor y de ajustes
+en `scripts/editor-tools/` (`npm run editor:build`), con globals `nativeCode*` y
+`NativeArcade`, licencias generadas y comprobación de deriva
+(`npm run editor:check`).
 
 F1 sustituyó los recursos visuales provisionales por la identidad propia de
 Native Code (`assets/branding/native-code-*.svg`, `icon.ico`, `icon.icns`,

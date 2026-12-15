@@ -131,10 +131,12 @@ Solo pueden quedar coincidencias en:
    (`hardbeat920/monocode`, `~/.monocode-host`, `monocode-host*`) en
    `remote.rs`, `remote/*`, `crates/native-code-gpui/src/runtime/remote*`,
    `settings/pages/connections.rs` y textos de conexión hasta F4.
-4. **Bundles heredados:** los nombres globales `monocodeComplete`,
-   `monocodeSearch`, `monocodeFormat`, `monocodeEmmet`, `monocodeChunkAction` y
-   `monocodeAnalyze` de los bundles JS incrustados hasta F2. Los recursos
-   visuales heredados (`assets/branding/*` y `monocode.png`) quedaron
+4. **Fuentes de herramientas del editor:** comentarios de atribución MIT en
+   `scripts/editor-tools` (adaptados del proyecto original; F2). Los bundles
+   regenerados exponen `nativeCodeAnalyze`, `nativeCodeComplete`,
+   `nativeCodeSearch`, `nativeCodeChunkAction`, `nativeCodeEmmet`,
+   `nativeCodeFormat` y `NativeArcade`, sin nombres globales heredados. Los
+   recursos visuales heredados (`assets/branding/*` y `monocode.png`) quedaron
    sustituidos en F1; ver [`BRANDING.md`](../BRANDING.md).
 5. **Comentarios de atribución del fork GPUI:** comentarios «Modified by
    Monocode» en `vendor/gpui-pre*` (F3).
