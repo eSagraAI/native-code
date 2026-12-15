@@ -1,0 +1,16 @@
+* text=auto eol=lf
+
+# Shell scripts are executed on Unix hosts and embedded in the app.
+*.sh text eol=lf
+
+# Windows batch/PowerShell helpers, if added later, keep CRLF.
+*.ps1 text eol=crlf
+
+# Signature verification requires identical package bytes on every platform.
+crates/monocode-core/src/app_update/fixtures/package.txt text eol=lf
+
+# Binary branding assets.
+*.png binary
+*.ico binary
+*.icns binary
+*.car binary

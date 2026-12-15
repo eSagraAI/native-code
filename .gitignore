@@ -1,0 +1,62 @@
+# --- Rust -------------------------------------------------------------------
+target/
+**/target/
+**/*.rs.bk
+Cargo.lock.bak
+
+# --- Node / scripts ---------------------------------------------------------
+node_modules/
+npm-debug.log*
+*.tsbuildinfo
+.vite/
+coverage/
+
+# --- Build output / packaging ----------------------------------------------
+dist/
+build/
+native-dist/
+native-output/
+*.dmg
+*.app/
+*.msi
+*.exe
+*.deb
+*.rpm
+*.AppImage
+*.tar.gz
+*.zip
+*.sig
+latest.json
+logs/
+*.log
+
+# --- Secrets / local configuration -----------------------------------------
+.env
+.env.*
+*.key
+*.key.pub
+*.pem
+*.p8
+*.p12
+*.pfx
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.keystore
+*.jks
+id_rsa*
+id_ed25519*
+*.local
+
+# --- Editors / OS -----------------------------------------------------------
+.idea/
+.vscode/settings.json
+.vscode/launch.json
+.vscode/tasks.json
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+Desktop.ini

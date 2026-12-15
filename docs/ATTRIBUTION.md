@@ -1,0 +1,53 @@
+# Origen y atribución
+
+Native Code es un proyecto **independiente** que parte del motor nativo
+(Rust + GPUI) de Monocode (`https://github.com/hardbeat920/monocode`),
+Copyright (c) 2026 Nick, publicado bajo licencia MIT.
+
+## Qué se conserva de la base
+
+- `crates/monocode-core/` — motor: proveedores, persistencia SQLite, cuentas,
+  Git/archivos, conexiones remotas, inbox, automatizaciones y servicios
+  compartidos.
+- `crates/monocode-gpui/` — shell de escritorio nativo en GPUI.
+- `crates/mobile-link/` — enlace con la app móvil (transporte y empaquetado).
+- `vendor/gpui-pre*` — framework GPUI 0.3.9 fijado y parcheado (Apache-2.0).
+- `scripts/` de desarrollo, empaquetado y rendimiento del binario nativo.
+- Recursos de marca **temporales** en `assets/branding/` y
+  `crates/monocode-gpui/assets/monocode.png`, pendientes de sustitución en la
+  fase F1 (identidad visual).
+
+Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
+[`docs/licenses/`](licenses/).
+
+## Qué NO forma parte de este repositorio
+
+- La aplicación web React (`src/`), el shell Tauri (`src-tauri/`), la app móvil
+  Expo (`mobile/`), el host Node.js (`host/`), las pruebas web y los flujos de
+  GitHub Actions del proyecto original.
+- El historial de Git original y las ramas remotas del proyecto original.
+- Los generadores de bundles que dependían del código React eliminado
+  (`scripts/native-editor/`, `scripts/native-settings/`). Los bundles generados
+  necesarios en tiempo de ejecución siguen versionados en
+  `crates/monocode-gpui/assets/` con sus licencias.
+- La infraestructura de publicación y actualizaciones (feed R2, firma con CLI
+  de Tauri, workflows de release).
+
+## Compromisos de licencia
+
+- `LICENSE` mantiene el aviso de copyright original de Monocode y añade el de
+  Native Code.
+- `NOTICE` conserva la atribución de GPUI/Zed, mermaid-rs-renderer, Hugeicons,
+  iconos/temas, bundles CodeMirror/Lezer/Prettier, recetas de sonido Cuelume y
+  las modificaciones heredadas del framework.
+- Las licencias Apache-2.0 de GPUI y MIT de mermaid-rs-renderer se distribuyen
+  en `docs/licenses/` y se copian en los paquetes que generan los scripts de
+  empaquetado.
+
+## Identificadores heredados
+
+Durante la fase 0 de preparación se mantienen los identificadores técnicos
+originales (`monocode-core`, `monocode-gpui`, `MONOCODE_*`, `dev.usemono.gpui`,
+rutas de datos `Monocode Development`, etc.) para no introducir cambios de
+código sin verificación del toolchain Rust. Su renombrado completo forma parte
+de la primera integración planificada (F0, ver [`ROADMAP.md`](ROADMAP.md)).

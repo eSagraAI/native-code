@@ -1,0 +1,26 @@
+# Seguridad
+
+Native Code es un proyecto **privado** en desarrollo. Si encuentras una
+vulnerabilidad o un problema de seguridad:
+
+1. No abras un issue público con detalles explotables.
+2. Repórtalo de forma privada a través de
+   [Security Advisories](https://github.com/eSagraAI/native-code/security/advisories/new)
+   del repositorio (o directamente al mantenedor del repositorio).
+3. Incluye una descripción, impacto, pasos para reproducirlo y, si es posible,
+   una propuesta de mitigación.
+
+## Alcance
+
+- El repositorio no contiene credenciales, certificados ni claves de firma.
+  Los flujos de firma/notarización y publicación de releases se definirán más
+  adelante y nunca deben guardar secretos en el árbol de trabajo.
+- La aplicación ejecuta CLIs de agentes instalados por el usuario y reutiliza
+  sus sesiones; trátalos como procesos de confianza del sistema del usuario.
+- Los recursos de marca temporales en `assets/branding/` no son secretos.
+
+## CI local
+
+Este repositorio **no usa GitHub Actions** para no consumir minutos. Las
+comprobaciones se ejecutan en local con `npm run check` (ver
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) antes de abrir o integrar un PR.

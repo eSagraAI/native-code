@@ -1,0 +1,165 @@
+# Arquitectura
+
+> Documento vivo. Refleja el estado de la base importada; los cambios de
+> identidad (F0) y de diseño (F1) están planificados en [`ROADMAP.md`](ROADMAP.md).
+
+## Principios
+
+1. **Nativo primero**: la interfaz se dibuja con GPUI (GPU) y el motor es Rust.
+   No hay webview, React, Tauri ni Node en tiempo de ejecución.
+2. **Rendimiento percibido**: la E/S de proveedores, el parseo, el acceso a
+   archivos y la persistencia se ejecutan fuera del hilo de UI.
+3. **Procesamiento integrado**: el editor, los diagramas Mermaid, los visuales
+   interactivos y el terminal se interpretan/renderizan en el propio proceso
+   nativo, sin depender de servicios externos.
+4. **Reutilizar los CLIs del usuario**: Native Code orquesta agentes ya
+   instalados y autenticados (Claude Code, Codex, Cursor, etc.) reutilizando su
+   login y sus IDs de conversación.
+
+## Vista general
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ crates/monocode-gpui  (binario de escritorio, GPUI)                  │
+│  shell · workspace · composer · transcript · editor · terminal       │
+│  markdown/mermaid · visuales · ajustes · notificaciones · móvil      │
+└───────────────┬──────────────────────────────────────────────────────┘
+                │ usa
+┌───────────────▼──────────────────────────────────────────────────────┐
+│ crates/monocode-core  (motor sin dependencia de UI)                  │
+│  providers/transports · store SQLite · accounts · git/scm/worktrees  │
+│  files/search/checkpoint/diff · inbox · remote SSH · mobile host     │
+│  automations · orquestación · visual bridge · notes/skills/mcp       │
+└───────┬───────────────────────────┬──────────────────────────────────┘
+        │                           │
+┌───────▼────────┐          ┌───────▼──────────────┐
+│ vendor/gpui-*  │          │ crates/mobile-link   │
+│ GPUI 0.3.9     │          │ enlace móvil (TLS)   │
+│ (parcheado)    │          └──────────────────────┘
+└────────────────┘
+```
+
+## Crates y carpetas
+
+| Ruta | Responsabilidad |
+| --- | --- |
+| `crates/monocode-core/` | Motor: transportes de proveedores, persistencia, cuentas, Git/archivos, conexiones remotas y servicios compartidos. Sin dependencia de GPUI ni Tauri. |
+| `crates/monocode-gpui/` | Shell nativo GPUI: composer, transcript, editor, ajustes, terminal, visuales y UI de plataforma. Incluye el workspace Cargo raíz (`Cargo.toml` + `Cargo.lock`). |
+| `crates/mobile-link/` | Transporte/encriptación del enlace con la app móvil; dependencia de `monocode-core`. |
+| `vendor/gpui-pre/` | Framework GPUI (`gpui-pre` 0.3.9) con parches locales y guardas de dependencias. |
+| `vendor/gpui-pre-apple/`, `-linux/`, `-windows/`, `-macos/` | Backends de plataforma de GPUI fijados a la misma instantánea de Zed. |
+| `assets/branding/` | Recursos de marca temporales (iconos, `Assets.car`, entitlements) usados por build y empaquetado. |
+| `crates/monocode-gpui/assets/` | Iconos, paletas, bundles JS embebidos (editor, formateo, arcade), ejemplos de visuales y sus licencias. |
+| `scripts/` | `dev-native.mjs`, `build-native.mjs`, `bundle-native-macos.sh`, `package-native.mjs`, `native-installer.nsi`, `perf/` y pruebas de scripts. |
+| `docs/` | Documentación del proyecto, ADR, licencias y guías. |
+
+> Los nombres `monocode-*` son heredados de la base y se renombrarán en F0.
+
+## Workspace Cargo y build
+
+- El workspace Cargo vive en `crates/monocode-gpui/Cargo.toml`:
+  - `members = [".", "../monocode-core"]`
+  - `crates/mobile-link` entra como dependencia de path de `monocode-core`.
+  - El lockfile es `crates/monocode-gpui/Cargo.lock` (usar siempre `--locked`).
+- `[patch.crates-io]` redirige `gpui-pre*` a `vendor/gpui-pre*`.
+- Perfiles:
+  - `native-dev`: hereda de `dev`, `debug = 0`, `incremental = false`,
+    `opt-level = 1` para dependencias y para el binario. Es el perfil usado por
+    `npm run dev`, `clippy` y las pruebas.
+  - `release`: build optimizada que usan `npm run build` y el empaquetado.
+- `crates/monocode-gpui/build.rs`:
+  - Expone la versión y configuración del updater vía variables de entorno en
+    tiempo de compilación (`MONOCODE_NATIVE_VERSION`,
+    `MONOCODE_NATIVE_UPDATER_ENDPOINT`, `MONOCODE_NATIVE_UPDATER_PUBKEY`).
+  - En Windows incrusta `assets/branding/icon.ico` como recurso del ejecutable.
+  - Ejecuta `dependency_guard::check`, que rechaza cualquier aparición de
+    `zed-scap` (captura de pantalla) en el lockfile.
+- `vendor/gpui-pre/build.rs` rechaza la feature `screen-capture` antes de
+  compilar su implementación.
+
+## Proveedores y transporte
+
+Los transportes viven en `crates/monocode-core/src/provider/` y reutilizan la
+autenticación de cada CLI:
+
+| Proveedor | Transporte |
+| --- | --- |
+| Claude Code | `stream-json` |
+| Codex | app-server |
+| OpenCode | HTTP/SSE (v1/v2) |
+| Cursor, Grok Build, Antigravity, fx, Hermes Agent, Devin | ACP |
+| Pi, omp | RPC |
+
+La lista de proveedores y su configuración de instalación está en
+[`PROVIDERS.md`](PROVIDERS.md). El catálogo de modelos, permisos, modo plan,
+preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
+
+## Persistencia y datos
+
+- SQLite con `rusqlite` (bundled). El esquema compartido está en
+  `crates/monocode-core/src/store/shared_schema.sql` y las pruebas de
+  compatibilidad usan fixtures de esquemas heredados en
+  `crates/monocode-core/src/store/shared/fixtures/`.
+- Preferencias nativas de GPUI: archivo `*.gpui.sqlite3` junto a la base de
+  datos (p. ej. `monocode.db.gpui.sqlite3`).
+- Directorio de **desarrollo** (actualmente heredado):
+  - macOS: `~/Library/Application Support/Monocode Development/`
+  - Linux: `$XDG_DATA_HOME/Monocode Development/` o `~/.local/share/Monocode Development/`
+  - Windows: `%LOCALAPPDATA%\Monocode Development\`
+  - Sobrescribible con `MONOCODE_NATIVE_DATA_DIR`.
+- Builds de release (heredado): base de datos de escritorio instalada
+  `com.monocode.desktop/monocode.db`; el bundle de macOS indica el modo de datos
+  en `Info.plist` (`MonocodeDataMode`).
+- Las rutas, nombres de base de datos y variables de entorno se renombrarán en
+  F0; hasta entonces los builds de desarrollo y release deben considerarse
+  compatibles con los datos del proyecto original.
+
+## Rendimiento y concurrencia
+
+- El hilo de UI no debe bloquearse con E/S de proveedores, parseo, archivos o
+  persistencia: esas tareas se lanzan en el executor de fondo.
+- El composer no reconstruye el transcript: las filas tienen identidades
+  estables, bloques acotados y layout virtualizado; las actualizaciones en
+  streaming preservan la posición del lector.
+- Los visuales interactivos se ejecutan en un intérprete QuickJS acotado
+  (16 MiB de memoria y 60 ms por llamada, entre otros límites; ver
+  [`VISUALS.md`](VISUALS.md)).
+- El análisis del editor usa tree-sitter en Rust y un bundle QuickJS
+  (`native-editor.js` / `native-format.js`) para lenguajes sin gramática nativa.
+- Mermaid se renderiza en Rust con `mermaid-rs-renderer` y el rasterizador SVG
+  de GPUI, fuera del hilo de UI (ver [`MERMAID.md`](MERMAID.md)).
+
+## Empaquetado
+
+- `npm run dev` → `scripts/dev-native.mjs`: compila el perfil `native-dev`,
+  empaqueta en macOS (`scripts/bundle-native-macos.sh`) y relanza la app con
+  base de datos de desarrollo. `r` + Enter reconstruye y reinicia.
+- `npm run build` → `scripts/build-native.mjs`: compila en `release`; en macOS
+  genera el bundle `.app` (firma local ad-hoc por defecto).
+- `scripts/package-native.mjs`: empaqueta un binario ya compilado en `.dmg` /
+  `.app.tar.gz` (macOS, con notarización opcional), `.deb` / `.AppImage`
+  (Linux), `.rpm` y `.exe` NSIS (Windows).
+- `scripts/bundle-native-macos.sh`: construye `Info.plist`, copia iconos
+  (`assets/branding/`), licencias (`docs/licenses/`, `NOTICE`, `LICENSE` y
+  licencias de assets) y firma.
+- El updater (`crates/monocode-gpui/src/notifications/updater.rs`) solo se
+  activa si el build define endpoint y clave pública; las builds locales quedan
+  con actualizaciones automáticas desactivadas.
+
+## Deuda técnica conocida (ver ROADMAP)
+
+- Identificadores, textos visibles, app id, rutas de datos y scripts aún usan
+  nombres `monocode` / `usemono` (F0).
+- Recursos de marca temporales en `assets/branding/` y
+  `crates/monocode-gpui/assets/monocode.png` (F1).
+- El aprovisionamiento SSH del host remoto (`crates/monocode-core/src/remote/ssh.rs`)
+  descarga paquetes del host desde los releases del proyecto original. El host
+  Node.js se eliminó de este repositorio; la función remota queda pendiente de
+  rediseño o retirada (F4).
+- Los generadores de `native-editor.js`, `native-format.js`,
+  `editor-palettes.json` y `settings-arcade.js` dependían del frontend React
+  eliminado; los bundles versionados siguen operativos, pero su regeneración
+  necesita una alternativa propia (F2).
+- No hay feed de actualizaciones ni automatización de releases propio (F5).
+- La verificación de plataforma es desigual: macOS es el objetivo principal;
+  Linux y Windows necesitan más validación (ver [`LIMITATIONS.md`](LIMITATIONS.md)).
