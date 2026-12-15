@@ -6830,9 +6830,19 @@ impl Shell {
                                             .ml(px(-4.))
                                             .rounded_md()
                                             .max_w_full()
-                                            .hover(|s| s.bg(content(0.08)))
+                                            .hover(|s| {
+                                                s.bg(picked_accent().opacity(if is_light() {
+                                                    0.1
+                                                } else {
+                                                    0.12
+                                                }))
+                                            })
                                             .when(self.menu_open(&MenuTarget::Header), |d| {
-                                                d.bg(content(0.08))
+                                                d.bg(picked_accent().opacity(if is_light() {
+                                                    0.16
+                                                } else {
+                                                    0.2
+                                                }))
                                             })
                                             .min_w_0()
                                             .flex()
@@ -11179,7 +11189,7 @@ mod tests {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             window
                 .update(cx, |_, w, _| {
-                    let (blur, radius) = (24., 11.);
+                    let (blur, radius) = (24., crate::conversation::COMPOSER_RADIUS - 1.);
                     let marker = gpui::backdrop_blur_marker(blur * w.scale_factor());
                     assert!(
                         w.painted_quads().iter().any(|q| q.border_color == marker

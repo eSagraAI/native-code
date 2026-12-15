@@ -7,8 +7,33 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- Evolución visual «Tinta luminosa»: atmósfera cian/azul con reflejo superior en
+  la tarjeta del workspace, pantalla vacía con la marca `N_` dentro de un anillo
+  orbital con resplandor y el rótulo `LOCAL AGENT WORKSPACE`, y capturas en
+  `docs/screenshots/ui-evolution-dark.png` y
+  `docs/screenshots/ui-evolution-light.png`.
+- El composer gana profundidad y foco visible: sombra de contacto, halo cian
+  contenido al enfocar o mientras trabaja, brillo superior y borde luminoso. El
+  botón de envío, las burbujas de usuario, los spinners, el campo de tinta de la
+  pantalla vacía y los tintes de selección de pestañas, navegación y selector de
+  proyecto usan el acento activo con contraste AA.
+- Segunda pasada «Tinta serena»: la pantalla vacía estrena un campo de puntos
+  difuminado radialmente tras la marca, un único anillo orbital con resplandor
+  más amplio y una jerarquía más limpia (rótulo sin guiones y subtítulo de
+  ayuda); la atmósfera de la tarjeta suma una veladura vertical y lavados más
+  profundos. El composer pasa a radio 14, borde neutro en reposo y borde en el
+  acento activo solo al enfocar o trabajar, con halo más contenido; los
+  controles de su barra inferior dejan el fondo de píldora y quedan como
+  controles fantasma hasta el hover. Los tintes de pestaña y navegación
+  seleccionadas se atenúan.
+
 ### Cambiado
 
+- El botón de envío deja el blanco/negro inverso por defecto y pasa a usar el
+  acento activo (azul Native Code o el color personalizado) con tinta negra o
+  blanca según su luminancia relativa.
 - La función «Monos» pasa a llamarse «Bots» en toda la interfaz, menús,
   ajustes, selector de proyectos, avisos y mensajes de error; los identificadores
   internos y de persistencia se mantienen compatibles. Los nombres por defecto

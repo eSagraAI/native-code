@@ -749,6 +749,7 @@ impl Shell {
                         .role(Role::Button)
                         .aria_label(if unread { "Inbox, new items" } else { label })
                         .aria_selected(selected)
+                        .relative()
                         .cursor_pointer()
                         .group("rail-action")
                         .h(px(32.))
@@ -764,13 +765,28 @@ impl Shell {
                         } else {
                             0.5
                         }))
-                        .when(selected, |d| d.bg(content(0.1)))
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon(glyph, 16.).text_color(content(if selected {
-                            0.7
+                        .when(selected, |d| {
+                            d.bg(picked_accent().opacity(if is_light() { 0.11 } else { 0.15 }))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(0.))
+                                        .top(px(8.))
+                                        .bottom(px(8.))
+                                        .w(px(2.))
+                                        .rounded_full()
+                                        .bg(picked_accent()),
+                                )
+                        })
+                        .hover(|s| {
+                            s.bg(picked_accent().opacity(if is_light() { 0.08 } else { 0.1 }))
+                                .text_color(content(1.))
+                        })
+                        .child(icon(glyph, 16.).text_color(if selected {
+                            picked_accent()
                         } else {
-                            0.35
-                        })))
+                            content(0.35)
+                        }))
                         .child(div().flex_1().child(label))
                         .when_some(
                             match label {

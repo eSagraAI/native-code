@@ -74,8 +74,26 @@ build no dependa de un navegador.
 
 ## Uso en la interfaz
 
-- La pantalla vacía de una conversación muestra el icono de 52 px centrado
-  sobre la pregunta de inicio (`empty-session-brand`).
+- La pantalla vacía de una conversación muestra el icono de 56 px dentro de un
+  único anillo orbital de 96 px con resplandor amplio y un punto de órbita, el
+  rótulo monoespaciado `LOCAL AGENT WORKSPACE` sin guiones, la pregunta de
+  inicio en 22 px y un subtítulo de ayuda (`empty-session-brand`,
+  `empty-session-title`, `empty-session-subtitle`). Detrás, un campo de puntos
+  en retícula de 26 px se difumina radialmente desde el hero
+  (`atmosphere::constellation`). El campo de tinta y los spinners usan los
+  tonos azul/cian/hielo de la marca.
+- La tarjeta del workspace pinta una atmósfera quieta con dos degradados
+  (cian desde la esquina superior izquierda, azul profundo en la inferior
+  derecha), una veladura vertical de profundidad y un reflejo de 1 px en el
+  borde superior; el acento activo tiñe esa luz para que las paletas de
+  proyecto sigan siendo propias.
+- El composer de sesión y sus variantes laterales (`btw` y Bots) comparten
+  radio 14, elevación, borde neutro en reposo y borde en el acento activo con
+  halo contenido al enfocar o mientras trabaja; los controles de su barra son
+  fantasma hasta el hover. Las tarjetas de pregunta reutilizan la misma
+  superficie de cristal. El acento se aplica al botón de envío, las burbujas de
+  usuario, las pestañas activas, la navegación seleccionada y el selector de
+  proyecto, con tintes atenuados.
 - Las notificaciones de actualización y las tarjetas de actividad usan el mismo
   icono embebido.
 - El icono de ventana y de la barra de tareas en Windows sale de `icon.ico`

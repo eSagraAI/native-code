@@ -170,6 +170,38 @@ La captura final (`docs/screenshots/bots-empty-dark.png`) corresponde al chat
 nuevo tras la retirada de la barra inferior. Las pruebas de `space_reorder`
 ligadas a esa barra se eliminaron junto con el módulo.
 
+## Resultados de la evolución visual UI (2026-12-15)
+
+Pasada de diseño «Tinta luminosa» sobre la rama
+`feat/ui-evolucion-visual`, creada desde `main` (`eed78f8`, que incluye `dev` y
+las integraciones F0–F6) porque el `dev` local (`6834258`) aún no contenía
+`crates/native-code-gpui` ni `docs/BRANDING.md`.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Higiene + scripts | `npm run check:fast` | **OK** — 80 archivos obligatorios, 313 includes literales en 476 `.rs`, 218 enlaces locales en 33 Markdown; deriva de editor (24 fuentes/5 artefactos) y fork GPUI (8 fuentes/194 archivos) OK; scripts 16 tests (14 correctos, 2 omitidos macOS, 0 fallos). |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias (también ejecutado tras el último ajuste). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos, reejecutado tras el ajuste final de contraste. |
+| Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario actualizado; la app arrancó con `NATIVE_CODE_DATA_DIR` aislado y `--dev-data`. |
+| UI real en Windows (oscuro y claro) | app con datos aislados, tema oscuro por defecto y cambio a claro desde Settings → Appearance | **OK** — atmósfera cian/azul y reflejo superior en la tarjeta, marca `N_` con anillo orbital y rótulo `LOCAL AGENT WORKSPACE`, composer con halo de foco y botón de envío en acento con texto oscuro; en claro, el rótulo usa el acento oscurecido para AA. Capturas en [`screenshots/ui-evolution-dark.png`](screenshots/ui-evolution-dark.png) y [`screenshots/ui-evolution-light.png`](screenshots/ui-evolution-light.png). |
+| Contraste AA | cálculo WCAG de los pares nuevos | **OK** — acento oscuro `#4DA3F5` sobre tarjeta (6,63:1); acento claro `#0F6FCB` sobre papel (4,67:1); tinta negra sobre acento oscuro (7,87:1); tinta blanca sobre acento claro (5,05:1); rótulo azul/cian oscuro sobre tinta (≈6,6:1) y acento oscurecido en claro sobre la tarjeta (6,07:1). |
+| Tests GPUI dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1 <filtro>` | **OK** — `theme::` (2), `composer_uses_react_surface` (1), `first_submit_moves_the_painted_composer` (1), `ink_field::` (4), `session_mark::` (1), `expanded_user_chunks_paint_one_aligned_bubble` (1), `btw::` (3), `classic_surface_tests` (17), `queue_entrances_slide_above` (1), `combined_picker_paints_effort` (1), `composer_placeholder_stays_still_at_fractional_scale` (1), `focused_navigation_trailing_items` (1) y `title_tabs_draw_their_own_session_marks` (1). |
+| Suite completa | `npm run check` | **OK** — 882,69 s, exit 0 (`[check] Comprobación completa: OK`); `native-code-core` 666 correctos (2 ignorados), `native-code-gpui` 857 correctos + 3 de integración, scripts 14 correctos + 2 omitidos, formato y Clippy sin avisos. Se ejecutó antes del último ajuste cromático del rótulo (`accent_text`); tras ese ajuste se repitieron formato, Clippy estricto, `theme::` (2), `composer_uses_react_surface` (1) y `npm run check:fast`. |
+
+## Resultados de la segunda pasada visual UI (2026-12-15)
+
+Pulido «Tinta serena» sobre la misma rama `feat/ui-evolucion-visual`, tras la
+revisión crítica de las capturas de la primera pasada.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Higiene + scripts | `npm run check:fast` | **OK** — higiene, enlaces y deriva de editor/fork GPUI; scripts 14 correctos + 2 omitidos. |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias tras el último cambio. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario actualizado en el worktree. |
+| Tests GPUI dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1 <filtro>` | **OK** — `theme::` (2), `composer_motion_tests` (5), `follow_up::` (12/12 de la ejecución completa: 43 correctos + 1 test de shell corregido y reverificado), `btw::` (3) y `shell::tests::new_boxy_layout_runs_the_sidebar_and_workspace_full_height` (1). Se actualizaron los tests que fijaban el radio 12 y el borde antiguo del composer para leer `COMPOSER_RADIUS` y `composer_border(true)`; `btw` comparte ahora el mismo radio. Los filtros `send_morph` y `empty-session` no tienen tests propios. |
+| UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` aislado y `--dev-data`, temas oscuro y claro | **OK** — campo de puntos difuminado tras el hero, anillo único con resplandor y subtítulo, composer con borde neutro en reposo y acento al enfocar, controles fantasma. Capturas actualizadas en [`screenshots/ui-evolution-dark.png`](screenshots/ui-evolution-dark.png) y [`screenshots/ui-evolution-light.png`](screenshots/ui-evolution-light.png). |
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta

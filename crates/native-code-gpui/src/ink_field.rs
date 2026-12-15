@@ -352,15 +352,16 @@ impl Sim {
         if self.quiet() {
             return;
         }
-        // The working spinner's slate, peach and pink: wisps cool, cores warm.
+        // The brand's azure, cyan and ice: resting wisps settle deeper into
+        // the canvas while lit cores carry the brightest light.
         let tint = |hex: u32, alpha: f32| -> Hsla {
             let mut color: Hsla = rgb(hex).into();
             color.a = alpha * if dither::light() { 1.3 } else { 1. };
             color
         };
-        let [slate, peach, pink] = SPINNER_ROWS;
-        let ink = [tint(slate, 0.14), tint(peach, 0.18), tint(pink, 0.24)];
-        let lit_ink = [tint(slate, 0.18), tint(peach, 0.24), tint(pink, 0.3)];
+        let [azure, cyan, ice] = SPINNER_ROWS;
+        let ink = [tint(azure, 0.16), tint(cyan, 0.2), tint(ice, 0.26)];
+        let lit_ink = [tint(azure, 0.22), tint(cyan, 0.3), tint(ice, 0.38)];
         let level = |tone: f32| (tone * 3.).clamp(0., 2.) as usize;
 
         let rings: Vec<_> = self
@@ -384,7 +385,7 @@ impl Sim {
                     self.origin + point(px(x) - r, px(y) - r),
                     size(r * 2., r * 2.),
                 ),
-                tint(pink, 1.),
+                tint(ice, 1.),
                 0.08 * amp,
             );
         }

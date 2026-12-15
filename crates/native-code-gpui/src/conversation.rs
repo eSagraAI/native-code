@@ -63,7 +63,7 @@ use std::{
 // Keep empty and docked composers aligned with the transcript column. Below
 // this width the empty session drops its title.
 const COMPOSER_COLUMN: f32 = COLUMN;
-const COMPOSER_RADIUS: f32 = 12.;
+pub(crate) const COMPOSER_RADIUS: f32 = 14.;
 // RUNTIME_MODE_LABEL and RUNTIME_MODE_HINT from the React session model,
 // with AccessPicker's icons; Full access is amber.
 const ACCESS_MODES: &[(&str, &str, &str, &str)] = &[
@@ -2797,6 +2797,7 @@ impl Conversation {
     }
     fn composer(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let radius = COMPOSER_RADIUS;
+        let focused = self.input.focus_handle(cx).is_focused(window);
         let command = if self.follow_ups.draft_selected {
             Some(input::Command::Draft)
         } else if self.settings.orchestrator {
@@ -2926,8 +2927,8 @@ impl Conversation {
                     .relative()
                     .rounded(px(radius))
                     .border_1()
-                    .border_color(composer_border(self.input.focus_handle(cx).is_focused(window)))
-                    .shadow(composer_shadow())
+                    .border_color(composer_border(focused))
+                    .shadow(composer_lift(focused, self.busy))
                     .when(self.file_drag, |d| d.border_color(accent_color().opacity(0.6)))
                     .flex()
                     .flex_col()
@@ -2941,7 +2942,7 @@ impl Conversation {
                     )
                     .child(self.completion.read(cx).composer_probe())
                     .child(self.btw_home.0.probe())
-                    .child(composer_surface(radius))
+                    .child(composer_surface(radius, focused))
                     .children(self.attachment_chips(cx))
                     .child(
                         div()
@@ -2960,6 +2961,7 @@ impl Conversation {
                             .pb(px(10.))
                             .child(
                                 tool_pill("composer-add", "Add files or choose a mode")
+                                    .bg(gpui::transparent_black())
                                     .aria_expanded(self.menu_is(ComposerMenu::Add))
                                     .when(self.menu_is(ComposerMenu::Add), |d| d.bg(content(0.2)))
                                     .child(self.add_anchor.probe())
@@ -2987,6 +2989,8 @@ impl Conversation {
                                     .gap_1()
                                     .child(
                                         tool_pill("composer-model", "Model")
+                                            .bg(gpui::transparent_black())
+                                            .px(px(8.))
                                             .min_w_0()
                                             .max_w(px(220.))
                                             .flex_shrink(1.)
@@ -3031,6 +3035,8 @@ impl Conversation {
                                     .children(controls)
                                     .child(
                                         tool_pill("composer-access", "Access")
+                                            .bg(gpui::transparent_black())
+                                            .px(px(8.))
                                             .aria_label(format!(
                                                 "Access, {}",
                                                 self.settings.access.label()
@@ -3392,6 +3398,7 @@ impl Conversation {
             .size_full()
             .flex()
             .justify_center()
+            .child(crate::atmosphere::constellation())
             .children(canvas_fill)
             .child(
                 canvas(
@@ -3423,29 +3430,122 @@ impl Conversation {
                     .child(div().flex_grow(1.).flex_basis(px(0.)))
                     .when(!docked, |d| {
                         d.child(
-                            div()
-                                .id("empty-session-brand")
-                                .debug_selector(|| "empty-session-brand".into())
-                                .flex()
-                                .justify_center()
-                                .mb_3()
-                                .child(img("native-code.png").size(px(52.))),
+                            div().w_full().flex().justify_center().mb_4().child(
+                                div()
+                                    .id("empty-session-brand")
+                                    .debug_selector(|| "empty-session-brand".into())
+                                    .relative()
+                                    .size(px(104.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        // A soft bloom behind the mark, not a card.
+                                        div()
+                                            .absolute()
+                                            .size(px(96.))
+                                            .rounded_full()
+                                            .bg(brand_cyan(0.025))
+                                            .shadow(vec![
+                                                gpui::BoxShadow::new(
+                                                    px(0.),
+                                                    px(0.),
+                                                    brand_cyan(0.16),
+                                                )
+                                                .blur_radius(px(64.))
+                                                .spread_radius(px(6.)),
+                                                gpui::BoxShadow::new(
+                                                    px(0.),
+                                                    px(0.),
+                                                    brand_azure(0.12),
+                                                )
+                                                .blur_radius(px(26.))
+                                                .spread_radius(px(-4.)),
+                                            ]),
+                                    )
+                                    .child(
+                                        // One thin orbit; the light does the rest.
+                                        div()
+                                            .absolute()
+                                            .size(px(96.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(brand_cyan(0.2)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .size(px(76.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(content(0.05)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top(px(9.))
+                                            .right(px(15.))
+                                            .size(px(5.))
+                                            .rounded_full()
+                                            .bg(brand_cyan(0.9))
+                                            .shadow(vec![
+                                                gpui::BoxShadow::new(
+                                                    px(0.),
+                                                    px(0.),
+                                                    brand_cyan(0.55),
+                                                )
+                                                .blur_radius(px(6.)),
+                                            ]),
+                                    )
+                                    .child(img("native-code.png").size(px(56.))),
+                            ),
+                        )
+                        .child(
+                            div().flex().items_center().justify_center().mb_2().child(
+                                div()
+                                    .font_family(crate::fonts::mono())
+                                    .text_size(px(10.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    // AA: brand cyan on dark, a darkened
+                                    // action accent on paper.
+                                    .text_color(if is_light() {
+                                        accent_text()
+                                    } else {
+                                        brand_cyan(0.9)
+                                    })
+                                    .child("LOCAL AGENT WORKSPACE"),
+                            ),
                         )
                         .child(
                             div()
                                 .id("empty-session-title")
                                 .role(Role::Heading)
                                 .flex_shrink_0()
-                                .mb_4()
+                                .mb_2()
                                 .px(px(10.))
-                                .text_size(px(18.))
-                                .line_height(px(28.))
+                                .text_center()
+                                .text_size(px(22.))
+                                .line_height(px(30.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(content(1.))
                                 .truncate()
                                 .child(format!(
                                     "What should we work on in {}?",
                                     self.project_appearance.label(&self.summary.cwd)
                                 )),
+                        )
+                        .child(
+                            div()
+                                .id("empty-session-subtitle")
+                                .flex_shrink_0()
+                                .mb_5()
+                                .px(px(10.))
+                                .text_center()
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .text_color(content(0.5))
+                                .truncate()
+                                .child("Describe a task, attach files, or pick a mode to begin."),
                         )
                     })
                     .child(self.composer(window, cx))
@@ -3686,7 +3786,9 @@ mod composer_motion_tests {
                                 .painted_quads()
                                 .into_iter()
                                 .find(|quad| {
-                                    (quad.corner_radii.top_left.0 / scale - 11.).abs() < 0.1
+                                    (quad.corner_radii.top_left.0 / scale - (COMPOSER_RADIUS - 1.))
+                                        .abs()
+                                        < 0.1
                                         && quad.background.as_solid() == Some(content(0.03))
                                         && (quad.bounds.size.width.0 / scale
                                             - f32::from(composer.size.width))
@@ -3702,7 +3804,7 @@ mod composer_motion_tests {
                             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                             let _ = surface;
                             assert!(window.painted_quads().iter().any(|quad| {
-                                quad.border_color == content(0.2)
+                                quad.border_color == composer_border(true)
                                     && (quad.bounds.size.width.0 / scale
                                         - f32::from(composer.size.width))
                                     .abs()
@@ -3746,7 +3848,7 @@ mod composer_motion_tests {
                     .painted_quads()
                     .into_iter()
                     .find(|q| {
-                        (q.corner_radii.top_left.0 / w.scale_factor() - 12.).abs() < 0.1
+                        (q.corner_radii.top_left.0 / w.scale_factor() - COMPOSER_RADIUS).abs() < 0.1
                             && q.bounds.size.width.0 / w.scale_factor() > 500.
                     })
                     .expect("the composer box must be painted at its animated position");
@@ -3971,14 +4073,15 @@ fn tool_pill(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div>
         .flex()
         .items_center()
         .gap_1()
-        .bg(content(0.1))
+        .bg(content(0.08))
         .text_color(content(1.))
-        .hover(|s| s.bg(content(0.15)))
+        .hover(|s| s.bg(picked_accent().opacity(if is_light() { 0.14 } else { 0.18 })))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 /// `[data-composer-box]::before`: the frosted (or, in light themes, solid)
-/// surface inside the composer's border.
-fn composer_surface(radius: f32) -> impl IntoElement {
+/// surface inside the composer's border, with a cool sheen at the top and a
+/// luminous hairline that brightens while the field holds focus.
+fn composer_surface(radius: f32, focused: bool) -> impl IntoElement {
     let blur = composer_blur();
     let fill = composer_fill();
     canvas(
@@ -3993,7 +4096,55 @@ fn composer_surface(radius: f32) -> impl IntoElement {
             };
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let _ = blur;
+            // A deeper ink base under the frosted wash keeps the field legible
+            // over the luminous atmosphere.
+            if !is_light() {
+                window.paint_quad(gpui::fill(bounds, black(0.22)).corner_radii(px(radius - 1.)));
+            }
             window.paint_quad(surface);
+            // A shallow brand sheen across the top of the glass.
+            let sheen = gpui::Bounds::new(
+                bounds.origin,
+                gpui::size(
+                    bounds.size.width,
+                    px((f32::from(bounds.size.height) * 0.42).min(52.)),
+                ),
+            );
+            window.paint_quad(
+                gpui::fill(
+                    sheen,
+                    gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(
+                            brand_cyan(if focused { 0.035 } else { 0.015 }),
+                            0.,
+                        ),
+                        gpui::linear_color_stop(brand_cyan(0.), 1.),
+                    ),
+                )
+                .corner_radii(gpui::Corners {
+                    top_left: px(radius - 1.),
+                    top_right: px(radius - 1.),
+                    bottom_left: px(0.),
+                    bottom_right: px(0.),
+                }),
+            );
+            // A hairline of light along the top rim, stronger under focus.
+            let rim_inset = radius.min(f32::from(bounds.size.width) / 4.);
+            let rim_width = (f32::from(bounds.size.width) - rim_inset * 2.).max(0.);
+            if rim_width > 0. {
+                window.paint_quad(gpui::fill(
+                    gpui::Bounds::new(
+                        bounds.origin + gpui::point(px(rim_inset), px(1.)),
+                        gpui::size(px(rim_width), px(1.)),
+                    ),
+                    gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(brand_cyan(if focused { 0.6 } else { 0.2 }), 0.),
+                        gpui::linear_color_stop(brand_cyan(0.), 1.),
+                    ),
+                ));
+            }
         },
     )
     .absolute()
@@ -4001,7 +4152,7 @@ fn composer_surface(radius: f32) -> impl IntoElement {
     .left_0()
     .size_full()
 }
-/// ComposerAction: the solid send button, or a stop square while busy.
+/// ComposerAction: the brand-accent send button, or a stop square while busy.
 fn send_button(
     id: &'static str,
     label: &'static str,
@@ -4009,12 +4160,7 @@ fn send_button(
     glyph: &'static str,
     enabled: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let accent = primary_action(enabled);
-    // Without an accent the button is the inverse of the surface: white with
-    // black ink on dark, black with white ink on light.
-    let light = crate::theme::is_light();
-    let solid: fn(f32) -> gpui::Hsla = if light { black } else { white };
-    let ink: fn(f32) -> gpui::Hsla = if light { white } else { black };
+    let (fill, ink) = primary_action(enabled);
     div()
         .id(id)
         .debug_selector(|| id.into())
@@ -4027,16 +4173,9 @@ fn send_button(
         .flex()
         .items_center()
         .justify_center()
-        .map(|d| match accent {
-            Some((fill, _)) => d
-                .bg(fill)
-                .when(enabled, |d| d.hover(|s| s.bg(fill.blend(content(0.12))))),
-            None => d
-                .bg(solid(if enabled { 1. } else { 0.3 }))
-                .when(enabled, |d| d.hover(|s| s.bg(solid(0.9)))),
-        })
+        .bg(fill)
+        .when(enabled, |d| d.hover(|s| s.bg(fill.blend(content(0.12)))))
         .map(|d| {
-            let ink = accent.map_or(ink(if enabled { 1. } else { 0.4 }), |(_, ink)| ink);
             if busy {
                 d.child(div().size(px(10.)).rounded(px(2.)).bg(ink))
             } else {
@@ -4066,7 +4205,10 @@ fn bar_trigger(
         .gap(px(6.))
         .text_size(px(12.))
         .text_color(content(0.55))
-        .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+        .hover(|s| {
+            s.bg(picked_accent().opacity(if is_light() { 0.1 } else { 0.12 }))
+                .text_color(content(1.))
+        })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             icon(path, 14.)

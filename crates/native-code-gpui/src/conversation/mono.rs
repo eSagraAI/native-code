@@ -1006,16 +1006,15 @@ impl Conversation {
             || self.menu_is(ComposerMenu::Recent)
             || self.mono_ui.models.is_some();
         let kind = Kind::from_id(&self.summary.provider);
+        let focused = self.input.focus_handle(cx).is_focused(window);
         div()
             .id("mono-composer")
             .debug_selector(|| "mono-composer".into())
             .relative()
             .rounded(px(radius))
             .border_1()
-            .border_color(composer_border(
-                self.input.focus_handle(cx).is_focused(window),
-            ))
-            .shadow(composer_shadow())
+            .border_color(composer_border(focused))
+            .shadow(composer_lift(focused, self.busy))
             .when(self.file_drag, |d| {
                 d.border_color(accent_color().opacity(0.6))
             })
@@ -1030,7 +1029,7 @@ impl Conversation {
                 }),
             )
             .child(self.composer_anchor.probe())
-            .child(composer_surface(radius))
+            .child(composer_surface(radius, focused))
             .children(self.attachment_chips(cx))
             .child(
                 div()

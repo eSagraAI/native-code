@@ -8,8 +8,8 @@ use std::time::Duration;
 
 /// One wave across the grid, as TerminalSpinner's `native-code-spinner-wave`.
 pub(crate) const SPINNER_PERIOD: Duration = Duration::from_millis(1_200);
-/// Slate, peach and pink, top row to bottom.
-pub(crate) const SPINNER_ROWS: [u32; 3] = [0x6f84a3, 0xe8b583, 0xe47fa6];
+/// Native Code azure, cyan and ice, top row to bottom.
+pub(crate) const SPINNER_ROWS: [u32; 3] = [0x3b82f6, 0x38bdf8, 0x7de3f9];
 
 /// The working spinner turning on the shared clock at `rate`.
 pub(crate) fn spinner(id: impl Into<ElementId>, rate: Rate) -> pulse::Looping {

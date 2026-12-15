@@ -6,6 +6,10 @@ pub(crate) const TEXT: u32 = 0xebebeb;
 pub(crate) const MUTED: u32 = 0x969696;
 /// Native Code brand azure; the default fallback before preferences load.
 pub(crate) const ACCENT: u32 = 0x4da3f5;
+/// Native Code brand cyan and deep azure, for the atmosphere washes and
+/// luminous edges around the selected accent.
+pub(crate) const BRAND_CYAN: u32 = 0x38bdf8;
+pub(crate) const BRAND_AZURE: u32 = 0x3b82f6;
 pub(crate) const COLUMN: f32 = 832.;
 /// The transcript's side padding inside `COLUMN`: the docked composer's
 /// 10px inset, 1px border and 12px text padding, so prose lines up with the
@@ -262,23 +266,81 @@ fn user_accent() -> Option<Hsla> {
 pub(crate) fn picked_accent() -> Hsla {
     user_accent().unwrap_or_else(accent_color)
 }
-/// `.user-message-bubble`: a picked accent tints sent messages at 24%.
+/// Mix the active accent toward a brand colour, keeping the requested alpha.
+/// Themes with another accent carry their own hue into the atmosphere while
+/// retaining the cyan/azure light of Native Code.
+fn brand_mix(brand: u32, weight: f32, alpha: f32) -> Hsla {
+    let accent = picked_accent().to_rgb();
+    let brand: Hsla = rgb(brand).into();
+    let brand = brand.to_rgb();
+    let mix = |a: f32, b: f32| a + (b - a) * weight;
+    gpui::Rgba {
+        r: mix(accent.r, brand.r),
+        g: mix(accent.g, brand.g),
+        b: mix(accent.b, brand.b),
+        a: alpha,
+    }
+    .into()
+}
+/// Cyan light of the brand atmosphere, tinted by the active accent.
+pub(crate) fn brand_cyan(alpha: f32) -> Hsla {
+    brand_mix(BRAND_CYAN, 0.6, alpha)
+}
+/// Deep azure of the brand atmosphere, tinted by the active accent.
+pub(crate) fn brand_azure(alpha: f32) -> Hsla {
+    brand_mix(BRAND_AZURE, 0.5, alpha)
+}
+/// The hairline catch of light along a raised surface's top edge.
+pub(crate) fn edge_sheen() -> Hsla {
+    brand_cyan(if is_light() { 0.34 } else { 0.46 })
+}
+/// The outer glow of an active or focused interactive surface.
+pub(crate) fn brand_glow(alpha: f32) -> Hsla {
+    brand_cyan(alpha * if is_light() { 0.7 } else { 1. })
+}
+/// Accent ink for small labels. Light themes darken the accent so it clears
+/// AA on pale washes and paper.
+pub(crate) fn accent_text() -> Hsla {
+    let accent = picked_accent();
+    if is_light() {
+        let c = accent.to_rgb();
+        gpui::Rgba {
+            r: c.r * 0.82,
+            g: c.g * 0.82,
+            b: c.b * 0.82,
+            a: 1.,
+        }
+        .into()
+    } else {
+        accent
+    }
+}
+/// `.user-message-bubble`: the picked accent, or a brand wash by default.
 pub(crate) fn user_bubble_fill() -> Hsla {
-    user_accent().map_or(content(0.1), |a| a.opacity(0.24))
+    user_accent().map_or(
+        picked_accent().opacity(if is_light() { 0.12 } else { 0.18 }),
+        |a| a.opacity(0.24),
+    )
 }
 /// `.user-message-bubble[data-draft]`: an 8% wash inside a 38% dashed edge.
 pub(crate) fn draft_bubble_fill() -> Hsla {
-    user_accent().map_or(content(0.04), |a| a.opacity(0.08))
+    user_accent().map_or_else(
+        || brand_cyan(if is_light() { 0.06 } else { 0.08 }),
+        |a| a.opacity(0.08),
+    )
 }
 pub(crate) fn draft_bubble_edge() -> Hsla {
-    user_accent().map_or(content(0.3), |a| a.opacity(0.38))
+    user_accent().map_or_else(
+        || brand_cyan(if is_light() { 0.34 } else { 0.42 }),
+        |a| a.opacity(0.38),
+    )
 }
-/// `.primary-action` under `has-user-accent`: the accent, with black or white
-/// ink by its relative luminance; `None` keeps the default solid button.
-pub(crate) fn primary_action(enabled: bool) -> Option<(Hsla, Hsla)> {
-    let accent = user_accent()?;
+/// `.primary-action`: the active accent with black or white ink chosen by
+/// relative luminance, so the brand blue stays AA in both themes.
+pub(crate) fn primary_action(enabled: bool) -> (Hsla, Hsla) {
+    let accent = picked_accent();
     if !enabled {
-        return Some((accent.opacity(0.28), content(0.35)));
+        return (accent.opacity(0.28), content(0.35));
     }
     let rgba = accent.to_rgb();
     let linear = |v: f32| {
@@ -289,14 +351,14 @@ pub(crate) fn primary_action(enabled: bool) -> Option<(Hsla, Hsla)> {
         }
     };
     let luminance = 0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b);
-    Some((
+    (
         accent,
         if luminance > 0.179 {
             black(1.)
         } else {
             white(1.)
         },
-    ))
+    )
 }
 
 /// Selected text is tinted with the accent; light surfaces get a paler wash
@@ -305,18 +367,46 @@ pub(crate) fn text_selection() -> Hsla {
     accent_color().opacity(if is_light() { 0.2 } else { 0.35 })
 }
 
-/// Light mode lifts the solid composer off the matching page with a soft
-/// two-layer drop; dark mode's frosted box needs no shadow.
+/// The composer's resting elevation: a solid surface casts a soft two-layer
+/// drop in light mode, and the frosted dark box gets a deep contact shadow.
 pub(crate) fn composer_shadow() -> Vec<gpui::BoxShadow> {
-    if !is_light() {
-        return Vec::new();
+    if is_light() {
+        vec![
+            gpui::BoxShadow::new(px(0.), px(1.), black(0.05)).blur_radius(px(2.)),
+            gpui::BoxShadow::new(px(0.), px(8.), black(0.08))
+                .blur_radius(px(24.))
+                .spread_radius(px(-5.)),
+        ]
+    } else {
+        vec![
+            gpui::BoxShadow::new(px(0.), px(1.), black(0.32)).blur_radius(px(1.)),
+            gpui::BoxShadow::new(px(0.), px(12.), black(0.34))
+                .blur_radius(px(30.))
+                .spread_radius(px(-8.)),
+        ]
     }
-    vec![
-        gpui::BoxShadow::new(px(0.), px(1.), black(0.04)).blur_radius(px(2.)),
-        gpui::BoxShadow::new(px(0.), px(6.), black(0.07))
-            .blur_radius(px(20.))
-            .spread_radius(px(-4.)),
-    ]
+}
+
+/// Focused and running composers gain a contained cyan halo: a tight rim
+/// plus a soft bloom, never enough to obscure nearby transcript text.
+pub(crate) fn composer_lift(focused: bool, active: bool) -> Vec<gpui::BoxShadow> {
+    let mut shadows = composer_shadow();
+    if focused || active {
+        let level = if active { 1. } else { 0.75 };
+        // A crisp rim in the active accent, then a restrained bloom. Focus
+        // reads as a lit edge, never as a neon frame.
+        shadows.push(
+            gpui::BoxShadow::new(px(0.), px(0.), picked_accent().opacity(0.34 * level))
+                .blur_radius(px(1.5))
+                .spread_radius(px(1.)),
+        );
+        shadows.push(
+            gpui::BoxShadow::new(px(0.), px(0.), brand_glow(0.13 * level))
+                .blur_radius(px(24.))
+                .spread_radius(px(-4.)),
+        );
+    }
+    shadows
 }
 
 /// Light themes paint floating surfaces opaque instead of frosting them.
@@ -339,17 +429,27 @@ pub(crate) fn floating_fill() -> Hsla {
 }
 
 pub(crate) fn composer_border(focused: bool) -> Hsla {
-    content(if focused { 0.2 } else { 0.1 })
+    if focused {
+        // The lit edge takes the active accent so custom palettes keep their
+        // voice instead of turning Native Code blue.
+        picked_accent().opacity(if is_light() { 0.46 } else { 0.44 })
+    } else {
+        content(if is_light() { 0.1 } else { 0.085 })
+    }
 }
 
 pub(crate) fn title_tab_fill(selected: bool, hovered: bool) -> Hsla {
-    content(if selected {
-        0.1
-    } else if hovered {
-        0.07
+    if selected {
+        let alpha = match (is_light(), hovered) {
+            (true, true) => 0.17,
+            (true, false) => 0.125,
+            (false, true) => 0.22,
+            (false, false) => 0.16,
+        };
+        picked_accent().opacity(alpha)
     } else {
-        0.04
-    })
+        content(if hovered { 0.07 } else { 0.04 })
+    }
 }
 
 /// The plate for session tabs in the title bar.
@@ -676,8 +776,8 @@ mod composer_tests {
         configure(&preferences, false);
         assert_eq!(composer_fill(), content(0.03));
         assert_eq!(composer_blur(), 24.);
-        assert_eq!(composer_border(false), content(0.1));
-        assert_eq!(composer_border(true), content(0.2));
+        assert_eq!(composer_border(false), content(0.085));
+        assert_eq!(composer_border(true), picked_accent().opacity(0.44));
 
         preferences.theme = "light".into();
         preferences.theme_hue = 180;
@@ -686,7 +786,7 @@ mod composer_tests {
         assert_eq!(composer_fill(), gpui::hsla(0.5, 0.2, 0.97, 1.));
         assert_eq!(composer_blur(), 0.);
         assert_eq!(composer_border(false), content(0.1));
-        assert_eq!(composer_border(true), content(0.2));
+        assert_eq!(composer_border(true), picked_accent().opacity(0.46));
     }
 
     #[test]

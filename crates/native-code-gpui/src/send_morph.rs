@@ -139,18 +139,9 @@ impl Morph {
     }
 }
 
-/// The colours: a fill (accent, or the inverse of the surface), its ink.
+/// The colours: the active brand accent and its AA-contrasting ink.
 fn palette(enabled: bool) -> (Hsla, Hsla) {
-    if let Some(pair) = primary_action(enabled) {
-        return pair;
-    }
-    let light = is_light();
-    let solid: fn(f32) -> Hsla = if light { black } else { white };
-    let ink: fn(f32) -> Hsla = if light { white } else { black };
-    (
-        solid(if enabled { 1. } else { 0.3 }),
-        ink(if enabled { 1. } else { 0.4 }),
-    )
+    primary_action(enabled)
 }
 
 fn shade(color: Hsla, by: f32) -> Hsla {

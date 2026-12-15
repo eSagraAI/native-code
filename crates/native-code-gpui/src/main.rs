@@ -9,6 +9,7 @@ mod app_log;
 mod app_menu;
 mod arcade;
 mod assets;
+mod atmosphere;
 mod automations;
 mod changes;
 mod composer_completion;

@@ -16,7 +16,7 @@ const SNAPSHOT_CHARS: usize = 64_000;
 /// BtwSheet's `max-w-4xl`.
 const SHEET_WIDTH: f32 = 896.;
 /// The composer box radius the morph starts and ends on.
-const BOX_RADIUS: f32 = 12.;
+const BOX_RADIUS: f32 = COMPOSER_RADIUS;
 /// `--radius-lg`, the sheet's resting top corners.
 const SHEET_RADIUS: f32 = 8.;
 const OPEN_MS: f32 = 360.;
@@ -1378,7 +1378,7 @@ impl Btw {
                 .rounded(px(BOX_RADIUS))
                 .border_1()
                 .border_color(composer_border(focused))
-                .shadow(composer_shadow())
+                .shadow(composer_lift(focused, running))
                 .flex()
                 .flex_col()
                 .on_mouse_down(
@@ -1388,7 +1388,7 @@ impl Btw {
                     }),
                 )
                 .child(self.side_box.probe())
-                .child(composer_surface(BOX_RADIUS))
+                .child(composer_surface(BOX_RADIUS, focused))
                 .child(
                     div()
                         .px_3()
