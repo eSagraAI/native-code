@@ -30,8 +30,10 @@ procedencia y las obligaciones de licencia están documentadas en
 > tema por defecto azul grafito y recursos de Windows documentados en
 > [`docs/BRANDING.md`](docs/BRANDING.md). Los bundles JS del editor y de ajustes
 > se regeneran de forma determinista con `npm run editor:build` desde
-> [`scripts/editor-tools`](scripts/editor-tools/README.md) (F2). Los componentes
-> pendientes de F4 conservan la allowlist de
+> [`scripts/editor-tools`](scripts/editor-tools/README.md) (F2). El fork GPUI
+> está fijado a upstream y sus parches se materializan desde
+> [`scripts/gpui-fork`](docs/GPUI_FORK.md) (F3). Los componentes pendientes de
+> F4 conservan la allowlist de
 > [`docs/adr/0007-nomenclatura-y-datos-native-code.md`](docs/adr/0007-nomenclatura-y-datos-native-code.md).
 > Consulta [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) y
 > [`docs/VERIFICATION.md`](docs/VERIFICATION.md) para el estado real de
@@ -136,8 +138,10 @@ npm run dev -- --cwd /ruta/al/proyecto
 | `npm run branding` | Regenera `icon.png`, `icon.ico`, `icon.icns`, la plantilla de barra de menú y el icono embebido desde los SVG de `assets/branding/` (requiere Edge/Chrome). |
 | `npm run editor:build` | Regenera `native-editor.js`, `native-format.js`, `editor-palettes.json`, `settings-arcade.js` y `native-editor.LICENSE.txt` desde `scripts/editor-tools` (requiere `npm ci --prefix scripts/editor-tools` una vez). |
 | `npm run editor:check` | Comprueba sin dependencias npm que las fuentes del editor y los bundles versionados coinciden con `sources.lock.json` y que la licencia está presente. `npm run check` ya lo ejecuta. |
-| `npm run check` | Comprobación completa local: higiene del repositorio, deriva de bundles del editor, pruebas de scripts y Rust (`cargo fmt`, `clippy` estricto y tests de `native-code-core` y `native-code-gpui`). Requiere Rust. |
-| `npm run check:fast` | Higiene del repositorio + deriva de bundles del editor + pruebas de scripts, sin Rust. Útil en iteraciones rápidas o máquinas sin toolchain. |
+| `npm run gpui:check` | Verifica sin red que `vendor/gpui-pre*` y los parches coinciden con `scripts/gpui-fork/local.lock.json`; integrado en `npm run check`. |
+| `npm run gpui:sync` | Materializador del fork GPUI (`node scripts/gpui-fork/sync.mjs verify` reconstruye y compara con el vendor; ver [`docs/GPUI_FORK.md`](docs/GPUI_FORK.md)). |
+| `npm run check` | Comprobación completa local: higiene del repositorio, deriva de bundles del editor y del fork GPUI, pruebas de scripts y Rust (`cargo fmt`, `clippy` estricto y tests de `native-code-core` y `native-code-gpui`). Requiere Rust. |
+| `npm run check:fast` | Higiene del repositorio + deriva de bundles del editor + fork GPUI + pruebas de scripts, sin Rust. Útil en iteraciones rápidas o máquinas sin toolchain. |
 | `npm run check:scripts` | Solo las pruebas de scripts Node.js. |
 | `npm run check:repo` | Solo higiene: archivos obligatorios, sin workflows, includes de Rust y enlaces Markdown. |
 | `npm run hooks:install` | Configura Git para usar los hooks versionados en `.githooks/` (`pre-push`). |
@@ -270,7 +274,8 @@ de la app.
 ├── crates/native-code-gpui/assets/
 │                          Iconos, paletas, bundles JS embebidos y licencias
 ├── scripts/               dev/build-native, check*, hooks, empaquetado, perf
-│   └── editor-tools/      Proyecto Node separado para regenerar bundles del editor (npm ci propio)
+│   ├── editor-tools/      Proyecto Node separado para regenerar bundles del editor (npm ci propio)
+│   └── gpui-fork/         Upstream fijado, parches y materializador del fork GPUI
 ├── docs/                  Documentación, ADR, guías y licencias de terceros
 ├── .github/               Plantillas de PR e issues (sin workflows)
 ├── .githooks/             Hook pre-push opcional (CI local)
@@ -321,6 +326,7 @@ Las reglas completas, plantillas y convenciones están en
 | [`NOTICE`](NOTICE) | Avisos de componentes y marcas de terceros. |
 | [`docs/licenses/`](docs/licenses/) | Textos de licencias de terceros (GPUI Apache-2.0, Mermaid MIT). |
 | [`docs/BRANDING.md`](docs/BRANDING.md) | Identidad visual, paleta, recursos y regeneración de iconos. |
+| [`docs/GPUI_FORK.md`](docs/GPUI_FORK.md) | Inventario de parches de `vendor/gpui-pre*` y procedimiento de actualización. |
 
 ## Marca e identidad
 

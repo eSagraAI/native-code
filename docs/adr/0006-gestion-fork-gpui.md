@@ -64,6 +64,23 @@ deseadas.
 - **Permitir captura de pantalla o `zed-scap`:** descartado por política de
   seguridad del proyecto.
 
+## Implementación de F3 (2026-12-15)
+
+La instantánea upstream se fijó en `scripts/gpui-fork/upstream.lock.json`
+(crates `gpui-pre*` 0.3.9 de crates.io, snapshot Zed
+`93d745668805029476e6d7fbb19652116fed51de`, con SHA-256 de cada `.crate`). Los
+cambios locales se guardan como parches unificados en
+`scripts/gpui-fork/patches/*.patch`; `vendor/gpui-pre*` se materializa desde
+ellos y `scripts/gpui-fork/local.lock.json` detecta ediciones sin parche.
+
+- `npm run gpui:check`: comprobación offline integrada en `npm run check`.
+- `node scripts/gpui-fork/sync.mjs verify`: reconstruye desde upstream y compara
+  con `vendor/` (validado el 2026-12-15).
+- `extract`, `materialize` y `export`: procedimiento de actualización
+  documentado en [`docs/GPUI_FORK.md`](../GPUI_FORK.md), junto con el inventario
+  completo de 37 archivos parcheados y la lista de verificación manual de
+  Windows.
+
 ## Referencias
 
 - `vendor/gpui-pre/`, `vendor/gpui-pre-*/`

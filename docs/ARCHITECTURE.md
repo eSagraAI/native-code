@@ -57,6 +57,7 @@
 | `crates/native-code-gpui/assets/` | Iconos, paletas, bundles JS embebidos (editor, formateo, arcade), ejemplos de visuales y sus licencias. |
 | `scripts/` | `dev-native.mjs`, `build-native.mjs`, `bundle-native-macos.sh`, `package-native.mjs`, `native-installer.nsi`, `perf/` y pruebas de scripts. |
 | `scripts/editor-tools/` | Proyecto Node.js separado (npm ci propio) que regenera `native-editor.js`, `native-format.js`, `editor-palettes.json`, `settings-arcade.js` y `native-editor.LICENSE.txt`; su manifiesto `sources.lock.json` permite detectar deriva sin dependencias npm. |
+| `scripts/gpui-fork/` | Instantánea upstream fijada (`upstream.lock.json`), parches locales (`patches/*.patch`), manifiesto `local.lock.json` y materializador `sync.mjs` del fork GPUI. |
 | `docs/` | Documentación del proyecto, ADR, licencias y guías. |
 
 ## Workspace Cargo y build

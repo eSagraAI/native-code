@@ -10,6 +10,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 Primera versión propia de Native Code; reinicia la numeración respecto a la
 base heredada `0.16.0`.
 
+### Añadido (F3 — fork GPUI gestionado)
+
+- Instantánea upstream fijada en `scripts/gpui-fork/upstream.lock.json` (crates
+  `gpui-pre*` 0.3.9 de crates.io, SHA-256 por `.crate`, snapshot Zed
+  `93d7456…`).
+- Parches locales completos separados por crate en
+  `scripts/gpui-fork/patches/*.patch` (37 archivos) y manifiesto offline
+  `local.lock.json`; materializador `sync.mjs` con `extract`, `materialize`,
+  `export` y `verify`.
+- `npm run gpui:check` integrado en `npm run check`; `docs/GPUI_FORK.md` con
+  inventario por archivo, motivos, procedimiento de actualización y checklist
+  manual de Windows.
+- `node scripts/gpui-fork/sync.mjs verify` validado con la instantánea actual:
+  upstream 0.3.9 + 5 parches reproduce los 5 crates de `vendor/`.
+
 ### Añadido (F2 — tooling del editor)
 
 - Proyecto Node separado `scripts/editor-tools/` con versiones fijadas

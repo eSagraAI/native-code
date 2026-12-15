@@ -21,6 +21,10 @@ resume el estado real; el registro de verificaciones está en
 - **Identidad visual (F1)**: logotipo, iconos de Windows y tema por defecto son
   propios (ver [`BRANDING.md`](BRANDING.md)). El `Assets.car` Liquid Glass de
   macOS 26 se generará al verificar ese port; el bundle usa `icon.icns`.
+- **Fork GPUI (F3)**: parches locales documentados y verificados contra la
+  instantánea `gpui-pre*` 0.3.9 fijada (ver [`GPUI_FORK.md`](GPUI_FORK.md)). Los
+  parches de macOS/Linux se conservan y compilan cuando se aborden esos ports,
+  pero no se ejecutan en Windows.
 - **Sin GitHub Actions ni releases propias**: las Actions están desactivadas y
   no hay feed de actualizaciones ni publicación de binarios. Está planificado en
   F5. La CI es local (`npm run check`).

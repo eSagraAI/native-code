@@ -1,0 +1,1741 @@
+diff --git a/src/gpui_apple.rs b/src/gpui_apple.rs
+--- a/src/gpui_apple.rs
++++ b/src/gpui_apple.rs
+@@ -7,7 +7,7 @@
+ 
+ mod dispatcher;
+ pub mod keychain;
++pub mod metal_atlas;
+-mod metal_atlas;
+ pub mod metal_renderer;
+ pub mod thermal;
+ 
+diff --git a/src/metal_atlas.rs b/src/metal_atlas.rs
+--- a/src/metal_atlas.rs
++++ b/src/metal_atlas.rs
+@@ -7,7 +7,55 @@
+ };
+ use metal::Device;
+ use parking_lot::Mutex;
++use std::{
++    borrow::Cow,
++    sync::atomic::{AtomicU64, Ordering},
++};
++
++/// Bytes of atlas textures alive, monochrome then polychrome, for diagnostics.
++static TEXTURE_BYTES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
++static TEXTURE_COUNT: AtomicU64 = AtomicU64::new(0);
++/// Bytes of live tiles by key: glyphs, SVGs, images.
++static TILE_BYTES: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
++
++/// Sprite atlas memory across every window, for diagnostics.
++#[derive(Clone, Copy, Debug, Default)]
++pub struct AtlasMemory {
++    pub monochrome: u64,
++    pub polychrome: u64,
++    pub textures: u64,
++    pub glyph_tiles: u64,
++    pub svg_tiles: u64,
++    pub image_tiles: u64,
++}
++
++pub fn atlas_memory() -> AtlasMemory {
++    AtlasMemory {
++        monochrome: TEXTURE_BYTES[0].load(Ordering::Relaxed),
++        polychrome: TEXTURE_BYTES[1].load(Ordering::Relaxed),
++        textures: TEXTURE_COUNT.load(Ordering::Relaxed),
++        glyph_tiles: TILE_BYTES[0].load(Ordering::Relaxed),
++        svg_tiles: TILE_BYTES[1].load(Ordering::Relaxed),
++        image_tiles: TILE_BYTES[2].load(Ordering::Relaxed),
++    }
++}
++
++fn tile_bytes(key: &AtlasKey, tile: &AtlasTile) -> (usize, u64) {
++    let bucket = match key {
++        AtlasKey::Glyph(_) => 0,
++        AtlasKey::Svg(_) => 1,
++        AtlasKey::Image(_) => 2,
++    };
++    let bpp = match key.texture_kind() {
++        AtlasTextureKind::Polychrome => 4,
++        _ => 1,
++    };
++    let size = tile.bounds.size;
++    (
++        bucket,
++        (size.width.0.max(0) as u64) * (size.height.0.max(0) as u64) * bpp,
++    )
++}
+-use std::borrow::Cow;
+ 
+ pub struct MetalAtlas(Mutex<AtlasState<MetalAtlasTextures>>);
+ 
+@@ -43,11 +91,39 @@
+         key: AtlasKey,
+         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
+     ) -> Result<Option<AtlasTile>> {
++        let mut state = self.0.lock();
++        if state.contains(&key) {
++            return state.get_or_insert_with(key, build);
++        }
++        let counted = key.clone();
++        let tile = state.get_or_insert_with(key, build)?;
++        if let Some(tile) = &tile {
++            let (bucket, bytes) = tile_bytes(&counted, tile);
++            TILE_BYTES[bucket].fetch_add(bytes, Ordering::Relaxed);
++        }
++        Ok(tile)
++    }
++
++    fn clear(&self) {
++        let mut state = self.0.lock();
++        for (key, tile) in state.tiles() {
++            let (bucket, bytes) = tile_bytes(key, tile);
++            TILE_BYTES[bucket].fetch_sub(bytes, Ordering::Relaxed);
++        }
++        // Frames still on the GPU hold their own texture references.
++        state.clear(|textures| {
++            drop(textures.monochrome_textures.drain());
++            drop(textures.polychrome_textures.drain());
++        });
+-        self.0.lock().get_or_insert_with(key, build)
+     }
+ 
+     fn remove(&self, key: &AtlasKey) {
++        let mut state = self.0.lock();
++        if let Some(tile) = state.tile(key) {
++            let (bucket, bytes) = tile_bytes(key, tile);
++            TILE_BYTES[bucket].fetch_sub(bytes, Ordering::Relaxed);
++        }
++        state.remove(key);
+-        self.0.lock().remove(key);
+     }
+ }
+ 
+@@ -162,6 +238,13 @@
+             metal::MTLStorageMode::Managed
+         });
+         let metal_texture = self.device.new_texture(&texture_descriptor);
++        let bytes = (size.width.0 as u64)
++            * (size.height.0 as u64)
++            * if kind == AtlasTextureKind::Polychrome {
++                4
++            } else {
++                1
++            };
+ 
+         let texture_list = match kind {
+             AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
+@@ -179,7 +262,11 @@
+             allocator: etagere::BucketedAtlasAllocator::new(size_to_etagere(size)),
+             metal_texture: AssertSend(metal_texture),
+             live_atlas_keys: 0,
++            bytes,
+         };
++        TEXTURE_BYTES[(kind == AtlasTextureKind::Polychrome) as usize]
++            .fetch_add(bytes, Ordering::Relaxed);
++        TEXTURE_COUNT.fetch_add(1, Ordering::Relaxed);
+ 
+         if let Some(ix) = index {
+             texture_list.textures[ix] = Some(atlas_texture);
+@@ -208,8 +295,17 @@
+     allocator: BucketedAtlasAllocator,
+     metal_texture: AssertSend<metal::Texture>,
+     live_atlas_keys: u32,
++    bytes: u64,
+ }
+ 
++impl Drop for MetalAtlasTexture {
++    fn drop(&mut self) {
++        TEXTURE_BYTES[(self.id.kind == AtlasTextureKind::Polychrome) as usize]
++            .fetch_sub(self.bytes, Ordering::Relaxed);
++        TEXTURE_COUNT.fetch_sub(1, Ordering::Relaxed);
++    }
++}
++
+ impl MetalAtlasTexture {
+     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
+         let allocation = self.allocator.allocate(size_to_etagere(size))?;
+diff --git a/src/metal_renderer.rs b/src/metal_renderer.rs
+--- a/src/metal_renderer.rs
++++ b/src/metal_renderer.rs
+@@ -1,14 +1,26 @@
++// Copyright 2022 - 2025 Zed Industries, Inc.
++// SPDX-License-Identifier: Apache-2.0
++// Modified by Monocode for alpha blending, backdrop blur, edge fades, text
++// reveal, rounded clipping and project-background compositing. See NOTICE.
+ use crate::metal_atlas::MetalAtlas;
+ use anyhow::{Context as _, Result};
+ use block2::RcBlock;
+ use core_graphics::geometry::CGSize;
+ use gpui::{
++    AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, Hsla, PaintSurface, Path, Point,
++    PrimitiveBatch, Quad, ScaledPixels, Scene, Size, point, size,
+-    AtlasTextureId, Background, Bounds, ContentMask, DevicePixels, PaintSurface, Path, Point,
+-    PrimitiveBatch, ScaledPixels, Scene, Size, point, size,
+ };
+ #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+ use image::RgbaImage;
++use objc2::{
++    msg_send,
++    rc::Retained,
++    runtime::{AnyClass, AnyObject},
++};
++
++// MPSImageGaussianBlur for frosted popovers.
++#[link(name = "MetalPerformanceShaders", kind = "framework")]
++unsafe extern "C" {}
+-use objc2::runtime::AnyObject;
+ 
+ use foreign_types::{ForeignType, ForeignTypeRef};
+ use metal::{
+@@ -23,7 +35,19 @@
+ };
+ use parking_lot::Mutex;
+ 
++use std::{
++    cell::Cell,
++    ffi::c_void,
++    mem,
++    mem::MaybeUninit,
++    ops::Range,
++    ptr, slice,
++    sync::{
++        Arc,
++        atomic::{AtomicU64, Ordering},
++    },
++    time::{Duration, Instant},
++};
+-use std::{cell::Cell, ffi::c_void, mem, mem::MaybeUninit, ops::Range, ptr, slice, sync::Arc};
+ 
+ // Exported to metal
+ pub(crate) type PointF = gpui::Point<f32>;
+@@ -38,7 +62,60 @@
+ /// Metal requires the offset a buffer is bound at to be 256-byte aligned.
+ const INSTANCE_BUFFER_ALIGNMENT: usize = 256;
+ const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
++const DEFAULT_INSTANCE_BUFFER_SIZE: usize = 2 * 1024 * 1024;
++/// A frame that grew the instance buffers raises it for good otherwise; this
++/// long under a quarter of it halves it again.
++const INSTANCE_BUFFER_SHRINK_AFTER: Duration = Duration::from_secs(5);
++/// Effect textures (edge fades, haze, frosted popovers) unused this long are
++/// dropped at the next frame and made again when the effect returns.
++const SCRATCH_IDLE: Duration = Duration::from_secs(2);
+ 
++static SCRATCH_BYTES: AtomicU64 = AtomicU64::new(0);
++static INSTANCE_BUFFER_BYTES: AtomicU64 = AtomicU64::new(DEFAULT_INSTANCE_BUFFER_SIZE as u64);
++/// Bumped to make each renderer give back its spare GPU memory on its next
++/// frame.
++static TRIM_GENERATION: AtomicU64 = AtomicU64::new(0);
++static RENDERERS: AtomicU64 = AtomicU64::new(0);
++static DRAWABLE_PIXELS: AtomicU64 = AtomicU64::new(0);
++
++/// GPU memory, for diagnostics.
++#[derive(Clone, Copy, Debug, Default)]
++pub struct GpuMemory {
++    /// Everything this process has allocated on the system GPU.
++    pub allocated: u64,
++    /// The instance buffer size each frame starts from.
++    pub instance_buffer: u64,
++    /// Effect textures the renderers keep between frames.
++    pub scratch: u64,
++    /// Live renderers, one per open window.
++    pub renderers: u64,
++    /// Drawable pixels summed over windows; each window keeps a path texture
++    /// and up to three drawables of this size at 4 bytes a pixel.
++    pub drawable_pixels: u64,
++    pub atlas: crate::metal_atlas::AtlasMemory,
++    /// How many times [`trim`] ran.
++    pub trims: u64,
++}
++
++pub fn gpu_memory() -> GpuMemory {
++    GpuMemory {
++        allocated: metal::Device::system_default()
++            .map_or(0, |device| device.current_allocated_size()),
++        instance_buffer: INSTANCE_BUFFER_BYTES.load(Ordering::Relaxed),
++        scratch: SCRATCH_BYTES.load(Ordering::Relaxed),
++        renderers: RENDERERS.load(Ordering::Relaxed),
++        drawable_pixels: DRAWABLE_PIXELS.load(Ordering::Relaxed),
++        atlas: crate::metal_atlas::atlas_memory(),
++        trims: TRIM_GENERATION.load(Ordering::Relaxed),
++    }
++}
++
++/// Ask every renderer to drop its instance buffers back to the default size on
++/// its next frame. Effect and path textures already go once unused.
++pub fn trim() {
++    TRIM_GENERATION.fetch_add(1, Ordering::Relaxed);
++}
++
+ pub type Context = Arc<Mutex<InstanceBufferPool>>;
+ pub type Renderer = MetalRenderer;
+ 
+@@ -55,13 +132,15 @@
+ pub struct InstanceBufferPool {
+     buffer_size: usize,
+     buffers: Vec<metal::Buffer>,
++    light_since: Option<Instant>,
+ }
+ 
+ impl Default for InstanceBufferPool {
+     fn default() -> Self {
+         Self {
++            buffer_size: DEFAULT_INSTANCE_BUFFER_SIZE,
+-            buffer_size: 2 * 1024 * 1024,
+             buffers: Vec::new(),
++            light_since: None,
+         }
+     }
+ }
+@@ -75,8 +154,25 @@
+     pub(crate) fn reset(&mut self, buffer_size: usize) {
+         self.buffer_size = buffer_size;
+         self.buffers.clear();
++        self.light_since = None;
++        INSTANCE_BUFFER_BYTES.store(buffer_size as u64, Ordering::Relaxed);
+     }
+ 
++    /// Halve the buffers after a quiet spell. Buffers still in flight at the
++    /// old size are dropped when they come back.
++    fn note_frame(&mut self, used: usize) {
++        if self.buffer_size <= DEFAULT_INSTANCE_BUFFER_SIZE
++            || used.saturating_mul(4) > self.buffer_size
++        {
++            self.light_since = None;
++            return;
++        }
++        let since = *self.light_since.get_or_insert_with(Instant::now);
++        if since.elapsed() >= INSTANCE_BUFFER_SHRINK_AFTER {
++            self.reset((self.buffer_size / 2).max(DEFAULT_INSTANCE_BUFFER_SIZE));
++        }
++    }
++
+     pub(crate) fn acquire(
+         &mut self,
+         device: &metal::Device,
+@@ -107,8 +203,57 @@
+     }
+ }
+ 
++impl Drop for MetalRenderer {
++    fn drop(&mut self) {
++        RENDERERS.fetch_sub(1, Ordering::Relaxed);
++        DRAWABLE_PIXELS.fetch_sub(self.drawable_pixels, Ordering::Relaxed);
++    }
++}
++
++/// Monocode: whether drawn frames reach the screen. A window can keep
++/// drawing every frame while the compositor shows none of them (seen after a
++/// file drop, until a resize); Metal reports a presented time of 0 for each
++/// frame that was never shown.
++#[derive(Default)]
++pub struct PresentStats {
++    presented: AtomicU64,
++    skipped: AtomicU64,
++    /// Consecutive frames not shown, reset by the next one that is.
++    skipped_streak: AtomicU64,
++}
++
++impl PresentStats {
++    pub fn presented(&self) -> u64 {
++        self.presented.load(Ordering::Relaxed)
++    }
++    pub fn skipped(&self) -> u64 {
++        self.skipped.load(Ordering::Relaxed)
++    }
++    pub fn skipped_streak(&self) -> u64 {
++        self.skipped_streak.load(Ordering::Relaxed)
++    }
++    fn record(&self, shown: bool) {
++        if shown {
++            self.presented.fetch_add(1, Ordering::Relaxed);
++            self.skipped_streak.store(0, Ordering::Relaxed);
++        } else {
++            self.skipped.fetch_add(1, Ordering::Relaxed);
++            self.skipped_streak.fetch_add(1, Ordering::Relaxed);
++        }
++    }
++}
++
++/// Monocode: logs a main-thread wait long enough to freeze the window.
++fn log_slow(what: &str, since: Instant) {
++    let elapsed = since.elapsed();
++    if elapsed >= Duration::from_millis(150) {
++        log::warn!("renderer blocked {}ms {what}", elapsed.as_millis());
++    }
++}
++
+ pub struct MetalRenderer {
+     device: metal::Device,
++    present_stats: Arc<PresentStats>,
+     layer: Option<metal::MetalLayer>,
+     is_apple_gpu: bool,
+     is_unified_memory: bool,
+@@ -124,6 +269,20 @@
+     monochrome_sprites_pipeline_state: metal::RenderPipelineState,
+     polychrome_sprites_pipeline_state: metal::RenderPipelineState,
+     surfaces_pipeline_state: metal::RenderPipelineState,
++    backdrop_composite_pipeline_state: metal::RenderPipelineState,
++    /// `MPSImageGaussianBlur` kernels by sigma, most recently used last.
++    backdrop_kernels: Vec<(f32, Retained<AnyObject>)>,
++    /// The snapshot and blurred copy of the last backdrop region, reused
++    /// while a popover keeps its size.
++    backdrop_scratch: Option<(metal::Texture, metal::Texture)>,
++    backdrop_used: Option<Instant>,
++    edge_fade_pipeline_state: metal::RenderPipelineState,
++    text_reveal_pipeline_state: metal::RenderPipelineState,
++    edge_fade_scratch: Vec<(metal::Texture, metal::Texture)>,
++    edge_fade_used: Vec<Instant>,
++    background_pipeline_state: metal::RenderPipelineState,
++    background_blurs: Vec<(metal::Texture, metal::Texture)>,
++    background_blur_used: Vec<Instant>,
+     unit_vertices: metal::Buffer,
+     #[allow(clippy::arc_with_non_send_sync)]
+     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+@@ -131,7 +290,12 @@
+     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
+     path_intermediate_texture: Option<metal::Texture>,
+     path_intermediate_msaa_texture: Option<metal::Texture>,
++    /// Paths need a window-sized texture; it is made by the first frame that
++    /// draws one and dropped once none has for a while.
++    paths_used: Option<Instant>,
++    trim_generation: u64,
+     path_sample_count: u32,
++    drawable_pixels: u64,
+     /// Offscreen render target reused across `render_scene` calls when
+     /// rendering headlessly without reading pixels back.
+     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+@@ -180,11 +344,17 @@
+         // Support direct-to-display rendering if the window is not transparent
+         // https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos
+         layer.set_opaque(!transparent);
++        // Monocode: keep Core Animation's default of three drawables. With
++        // two, a frame drawn while the window server still holds both (one
++        // shown, one queued) blocks the main thread in `nextDrawable` until
++        // its 1s timeout. That happened on every screenshot thumbnail drop:
++        // the window turning key draws synchronously while the overlay holds
++        // the previous frames, freezing the window for a second. The third
++        // drawable costs one window of pixels.
+         layer.set_maximum_drawable_count(3);
++        // Monocode: backdrop blur copies already drawn pixels out of the
++        // drawable, so it must stay readable in every build, not only for
++        // visual tests and UI automation screenshots.
+-        // Allow texture reading for visual tests and UI automation screenshots
+-        // (captures without ScreenCaptureKit). Only debug builds pay the
+-        // presentation cost, even when `test-support` is compiled in.
+-        #[cfg(all(feature = "test-support", debug_assertions))]
+         layer.set_framebuffer_only(false);
+         // metal-rs doesn't bind these setters, so view the same object through
+         // objc2's typed CAMetalLayer binding.
+@@ -360,6 +530,39 @@
+             MTLPixelFormat::BGRA8Unorm,
+         );
+ 
++        let backdrop_composite_pipeline_state = build_backdrop_pipeline_state(
++            &device,
++            &library,
++            "backdrop_composite",
++            "backdrop_composite_vertex",
++            "backdrop_composite_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        );
++        let edge_fade_pipeline_state = build_backdrop_pipeline_state(
++            &device,
++            &library,
++            "edge_fade",
++            "backdrop_composite_vertex",
++            "edge_fade_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        );
++        let text_reveal_pipeline_state = build_backdrop_pipeline_state(
++            &device,
++            &library,
++            "text_reveal",
++            "backdrop_composite_vertex",
++            "text_reveal_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        );
++        let background_pipeline_state = build_backdrop_pipeline_state(
++            &device,
++            &library,
++            "project_background",
++            "backdrop_composite_vertex",
++            "project_background_fragment",
++            MTLPixelFormat::BGRA8Unorm,
++        );
++
+         let command_queue = device.new_command_queue();
+         let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
+         let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), supports_shared_storage));
+@@ -383,8 +586,10 @@
+             CFRetained::from_raw(ptr::NonNull::new(cache).expect("CoreVideo returned a null cache"))
+         };
+ 
++        RENDERERS.fetch_add(1, Ordering::Relaxed);
+         Self {
+             device,
++            present_stats: Arc::default(),
+             layer,
+             presents_with_transaction: false,
+             is_apple_gpu,
+@@ -399,13 +604,27 @@
+             monochrome_sprites_pipeline_state,
+             polychrome_sprites_pipeline_state,
+             surfaces_pipeline_state,
++            backdrop_composite_pipeline_state,
++            backdrop_kernels: Vec::new(),
++            backdrop_scratch: None,
++            backdrop_used: None,
++            edge_fade_pipeline_state,
++            text_reveal_pipeline_state,
++            edge_fade_scratch: Vec::new(),
++            edge_fade_used: Vec::new(),
++            background_pipeline_state,
++            background_blurs: Vec::new(),
++            background_blur_used: Vec::new(),
+             unit_vertices,
+             instance_buffer_pool,
+             sprite_atlas,
+             core_video_texture_cache,
+             path_intermediate_texture: None,
+             path_intermediate_msaa_texture: None,
++            paths_used: None,
++            trim_generation: 0,
+             path_sample_count: PATH_SAMPLE_COUNT,
++            drawable_pixels: 0,
+             #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
+             headless_render_target: None,
+         }
+@@ -433,14 +652,32 @@
+         }
+     }
+ 
++    pub fn present_stats(&self) -> &Arc<PresentStats> {
++        &self.present_stats
++    }
++
+     pub fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
+         if let Some(layer) = &self.layer {
+             layer.set_drawable_size(CGSize::new(size.width.0 as f64, size.height.0 as f64));
+         }
++        let pixels = (size.width.0.max(0) as u64) * (size.height.0.max(0) as u64);
++        DRAWABLE_PIXELS.fetch_sub(self.drawable_pixels, Ordering::Relaxed);
++        DRAWABLE_PIXELS.fetch_add(pixels, Ordering::Relaxed);
++        self.drawable_pixels = pixels;
+-        self.update_path_intermediate_textures(size);
+     }
+ 
++    /// Make the path textures for a frame of `size` that draws paths.
+     fn update_path_intermediate_textures(&mut self, size: Size<DevicePixels>) {
++        self.paths_used = Some(Instant::now());
++        if self
++            .path_intermediate_texture
++            .as_ref()
++            .is_some_and(|texture| {
++                texture.width() == size.width.0 as u64 && texture.height() == size.height.0 as u64
++            })
++        {
++            return;
++        }
+         // We are uncertain when this happens, but sometimes size can be 0 here. Most likely before
+         // the layout pass on window creation. Zero-sized texture creation causes SIGABRT.
+         // https://github.com/zed-industries/zed/issues/36229
+@@ -504,7 +741,11 @@
+             (viewport_size.width.ceil() as i32).into(),
+             (viewport_size.height.ceil() as i32).into(),
+         );
++        // Monocode: log main-thread waits, which freeze the whole window.
++        let waited = Instant::now();
++        let next_drawable = layer.next_drawable();
++        log_slow("waiting for a drawable", waited);
++        let drawable = if let Some(drawable) = next_drawable {
+-        let drawable = if let Some(drawable) = layer.next_drawable() {
+             drawable
+         } else {
+             log::error!(
+@@ -522,9 +763,26 @@
+             }
+         };
+ 
++        {
++            let stats = self.present_stats.clone();
++            let block = RcBlock::new(move |drawable: ptr::NonNull<AnyObject>| {
++                // SAFETY: Metal passes the drawable this handler was added to.
++                let time: f64 = unsafe { msg_send![drawable.as_ref(), presentedTime] };
++                stats.record(time > 0.0);
++            });
++            // SAFETY: `addPresentedHandler:` copies the block; the drawable is
++            // a valid CAMetalDrawable that has not been presented yet.
++            unsafe {
++                let drawable: &AnyObject = &*drawable.as_ptr().cast();
++                let _: () = msg_send![drawable, addPresentedHandler: &*block];
++            }
++        }
++
+         if self.presents_with_transaction {
+             command_buffer.commit();
++            let waited = Instant::now();
+             command_buffer.wait_until_scheduled();
++            log_slow("waiting for the GPU to schedule a frame", waited);
+             drawable.present();
+         } else {
+             command_buffer.present_drawable(drawable);
+@@ -555,6 +813,9 @@
+                 scene.surfaces.len(),
+             )
+         })?;
++        if !scene.paths.is_empty() {
++            self.update_path_intermediate_textures(viewport_size);
++        }
+         let command_buffer = self.draw_primitives_to_texture(
+             scene,
+             &instance_bindings,
+@@ -563,6 +824,17 @@
+             viewport_size,
+         )?;
+ 
++        let used = writer.used();
++        let trim_generation = TRIM_GENERATION.load(Ordering::Relaxed);
++        if self.trim_generation != trim_generation {
++            self.trim_generation = trim_generation;
++            self.instance_buffer_pool
++                .lock()
++                .reset(DEFAULT_INSTANCE_BUFFER_SIZE);
++        }
++        self.instance_buffer_pool.lock().note_frame(used);
++        self.release_idle_scratch();
++
+         let instance_buffer_pool = self.instance_buffer_pool.clone();
+         let instance_buffer = Cell::new(Some(writer.finish()));
+         let block = RcBlock::new(move |_: ptr::NonNull<AnyObject>| {
+@@ -709,6 +981,47 @@
+         })
+     }
+ 
++    /// Drop effect textures no recent frame drew with. Encoded frames keep
++    /// their own references until the GPU finishes with them.
++    fn release_idle_scratch(&mut self) {
++        let now = Instant::now();
++        let idle = |used: &Instant| now.duration_since(*used) >= SCRATCH_IDLE;
++        // Nested effects use every shallower depth, so only the deepest go.
++        while self.edge_fade_used.last().is_some_and(idle) {
++            self.edge_fade_used.pop();
++            self.edge_fade_scratch.pop();
++        }
++        self.edge_fade_scratch.truncate(self.edge_fade_used.len());
++        while self.background_blur_used.last().is_some_and(idle) {
++            self.background_blur_used.pop();
++            self.background_blurs.pop();
++        }
++        self.background_blurs
++            .truncate(self.background_blur_used.len());
++        if self.backdrop_used.as_ref().is_none_or(idle) {
++            self.backdrop_scratch = None;
++            self.backdrop_used = None;
++        }
++        if self.paths_used.as_ref().is_none_or(idle) {
++            self.path_intermediate_texture = None;
++            self.path_intermediate_msaa_texture = None;
++            self.paths_used = None;
++        }
++        let bytes = self
++            .edge_fade_scratch
++            .iter()
++            .chain(&self.background_blurs)
++            .chain(&self.backdrop_scratch)
++            .map(|(a, b)| texture_bytes(a) + texture_bytes(b))
++            .sum::<u64>()
++            + self
++                .path_intermediate_texture
++                .as_ref()
++                .map_or(0, |texture| texture_bytes(texture));
++        // Several windows share the total; the last frame's renderer reports.
++        SCRATCH_BYTES.store(bytes, Ordering::Relaxed);
++    }
++
+     fn draw_primitives_to_texture(
+         &mut self,
+         scene: &Scene,
+@@ -728,13 +1041,109 @@
+             Some(metal::MTLClearColor::new(0., 0., 0., alpha)),
+         );
+ 
++        let mut fade_layers: Vec<(Bounds<ScaledPixels>, Option<Bounds<ScaledPixels>>, usize)> =
++            Vec::new();
+         for batch in scene.batches() {
+             match batch {
+                 PrimitiveBatch::Shadows(range) => {
+                     self.draw_shadows(range, instance_bindings, viewport_size, command_encoder)
+                 }
+                 PrimitiveBatch::Quads(range) => {
++                    // A marked quad first frosts what is already drawn behind it.
++                    let mut start = range.start;
++                    for ix in range.clone() {
++                        let quad = &scene.quads[ix];
++                        let fade = edge_fade_kind(quad);
++                        let sigma = backdrop_sigma(quad);
++                        if fade.is_none() && sigma.is_none() {
++                            continue;
++                        }
++                        self.draw_quads(
++                            start..ix,
++                            instance_bindings,
++                            viewport_size,
++                            command_encoder,
++                        );
++                        command_encoder.end_encoding();
++                        if let Some(begin) = fade {
++                            if begin {
++                                // GPUI can batch disjoint labels' begin markers
++                                // together, followed by their text and then their
++                                // end markers. Keep each snapshot paired with its
++                                // own bounds instead of assuming LIFO ordering.
++                                let mut depth = 0;
++                                while fade_layers
++                                    .iter()
++                                    .any(|(_, region, slot)| region.is_some() && *slot == depth)
++                                {
++                                    depth += 1;
++                                }
++                                let region = self.begin_edge_fade(
++                                    quad,
++                                    depth,
++                                    texture,
++                                    viewport_size,
++                                    command_buffer,
++                                );
++                                if is_background_marker(quad) {
++                                    if let Some(region) = region {
++                                        self.composite_background(
++                                            quad,
++                                            region,
++                                            depth,
++                                            texture,
++                                            viewport_size,
++                                            command_buffer,
++                                            true,
++                                        );
++                                    }
++                                }
++                                fade_layers.push((quad.bounds, region, depth));
++                            } else if let Some(ix) = fade_layers
++                                .iter()
++                                .rposition(|(bounds, _, _)| *bounds == quad.bounds)
++                            {
++                                let (_, region, depth) = fade_layers.remove(ix);
++                                if let Some(region) = region {
++                                    if is_background_marker(quad) {
++                                        self.composite_background(
++                                            quad,
++                                            region,
++                                            depth,
++                                            texture,
++                                            viewport_size,
++                                            command_buffer,
++                                            false,
++                                        );
++                                    } else {
++                                        self.end_edge_fade(
++                                            quad,
++                                            region,
++                                            depth,
++                                            texture,
++                                            viewport_size,
++                                            command_buffer,
++                                        );
++                                    }
++                                }
++                            }
++                        } else if let Some(sigma) = sigma {
++                            self.blur_backdrop(quad, sigma, texture, viewport_size, command_buffer);
++                        }
++                        command_encoder = new_command_encoder_for_texture(
++                            command_buffer,
++                            texture,
++                            viewport_size,
++                            None,
++                        );
++                        start = if fade.is_some() { ix + 1 } else { ix };
++                    }
++                    self.draw_quads(
++                        start..range.end,
++                        instance_bindings,
++                        viewport_size,
++                        command_encoder,
++                    )
+-                    self.draw_quads(range, instance_bindings, viewport_size, command_encoder)
+                 }
+                 PrimitiveBatch::Paths(range) => {
+                     let paths = &scene.paths[range];
+@@ -913,6 +1322,397 @@
+         );
+     }
+ 
++    // Capture the background before a masked group. Mixing that snapshot back
++    // after drawing the group fades its text, images and fills together without
++    // adding an opaque gradient over a translucent native window.
++    fn begin_edge_fade(
++        &mut self,
++        quad: &Quad,
++        depth: usize,
++        target: &metal::TextureRef,
++        viewport: Size<DevicePixels>,
++        command: &metal::CommandBufferRef,
++    ) -> Option<Bounds<ScaledPixels>> {
++        let bounds = quad
++            .bounds
++            .intersect(&quad.content_mask.bounds)
++            .intersect(&Bounds::new(
++                point(ScaledPixels(0.), ScaledPixels(0.)),
++                size(
++                    ScaledPixels(i32::from(viewport.width) as f32),
++                    ScaledPixels(i32::from(viewport.height) as f32),
++                ),
++            ));
++        let left = bounds.left().0.ceil();
++        let top = bounds.top().0.ceil();
++        let width = (bounds.right().0.floor() - left).max(0.) as u64;
++        let height = (bounds.bottom().0.floor() - top).max(0.) as u64;
++        if width == 0 || height == 0 {
++            return None;
++        }
++        let reusable = self
++            .edge_fade_scratch
++            .get(depth)
++            .is_some_and(|(before, _)| {
++                before.width() == width
++                    && before.height() == height
++                    && before.pixel_format() == target.pixel_format()
++            });
++        if !reusable {
++            let make = || {
++                let desc = metal::TextureDescriptor::new();
++                desc.set_width(width);
++                desc.set_height(height);
++                desc.set_pixel_format(target.pixel_format());
++                desc.set_storage_mode(metal::MTLStorageMode::Private);
++                desc.set_usage(metal::MTLTextureUsage::ShaderRead);
++                self.device.new_texture(&desc)
++            };
++            let pair = (make(), make());
++            if depth == self.edge_fade_scratch.len() {
++                self.edge_fade_scratch.push(pair);
++            } else {
++                self.edge_fade_scratch[depth] = pair;
++            }
++        }
++        touch(&mut self.edge_fade_used, depth);
++        let region = Bounds::new(
++            point(ScaledPixels(left), ScaledPixels(top)),
++            size(ScaledPixels(width as f32), ScaledPixels(height as f32)),
++        );
++        copy_fade_region(command, target, &self.edge_fade_scratch[depth].0, region);
++        Some(region)
++    }
++
++    fn end_edge_fade(
++        &self,
++        quad: &Quad,
++        region: Bounds<ScaledPixels>,
++        depth: usize,
++        target: &metal::TextureRef,
++        viewport: Size<DevicePixels>,
++        command: &metal::CommandBufferRef,
++    ) {
++        let (before, after) = &self.edge_fade_scratch[depth];
++        copy_fade_region(command, target, after, region);
++        let text_reveal = quad.border_color.h == TEXT_REVEAL_END;
++        let corner_clip = quad.border_color.h == CORNER_CLIP_END;
++        let params = BackdropCompositeParams {
++            origin: [region.left().0, region.top().0],
++            size: [region.size.width.0, region.size.height.0],
++            region_origin: [quad.bounds.left().0, quad.bounds.top().0],
++            region_size: [quad.bounds.size.width.0, quad.bounds.size.height.0],
++            viewport_size: [
++                i32::from(viewport.width) as f32,
++                i32::from(viewport.height) as f32,
++            ],
++            corner_radius: if corner_clip {
++                quad.bounds.size.width.0.min(quad.bounds.size.height.0)
++            } else if text_reveal {
++                (quad.border_color.s * 2. - 1.) * EDGE_FADE_MAX
++            } else {
++                quad.border_color.s * EDGE_FADE_MAX
++            },
++            // A negative padding selects the horizontal mask. Keep it
++            // negative without a right ramp, so only the left edge fades.
++            padding: if corner_clip {
++                // Below the horizontal ramp range: a circular corner mask,
++                // followed by its clockwise corner index from the top left.
++                -2. * EDGE_FADE_MAX - (quad.border_color.s * 4.).round()
++            } else if text_reveal {
++                (quad.border_color.l * 2. - 1.) * EDGE_FADE_MAX
++            } else if quad.border_color.h == HORIZONTAL_FADE_END {
++                -(quad.border_color.l * EDGE_FADE_MAX).max(1e-3)
++            } else {
++                quad.border_color.l * EDGE_FADE_MAX
++            },
++        };
++        let encoder = new_command_encoder_for_texture(command, target, viewport, None);
++        encoder.set_render_pipeline_state(if text_reveal {
++            &self.text_reveal_pipeline_state
++        } else {
++            &self.edge_fade_pipeline_state
++        });
++        let ptr = &params as *const BackdropCompositeParams as *const c_void;
++        let len = mem::size_of_val(&params) as u64;
++        encoder.set_vertex_bytes(0, len, ptr);
++        encoder.set_fragment_bytes(0, len, ptr);
++        encoder.set_fragment_texture(0, Some(before));
++        encoder.set_fragment_texture(1, Some(after));
++        encoder.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 6);
++        encoder.end_encoding();
++    }
++
++    /// Isolate the artwork from the native backdrop, then apply CSS's masks
++    /// and Haze layers in view pixels. The source texture survives live resize.
++    #[allow(clippy::too_many_arguments)]
++    fn composite_background(
++        &mut self,
++        quad: &Quad,
++        region: Bounds<ScaledPixels>,
++        depth: usize,
++        target: &metal::TextureRef,
++        viewport: Size<DevicePixels>,
++        command: &metal::CommandBufferRef,
++        clear: bool,
++    ) {
++        let mode = (quad.border_color.s * 8.).round();
++        let scale = quad.border_widths.left.0.max(1.);
++        let haze = !clear && mode >= 3.;
++        let kernels = haze.then(|| {
++            let (soft, strong) = if mode == 5. {
++                (2., 5.)
++            } else if mode == 4. {
++                (5., 12.)
++            } else {
++                (7., 18.)
++            };
++            (
++                self.gaussian_kernel(soft * scale),
++                self.gaussian_kernel(strong * scale),
++            )
++        });
++        let (before, artwork) = &self.edge_fade_scratch[depth];
++        if !clear {
++            copy_fade_region(command, target, artwork, region);
++        }
++        if haze {
++            let reusable = self.background_blurs.get(depth).is_some_and(|(soft, _)| {
++                soft.width() == artwork.width()
++                    && soft.height() == artwork.height()
++                    && soft.pixel_format() == artwork.pixel_format()
++            });
++            if !reusable {
++                let make = || {
++                    let descriptor = metal::TextureDescriptor::new();
++                    descriptor.set_width(artwork.width());
++                    descriptor.set_height(artwork.height());
++                    descriptor.set_pixel_format(artwork.pixel_format());
++                    descriptor.set_storage_mode(metal::MTLStorageMode::Private);
++                    descriptor.set_usage(
++                        metal::MTLTextureUsage::ShaderRead | metal::MTLTextureUsage::ShaderWrite,
++                    );
++                    self.device.new_texture(&descriptor)
++                };
++                // A background may appear inside another masked group.
++                while self.background_blurs.len() <= depth {
++                    self.background_blurs.push((make(), make()));
++                }
++                self.background_blurs[depth] = (make(), make());
++            }
++            touch(&mut self.background_blur_used, depth);
++            let (soft, strong) = &self.background_blurs[depth];
++            let (soft_kernel, strong_kernel) = kernels.as_ref().unwrap();
++            for (kernel, destination) in [(soft_kernel, soft), (strong_kernel, strong)] {
++                // These are live Metal textures and MPSUnaryImageKernel objects.
++                unsafe {
++                    let _: () = msg_send![
++                        &**kernel,
++                        encodeToCommandBuffer: command.as_ptr().cast::<AnyObject>(),
++                        sourceTexture: artwork.as_ptr().cast::<AnyObject>(),
++                        destinationTexture: destination.as_ptr().cast::<AnyObject>()
++                    ];
++                }
++            }
++        }
++        let radii = quad.corner_radii;
++        let params = BackgroundCompositeParams {
++            origin: [region.left().0, region.top().0],
++            size: [region.size.width.0, region.size.height.0],
++            region_origin: [quad.bounds.left().0, quad.bounds.top().0],
++            region_size: [quad.bounds.size.width.0, quad.bounds.size.height.0],
++            viewport_size: [
++                i32::from(viewport.width) as f32,
++                i32::from(viewport.height) as f32,
++            ],
++            radii: [
++                radii.top_left.0,
++                radii.top_right.0,
++                radii.bottom_right.0,
++                radii.bottom_left.0,
++            ],
++            mode: if clear { 0. } else { mode },
++            opacity: quad.border_color.l,
++            scale,
++            padding: 0.,
++        };
++        let encoder = new_command_encoder_for_texture(command, target, viewport, None);
++        encoder.set_render_pipeline_state(&self.background_pipeline_state);
++        let ptr = &params as *const BackgroundCompositeParams as *const c_void;
++        let len = mem::size_of_val(&params) as u64;
++        encoder.set_vertex_bytes(0, len, ptr);
++        encoder.set_fragment_bytes(0, len, ptr);
++        encoder.set_fragment_texture(0, Some(before));
++        encoder.set_fragment_texture(1, Some(artwork));
++        let (soft, strong) = if haze {
++            let (soft, strong) = &self.background_blurs[depth];
++            (soft, strong)
++        } else {
++            (before, artwork)
++        };
++        encoder.set_fragment_texture(2, Some(soft));
++        encoder.set_fragment_texture(3, Some(strong));
++        encoder.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 6);
++        encoder.end_encoding();
++    }
++
++    /// Replaces the pixels inside `quad`'s rounded bounds with a Gaussian blur
++    /// (`sigma` device pixels) of what is already drawn there and around it,
++    /// like CSS `backdrop-filter: blur()`. The quad itself is drawn afterwards.
++    ///
++    /// The blur uses Apple's `MPSImageGaussianBlur` at
++    /// full resolution with clamped edges: downsampled or sparse-tap blurs
++    /// ghost text that sits under the glass.
++    fn blur_backdrop(
++        &mut self,
++        quad: &Quad,
++        sigma: f32,
++        target: &metal::TextureRef,
++        viewport_size: Size<DevicePixels>,
++        command_buffer: &metal::CommandBufferRef,
++    ) {
++        let viewport = [
++            i32::from(viewport_size.width) as f32,
++            i32::from(viewport_size.height) as f32,
++        ];
++        // Frosting stops where the quad is clipped, like the quad itself: a
++        // pinned header pushed under a toolbar must not blur the toolbar.
++        let bounds = quad.bounds.intersect(&quad.content_mask.bounds);
++        if bounds.size.width.0 <= 0. || bounds.size.height.0 <= 0. {
++            return;
++        }
++        // The gaussian reaches about 3 sigma, so snapshot that much around
++        // the glass: the blur near its edges then averages the backdrop
++        // beyond them, as the stylesheet's bleed does, instead of fading.
++        let bleed = (sigma * 3.).ceil() + 2.;
++        let left = (bounds.origin.x.0 - bleed).floor().max(0.);
++        let top = (bounds.origin.y.0 - bleed).floor().max(0.);
++        let right = (bounds.origin.x.0 + bounds.size.width.0 + bleed)
++            .ceil()
++            .min(viewport[0]);
++        let bottom = (bounds.origin.y.0 + bounds.size.height.0 + bleed)
++            .ceil()
++            .min(viewport[1]);
++        if right - left < 1. || bottom - top < 1. || sigma <= 0. {
++            return;
++        }
++        let region = ((right - left) as u64, (bottom - top) as u64);
++        let format = target.pixel_format();
++        let reusable = self.backdrop_scratch.as_ref().is_some_and(|(original, _)| {
++            original.width() == region.0
++                && original.height() == region.1
++                && original.pixel_format() == format
++        });
++        if !reusable {
++            let new_texture = || {
++                let descriptor = metal::TextureDescriptor::new();
++                descriptor.set_width(region.0);
++                descriptor.set_height(region.1);
++                descriptor.set_pixel_format(format);
++                descriptor.set_usage(
++                    metal::MTLTextureUsage::ShaderRead | metal::MTLTextureUsage::ShaderWrite,
++                );
++                descriptor.set_storage_mode(metal::MTLStorageMode::Private);
++                self.device.new_texture(&descriptor)
++            };
++            self.backdrop_scratch = Some((new_texture(), new_texture()));
++        }
++        self.backdrop_used = Some(Instant::now());
++        let kernel = self.gaussian_kernel(sigma);
++        let (original, blurred) = self
++            .backdrop_scratch
++            .as_ref()
++            .expect("just ensured the backdrop scratch exists");
++
++        let blit = command_buffer.new_blit_command_encoder();
++        blit.copy_from_texture(
++            target,
++            0,
++            0,
++            metal::MTLOrigin {
++                x: left as u64,
++                y: top as u64,
++                z: 0,
++            },
++            metal::MTLSize {
++                width: region.0,
++                height: region.1,
++                depth: 1,
++            },
++            original,
++            0,
++            0,
++            metal::MTLOrigin { x: 0, y: 0, z: 0 },
++        );
++        blit.end_encoding();
++        // Safety: all three are live Metal objects owned for this frame, and
++        // the selector matches MPSUnaryImageKernel's encoding method.
++        unsafe {
++            let _: () = msg_send![
++                &*kernel,
++                encodeToCommandBuffer: command_buffer.as_ptr().cast::<AnyObject>(),
++                sourceTexture: original.as_ptr().cast::<AnyObject>(),
++                destinationTexture: blurred.as_ptr().cast::<AnyObject>()
++            ];
++        }
++
++        let params = BackdropCompositeParams {
++            origin: [bounds.origin.x.0, bounds.origin.y.0],
++            size: [bounds.size.width.0, bounds.size.height.0],
++            region_origin: [left, top],
++            region_size: [region.0 as f32, region.1 as f32],
++            viewport_size: viewport,
++            corner_radius: quad.corner_radii.top_left.0,
++            padding: 0.,
++        };
++        let encoder = new_command_encoder_for_texture(command_buffer, target, viewport_size, None);
++        encoder.set_render_pipeline_state(&self.backdrop_composite_pipeline_state);
++        let params_ptr = &params as *const BackdropCompositeParams as *const c_void;
++        let params_len = mem::size_of_val(&params) as u64;
++        encoder.set_vertex_bytes(0, params_len, params_ptr);
++        encoder.set_fragment_bytes(0, params_len, params_ptr);
++        encoder.set_fragment_texture(0, Some(blurred));
++        encoder.set_fragment_texture(1, Some(original));
++        encoder.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 6);
++        encoder.end_encoding();
++    }
++
++    /// The cached `MPSImageGaussianBlur` for `sigma` device pixels.
++    fn gaussian_kernel(&mut self, sigma: f32) -> Retained<AnyObject> {
++        if let Some(ix) = self
++            .backdrop_kernels
++            .iter()
++            .position(|(cached, _)| (cached - sigma).abs() < 0.01)
++        {
++            let entry = self.backdrop_kernels.remove(ix);
++            let kernel = entry.1.clone();
++            self.backdrop_kernels.push(entry);
++            return kernel;
++        }
++        if self.backdrop_kernels.len() >= 4 {
++            self.backdrop_kernels.remove(0);
++        }
++        let class = AnyClass::get(c"MPSImageGaussianBlur")
++            .expect("MetalPerformanceShaders provides MPSImageGaussianBlur");
++        // Safety: alloc/init returns a +1 reference that Retained takes over;
++        // the device pointer is this renderer's live MTLDevice.
++        let kernel = unsafe {
++            let allocated: *mut AnyObject = msg_send![class, alloc];
++            let kernel: *mut AnyObject = msg_send![
++                allocated,
++                initWithDevice: self.device.as_ptr().cast::<AnyObject>(),
++                sigma: sigma
++            ];
++            let kernel = Retained::from_raw(kernel).expect("MPSImageGaussianBlur init failed");
++            // MPSImageEdgeModeClamp: the default zero edge bleeds transparent
++            // black into blurs near the window border.
++            let _: () = msg_send![&*kernel, setEdgeMode: 1usize];
++            kernel
++        };
++        self.backdrop_kernels.push((sigma, kernel.clone()));
++        kernel
++    }
++
+     fn draw_quads(
+         &self,
+         quads: Range<usize>,
+@@ -1365,8 +2165,221 @@
+     color_attachment.set_source_rgb_blend_factor(metal::MTLBlendFactor::SourceAlpha);
+     color_attachment.set_source_alpha_blend_factor(metal::MTLBlendFactor::One);
+     color_attachment.set_destination_rgb_blend_factor(metal::MTLBlendFactor::OneMinusSourceAlpha);
++    // Source-over alpha: adding destination alpha makes overlapping translucent
++    // shell/pane quads saturate to opaque and produces dark rounded-edge fringes.
++    color_attachment.set_destination_alpha_blend_factor(metal::MTLBlendFactor::OneMinusSourceAlpha);
++
++    device
++        .new_render_pipeline_state(&descriptor)
++        .expect("could not create render pipeline state")
++}
++
++// Monocode: frosted popovers. The marker lives in gpui so every renderer
++// that frosts agrees on it.
++pub use gpui::backdrop_blur_marker;
++use gpui::backdrop_blur_sigma as backdrop_sigma;
++const EDGE_FADE_BEGIN: f32 = 0.271828;
++const EDGE_FADE_END: f32 = 0.314159;
++const HORIZONTAL_FADE_BEGIN: f32 = 0.161803;
++const HORIZONTAL_FADE_END: f32 = 0.141421;
++const TEXT_REVEAL_BEGIN: f32 = 0.173205;
++const TEXT_REVEAL_END: f32 = 0.264575;
++const BACKGROUND_BEGIN: f32 = 0.223607;
++const BACKGROUND_END: f32 = 0.244949;
++const CORNER_CLIP_BEGIN: f32 = 0.316228;
++const CORNER_CLIP_END: f32 = 0.331662;
++const EDGE_FADE_MAX: f32 = 4096.;
++
++/// Restore the pixels outside one rounded corner after a group's drawing.
++/// The quad covers only the radius-sized corner square. Corners run clockwise
++/// from the top left. Only these small tiles are captured, not the whole pane.
++pub fn corner_clip_marker(begin: bool, corner: u8) -> Hsla {
++    Hsla {
++        h: if begin {
++            CORNER_CLIP_BEGIN
++        } else {
++            CORNER_CLIP_END
++        },
++        s: corner.min(3) as f32 / 4.,
++        l: 0.,
++        a: 0.,
++    }
++}
++
++/// Bracket a group's drawing with quads carrying these markers. Their fills
++/// are ignored; use a nontransparent fill so GPUI retains the marker quad.
++/// Heights are device pixels. The group fades to the actual background drawn
++/// before it, preserving native-window transparency and overlapping contents.
++pub fn edge_fade_marker(begin: bool, top: f32, bottom: f32) -> Hsla {
++    Hsla {
++        h: if begin {
++            EDGE_FADE_BEGIN
++        } else {
++            EDGE_FADE_END
++        },
++        s: (top / EDGE_FADE_MAX).clamp(0., 1.),
++        l: (bottom / EDGE_FADE_MAX).clamp(0., 1.),
++        a: 0.,
++    }
++}
++/// The same transparent group mask, fading only the right edge. Width is in
++/// device pixels, so the ramp stays anchored to the label when it is clipped.
++pub fn horizontal_fade_marker(begin: bool, right: f32) -> Hsla {
++    side_fade_marker(begin, 0., right)
++}
++/// The horizontal mask with both sides: `left` and `right` are ramp widths in
++/// device pixels, either of which may be zero.
++pub fn side_fade_marker(begin: bool, left: f32, right: f32) -> Hsla {
++    Hsla {
++        h: if begin {
++            HORIZONTAL_FADE_BEGIN
++        } else {
++            HORIZONTAL_FADE_END
++        },
++        s: (left / EDGE_FADE_MAX).clamp(0., 1.),
++        l: (right / EDGE_FADE_MAX).clamp(0., 1.),
++        a: 0.,
++    }
++}
++/// CSS linear alpha mask: opaque at `start`, transparent at `end`. Stops
++/// are signed device-pixel offsets from the label's left edge, in either order.
++pub fn text_reveal_marker(begin: bool, start: f32, end: f32) -> Hsla {
++    Hsla {
++        h: if begin {
++            TEXT_REVEAL_BEGIN
++        } else {
++            TEXT_REVEAL_END
++        },
++        s: (start / EDGE_FADE_MAX + 1.) / 2.,
++        l: (end / EDGE_FADE_MAX + 1.) / 2.,
++        a: 0.,
++    }
++}
++/// A source-image layer with a view-local fade, four rounded corners and
++/// optional Haze. Give the marker a 1px left border to carry the display scale.
++pub fn background_mask_marker(
++    begin: bool,
++    empty: bool,
++    haze: bool,
++    preview: bool,
++    opacity: f32,
++) -> Hsla {
++    let mode = if !haze {
++        if empty { 1. } else { 2. }
++    } else if preview {
++        5.
++    } else if empty {
++        3.
++    } else {
++        4.
++    };
++    Hsla {
++        h: if begin {
++            BACKGROUND_BEGIN
++        } else {
++            BACKGROUND_END
++        },
++        s: mode / 8.,
++        l: opacity.clamp(0., 1.),
++        a: 0.,
++    }
++}
++fn is_background_marker(quad: &Quad) -> bool {
++    matches!(quad.border_color.h, BACKGROUND_BEGIN | BACKGROUND_END)
++}
++fn edge_fade_kind(quad: &Quad) -> Option<bool> {
++    let c = quad.border_color;
++    if c.a != 0. {
++        return None;
++    }
++    match c.h {
++        EDGE_FADE_BEGIN
++        | HORIZONTAL_FADE_BEGIN
++        | TEXT_REVEAL_BEGIN
++        | BACKGROUND_BEGIN
++        | CORNER_CLIP_BEGIN => Some(true),
++        EDGE_FADE_END | HORIZONTAL_FADE_END | TEXT_REVEAL_END | BACKGROUND_END
++        | CORNER_CLIP_END => Some(false),
++        _ => None,
++    }
++}
++fn copy_fade_region(
++    command: &metal::CommandBufferRef,
++    from: &metal::TextureRef,
++    to: &metal::TextureRef,
++    region: Bounds<ScaledPixels>,
++) {
++    let blit = command.new_blit_command_encoder();
++    blit.copy_from_texture(
++        from,
++        0,
++        0,
++        metal::MTLOrigin {
++            x: region.left().0 as u64,
++            y: region.top().0 as u64,
++            z: 0,
++        },
++        metal::MTLSize {
++            width: region.size.width.0 as u64,
++            height: region.size.height.0 as u64,
++            depth: 1,
++        },
++        to,
++        0,
++        0,
++        metal::MTLOrigin { x: 0, y: 0, z: 0 },
++    );
++    blit.end_encoding();
++}
++
++#[repr(C)]
++struct BackdropCompositeParams {
++    origin: [f32; 2],
++    size: [f32; 2],
++    region_origin: [f32; 2],
++    region_size: [f32; 2],
++    viewport_size: [f32; 2],
++    corner_radius: f32,
++    padding: f32,
++}
++
++#[repr(C)]
++struct BackgroundCompositeParams {
++    origin: [f32; 2],
++    size: [f32; 2],
++    region_origin: [f32; 2],
++    region_size: [f32; 2],
++    viewport_size: [f32; 2],
++    radii: [f32; 4],
++    mode: f32,
++    opacity: f32,
++    scale: f32,
++    padding: f32,
++}
+-    color_attachment.set_destination_alpha_blend_factor(metal::MTLBlendFactor::One);
+ 
++/// The backdrop composite overwrites its target outright, mixing the
++/// original back in itself for the antialiased rounded edge.
++fn build_backdrop_pipeline_state(
++    device: &metal::DeviceRef,
++    library: &metal::LibraryRef,
++    label: &str,
++    vertex_fn_name: &str,
++    fragment_fn_name: &str,
++    pixel_format: metal::MTLPixelFormat,
++) -> metal::RenderPipelineState {
++    let vertex_fn = library
++        .get_function(vertex_fn_name, None)
++        .expect("error locating vertex function");
++    let fragment_fn = library
++        .get_function(fragment_fn_name, None)
++        .expect("error locating fragment function");
++    let descriptor = metal::RenderPipelineDescriptor::new();
++    descriptor.set_label(label);
++    descriptor.set_vertex_function(Some(vertex_fn.as_ref()));
++    descriptor.set_fragment_function(Some(fragment_fn.as_ref()));
++    let color_attachment = descriptor.color_attachments().object_at(0).unwrap();
++    color_attachment.set_pixel_format(pixel_format);
++    color_attachment.set_blending_enabled(false);
+     device
+         .new_render_pipeline_state(&descriptor)
+         .expect("could not create render pipeline state")
+@@ -1399,7 +2412,9 @@
+     color_attachment.set_source_rgb_blend_factor(metal::MTLBlendFactor::One);
+     color_attachment.set_source_alpha_blend_factor(metal::MTLBlendFactor::One);
+     color_attachment.set_destination_rgb_blend_factor(metal::MTLBlendFactor::OneMinusSourceAlpha);
++    // Source-over alpha: adding destination alpha makes overlapping translucent
++    // shell/pane quads saturate to opaque and produces dark rounded-edge fringes.
++    color_attachment.set_destination_alpha_blend_factor(metal::MTLBlendFactor::OneMinusSourceAlpha);
+-    color_attachment.set_destination_alpha_blend_factor(metal::MTLBlendFactor::One);
+ 
+     device
+         .new_render_pipeline_state(&descriptor)
+@@ -1484,6 +2499,14 @@
+ }
+ 
+ impl InstanceBufferWriter {
++    fn used(&self) -> usize {
++        self.filled
++            .iter()
++            .map(|(_, written)| *written)
++            .sum::<usize>()
++            + self.offset
++    }
++
+     fn new(
+         device: &metal::Device,
+         pool: &Arc<Mutex<InstanceBufferPool>>,
+@@ -1697,6 +2720,18 @@
+     }
+ }
+ 
++fn touch(used: &mut Vec<Instant>, depth: usize) {
++    let now = Instant::now();
++    if used.len() <= depth {
++        used.resize(depth + 1, now);
++    }
++    used[depth] = now;
++}
++
++fn texture_bytes(texture: &metal::TextureRef) -> u64 {
++    texture.width() * texture.height() * 4
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/src/shaders.metal b/src/shaders.metal
+--- a/src/shaders.metal
++++ b/src/shaders.metal
+@@ -1,3 +1,7 @@
++// Copyright 2022 - 2025 Zed Industries, Inc.
++// SPDX-License-Identifier: Apache-2.0
++// Modified by Monocode for shadow clipping, backdrop blur, edge fades, text
++// reveal and project-background compositing. See NOTICE.
+ #include <metal_stdlib>
+ #include <simd/simd.h>
+ 
+@@ -226,9 +230,10 @@
+       // used by browsers, but also avoids dashes from different segments
+       // overlapping when dash size is smaller than the border width.
+       //
++      // Dash pattern: (3 * border width) dash, (2 * border width) gap, the
++      // roomier rhythm WebKit gives the React app's dashed borders.
++      const float dash_length_per_width = 3.0;
++      const float dash_gap_per_width = 2.0;
+-      // Dash pattern: (2 * border width) dash, (1 * border width) gap
+-      const float dash_length_per_width = 2.0;
+-      const float dash_gap_per_width = 1.0;
+       const float dash_period_per_width = dash_length_per_width + dash_gap_per_width;
+ 
+       // Since the dash size is determined by border width, the density of
+@@ -542,13 +547,17 @@
+     }
+   }
+ 
++  float element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
++                                    shadow.element_corner_radii);
+   if (shadow.inset != 0u) {
+     // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
+     // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
+     alpha = 1. - alpha;
+-    float element_distance = quad_sdf(input.position.xy, shadow.element_bounds,
+-                                      shadow.element_corner_radii);
+     alpha *= saturate(0.5 - element_distance);
++  } else {
++    // Monocode: like CSS box-shadow, a drop shadow only paints outside its
++    // element, so it never tints a translucent or unfilled box from below.
++    alpha *= saturate(0.5 + element_distance);
+   }
+ 
+   return input.color * float4(1., 1., 1., alpha);
+@@ -1277,3 +1286,170 @@
+ 
+   return color;
+ }
++
++// Monocode: backdrop blur for frosted popovers. The renderer copies what is
++// already drawn behind a marked quad, blurs it with MPSImageGaussianBlur, then
++// writes it back inside the quad's rounded bounds before drawing the quad.
++
++struct BackdropVertexOutput {
++  float4 position [[position]];
++};
++
++struct BackdropCompositeParams {
++  float2 origin;
++  float2 size;
++  float2 region_origin;
++  float2 region_size;
++  float2 viewport_size;
++  float corner_radius;
++  float padding;
++};
++
++vertex BackdropVertexOutput backdrop_composite_vertex(
++    uint vertex_id [[vertex_id]],
++    constant BackdropCompositeParams *params [[buffer(0)]]) {
++  float2 unit = float2(float(vertex_id == 1 || vertex_id == 4 || vertex_id == 5),
++                       float(vertex_id == 2 || vertex_id == 3 || vertex_id == 5));
++  float2 position = params->origin + unit * params->size;
++  BackdropVertexOutput output;
++  output.position = float4(position / params->viewport_size * float2(2., -2.) + float2(-1., 1.), 0., 1.);
++  return output;
++}
++
++// Writes the blurred backdrop inside the rounded bounds, keeping the original
++// pixels outside so the antialiased corner blends into what was there.
++fragment float4 backdrop_composite_fragment(BackdropVertexOutput input [[stage_in]],
++                                            texture2d<float> blurred [[texture(0)]],
++                                            texture2d<float> original [[texture(1)]],
++                                            constant BackdropCompositeParams *params [[buffer(0)]]) {
++  constexpr sampler linear_sampler(filter::linear, address::clamp_to_edge);
++  float2 position = input.position.xy;
++  float2 local = position - params->region_origin;
++  float4 soft = blurred.sample(linear_sampler, local / params->region_size);
++  float4 sharp = original.read(uint2(clamp(local, float2(0.), params->region_size - 1.)));
++  float2 half_size = params->size * 0.5;
++  float2 corner = abs(position - (params->origin + half_size)) - half_size + params->corner_radius;
++  float distance = length(max(corner, float2(0.))) + min(max(corner.x, corner.y), 0.) - params->corner_radius;
++  return mix(sharp, soft, saturate(0.5 - distance));
++}
++
++// A CSS-style alpha mask over a complete group, including overlapping text and
++// backgrounds. Both textures contain premultiplied colors from the render target.
++fragment float4 edge_fade_fragment(BackdropVertexOutput input [[stage_in]],
++                                   texture2d<float> before [[texture(0)]],
++                                   texture2d<float> after [[texture(1)]],
++                                   constant BackdropCompositeParams *params [[buffer(0)]]) {
++  uint2 pixel = uint2(input.position.xy - params->origin);
++  if (params->padding <= -8192.) {
++    float corner = -params->padding - 8192.;
++    float2 center = float2(corner == 0. || corner == 3. ? params->region_size.x : 0.,
++                           corner < 2. ? params->region_size.y : 0.);
++    float2 local = input.position.xy - params->region_origin;
++    float coverage = saturate(0.5 + params->corner_radius - length(local - center));
++    return mix(before.read(pixel), after.read(pixel), coverage);
++  }
++  if (params->padding < 0.) {
++    float x = input.position.x - params->region_origin.x;
++    float left = params->corner_radius > 0. ? saturate(x / params->corner_radius) : 1.;
++    float right = saturate((params->region_size.x - x) / -params->padding);
++    return mix(before.read(pixel), after.read(pixel), min(left, right));
++  }
++  float y = input.position.y - params->region_origin.y;
++  float top = params->corner_radius > 0. ? saturate(y / params->corner_radius) : 1.;
++  float bottom = params->padding > 0. ? saturate((params->region_size.y - y) / params->padding) : 1.;
++  return mix(before.read(pixel), after.read(pixel), min(top, bottom));
++}
++
++// ParticleText's two opposed CSS gradients. The stop positions may lie beyond
++// the label bounds, so the first/last frames stay completely hidden/visible.
++fragment float4 text_reveal_fragment(BackdropVertexOutput input [[stage_in]],
++                                    texture2d<float> before [[texture(0)]],
++                                    texture2d<float> after [[texture(1)]],
++                                    constant BackdropCompositeParams *params [[buffer(0)]]) {
++  uint2 pixel = uint2(input.position.xy - params->origin);
++  float x = input.position.x - params->region_origin.x;
++  float alpha = saturate((params->padding - x) / (params->padding - params->corner_radius));
++  return mix(before.read(pixel), after.read(pixel), alpha);
++}
++
++struct BackgroundCompositeParams {
++  float2 origin;
++  float2 size;
++  float2 region_origin;
++  float2 region_size;
++  float2 viewport_size;
++  float radii[4];
++  float mode;
++  float opacity;
++  float scale;
++  float padding;
++};
++
++// Exact gradient stops from index.css. Normalized in the current pane, so a
++// resize never stretches a previously cropped/faded image.
++float project_background_mask(float y, bool empty, bool haze) {
++  if (!empty) {
++    if (haze) return 1. - saturate((y - 0.18) / 0.58);
++    if (y <= 0.18) return 1.;
++    if (y <= 0.32) return mix(1., 0.61, (y - 0.18) / 0.14);
++    if (y <= 0.47) return mix(0.61, 0.32, (y - 0.32) / 0.15);
++    if (y <= 0.62) return mix(0.32, 0.11, (y - 0.47) / 0.15);
++    return mix(0.11, 0., saturate((y - 0.62) / 0.10));
++  }
++  if (y <= 0.19) return 1.;
++  if (haze) {
++    if (y <= 0.30) return mix(1., 0.94, (y - 0.19) / 0.11);
++    if (y <= 0.42) return mix(0.94, 0.72, (y - 0.30) / 0.12);
++    if (y <= 0.54) return mix(0.72, 0.42, (y - 0.42) / 0.12);
++    if (y <= 0.66) return mix(0.42, 0.16, (y - 0.54) / 0.12);
++    if (y <= 0.78) return mix(0.16, 0.04, (y - 0.66) / 0.12);
++    return mix(0.04, 0., saturate((y - 0.78) / 0.12));
++  }
++  if (y <= 0.30) return mix(1., 0.79, (y - 0.19) / 0.11);
++  if (y <= 0.42) return mix(0.79, 0.50, (y - 0.30) / 0.12);
++  if (y <= 0.54) return mix(0.50, 0.20, (y - 0.42) / 0.12);
++  if (y <= 0.64) return mix(0.20, 0.05, (y - 0.54) / 0.10);
++  return mix(0.05, 0., saturate((y - 0.64) / 0.08));
++}
++
++fragment float4 project_background_fragment(
++    BackdropVertexOutput input [[stage_in]],
++    texture2d<float> before [[texture(0)]],
++    texture2d<float> artwork [[texture(1)]],
++    texture2d<float> soft [[texture(2)]],
++    texture2d<float> strong [[texture(3)]],
++    constant BackgroundCompositeParams *params [[buffer(0)]]) {
++  // Begin by clearing this layer after its original backdrop was captured.
++  // This keeps blur and alpha masks off the desktop, composer and transcript.
++  if (params->mode == 0.) return float4(0.);
++  uint2 pixel = uint2(input.position.xy - params->origin);
++  float2 local = input.position.xy - params->region_origin;
++  float y = local.y / params->region_size.y;
++  bool haze = params->mode >= 3.;
++  bool empty = params->mode != 2. && params->mode != 4.;
++  float4 layer = artwork.read(pixel);
++  if (haze) {
++    float soft_mask = saturate((y - 0.18) / (empty ? 0.42 : 0.52));
++    float strong_mask = saturate((y - (empty ? 0.28 : 0.22)) / (empty ? 0.48 : 0.54));
++    float4 blurred = soft.read(pixel) * soft_mask;
++    layer = blurred + layer * (1. - blurred.a);
++    blurred = strong.read(pixel) * strong_mask;
++    layer = blurred + layer * (1. - blurred.a);
++    float darken;
++    if (!empty) darken = saturate((y - 0.15) / 0.61) * 0.70;
++    else if (y <= 0.38) darken = saturate((y - 0.16) / 0.22) * 0.26;
++    else if (y <= 0.55) darken = mix(0.26, 0.55, (y - 0.38) / 0.17);
++    else darken = mix(0.55, 0.78, saturate((y - 0.55) / 0.20));
++    // The repeating line is one CSS pixel in every three, regardless of DPI.
++    if (fmod(local.y / params->scale, 3.) < 1.) darken = 1. - (1. - darken) * 0.64;
++    layer = float4(float3(23. / 255.) * darken, darken) + layer * (1. - darken);
++  }
++  float2 half_size = params->region_size * 0.5;
++  uint corner_index = local.y < half_size.y ? (local.x < half_size.x ? 0 : 1)
++                                           : (local.x < half_size.x ? 3 : 2);
++  float radius = params->radii[corner_index];
++  float2 corner = abs(local - half_size) - half_size + radius;
++  float distance = length(max(corner, float2(0.))) + min(max(corner.x, corner.y), 0.) - radius;
++  layer *= project_background_mask(y, empty, haze) * params->opacity * saturate(0.5 - distance);
++  return layer + before.read(pixel) * (1. - layer.a);
++}
+diff --git a/src/text_system.rs b/src/text_system.rs
+--- a/src/text_system.rs
++++ b/src/text_system.rs
+@@ -1,3 +1,6 @@
++// Copyright 2022 - 2025 Zed Industries, Inc.
++// SPDX-License-Identifier: Apache-2.0
++// Modified by Monocode to normalize font weights for face matching. See NOTICE.
+ use anyhow::anyhow;
+ use collections::{HashMap, HashSet};
+ use core_foundation::{
+@@ -77,6 +80,10 @@
+     font_ids_by_postscript_name: HashMap<String, FontId>,
+     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+     postscript_names_by_font_id: HashMap<FontId, String>,
++    /// Sized copies of `fonts` for shaping, by font and the size's bits.
++    /// Reusing one instance keeps CoreText's per-instance caches warm; a new
++    /// copy per run made every shape recompute variable-font deltas.
++    sized_fonts: HashMap<(FontId, u32), CTFont>,
+ }
+ 
+ impl AppleTextSystem {
+@@ -90,6 +97,7 @@
+             font_ids_by_postscript_name: HashMap::default(),
+             font_ids_by_font_key: HashMap::default(),
+             postscript_names_by_font_id: HashMap::default(),
++            sized_fonts: HashMap::default(),
+         }))
+     }
+ }
+@@ -159,9 +167,16 @@
+                 lock.font_ids_by_font_key[&font_key].as_ref()
+             };
+ 
++            // Monocode: CoreText reports continuous weights, and SF's Medium
++            // lands just above 500, so CSS matching sent a 500 request to
++            // Regular. Snap faces to the hundreds browsers resolve them to.
+             let candidate_properties = candidates
+                 .iter()
++                .map(|font_id| {
++                    let mut properties = lock.fonts[font_id.0].properties();
++                    properties.weight = FontkitWeight((properties.weight.0 / 100.).round() * 100.);
++                    properties
++                })
+-                .map(|font_id| lock.fonts[font_id.0].properties())
+                 .collect::<SmallVec<[_; 4]>>();
+ 
+             let ix = font_kit::matching::find_best_match(
+@@ -569,12 +584,15 @@
+                 } else {
+                     font_size
+                 };
++                if self.sized_fonts.len() >= 512 {
++                    self.sized_fonts.clear();
++                }
++                let sized = self
++                    .sized_fonts
++                    .entry((run.font_id, f32::from(font_size).to_bits()))
++                    .or_insert_with(|| font.native_font().clone_with_font_size(font_size.into()));
+                 unsafe {
++                    string.set_attribute(cf_range, kCTFontAttributeName, &*sized);
+-                    string.set_attribute(
+-                        cf_range,
+-                        kCTFontAttributeName,
+-                        &font.native_font().clone_with_font_size(font_size.into()),
+-                    );
+                 }
+                 break_ligature = !break_ligature;
+             }
+diff --git a/vendor/gpui/src/platform.rs b/vendor/gpui/src/platform.rs
+--- a/vendor/gpui/src/platform.rs
++++ b/vendor/gpui/src/platform.rs
+@@ -3433,6 +3433,7 @@
+     }
+ }
+ 
++// Modified by Monocode to reuse GPUI's retained image fixture.
+ #[cfg(test)]
+ mod image_tests {
+     use super::*;
+@@ -3442,7 +3443,8 @@
+     fn test_image_to_image_data_applies_exif_orientation() {
+         let image = Image::from_bytes(
+             ImageFormat::Jpeg,
++            include_bytes!("../../../../gpui-pre/tests/assets/exif-orientation-rotate-180.jpg")
++                .to_vec(),
+-            include_bytes!("../examples/image/exif-orientation-rotate-180.jpg").to_vec(),
+         );
+ 
+         let render_image = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();

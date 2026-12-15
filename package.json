@@ -15,6 +15,8 @@
     "branding": "node scripts/generate-branding.mjs",
     "editor:build": "node scripts/editor-tools/build.mjs",
     "editor:check": "node scripts/editor-tools/check.mjs",
+    "gpui:check": "node scripts/gpui-fork/check.mjs",
+    "gpui:sync": "node scripts/gpui-fork/sync.mjs",
     "hooks:install": "node scripts/install-hooks.mjs"
   }
 }

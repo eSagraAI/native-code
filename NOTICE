@@ -60,6 +60,9 @@ normalizing filesystem paths and releasing Shell item allocations.
 Unused upstream examples and their demo assets are omitted, together with four
 upstream SVG tests requiring font fixtures absent from the published crate.
 The small EXIF image regression fixture is retained under tests/assets.
+The pinned upstream artifacts, local patch files and offline drift manifest live
+in scripts/gpui-fork/; see docs/GPUI_FORK.md for the complete file-by-file
+inventory and update procedure.
 
 Native chat file icons and the Dark+ token palette reuse react-material-icon-theme
 1.2.0 and @shikijs/themes assets. Their MIT license notices are included

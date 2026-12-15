@@ -258,6 +258,29 @@ reescribe en Rust. Ver [`host/README.md`](../host/README.md).
   `NATIVE_CODE_UPDATER_ENDPOINT` y `NATIVE_CODE_UPDATER_PUBKEY`; las
   builds locales quedan sin updater. La estrategia propia es F5.
 
+## Fork GPUI (`vendor/gpui-pre*`)
+
+Los crates `gpui-pre*` se fijan a la instantánea upstream declarada en
+`scripts/gpui-fork/upstream.lock.json` (crates.io 0.3.9, Zed
+`93d745668805029476e6d7fbb19652116fed51de`). Los cambios locales **no** se
+editan directamente en `vendor/`: viven como parches en
+`scripts/gpui-fork/patches/*.patch` y `vendor/` se materializa desde ellos.
+
+```sh
+npm run gpui:check                    # offline, incluido en npm run check
+node scripts/gpui-fork/sync.mjs verify # reconstruye y compara (requiere red)
+node scripts/gpui-fork/sync.mjs extract build/gpui-upstream
+node scripts/gpui-fork/sync.mjs materialize build/gpui-next
+node scripts/gpui-fork/sync.mjs export build/gpui-upstream
+```
+
+`sync.mjs export` regenera parches y `local.lock.json`; tras editar un parche o
+cambiar de versión upstream hay que ejecutar `verify` y `npm run check`. El
+inventario completo por archivo, los motivos y la lista de comprobación manual
+de Windows están en [`GPUI_FORK.md`](GPUI_FORK.md). Las guardas de seguridad
+(`dependency_guard.rs` y el `compile_error!` de `vendor/gpui-pre/build.rs`) y
+la prueba `scripts/native-dependencies.test.mjs` son obligatorias.
+
 ## Resolución de problemas
 
 - **`cargo` no encontrado**: usa `npm run check:fast` o añade

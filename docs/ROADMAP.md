@@ -56,8 +56,8 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
 | **F0** | Rebranding interno | Eliminar identificadores, rutas y textos heredados `monocode`/`usemono`. | Completada (2026-12-15, ADR 0007) |
 | **F1** | Identidad visual y diseño | Nuevo logo, iconos de Windows, recursos de marca y ajustes visuales. | Completada (2026-12-15) |
 | **F2** | Tooling del editor | Recuperar la regeneración de bundles JS/paletas del editor. | Completada (2026-12-15) |
-| **F3** | Fork GPUI gestionado | Documentar y automatizar parches y actualizaciones de `vendor/gpui-pre*`. | Siguiente |
-| **F4** | Remoto, host, móvil y proveedores | Decidir y hacer operativo el host, adaptar el móvil y verificar proveedores en vivo. | Planificada |
+| **F3** | Fork GPUI gestionado | Documentar y automatizar parches y actualizaciones de `vendor/gpui-pre*`. | Completada (2026-12-15) |
+| **F4** | Remoto, host, móvil y proveedores | Decidir y hacer operativo el host, adaptar el móvil y verificar proveedores en vivo. | Siguiente |
 | **F5** | Releases y updater sin Tauri | Empaquetado, firma, instalador y actualizaciones propias en Windows. | Planificada |
 | **F6** | Calidad, rendimiento y ports | Estabilizar Windows, rendimiento, accesibilidad y ports futuros macOS/Linux. | Planificada |
 
@@ -227,6 +227,9 @@ proyecto de herramientas separado, no en la raíz de runtime).
 ---
 
 ## F3 — Gestión del fork de GPUI
+
+**Estado:** Completada el 2026-12-15. Inventario, parches, materializador y
+procedimiento de actualización en [`GPUI_FORK.md`](GPUI_FORK.md).
 
 **Objetivo:** convertir `vendor/gpui-pre*` en un fork gestionado, reproducible
 y fácil de actualizar.

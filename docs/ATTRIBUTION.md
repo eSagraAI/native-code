@@ -21,7 +21,9 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   módulos TypeScript de la antigua app web (`../src/`), que no están en este
   repositorio. Ver [`host/README.md`](../host/README.md) y
   [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
-- `vendor/gpui-pre*` — framework GPUI 0.3.9 fijado y parcheado (Apache-2.0).
+- `vendor/gpui-pre*` — framework GPUI 0.3.9 fijado y parcheado (Apache-2.0),
+  materializado desde `scripts/gpui-fork/` (upstream y parches versionados; ver
+  [`GPUI_FORK.md`](GPUI_FORK.md)).
 - `scripts/` de desarrollo, empaquetado y rendimiento del binario nativo.
 - Recursos de marca: los logotipos, iconos y SVG actuales de
   `assets/branding/` y `crates/native-code-gpui/assets/native-code.png` son obra

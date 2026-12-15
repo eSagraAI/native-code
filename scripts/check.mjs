@@ -19,8 +19,8 @@ for (const arg of flags) {
 if (flags.has("--help") || flags.has("-h")) {
   console.log(`Uso: npm run check [-- --fast | -- --scripts-only]
 
-  (sin opciones)   Higiene del repo + bundles del editor + pruebas Node + Rust (fmt, clippy y tests)
-  --fast           Higiene del repo + bundles del editor + pruebas Node, sin Rust
+  (sin opciones)   Higiene del repo + bundles del editor + fork GPUI + pruebas Node + Rust (fmt, clippy y tests)
+  --fast           Higiene del repo + bundles del editor + fork GPUI + pruebas Node, sin Rust
   --scripts-only   Solo pruebas Node (scripts/*.test.mjs)`);
   process.exit(0);
 }
@@ -75,6 +75,9 @@ console.log("[check] Native Code · comprobación local (sin GitHub Actions)");
    run("Higiene del repositorio", process.execPath, [join(root, "scripts", "check-repo.mjs")]);
    run("Bundles del editor (deriva)", process.execPath, [
      join(root, "scripts", "editor-tools", "check.mjs"),
+   ]);
+   run("Fork GPUI (deriva)", process.execPath, [
+     join(root, "scripts", "gpui-fork", "check.mjs"),
    ]);
  }
 

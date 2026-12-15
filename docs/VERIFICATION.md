@@ -128,6 +128,26 @@ dependencias del bundle siguen siendo las mismas versiones fijadas por el
 lockfile original (CodeMirror/Lezer/Replit MIT, Prettier 3.9.6 MIT); la licencia
 generada se versiona en `crates/native-code-gpui/assets/native-editor.LICENSE.txt`.
 
+## Resultados de F3 (2026-12-15)
+
+Pasada de gestión del fork GPUI sobre la rama `feat/f3-fork-gpui`, con
+upstream fijado en los crates `gpui-pre*` 0.3.9 de crates.io:
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Materialización reproducible | `node scripts/gpui-fork/sync.mjs verify` | **OK** — descarga los 5 `.crate` verificando SHA-256, aplica `patches/*.patch` y reproduce los 5 crates de `vendor/gpui-pre*` (37 archivos parcheados; política de ejemplos/`Cargo.lock`/fixture EXIF incluida). |
+| Extracción y materialización | `node scripts/gpui-fork/sync.mjs extract <tmp>` + `materialize <tmp>` | **OK** — extrae los crates y aplica los parches locales en un directorio temporal sin tocar el repositorio. |
+| Comprobación offline | `npm run gpui:check` | **OK** — 8 fuentes (upstream lock, parches, scripts) y 194 archivos de vendor coinciden con `local.lock.json`. |
+| Detección de deriva | edición temporal de `vendor/gpui-pre-windows/build.rs` | **OK** — `npm run gpui:check` falla con `vendor editado sin parche`; restaurado el archivo y vuelto a verde. |
+| Guardas de seguridad | `scripts/native-dependencies.test.mjs` (incluido en `npm run check`) | **OK** — `dependency_guard` rechaza `zed-scap` incluso opcional/no usado y `vendor/gpui-pre/build.rs` rechaza `feature="screen-capture"`. |
+| Suite completa | `npm run check` | **OK** — 787,46 s; higiene (74 archivos obligatorios, 215 enlaces en 33 Markdown), deriva de editor y fork GPUI, scripts 14 correctos + 2 omitidos (macOS), `native-code-core` 665 correctos (2 ignorados), `native-code-gpui` 860 + 3 de integración, `cargo fmt --check` y Clippy estricto sin avisos. |
+
+El inventario por archivo y su motivo están en [`GPUI_FORK.md`](GPUI_FORK.md).
+La prueba manual de Windows de la instantánea actual cubre título de ventana,
+entrada de teclado/ratón, resaltado/edición, formateo y ajustes/arcade
+(ver resultados de F1/F2); la lista completa para futuras actualizaciones
+(IME, portapapeles, escalado/zoom y renderizado) queda en `GPUI_FORK.md`.
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta
