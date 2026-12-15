@@ -228,7 +228,7 @@ pub fn client(args: &[String]) -> Result<Value, String> {
 /// provider process inherited.
 fn call(action: String, input: Value, request_id: String) -> Result<Value, String> {
     let endpoint: SocketAddr = std::env::var("NATIVE_CODE_APP_ENDPOINT")
-        .map_err(|_| "App access is unavailable outside a Mono's provider process")?
+        .map_err(|_| "App access is unavailable outside a Bot's provider process")?
         .parse()
         .map_err(|_| "Invalid app endpoint")?;
     if !endpoint.ip().is_loopback() {
@@ -494,14 +494,11 @@ mod capability_tests {
     #[test]
     fn capability_is_bound_to_its_session_and_only_authenticated_calls_reach_the_app() {
         let (server, rx) = Server::start().unwrap();
-        let credential = server.environment(7)["NATIVE_CODE_APP_TOKEN"].clone();
-        assert_ne!(credential, server.environment(8)["NATIVE_CODE_APP_TOKEN"]);
-        assert!(send(&server, 8, credential.clone())
-            .join()
-            .unwrap()
-            .is_none());
+        let grant = server.environment(7)["NATIVE_CODE_APP_TOKEN"].clone();
+        assert_ne!(grant, server.environment(8)["NATIVE_CODE_APP_TOKEN"]);
+        assert!(send(&server, 8, grant.clone()).join().unwrap().is_none());
         assert!(rx.try_recv().is_err());
-        let request = send(&server, 7, credential);
+        let request = send(&server, 7, grant);
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let call = loop {
             if let Ok(call) = rx.try_recv() {

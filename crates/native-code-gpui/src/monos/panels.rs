@@ -489,12 +489,12 @@ impl EventEmitter<LookSubmitted> for LookEditor {}
 impl LookEditor {
     fn new(mono: Mono, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
-            let mut f = Input::field("Mono name", mono.label(), content(0.45), cx);
+            let mut f = Input::field("Bot name", mono.label(), content(0.45), cx);
             f.set_text(mono.name.clone(), cx);
             f
         });
         let color = cx.new(|cx| {
-            let mut f = Input::field("Custom Mono color", "#rrggbb", content(0.4), cx);
+            let mut f = Input::field("Custom Bot color", "#rrggbb", content(0.4), cx);
             f.set_text(format!("#{:06x}", mono.color), cx);
             f
         });
@@ -606,7 +606,7 @@ impl gpui::Render for LookEditor {
                         div()
                             .id("mono-mascot-options")
                             .role(Role::RadioGroup)
-                            .aria_label("Mascot")
+                            .aria_label("Avatar")
                             .px_1()
                             .flex()
                             .gap(px(2.))
@@ -741,7 +741,7 @@ impl LookEditor {
             .id("mono-settings-look-picker")
             .debug_selector(|| "mono-settings-look-picker".into())
             .role(Role::Dialog)
-            .aria_label("Mascot and color")
+            .aria_label("Avatar and color")
             .track_focus(&self.focus)
             .p_3()
             .w_full()
@@ -752,7 +752,7 @@ impl LookEditor {
                 div()
                     .id("mono-mascot-options")
                     .role(Role::RadioGroup)
-                    .aria_label("Mascot")
+                    .aria_label("Avatar")
                     .px_1()
                     .flex()
                     .flex_col()
@@ -927,7 +927,7 @@ impl Monos {
         });
         let menu = cx.new(|cx| {
             Menu::new(
-                "Mascot and color",
+                "Avatar and color",
                 vec![MenuItem::Custom(editor.into(), focus)],
                 window,
                 cx,
@@ -1012,7 +1012,7 @@ impl Monos {
             .flex()
             .items_center()
             .child(
-                icon_button("mono-settings", "Mono settings", "settings")
+                icon_button("mono-settings", "Bot settings", "settings")
                     .debug_selector(|| "mono-settings".into())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings = Some(SettingsSection::General);
@@ -1134,7 +1134,7 @@ impl Monos {
             .id("mono-overview-tabs")
             .debug_selector(|| "mono-overview-tabs".into())
             .role(Role::TabList)
-            .aria_label("Mono details")
+            .aria_label("Bot details")
             .h(px(TITLE_BAR_HEIGHT))
             .flex_1()
             .min_w_0()
@@ -1851,7 +1851,7 @@ impl Monos {
                                 div().absolute().right_3().top_1p5().child(
                                     icon_button(
                                         "mono-settings-close",
-                                        "Close Mono settings",
+                                        "Close Bot settings",
                                         "close",
                                     )
                                     .size(px(28.))
@@ -1931,7 +1931,7 @@ impl Monos {
             .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("General"))
             .child(div().flex().flex_col().items_center().pt_4().pb_6()
                 .child(div().id("mono-look").debug_selector(||"mono-look".into()).role(Role::Button)
-                    .aria_label("Change mascot and color").relative().size(px(80.)).flex_shrink_0()
+                    .aria_label("Change avatar and color").relative().size(px(80.)).flex_shrink_0()
                     .flex().items_center().justify_center().rounded_2xl().border_1().border_color(content(0.04))
                     .bg(content(0.04)).hover(|s|s.bg(content(0.08)))
                     .child(self.settings_anchor.probe())
@@ -2135,14 +2135,14 @@ impl Monos {
         });
         let menu = cx.new(|cx| {
             Menu::new(
-                "Mono options",
+                "Bot options",
                 vec![
                     MenuItem::Custom(AnyView::from(editor), focus.clone()),
                     MenuItem::Separator,
                     MenuAction::new("background", "Background image")
                         .icon("image-add")
                         .into(),
-                    MenuAction::new("delete", "Delete mono…")
+                    MenuAction::new("delete", "Delete bot…")
                         .icon("trash")
                         .danger()
                         .into(),

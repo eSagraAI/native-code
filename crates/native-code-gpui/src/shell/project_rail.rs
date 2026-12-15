@@ -711,7 +711,7 @@ impl Shell {
                 manager.current().map(|mono| {
                     let status = manager
                         .chat()
-                        .map_or("idle", |chat| chat.read(cx).mono_status());
+                        .map_or("idle", |chat| chat.read(cx).bot_state());
                     (
                         mono.label(),
                         crate::monos::avatar::avatar(&mono.mascot, mono.color, status, 16., true),
@@ -728,7 +728,7 @@ impl Shell {
                     self.project_mark(&self.workspace.project, 16.),
                 )
             },
-            |(name, mark)| (format!("Switch project, current mono {name}"), mark),
+            |(name, mark)| (format!("Switch project, current bot {name}"), mark),
         );
         div()
             .w_full()

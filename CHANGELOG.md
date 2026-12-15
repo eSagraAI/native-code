@@ -5,6 +5,37 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Cambiado
+
+- La función «Monos» pasa a llamarse «Bots» en toda la interfaz, menús,
+  ajustes, selector de proyectos, avisos y mensajes de error; los identificadores
+  internos y de persistencia se mantienen compatibles. Los nombres por defecto
+  pasan de `Mono<Avatar>` a `Bot<Avatar>`.
+- Los avatares pixelados heredados de bots y proyectos se sustituyen por los
+  de `open-bot-avatar` 0.5.2 (MIT): diez diseños vectoriales de calidad con seis
+  estados (`Idle`, `Thinking`, `Working`, `Waiting`, `Blocked` y `Done`), cintas
+  y ojos animados con el color propio de cada bot. Los identificadores antiguos
+  se migran automáticamente al normalizar.
+- El icono de la pantalla vacía y el resto de la marca retiran el borde interior
+  claro que se veía como líneas blancas en la parte superior; se regeneran
+  `icon.png`, `icon.ico`, `icon.icns`, la plantilla de barra de menú y el icono
+  embebido.
+- Se retira la barra inferior de proyectos con flechas y avatares: repetía la
+  información del selector de proyectos superior y añadía ruido visual. El
+  cambio de proyecto sigue disponible desde el selector superior, el menú y los
+  atajos `Project: Previous` / `Project: Next`.
+
+### Añadido
+
+- Generador reproducible `scripts/bot-avatars/` (`npm run bots`) con definiciones
+  versionadas de `gallery/` y tabla de recursos `monos/bot_assets.rs`; licencia y
+  atribución de `open-bot-avatar` en `NOTICE` y
+  `docs/licenses/LICENSE-OPEN-BOT-AVATAR-MIT`.
+- El `ComposerRunner` usa el avatar vectorial del bot en lugar del sprite
+  heredado, y los iconos de proyecto usan el mismo generador de avatares.
+
 ## [0.1.0] - 2026-12-15
 
 Primera versión propia de Native Code; reinicia la numeración respecto a la

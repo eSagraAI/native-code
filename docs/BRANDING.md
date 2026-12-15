@@ -14,10 +14,11 @@ entorno de desarrollo para agentes, local y nativo. La forma se lee a 16 px y
 mantiene una silueta propia sin detalles finos.
 
 Sobre fondo oscuro, la N vive dentro de un cuadrado redondeado azul tinta con un
-resplandor cian en la esquina superior izquierda y un borde interior sutil. El
-degradado de la diagonal va de `#7DE3F9` a `#3B82F6`, con `#38BDF8` como punto
-medio; los mástiles bajan de `#FFFFFF` a `#D5E5FA`. El resultado es luminoso en
-Windows claro y oscuro, en barra de tareas, Alt-Tab, explorador y escritorio.
+resplandor cian en la esquina superior izquierda, sin borde ni trazo claro en el
+perímetro. El degradado de la diagonal va de `#7DE3F9` a `#3B82F6`, con `#38BDF8`
+como punto medio; los mástiles bajan de `#FFFFFF` a `#D5E5FA`. El resultado es
+luminoso en Windows claro y oscuro, en barra de tareas, Alt-Tab, explorador y
+escritorio.
 
 ## Paleta
 
@@ -82,6 +83,30 @@ build no dependa de un navegador.
 - La sección de atribución y marca vive en [`ATTRIBUTION.md`](ATTRIBUTION.md) y
   [`NOTICE`](../NOTICE).
 
+## Avatares de bot
+
+Los avatares de bots y de proyectos se generan con
+[`open-bot-avatar`](https://github.com/DominikScholz/open-bot-avatar) 0.5.2
+(MIT, Dominik Scholz). Las definiciones de `gallery/` seleccionadas se guardan
+en `scripts/bot-avatars/definitions/` y el generador produce máscaras SVG
+monocromas en `crates/native-code-gpui/assets/bots/<avatar>/` más la tabla
+`crates/native-code-gpui/src/monos/bot_assets.rs`.
+
+Cada avatar tiene seis estados: `idle`, `thinking`, `working`, `waiting`,
+`blocked` y `done`. Cada estado separa cuerpo, cintas (cuando existe) y ojos en
+capas que GPUI tiñe en tiempo de ejecución con el color del bot, de modo que
+cualquier color personalizado funciona sin regenerar recursos. La UI anima la
+pose con el reloj compartido de `pulse` y respeta `reduce_motion` y los listados
+estáticos. Los identificadores antiguos (`invader`, `robot`, `skull`, `crab`,
+`mushroom`, `dino`, `frog`) se migran a los nuevos al normalizar.
+
+Regeneración (requiere red solo para instalar la dependencia fijada):
+
+```sh
+npm ci --prefix scripts/bot-avatars
+npm run bots
+```
+
 ## Licencia y autoría
 
 El logotipo, los iconos y los SVG de `assets/branding/` son obra propia del
@@ -93,7 +118,9 @@ proveedores de agentes conservan sus propias marcas, tal como se indica en
 ## Verificación
 
 - `icon.ico` contiene 9 resoluciones y `icon.icns` 7; comprobado con
-  `file` y `PIL.Image` tras regenerar.
+  `file` y `PIL.Image` tras regenerar. El borde interior blanco se retiró de
+  todos los SVG de marca para que el icono de la pantalla vacía no muestre
+  líneas claras en la parte superior.
 - Pruebas de render a 16–1024 px sobre fondo claro y oscuro (ver
   [`VERIFICATION.md`](VERIFICATION.md)).
 - La UI conserva contraste de texto y acento en tema claro y oscuro; capturas

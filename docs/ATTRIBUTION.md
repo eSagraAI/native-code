@@ -33,6 +33,10 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   los ajustes adaptado de la base original (MIT) para regenerar los bundles sin
   React ni la app web; las licencias de dependencias embebidas se distribuyen
   en `crates/native-code-gpui/assets/native-editor.LICENSE.txt`.
+- `scripts/bot-avatars/`: definiciones de `gallery/` y generador de los avatares
+  de bot de `crates/native-code-gpui/assets/bots/`, adaptados de
+  [`open-bot-avatar`](https://github.com/DominikScholz/open-bot-avatar) 0.5.2
+  (MIT, Dominik Scholz); la licencia está en `docs/licenses/LICENSE-OPEN-BOT-AVATAR-MIT`.
 
 Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 [`docs/licenses/`](licenses/).
@@ -75,7 +79,9 @@ F1 sustituyó los recursos visuales provisionales por la identidad propia de
 Native Code (`assets/branding/native-code-*.svg`, `icon.ico`, `icon.icns`,
 `icon.png` y el icono embebido `crates/native-code-gpui/assets/native-code.png`).
 El antiguo `Assets.car` y `monocode.png` se eliminaron; el icono Liquid Glass de
-macOS 26 se generará al verificar ese port.
+macOS 26 se generará al verificar ese port. En la evolución posterior se
+retiró el borde interior claro de los SVG de marca y se reemplazaron los
+avatares pixelados heredados por los de `open-bot-avatar` con seis estados.
 
 F0 completó el rebranding interno según el
 [ADR 0007](adr/0007-nomenclatura-y-datos-native-code.md): crates

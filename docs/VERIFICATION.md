@@ -148,6 +148,28 @@ entrada de teclado/ratón, resaltado/edición, formateo y ajustes/arcade
 (ver resultados de F1/F2); la lista completa para futuras actualizaciones
 (IME, portapapeles, escalado/zoom y renderizado) queda en `GPUI_FORK.md`.
 
+## Resultados de bots, avatares, marca y barra inferior (2026-12-15)
+
+Pasada de rebranding visible de Monos a Bots, avatares open-bot-avatar con seis
+estados, retoque del logo de la pantalla vacía y retirada de la barra inferior
+de proyectos:
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Generación de avatares | `npm ci --prefix scripts/bot-avatars` + `npm run bots` | **OK** — 10 avatares × 6 estados, 117 SVG en `crates/native-code-gpui/assets/bots/` y tabla `monos/bot_assets.rs`; cada avatar conserva cuerpo y ojos (y cintas cuando aplica). |
+| Migración de avatares | test `project_appearance::tests::legacy_mascots_map_to_new_avatars` | **OK** — los identificadores heredados (`invader`, `robot`, `skull`, `crab`, `mushroom`, `dino`, `frog`) se normalizan a los nuevos. |
+| Estados de bot | test `monos::avatar::tests::every_bot_state_and_avatar_has_its_layers` | **OK** — `idle`, `thinking`, `working`, `waiting`, `blocked` y `done` existen y tienen capas para los 10 avatares; `needs-you` se mapea a `waiting`. |
+| Marca regenerada | `npm run branding` | **OK** — sin borde interior blanco; `icon.png`, `icon.ico`, `icon.icns`, barra de menú e icono embebido actualizados. |
+| Formato y Clippy | `cargo fmt --check` y `cargo clippy --locked … --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests de `native-code-core` | `cargo test --locked … -p native-code-core --profile native-dev` | **OK** — 666 correctos, 0 fallos, 2 ignorados. |
+| Tests GPUI dirigidos | `monos::avatar::tests`, `settings::layout_tests`, `settings::`, `sidebar_list`, `shell::classic_surface_tests` (`--test-threads=1`) | **OK** — 1 + 3 + 26 + 9 + 17 correctos, 0 fallos. |
+| Arranque y UI real (Windows) | binario `native-dev` con datos aislados; captura de la pantalla vacía y del chat de Bot | **OK** — sidebar y ajustes muestran «Bots», «New bot», «Avatar»; el avatar vectorial se dibuja con color propio; la barra inferior de proyectos ya no aparece; el logo de la pantalla vacía no muestra líneas blancas arriba. Captura en [`screenshots/bots-empty-dark.png`](screenshots/bots-empty-dark.png). |
+| Suite completa | `npm run check` | **OK** — ~640 s; higiene (80 archivos obligatorios, 218 enlaces en 33 Markdown), deriva de editor y fork GPUI, scripts 14 correctos + 2 omitidos (macOS), `native-code-core` 666 correctos (2 ignorados), `native-code-gpui` 857 correctos + 3 de integración, `cargo fmt --check` y Clippy estricto sin avisos. La primera pasada detectó una expectativa obsoleta del índice de avatar (`project-mascot-3`, ahora `brain`); corregida y reintentada en verde. |
+
+La captura final (`docs/screenshots/bots-empty-dark.png`) corresponde al chat
+nuevo tras la retirada de la barra inferior. Las pruebas de `space_reorder`
+ligadas a esa barra se eliminaron junto con el módulo.
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta

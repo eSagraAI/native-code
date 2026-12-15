@@ -57,7 +57,7 @@ impl Status {
                 image.setTemplate(true);
                 button.setImage(Some(&image));
             } else {
-                button.setTitle(&NSString::from_str("Mono"));
+                button.setTitle(&NSString::from_str("Bot"));
             }
             button.setToolTip(Some(&NSString::from_str("Native Code")));
         }
@@ -79,7 +79,7 @@ impl Status {
         menu.setAutoenablesItems(false);
         if monos.is_empty() {
             let title = NSMenuItem::new(mtm);
-            title.setTitle(&NSString::from_str("No monos yet"));
+            title.setTitle(&NSString::from_str("No bots yet"));
             title.setEnabled(false);
             menu.addItem(&title);
         }

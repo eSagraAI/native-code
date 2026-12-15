@@ -88,7 +88,7 @@ Advertencias:
 | Inbox | Comprobaciones de ejecución/visuales, vídeo en línea, avisos de actualizaciones vinculadas y evidencia/reparación de CI más rica. |
 | Notas | Comprobaciones de ejecución/visuales y presentación de tarjetas de notas en el composer. |
 | Automatizaciones | Comprobaciones de planificador, proveedor y recuperación; la implementación actual solo tiene revisión de código. |
-| Monos | Comprobaciones con datos existentes, heartbeat y delegación en segundo plano en vivo, accesibilidad de visuales/documentos nativos, interacciones de documentos flotantes y recuperación duradera de orquestación. |
+| Bots | Comprobaciones con datos existentes, heartbeat y delegación en segundo plano en vivo, accesibilidad de visuales/documentos nativos, interacciones de documentos flotantes y recuperación duradera de orquestación. |
 | Conexiones remotas | Instalación/actualización en máquina real, restauración de datos existentes y comprobaciones multiplataforma; además, el host (`host/`) es una fuente heredada que aún no compila de forma autónoma (F4). |
 | Integraciones | Notificaciones de finalización/aprobación, sonidos y badges del Dock; adjuntos y atajos de Quick Composer; MCP/skills y endpoints restantes de control de la app. La entrega de recordatorios de macOS y el enrutado al hacer clic pasaron el 22 oct. |
 | Datos compartidos | El uso concurrente con la app original (Tauri) y tareas programadas o conexiones de teléfono activas sigue sin verificar; además, la app original ya no está en este repositorio. |

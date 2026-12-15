@@ -473,13 +473,7 @@ fn new_layout_projects_restore_the_last_session_or_mono_tab(cx: &mut TestAppCont
                     let session = shell.workspace.active.unwrap();
                     Surface::Mono.open(shell, window, cx);
                     let mono = shell.mono_manager().read(cx).active.clone().unwrap();
-                    let ix = shell
-                        .workspace
-                        .projects
-                        .iter()
-                        .position(|p| p == path)
-                        .unwrap();
-                    (stable(format!("project-space-{ix}")), session, mono)
+                    (path.to_string(), session, mono)
                 })
                 .unwrap();
             visual.run_until_parked();
@@ -489,6 +483,16 @@ fn new_layout_projects_restore_the_last_session_or_mono_tab(cx: &mut TestAppCont
             visual.refresh().unwrap();
             let bounds = visual.debug_bounds(selector).unwrap();
             visual.simulate_click(bounds.center(), Default::default());
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+        };
+        let click_project = |ix: usize, visual: &mut VisualTestContext| {
+            let path = targets[ix].0.clone();
+            window
+                .update(visual, |shell, window, cx| {
+                    shell.select_project(path, window, cx)
+                })
+                .unwrap();
             visual.run_until_parked();
             visual.refresh().unwrap();
         };
@@ -512,12 +516,12 @@ fn new_layout_projects_restore_the_last_session_or_mono_tab(cx: &mut TestAppCont
                     .is_some()
             );
         };
-        click(targets[0].0, visual);
+        click_project(0, visual);
         assert_mono(0, visual);
         click(stable(format!("title-tab-{}", targets[0].1)), visual);
-        click(targets[1].0, visual);
+        click_project(1, visual);
         assert_mono(1, visual);
-        click(targets[0].0, visual);
+        click_project(0, visual);
         window
             .read_with(visual, |shell, cx| {
                 assert!(!shell.mono_active(cx));
@@ -526,13 +530,13 @@ fn new_layout_projects_restore_the_last_session_or_mono_tab(cx: &mut TestAppCont
             .unwrap();
         click(stable(format!("mono-rail-{}", targets[0].2)), visual);
         assert_mono(0, visual);
-        // Both same-project clicks and returning from another project restore
-        // a selected Mono in either new frame style.
-        click(targets[0].0, visual);
+        // Both same-project selections and returning from another project
+        // restore a selected Mono in either new frame style.
+        click_project(0, visual);
         assert_mono(0, visual);
-        click(targets[1].0, visual);
+        click_project(1, visual);
         assert_mono(1, visual);
-        click(targets[0].0, visual);
+        click_project(0, visual);
         assert_mono(0, visual);
     }
 }

@@ -26,7 +26,7 @@ impl Monos {
             .roster
             .get(id)
             .cloned()
-            .ok_or("Mono is no longer available")?;
+            .ok_or("Bot is no longer available")?;
         let now = now_ms();
         let today = Local::now().date_naive();
         let mine: Vec<&MonoSession> = views
@@ -36,7 +36,7 @@ impl Monos {
         let state = self
             .chats
             .get(&mono.id)
-            .map(|chat| chat.read(cx).mono_status().to_string())
+            .map(|chat| chat.read(cx).bot_state().to_string())
             .unwrap_or_else(|| "idle".into());
         let busy: Vec<_> = mine.iter().filter(|v| v.busy).collect();
         let state = match state.as_str() {
@@ -46,12 +46,15 @@ impl Monos {
         .to_string();
         // The dashboard's live line, word for word.
         let status = match (state.as_str(), busy.first()) {
-            ("needs-you", _) => "Waiting for your input".to_string(),
+            ("waiting", _) => "Waiting for your input".to_string(),
+            ("blocked", _) => "Blocked".to_string(),
+            ("thinking", _) => "Thinking…".to_string(),
             (_, Some(v)) if busy.len() > 1 => {
                 format!("Working on {} +{} more", v.title, busy.len() - 1)
             }
             (_, Some(v)) => format!("Working on {}", v.title),
-            ("working", None) => "Thinking…".to_string(),
+            ("working", None) => "Working…".to_string(),
+            ("done", _) => "Done".to_string(),
             _ => match mine.iter().map(|v| v.updated_at).max().filter(|t| *t > 0) {
                 Some(at) => format!("Idle · last active {} ago", relative(at, now)),
                 None => "Idle".to_string(),
@@ -172,7 +175,7 @@ impl Monos {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
-        self.roster.get(id).ok_or("Mono is no longer available")?;
+        self.roster.get(id).ok_or("Bot is no longer available")?;
         self.clear_conversation(id, cx);
         cx.notify();
         Ok(Value::Null)
@@ -182,7 +185,7 @@ impl Monos {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Result<Value, String> {
-        self.roster.get(id).ok_or("Mono is no longer available")?;
+        self.roster.get(id).ok_or("Bot is no longer available")?;
         self.remove_mono(id, cx);
         cx.notify();
         Ok(Value::Null)
@@ -200,15 +203,14 @@ impl Monos {
         let mono = self
             .roster
             .get_mut(id)
-            .ok_or("Mono is no longer available")?;
+            .ok_or("Bot is no longer available")?;
         if let Some(name) = params["name"].as_str() {
             mono.name = name.trim().chars().take(40).collect();
         }
         if let Some(mascot) = params["mascot"].as_str() {
-            if !MASCOTS.contains(&mascot) {
-                return Err("Unknown mascot".into());
-            }
-            mono.mascot = mascot.into();
+            mono.mascot = native_code_core::project_appearance::resolve_mascot(mascot)
+                .ok_or("Unknown mascot")?
+                .into();
         }
         if let Some(color) = params["color"].as_str() {
             mono.color = u32::from_str_radix(color.trim_start_matches('#'), 16)
@@ -271,7 +273,7 @@ impl Monos {
             _ => return gpui::Task::ready(Err("Unknown file".into())),
         };
         if self.roster.get(id).is_none() {
-            return gpui::Task::ready(Err("Mono is no longer available".into()));
+            return gpui::Task::ready(Err("Bot is no longer available".into()));
         }
         let root = self.root.clone();
         let target = id.to_owned();

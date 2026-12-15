@@ -10,8 +10,6 @@ struct Frame {
     active: bool,
     x: f32,
     y: f32,
-    facing: i32,
-    rows: Vec<String>,
     coins: Vec<Coin>,
     stars: Vec<Star>,
 }
@@ -132,14 +130,33 @@ impl Render for Runner {
         }
         let frame = self.frame.clone();
         let color: gpui::Hsla = gpui::rgb(self.color).into();
+        let name = self.name;
+        let bot_color = self.color;
         // Conversation places the cached view; see `Runner::placement`.
         div().size_full().child(self.anchor.probe()).child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| {
+                move |bounds, _, window, cx| {
                     if !frame.active {
                         return;
                     }
+                    let side = 18.;
+                    let scale = window.scale_factor();
+                    let snap = |v: f32| (v * scale).round() / scale;
+                    let left = snap(frame.x - side / 2.);
+                    let top = snap(64. - frame.y - side);
+                    crate::monos::avatar::paint(
+                        gpui::Bounds::new(
+                            bounds.origin + point(px(left), px(top)),
+                            size(px(side), px(side)),
+                        ),
+                        window,
+                        cx,
+                        name,
+                        bot_color,
+                        "working",
+                        false,
+                    );
                     let sprite = |rows: &[String],
                                   x: f32,
                                   y: f32,
@@ -181,7 +198,6 @@ impl Render for Runner {
                             }
                         }
                     };
-                    sprite(&frame.rows, frame.x, frame.y, 16., frame.facing, 1., window);
                     let coin = [
                         "........", "..####..", ".######.", "########", "########", ".######.",
                         "..####..", "........",
@@ -229,7 +245,6 @@ mod tests {
                 .unwrap();
             let frame: super::Frame = serde_json::from_str(&json).unwrap();
             assert!(frame.active);
-            assert_eq!(frame.rows.len(), 8);
             let _: String = f
                 .call((1100f64, 600f32, false, "null", false, "invader"))
                 .unwrap();

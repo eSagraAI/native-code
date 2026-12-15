@@ -1503,7 +1503,7 @@ impl ProjectPicker {
         self.active_mono = active.filter(|id| monos.iter().any(|mono| &mono.id == id));
         if !monos.is_empty() {
             self.search.update(cx, |search, cx| {
-                search.set_placeholder("Search monos and projects...", cx)
+                search.set_placeholder("Search bots and projects...", cx)
             });
         }
         self.monos = monos;
@@ -1586,7 +1586,7 @@ impl Render for ProjectPicker {
                         move || format!("project-picker-mono-{id}")
                     })
                     .role(Role::ListBoxOption)
-                    .aria_label(format!("{}, Mono", mono.name))
+                    .aria_label(format!("{}, Bot", mono.name))
                     .aria_selected(current)
                     .cursor_pointer()
                     .flex_shrink_0()
@@ -1636,7 +1636,7 @@ impl Render for ProjectPicker {
                             .flex_shrink_0()
                             .text_size(px(11.))
                             .text_color(content(0.4))
-                            .child("Mono"),
+                            .child("Bot"),
                     )
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered {
@@ -1775,7 +1775,7 @@ impl Render for ProjectPicker {
                     .aria_label(if self.monos.is_empty() {
                         "Projects"
                     } else {
-                        "Monos and projects"
+                        "Bots and projects"
                     })
                     .flex_1()
                     .min_h_0()
@@ -1795,7 +1795,7 @@ impl Render for ProjectPicker {
                                 .child(if self.monos.is_empty() {
                                     "No projects found"
                                 } else {
-                                    "No monos or projects found"
+                                    "No bots or projects found"
                                 }),
                         )
                     })

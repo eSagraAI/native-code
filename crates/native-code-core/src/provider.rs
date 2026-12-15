@@ -490,7 +490,7 @@ impl Protocol {
                         && lifecycle::recoverable_codex_resume(&message)
                     {
                         if self.request.settings.mono.is_some() {
-                            return Err("The saved Mono Codex context could not be resumed. Retry to keep its saved context.".into());
+                            return Err("The saved Bot Codex context could not be resumed. Retry to keep its saved context.".into());
                         }
                         self.request.provider_id = None;
                         return self.frame(json!({"id":1,"result":{}}), stdin);

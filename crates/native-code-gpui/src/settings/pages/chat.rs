@@ -153,11 +153,11 @@ impl SettingsView {
             self.row(
                 Some("composer-mascot"),
                 true,
-                "Composer mascot",
-                Some("Show the project mascot while an agent works.".into()),
+                "Composer avatar",
+                Some("Show the project avatar while an agent works.".into()),
                 vec![self.toggle(
                     "composer-mascot",
-                    "Composer mascot",
+                    "Composer avatar",
                     p.composer_mascot,
                     false,
                     cx,

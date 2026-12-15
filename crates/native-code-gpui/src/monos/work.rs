@@ -113,7 +113,7 @@ impl Monos {
                 let (revision, data) = match result {
                     Ok(value) => value,
                     Err(error) => {
-                        this.error = Some(format!("Could not refresh this Mono’s work: {error}"));
+                        this.error = Some(format!("Could not refresh this Bot’s work: {error}"));
                         cx.notify();
                         return;
                     }

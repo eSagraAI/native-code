@@ -561,7 +561,7 @@ impl Monos {
         let state = self
             .chats
             .get(&mono.id)
-            .map(|chat| chat.read(cx).mono_status())
+            .map(|chat| chat.read(cx).bot_state())
             .unwrap_or("idle");
         let busy: Vec<_> = mine.iter().filter(|v| v.busy).collect();
         let state = match state {
@@ -571,13 +571,16 @@ impl Monos {
 
         // Identity, with a live line about what it is doing right now.
         let (live, ticker) = match (state, busy.first()) {
-            ("needs-you", _) => (true, "Waiting for your input".to_string()),
+            ("waiting", _) => (true, "Waiting for your input".to_string()),
+            ("blocked", _) => (true, "Blocked".to_string()),
+            ("thinking", _) => (true, "Thinking…".to_string()),
             (_, Some(v)) if busy.len() > 1 => (
                 true,
                 format!("Working on {} +{} more", v.title, busy.len() - 1),
             ),
             (_, Some(v)) => (true, format!("Working on {}", v.title)),
-            ("working", None) => (true, "Thinking…".to_string()),
+            ("working", None) => (true, "Working…".to_string()),
+            ("done", _) => (false, "Done".to_string()),
             _ => match mine.iter().map(|v| v.updated_at).max().filter(|t| *t > 0) {
                 Some(at) => (
                     false,
@@ -635,14 +638,14 @@ impl Monos {
                             .items_center()
                             .gap_1p5()
                             .text_size(px(12.))
-                            .text_color(if state == "needs-you" {
+                            .text_color(if matches!(state, "waiting" | "blocked") {
                                 accent_color()
                             } else {
                                 content(0.55)
                             })
                             .when(live, |d| {
                                 d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(
-                                    if state == "needs-you" {
+                                    if matches!(state, "waiting" | "blocked") {
                                         accent_color()
                                     } else {
                                         tint

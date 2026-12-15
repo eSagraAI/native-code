@@ -25,7 +25,7 @@ impl Monos {
         cx.spawn(async move |this, cx| {
             let files = work.await?;
             this.update(cx, |this, cx| {
-                let mono = this.roster.get_mut(&id).ok_or("Mono no longer exists")?;
+                let mono = this.roster.get_mut(&id).ok_or("Bot no longer exists")?;
                 mono.name.clear();
                 let key = format!("{id}:SOUL.md");
                 this.fields.remove(&format!("file:{key}"));
@@ -252,7 +252,7 @@ impl Monos {
     pub(super) fn delete_mono(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = window.prompt(
             gpui::PromptLevel::Warning,
-            "Delete mono?",
+            "Delete bot?",
             Some("Its scheduled habits stop. Sessions and notes it created stay saved."),
             &["Cancel", "Delete"],
             cx,

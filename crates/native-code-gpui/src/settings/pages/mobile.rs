@@ -30,15 +30,15 @@ const PAIRING_WAIT: Duration = Duration::from_secs(15);
 /// PairPhoneDialog.tsx's LINEUP: mascots fanning out from the middle,
 /// nearest first, each side in turn, in TAB_GROUP_COLORS after the wash.
 const LINEUP: [(&str, u32); 9] = [
-    ("robot", 0x459bf7),
+    ("ghost", 0x459bf7),
     ("cat", 0xea603e),
-    ("ghost", 0xf4c025),
-    ("frog", 0x39c66d),
-    ("invader", 0xe25a9e),
-    ("crab", 0xb069d3),
-    ("dino", 0x37beb3),
-    ("mushroom", 0xef8539),
-    ("rocket", 0x459bf7),
+    ("rocket", 0xf4c025),
+    ("brain", 0x39c66d),
+    ("star", 0xe25a9e),
+    ("cloud", 0xb069d3),
+    ("bunny", 0x37beb3),
+    ("book", 0xef8539),
+    ("shield", 0x459bf7),
 ];
 /// Modal.tsx's medium, fitViewport panel and PairPhoneDialog.tsx's QR tile.
 const DIALOG_WIDTH: f32 = 560.;

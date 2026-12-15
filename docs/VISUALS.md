@@ -3,7 +3,7 @@
 Un agente puede publicar un **visual interactivo** dentro de una conversación
 normal: gráficos, comparativas, calculadoras, diagramas o explicaciones 3D. El
 visual permanece en el transcript junto al resto de la respuesta y sigue siendo
-utilizable cuando termina el turno. Los Monos usan la misma capacidad en sus
+utilizable cuando termina el turno. Los Bots usan la misma capacidad en sus
 conversaciones.
 
 El renderizado interactivo es una función nativa de escritorio: la app dibuja los
@@ -21,7 +21,7 @@ con una indicación de abrirlo en escritorio.
   publicar un visual nativo en línea antes de responder, con el CLI de respaldo
   si las herramientas MCP no están disponibles. Espera a que terminen el turno
   actual y los mensajes en cola; el comando no está disponible en sesiones
-  remotas ni en chats de Monos (allí pide el visual en lenguaje natural). Si se
+  remotas ni en chats de Bots (allí pide el visual en lenguaje natural). Si se
   rechaza, el borrador y los adjuntos se conservan.
 - Un agente con sesión activa recibe las herramientas MCP `visual_docs`,
   `visual_check` y `visual_show` cuando el proveedor admite herramientas
@@ -71,12 +71,12 @@ Leer la referencia y comprobar funcionan también fuera de una app en ejecución
 descubrimiento del CLI proporciona la ruta del ejecutable, que el agente también
 recibe en `NATIVE_CODE_VISUAL_EXECUTABLE`.
 
-## Documentos de Mono
+## Documentos de Bot
 
-Un visual publicado en un chat de Mono aparece también en la pestaña
-**Documents** de ese Mono. Al abrirlo se usa el mismo lector interactivo nativo.
+Un visual publicado en un chat de Bot aparece también en la pestaña
+**Documents** de ese Bot. Al abrirlo se usa el mismo lector interactivo nativo.
 Reutilizar el `id` del visual actualiza el documento existente conservando su
-fecha de creación original. La API de la app para Monos acepta
+fecha de creación original. La API de la app para Bots acepta
 `artifacts.write` con `kind: "document"` para documentos Markdown; crear un
 artefacto con `kind: "html"` se rechaza: el contenido interactivo se publica con
 `visual_show` o el comando ejecutable equivalente.

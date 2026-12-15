@@ -12,8 +12,25 @@ pub const COLORS: [u32; 9] = [
     0x8b949c, 0x459cf7, 0xea603e, 0xf4bf25, 0x39c363, 0xe45a9f, 0xb168d4, 0x37beb4, 0xef8c39,
 ];
 pub const MASCOTS: [&str; 10] = [
-    "invader", "ghost", "robot", "cat", "skull", "crab", "mushroom", "rocket", "dino", "frog",
+    "ghost", "cat", "rocket", "brain", "star", "cloud", "egg", "book", "shield", "bunny",
 ];
+/// Canonical mascot for a saved id, accepting the original pixel-sprite names
+/// so existing rosters and project appearances migrate without losing their
+/// avatar choice.
+pub fn resolve_mascot(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "ghost" | "cat" | "rocket" | "brain" | "star" | "cloud" | "egg" | "book" | "shield"
+        | "bunny" => MASCOTS.iter().copied().find(|id| *id == name)?,
+        "invader" => "star",
+        "robot" => "brain",
+        "skull" => "book",
+        "crab" => "shield",
+        "mushroom" => "cloud",
+        "dino" => "bunny",
+        "frog" => "egg",
+        _ => return None,
+    })
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +65,7 @@ impl ProjectAppearance {
     pub fn mascot(&self, project: &str) -> usize {
         self.mascot
             .as_ref()
+            .and_then(|name| resolve_mascot(name))
             .and_then(|name| MASCOTS.iter().position(|m| *m == name))
             .unwrap_or_else(|| {
                 let hash = project
@@ -59,7 +77,10 @@ impl ProjectAppearance {
     pub fn normalize(&mut self) {
         self.name = self.name.trim().chars().take(200).collect();
         self.color = self.color.filter(|c| *c <= 0xffffff);
-        self.mascot = self.mascot.take().filter(|s| MASCOTS.contains(&s.as_str()));
+        self.mascot = self
+            .mascot
+            .take()
+            .and_then(|s| resolve_mascot(&s).map(str::to_owned));
         if let Some(background) = &mut self.background {
             background.normalize();
         }
@@ -610,6 +631,24 @@ mod tests {
                 .unwrap(),
             appearance
         );
+    }
+    #[test]
+    fn legacy_mascots_map_to_new_avatars() {
+        assert_eq!(resolve_mascot("ghost"), Some("ghost"));
+        assert_eq!(resolve_mascot("invader"), Some("star"));
+        assert_eq!(resolve_mascot("robot"), Some("brain"));
+        assert_eq!(resolve_mascot("skull"), Some("book"));
+        assert_eq!(resolve_mascot("crab"), Some("shield"));
+        assert_eq!(resolve_mascot("mushroom"), Some("cloud"));
+        assert_eq!(resolve_mascot("dino"), Some("bunny"));
+        assert_eq!(resolve_mascot("frog"), Some("egg"));
+        assert_eq!(resolve_mascot("missing"), None);
+        let mut appearance = ProjectAppearance {
+            mascot: Some("robot".into()),
+            ..Default::default()
+        };
+        appearance.normalize();
+        assert_eq!(appearance.mascot.as_deref(), Some("brain"));
     }
     #[test]
     fn importing_owns_the_image_and_rejects_invalid_files() {

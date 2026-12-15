@@ -634,7 +634,7 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|m| m.read(cx).roster.get(mono).is_some())
                 .then(|| Target::Mono(mono.to_owned()))
-                .ok_or_else(|| "Mono is no longer available".into());
+                .ok_or_else(|| "Bot is no longer available".into());
         }
         let session = self
             .mobile
@@ -1446,7 +1446,7 @@ impl Shell {
                 Ok(reply)
             }
             ("session.rename", Target::Mono(_)) => {
-                Err("A Mono's conversation can't be renamed".into())
+                Err("A Bot's conversation can't be renamed".into())
             }
             ("session.archive" | "session.delete", Target::Mono(_)) => {
                 Err("This session can't be changed from the phone".into())
@@ -1487,7 +1487,7 @@ impl Shell {
                     Target::Mono(mono) => this
                         .monos
                         .clone()
-                        .ok_or("Mono is no longer available")?
+                        .ok_or("Bot is no longer available")?
                         .update(cx, |m, cx| {
                             m.mobile_send(
                                 mono,
@@ -2070,7 +2070,7 @@ impl Shell {
     fn mobile_mono(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = string(&request.params, "monoId").unwrap_or_default();
         let Some(monos) = self.monos.clone() else {
-            return request.reply(Err("Mono is no longer available".into()));
+            return request.reply(Err("Bot is no longer available".into()));
         };
         let result = if request.method == "mono.create" {
             let result = monos.update(cx, |monos, cx| monos.mobile_create(cx));
@@ -2134,7 +2134,7 @@ impl Shell {
     fn mobile_mono_file(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = string(&request.params, "monoId").unwrap_or_default();
         let Some(monos) = self.monos.clone() else {
-            return request.reply(Err("Mono is no longer available".into()));
+            return request.reply(Err("Bot is no longer available".into()));
         };
         let work = monos.update(cx, |monos, cx| monos.mobile_file(&id, &request.params, cx));
         cx.spawn(async move |_, _| request.reply(work.await))

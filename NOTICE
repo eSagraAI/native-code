@@ -84,6 +84,14 @@ Entitlements.plist) and the embedded image
 crates/native-code-gpui/assets/native-code.png are original works of the Native
 Code project, licensed under the repository's MIT License.
 
+Bot avatars and their layer masks under crates/native-code-gpui/assets/bots
+are generated from open-bot-avatar 0.5.2 gallery definitions, copyright (c)
+2026 Dominik Scholz, licensed under the MIT License.
+Source: https://github.com/DominikScholz/open-bot-avatar
+License text: docs/licenses/LICENSE-OPEN-BOT-AVATAR-MIT
+Definitions adapted in scripts/bot-avatars/definitions/ are the gallery JSON
+files from the same project and carry the same MIT license.
+
 Cuelume sound recipes
 ---------------------
 The native success, arrival and linked-activity chime cues adapt cuelume 0.2.2's synthesis recipes.

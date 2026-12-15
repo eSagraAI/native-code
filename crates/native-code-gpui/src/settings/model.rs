@@ -87,7 +87,7 @@ impl Section {
             Section::Providers => "Providers",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
-            Section::Monos => "Monos",
+            Section::Monos => "Bots",
             Section::Inbox => "Inbox",
             Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
@@ -115,7 +115,7 @@ impl Section {
             Section::Skills => {
                 "Discover and manage file skills from project, personal, and harness folders."
             }
-            Section::Monos => "The resident agent beside your tabs, and which projects have one.",
+            Section::Monos => "The resident bots beside your tabs, and which projects have one.",
             Section::Inbox => {
                 "Manage Inbox services and notification preferences for each project."
             }
@@ -141,7 +141,7 @@ impl Section {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
             }
             Section::Skills => "skill instructions prompt",
-            Section::Monos => "mono resident agent mascot claim project title bar",
+            Section::Monos => "bot resident agent avatar claim project title bar",
             Section::Inbox => {
                 "github gitlab linear jira atlassian azure devops connect token integration"
             }
@@ -160,7 +160,7 @@ impl Section {
             Section::Providers => "bot",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
-            Section::Monos => "ghost",
+            Section::Monos => "bot",
             Section::Inbox => "inbox-hi",
             Section::Archive => "archive",
             Section::Worktrees => "folder-tree",
@@ -197,20 +197,20 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "monos-enabled",
         Section::Monos,
-        "Show monos",
-        "mono agent rail hide",
+        "Show bots",
+        "bot agent rail hide",
     ),
     (
         "rail-monos-pinned",
         Section::Monos,
-        "Pin monos to the icon rail",
-        "mono rail compact collapsed icons top divider project picker",
+        "Pin bots to the icon rail",
+        "bot rail compact collapsed icons top divider project picker",
     ),
     (
         "mono-list",
         Section::Monos,
-        "Your monos",
-        "mono reset soul name projects sessions sidebar visibility hidden show",
+        "Your bots",
+        "bot reset soul name projects sessions sidebar visibility hidden show",
     ),
     (
         "project-worktrees",
@@ -420,7 +420,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "composer-mascot",
         Section::Chat,
-        "Composer mascot",
+        "Composer avatar",
         "runner animation coin fun",
     ),
     (

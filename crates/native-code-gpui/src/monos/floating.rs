@@ -45,8 +45,11 @@ fn header_button(
 }
 fn status_label(state: &str) -> &'static str {
     match state {
+        "thinking" => "Thinking",
         "working" => "Working",
-        "needs-you" => "Needs you",
+        "waiting" => "Waiting",
+        "blocked" => "Blocked",
+        "done" => "Done",
         _ => "Idle",
     }
 }
@@ -54,8 +57,8 @@ fn status_label(state: &str) -> &'static str {
 /// color while it works, grey at rest.
 fn status_fill(state: &str, color: u32) -> gpui::Hsla {
     match state {
-        "working" => rgb(color).into(),
-        "needs-you" => accent_color(),
+        "working" | "done" => rgb(color).into(),
+        "waiting" | "blocked" => accent_color(),
         _ => content(0.3),
     }
 }
@@ -94,7 +97,7 @@ impl Floating {
                 let state = owner
                     .chats
                     .get(&m.id)
-                    .map(|c| c.read(cx).mono_status().to_owned())
+                    .map(|c| c.read(cx).bot_state().to_owned())
                     .unwrap_or_else(|| "idle".into());
                 (m.id.clone(), state)
             })
@@ -102,7 +105,7 @@ impl Floating {
         div()
             .id("floating-mono-rail")
             .role(Role::Navigation)
-            .aria_label("Monos")
+            .aria_label("Bots")
             .w(px(56.))
             .h_full()
             .flex_shrink_0()
@@ -182,7 +185,7 @@ impl Floating {
                 div()
                     .id("floating-new-mono")
                     .role(Role::Button)
-                    .aria_label("New mono")
+                    .aria_label("New bot")
                     .size(px(32.))
                     .flex_shrink_0()
                     .rounded_lg()
@@ -334,7 +337,7 @@ impl gpui::Render for Floating {
         let failure = owner.error.clone();
         let (state, busy) = chat.as_ref().map_or(("idle".to_owned(), false), |c| {
             let c = c.read(cx);
-            (c.mono_status().to_owned(), c.busy)
+            (c.bot_state().to_owned(), c.busy)
         });
         let light = is_light();
         div()

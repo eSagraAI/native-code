@@ -46,7 +46,7 @@ impl Monos {
                     .and_then(|r| self.roster.get(&r.mono))
             })
             .cloned()
-            .ok_or("This Mono no longer owns an active app capability")?;
+            .ok_or("This Bot no longer owns an active app capability")?;
         if call.action.starts_with("habits.")
             && call.action != "habits.list"
             && self.running.contains_key(&call.session)

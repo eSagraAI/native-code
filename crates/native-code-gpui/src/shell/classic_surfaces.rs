@@ -116,7 +116,7 @@ impl Shell {
                             })),
                     )
                     .child(
-                        icon_button("classic-mono-settings", "Mono settings", "settings")
+                        icon_button("classic-mono-settings", "Bot settings", "settings")
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 monos

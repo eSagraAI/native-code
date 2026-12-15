@@ -142,16 +142,17 @@ impl Mono {
         if !self.name.trim().is_empty() {
             return self.name.clone();
         }
-        let name = if self.mascot == "mushroom" {
-            "Shroom".into()
-        } else {
-            let mut chars = self.mascot.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
-                .unwrap_or_default()
-        };
-        format!("Mono{name}")
+        let name = self
+            .mascot
+            .chars()
+            .next()
+            .map_or_else(String::new, |first| {
+                first
+                    .to_uppercase()
+                    .chain(self.mascot.chars().skip(1))
+                    .collect()
+            });
+        format!("Bot{name}")
     }
     pub fn works_on(&self, project: &str) -> bool {
         self.projects
@@ -179,12 +180,12 @@ impl Mono {
             if named.len() == 1 {
                 return Ok(named[0].clone());
             }
-            return Err("Choose one of this Mono's assigned projects by full path".into());
+            return Err("Choose one of this Bot's assigned projects by full path".into());
         }
         match self.projects.as_slice() {
             [project] => Ok(project.clone()),
-            [] => Err("Add a project in this Mono's settings first".into()),
-            _ => Err("This Mono has several projects; include project with its path".into()),
+            [] => Err("Add a project in this Bot's settings first".into()),
+            _ => Err("This Bot has several projects; include project with its path".into()),
         }
     }
     /// The `project` that lets `sessions.read` see a session in `cwd`: it
@@ -196,9 +197,9 @@ impl Mono {
     }
     pub fn normalize(&mut self) {
         self.name = self.name.trim().chars().take(40).collect();
-        if !MASCOTS.contains(&self.mascot.as_str()) {
-            self.mascot = MASCOTS[0].into();
-        }
+        self.mascot = crate::project_appearance::resolve_mascot(&self.mascot)
+            .unwrap_or(MASCOTS[0])
+            .into();
         if self.color > 0xffffff {
             self.color = COLORS_MONO[0];
         }
@@ -263,7 +264,7 @@ impl Roster {
         let mut roster: Self = store
             .setting("mono-roster")?
             .map(|text| {
-                serde_json::from_str(&text).map_err(|e| format!("Cannot read Mono roster: {e}"))
+                serde_json::from_str(&text).map_err(|e| format!("Cannot read Bot roster: {e}"))
             })
             .transpose()?
             .unwrap_or_default();

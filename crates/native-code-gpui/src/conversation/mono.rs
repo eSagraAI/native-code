@@ -301,6 +301,28 @@ impl Conversation {
             "idle"
         }
     }
+    /// The avatar state from open-bot-avatar's vocabulary.
+    pub(crate) fn bot_state(&self) -> &'static str {
+        if self.needs_approval() {
+            "waiting"
+        } else if self.settings.usage_limit.is_some() {
+            "blocked"
+        } else if self.responding() {
+            let status = self.status.to_ascii_lowercase();
+            if status.starts_with("connecting")
+                || status.starts_with("preparing")
+                || status.contains("thinking")
+            {
+                "thinking"
+            } else {
+                "working"
+            }
+        } else if self.finished_at.is_some() {
+            "done"
+        } else {
+            "idle"
+        }
+    }
     pub(crate) fn mono_model(&self) -> Option<String> {
         self.model.clone()
     }
@@ -331,7 +353,7 @@ impl Conversation {
             // A posted report is its own completed run. Its boundary keeps a
             // later report from hiding the previous notification's final reply.
             posted.begin("mono-system");
-            posted.append("[Scheduled Mono report]");
+            posted.append("[Scheduled Bot report]");
         }
         posted.begin(role);
         if role == "mono-card" {
@@ -635,7 +657,7 @@ impl Conversation {
             }
         }
         let mono = self.settings.mono.as_ref().unwrap().mono.clone();
-        let status = self.mono_status();
+        let status = self.bot_state();
         let name = mono.label();
         // MonoHeader's greeting: it shows only before the first message.
         let body = if !self.summary.has_messages {

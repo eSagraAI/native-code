@@ -176,6 +176,8 @@ pub(crate) struct Conversation {
     pending_search: Option<(usize, String)>,
     loading: bool,
     pub(crate) busy: bool,
+    /// When the last turn finished, cleared on the next turn or reset.
+    finished_at: Option<std::time::Instant>,
     /// The UI is idle; serialize the next launch behind the worker's last save.
     stopping: bool,
     notification_cancelled: bool,
@@ -633,6 +635,7 @@ impl Conversation {
             pending_search: None,
             loading: false,
             busy: false,
+            finished_at: None,
             stopping: false,
             notification_cancelled: false,
             draft_hint: false,
@@ -1461,6 +1464,11 @@ impl Conversation {
                             }
                             this.summary.updated_at = native_code_core::time::now_ms();
                             this.busy = false;
+                            this.finished_at = if stopping {
+                                None
+                            } else {
+                                Some(std::time::Instant::now())
+                            };
                             this.stopping = false;
                             this.clear_background();
                             if this.is_remote() {
@@ -1551,6 +1559,7 @@ impl Conversation {
             self.composer_motion.capture(self.composer_anchor.get());
         }
         self.busy = true;
+        self.finished_at = None;
         self.stopping = false;
         self.notification_cancelled = false;
         self.review
@@ -2738,6 +2747,7 @@ impl Conversation {
         }
         self.stopping = true;
         self.busy = false;
+        self.finished_at = None;
         self.follow_ups.resuming = false;
         self.follow_ups.continuations.clear();
         self.notification_cancelled = true;

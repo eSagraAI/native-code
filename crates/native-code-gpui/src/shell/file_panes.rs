@@ -134,7 +134,7 @@ mod tests {
                 let mono = shell.active_title_tab(cx).unwrap();
                 let chat = shell.mono_manager().read(cx).chat().unwrap();
                 chat.read(cx).input.clone().update(cx, |input, cx| {
-                    input.set_text("Keep my Mono draft".into(), cx)
+                    input.set_text("Keep my Bot draft".into(), cx)
                 });
                 (mono, chat)
             })
@@ -202,7 +202,7 @@ mod tests {
                 );
                 assert_eq!(
                     restored.read(cx).input.read(cx).content.as_ref(),
-                    "Keep my Mono draft"
+                    "Keep my Bot draft"
                 );
                 assert!(restored.read(cx).input.focus_handle(cx).is_focused(w));
                 w.dispatch_action(Box::new(crate::file_editor::OpenPath(path.clone())), cx);

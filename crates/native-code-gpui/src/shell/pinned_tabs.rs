@@ -149,7 +149,7 @@ impl Shell {
                             .into_any_element(),
                         mono.label().into(),
                     ),
-                    None => (Face::Neutral, div().into_any_element(), "Mono".into()),
+                    None => (Face::Neutral, div().into_any_element(), "Bot".into()),
                 }
             }
             TitleTab::Search => (Face::Neutral, neutral("search"), "Search".into()),

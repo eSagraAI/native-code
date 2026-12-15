@@ -69,8 +69,9 @@ procedencia y las obligaciones de licencia están documentadas en
 - **Markdown, Mermaid y visuales interactivos**: los diagramas `mermaid` se
   renderizan en Rust y los agentes pueden publicar visuales interactivos (charts,
   tablas, controles, escenas 3D) dentro de la conversación.
-- **Monos**: agentes experimentales que trabajan entre proyectos, con memoria,
-  hábitos programados y delegación en segundo plano.
+- **Bots**: agentes residentes que trabajan entre proyectos, con memoria,
+  avatares animados con estados (Idle, Thinking, Working, Waiting, Blocked y
+  Done), hábitos programados y delegación en segundo plano.
 - **Inbox, notas, automatizaciones y conexiones remotas**: el cliente SSH está
   en el motor, pero el host remoto (`host/`) es una fuente heredada que aún no
   compila de forma autónoma y las conexiones no están operativas; ver
@@ -194,7 +195,7 @@ Comandos y funciones destacadas:
   (`crates/native-code-core/src/app_access/`).
 - `/visualize`: pide un visual interactivo en una conversación local inactiva
   (ver [`docs/VISUALS.md`](docs/VISUALS.md)).
-- **Monos**: chats con memoria persistente por proyecto, pestaña de resumen con
+- **Bots**: chats con memoria persistente por proyecto, pestaña de resumen con
   calendario de contribución, subagentes, documentos y *heartbeat* opcional para
   revisar actividad cuando la app está abierta.
 - **Mermaid**: los bloques cercados `mermaid` en Markdown se previsualizan de
@@ -251,7 +252,7 @@ allowlist están en
 `monocode.*` del almacenamiento web original solo se leen como compatibilidad al
 abrir la base heredada.
 
-**Otras rutas**: sesiones y estado de Monos, notas, hábitos y automatizaciones
+**Otras rutas**: sesiones y estado de Bots, notas, hábitos y automatizaciones
 viven en la misma base de datos SQLite; los archivos auxiliares (por ejemplo
 `heartbeat.json` o `remote-machines.json`) se guardan en el directorio de datos
 de la app.

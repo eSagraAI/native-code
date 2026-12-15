@@ -1541,7 +1541,7 @@ fn mono_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut
                 view.patch(
                     report - 1,
                     vec![
-                        row("mono-system", "[Scheduled Mono report]"),
+                        row("mono-system", "[Scheduled Bot report]"),
                         row("assistant", "The daily check is complete."),
                     ],
                     cx,

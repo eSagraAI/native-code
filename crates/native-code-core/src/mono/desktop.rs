@@ -26,10 +26,10 @@ impl Roster {
             return Ok(());
         };
         let roster: Value = serde_json::from_str(raw)
-            .map_err(|e| format!("Cannot read desktop Mono roster: {e}"))?;
+            .map_err(|e| format!("Cannot read desktop Bot roster: {e}"))?;
         let entries = roster
             .as_array()
-            .ok_or("Desktop Mono roster is not an array")?;
+            .ok_or("Desktop Bot roster is not an array")?;
         let backgrounds = preferences.json("monocode:project-chat-backgrounds");
         let source = entries
             .iter()
@@ -221,7 +221,7 @@ pub(crate) fn codex_home(root: &Path, account: &str) -> Result<Option<PathBuf>, 
     crate::accounts::validate_id(account)?;
     let home = root
         .parent()
-        .ok_or("Mono storage has no data directory")?
+        .ok_or("Bot storage has no data directory")?
         .join("codex-monos")
         .join(account);
     Ok(home.is_dir().then_some(home))

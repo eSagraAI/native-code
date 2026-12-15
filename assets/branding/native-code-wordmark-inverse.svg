@@ -20,11 +20,6 @@
       <stop offset="0" stop-color="#FFFFFF"/>
       <stop offset="1" stop-color="#D5E5FA"/>
     </linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
-      <stop offset="0.48" stop-color="#FFFFFF" stop-opacity="0.08"/>
-      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.02"/>
-    </linearGradient>
     <clipPath id="tile-clip">
       <rect x="28" y="28" width="200" height="200" rx="46"/>
     </clipPath>
@@ -32,7 +27,6 @@
   <g clip-path="url(#tile-clip)">
     <rect x="28" y="28" width="200" height="200" rx="46" fill="url(#tile)"/>
     <rect x="28" y="28" width="200" height="200" rx="46" fill="url(#glow)"/>
-    <rect x="30" y="30" width="196" height="196" rx="44" fill="none" stroke="url(#rim)" stroke-width="2"/>
   </g>
   <g transform="translate(-7.5 -7.5) scale(0.21)">
     <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="112">

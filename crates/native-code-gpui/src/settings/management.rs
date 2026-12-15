@@ -733,7 +733,7 @@ impl SettingsView {
                 if busy {
                     "Resetting…"
                 } else {
-                    "Reset Mono"
+                    "Reset Bot"
                 }
             }
             Target::DeleteTree(_) => {

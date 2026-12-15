@@ -973,7 +973,7 @@ impl Shell {
                 stack.child(errors::card(
                     "mono-error",
                     message,
-                    icon_button("mono-error-close", "Dismiss Mono error", "close")
+                    icon_button("mono-error-close", "Dismiss Bot error", "close")
                         .debug_selector(|| "mono-error-close".into())
                         .on_click(cx.listener(move |_, _, _, cx| {
                             monos.update(cx, |monos, cx| monos.dismiss_error(cx));
