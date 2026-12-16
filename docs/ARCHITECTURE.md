@@ -91,13 +91,11 @@
   acción y disponibilidad. La vista solo dibuja entradas con un destino real;
   `RightPanel` la mantiene como vista inicial y expone el botón `Open Hub` en
   la esquina superior derecha para volver desde cualquier herramienta.
-- Acciones conectadas hoy: **Open Files** (`RightTab::Files`, Explorer),
-  **Open Changes** (`RightTab::Changes`), **Open History** (`RightTab::Graph`),
-  **Open Browser** (navegador integrado en el propio sidebar derecho),
-  **Open Threads** (revela y enfoca la lista de conversaciones del sidebar
-  izquierdo), **Open Terminal** (terminal del panel, del dock o en pestaña
-  según `terminal_placement`; oculta en proyectos remotos) y **Open Agent
-  Settings** (`Settings → Providers`, cuentas/CLIs/modelos del agente).
+- Acciones conectadas hoy: **Browser** (navegador integrado en el propio
+  sidebar derecho) y **Terminal** (terminal del panel, del dock o en pestaña
+  según `terminal_placement`; oculta en proyectos remotos). Archivos, cambios,
+  historial, hilos y ajustes del agente se abren desde los botones superiores y
+  el sidebar principal, no desde el hub.
 - El hub es el estado por defecto al abrir el sidebar derecho con el toggle o
   al arrancar con él abierto en el layout Focused, pero no se persiste como
   pestaña: los accesos directos existentes (stat de cambios, búsqueda de

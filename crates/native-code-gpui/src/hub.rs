@@ -1,10 +1,10 @@
 //! Sidebar hub: the launch screen for the right sidebar of a conversation.
 //!
 //! The hub is a single ordered registry of tools. Each row names its icon,
-//! label, action and availability; the view only renders the rows that point
-//! at a real surface. Adding a tool (for example a future embedded browser)
-//! means adding one [`HubTool`] row and handling its [`HubAction`].
-use crate::{right_panel::RightTab, theme::*};
+//! label, description and action; the view only renders the rows that point
+//! at a real surface. Adding a tool (for example computer use) means adding
+//! one [`HubTool`] row and handling its [`HubAction`].
+use crate::theme::*;
 use gpui::{
     Animation, AnimationExt, Context, EventEmitter, FocusHandle, FontWeight, KeyDownEvent,
     MouseButton, Render, Role, SharedString, Window, div, prelude::*, px,
@@ -14,99 +14,62 @@ use std::{collections::HashMap, time::Duration};
 /// What choosing a hub row does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HubAction {
-    /// Show one of the right panel's existing tool tabs.
-    Tab(RightTab),
-    /// Reveal and focus the conversations list (threads).
-    Threads,
-    /// Open the built-in terminal in the surface the user configured.
-    Terminal,
     /// Open the integrated browser panel.
     Browser,
-    /// Open Settings on the agents page.
-    AgentSettings,
+    /// Open the built-in terminal in the surface the user configured.
+    Terminal,
 }
 
 /// Stable identity for a hub entry. Also keys its focus handle and test
 /// selectors, so the registry order can change without breaking either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum HubToolId {
-    Files,
-    Changes,
-    History,
-    Threads,
-    Terminal,
     Browser,
-    AgentSettings,
+    Terminal,
 }
 
 impl HubToolId {
-    pub(crate) const ALL: [Self; 7] = [
-        Self::Files,
-        Self::Changes,
-        Self::History,
-        Self::Browser,
-        Self::Threads,
-        Self::Terminal,
-        Self::AgentSettings,
-    ];
+    pub(crate) const ALL: [Self; 2] = [Self::Browser, Self::Terminal];
 
     pub(crate) fn id(self) -> &'static str {
         match self {
-            Self::Files => "files",
-            Self::Changes => "changes",
-            Self::History => "history",
-            Self::Threads => "threads",
-            Self::Terminal => "terminal",
             Self::Browser => "browser",
-            Self::AgentSettings => "agent-settings",
+            Self::Terminal => "terminal",
         }
     }
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Files => "Open Files",
-            Self::Changes => "Open Changes",
-            Self::History => "Open History",
-            Self::Threads => "Open Threads",
-            Self::Terminal => "Open Terminal",
-            Self::Browser => "Open Browser",
-            Self::AgentSettings => "Open Agent Settings",
+            Self::Browser => "Browser",
+            Self::Terminal => "Terminal",
+        }
+    }
+
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::Browser => "Browse the web with your agent",
+            Self::Terminal => "Run commands in this workspace",
         }
     }
 
     pub(crate) const fn icon(self) -> &'static str {
         match self {
-            Self::Files => "file-script",
-            Self::Changes => "git-branch",
-            Self::History => "clock",
-            Self::Threads => "chatting",
-            Self::Terminal => "terminal",
             Self::Browser => "globe",
-            Self::AgentSettings => "sliders",
+            Self::Terminal => "terminal",
         }
     }
 
     pub(crate) fn group(self) -> &'static str {
         match self {
-            Self::Files => "hub-tool-files",
-            Self::Changes => "hub-tool-changes",
-            Self::History => "hub-tool-history",
-            Self::Threads => "hub-tool-threads",
-            Self::Terminal => "hub-tool-terminal",
             Self::Browser => "hub-tool-browser",
-            Self::AgentSettings => "hub-tool-agent-settings",
+            Self::Terminal => "hub-tool-terminal",
         }
     }
 
     pub(crate) const fn action(self) -> HubAction {
         match self {
-            Self::Files => HubAction::Tab(RightTab::Files),
-            Self::Changes => HubAction::Tab(RightTab::Changes),
-            Self::History => HubAction::Tab(RightTab::Graph),
-            Self::Threads => HubAction::Threads,
-            Self::Terminal => HubAction::Terminal,
             Self::Browser => HubAction::Browser,
-            Self::AgentSettings => HubAction::AgentSettings,
+            Self::Terminal => HubAction::Terminal,
         }
     }
 }
@@ -116,6 +79,7 @@ impl HubToolId {
 pub(crate) struct HubTool {
     pub id: HubToolId,
     pub label: &'static str,
+    pub description: &'static str,
     pub icon: &'static str,
     pub action: HubAction,
     /// Rows that need a live terminal surface are hidden on remote projects.
@@ -123,55 +87,22 @@ pub(crate) struct HubTool {
 }
 
 /// The hub's single ordered source of truth.
-const REGISTRY: [HubTool; 7] = [
-    HubTool {
-        id: HubToolId::Files,
-        label: HubToolId::Files.label(),
-        icon: HubToolId::Files.icon(),
-        action: HubToolId::Files.action(),
-        needs_terminal: false,
-    },
-    HubTool {
-        id: HubToolId::Changes,
-        label: HubToolId::Changes.label(),
-        icon: HubToolId::Changes.icon(),
-        action: HubToolId::Changes.action(),
-        needs_terminal: false,
-    },
-    HubTool {
-        id: HubToolId::History,
-        label: HubToolId::History.label(),
-        icon: HubToolId::History.icon(),
-        action: HubToolId::History.action(),
-        needs_terminal: false,
-    },
+const REGISTRY: [HubTool; 2] = [
     HubTool {
         id: HubToolId::Browser,
         label: HubToolId::Browser.label(),
+        description: HubToolId::Browser.description(),
         icon: HubToolId::Browser.icon(),
         action: HubToolId::Browser.action(),
         needs_terminal: false,
     },
     HubTool {
-        id: HubToolId::Threads,
-        label: HubToolId::Threads.label(),
-        icon: HubToolId::Threads.icon(),
-        action: HubToolId::Threads.action(),
-        needs_terminal: false,
-    },
-    HubTool {
         id: HubToolId::Terminal,
         label: HubToolId::Terminal.label(),
+        description: HubToolId::Terminal.description(),
         icon: HubToolId::Terminal.icon(),
         action: HubToolId::Terminal.action(),
         needs_terminal: true,
-    },
-    HubTool {
-        id: HubToolId::AgentSettings,
-        label: HubToolId::AgentSettings.label(),
-        icon: HubToolId::AgentSettings.icon(),
-        action: HubToolId::AgentSettings.action(),
-        needs_terminal: false,
     },
 ];
 
@@ -250,32 +181,30 @@ impl Render for Hub {
                 let group: SharedString = tool.id.group().into();
                 let selector = tool.id;
                 let tint = if is_light() {
-                    picked_accent().opacity(0.10)
+                    picked_accent().opacity(0.11)
                 } else {
-                    picked_accent().opacity(0.16)
+                    picked_accent().opacity(0.18)
                 };
+                let aria = format!("{}: {}", tool.label, tool.description);
                 div()
                     .id(SharedString::from(format!("hub-tool-{}", tool.id.id())))
                     .debug_selector(move || format!("hub-tool-{}", selector.id()))
                     .role(Role::Button)
-                    .aria_label(tool.label)
+                    .aria_label(aria)
                     .group(group.clone())
                     .cursor_pointer()
                     .relative()
                     .w_full()
-                    .h(px(50.))
-                    .rounded(px(12.))
+                    .h(px(68.))
+                    .rounded(px(16.))
                     .border_1()
-                    .border_color(content(0.08))
-                    .bg(content(0.045))
+                    .border_color(content(0.085))
+                    .bg(content(0.04))
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .pl(px(11.))
-                    .pr(px(12.))
+                    .px(px(12.))
                     .text_color(content(0.96))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
                     .track_focus(&handle)
                     .tab_index(ix as isize)
                     .focus_visible(|s| {
@@ -287,29 +216,72 @@ impl Render for Hub {
                     })
                     .hover(|s| {
                         s.bg(title_tab_fill(true, true)).border_color(
-                            picked_accent().opacity(if is_light() { 0.45 } else { 0.5 }),
+                            picked_accent().opacity(if is_light() { 0.42 } else { 0.48 }),
                         )
                     })
                     .child(
                         div()
-                            .size(px(30.))
+                            .size(px(38.))
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(9.))
+                            .rounded(px(11.))
+                            .border_1()
+                            .border_color(picked_accent().opacity(if is_light() {
+                                0.16
+                            } else {
+                                0.22
+                            }))
                             .bg(tint)
                             .child(
-                                icon(tool.icon, 16.)
+                                icon(tool.icon, 18.)
                                     .text_color(picked_accent())
                                     .group_hover(group.clone(), |s| s.text_color(picked_accent())),
                             ),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(tool.label))
                     .child(
-                        icon("chevron-right", 14.)
-                            .text_color(content(0.32))
-                            .group_hover(group, |s| s.text_color(content(0.75))),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.5))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tool.label),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(content(0.6))
+                                    .child(tool.description),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .size(px(26.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(content(0.045))
+                            .group_hover(group.clone(), |s| {
+                                s.bg(picked_accent().opacity(if is_light() { 0.12 } else { 0.16 }))
+                            })
+                            .child(
+                                icon("chevron-right", 13.)
+                                    .text_color(content(0.36))
+                                    .group_hover(group, |s| s.text_color(picked_accent())),
+                            ),
                     )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| this.activate(tool, cx)))
@@ -347,7 +319,7 @@ impl Render for Hub {
             .collect();
         let list = div()
             .w_full()
-            .max_w(px(284.))
+            .max_w(px(300.))
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -397,38 +369,24 @@ mod tests {
         let with_terminal = tools(true);
         assert_eq!(
             with_terminal.iter().map(|t| t.id).collect::<Vec<_>>(),
-            [
-                HubToolId::Files,
-                HubToolId::Changes,
-                HubToolId::History,
-                HubToolId::Browser,
-                HubToolId::Threads,
-                HubToolId::Terminal,
-                HubToolId::AgentSettings,
-            ]
+            [HubToolId::Browser, HubToolId::Terminal]
         );
         assert_eq!(
             with_terminal
                 .iter()
                 .map(|t| (t.label, t.icon))
                 .collect::<Vec<_>>(),
-            [
-                ("Open Files", "file-script"),
-                ("Open Changes", "git-branch"),
-                ("Open History", "clock"),
-                ("Open Browser", "globe"),
-                ("Open Threads", "chatting"),
-                ("Open Terminal", "terminal"),
-                ("Open Agent Settings", "sliders"),
-            ]
+            [("Browser", "globe"), ("Terminal", "terminal")]
         );
         let remote = tools(false);
-        assert_eq!(remote.len(), 6);
+        assert_eq!(remote.len(), 1);
+        assert_eq!(remote[0].id, HubToolId::Browser);
         assert!(!remote.iter().any(|t| t.id == HubToolId::Terminal));
         let mut ids = std::collections::HashSet::new();
         for tool in &with_terminal {
             assert!(ids.insert(tool.id));
             assert!(!tool.label.is_empty());
+            assert!(!tool.description.is_empty());
             assert!(!tool.icon.is_empty());
             assert_eq!(tool.action, tool.id.action());
         }
@@ -438,15 +396,8 @@ mod tests {
     }
 
     #[test]
-    fn tab_actions_stay_on_panel_views() {
-        assert_eq!(HubToolId::Files.action(), HubAction::Tab(RightTab::Files));
-        assert_eq!(
-            HubToolId::Changes.action(),
-            HubAction::Tab(RightTab::Changes)
-        );
-        assert_eq!(HubToolId::History.action(), HubAction::Tab(RightTab::Graph));
-        assert_eq!(HubToolId::Threads.action(), HubAction::Threads);
+    fn hub_actions_reach_the_browser_and_terminal() {
+        assert_eq!(HubToolId::Browser.action(), HubAction::Browser);
         assert_eq!(HubToolId::Terminal.action(), HubAction::Terminal);
-        assert_eq!(HubToolId::AgentSettings.action(), HubAction::AgentSettings);
     }
 }

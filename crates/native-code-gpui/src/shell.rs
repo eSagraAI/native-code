@@ -1805,17 +1805,8 @@ impl Shell {
     }
     fn run_hub_tool(&mut self, tool: HubToolId, window: &mut Window, cx: &mut Context<Self>) {
         match tool.action() {
-            HubAction::Tab(tab) => {
-                if let Some(panel) = self.right_panel.clone() {
-                    panel.update(cx, |panel, cx| panel.select(tab, cx));
-                }
-            }
-            HubAction::Threads => self.open_threads_from_hub(window, cx),
             HubAction::Terminal => self.open_terminal_from_hub(window, cx),
             HubAction::Browser => self.open_browser_from_hub(window, cx),
-            HubAction::AgentSettings => {
-                self.open_settings(crate::settings::Section::Providers, window, cx)
-            }
         }
     }
     /// Opens the integrated browser in the right panel and widens it enough
@@ -2095,15 +2086,6 @@ impl Shell {
         }
     }
 
-    /// The hub's Threads row reveals the conversation list and gives it focus.
-    fn open_threads_from_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_preview(cx);
-        self.sidebar_auto_hidden = false;
-        self.set_sidebar_visible(true, cx);
-        window.focus(&self.sidebar_focus, cx);
-        self.persist(cx);
-        cx.notify();
-    }
     fn set_right_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.app_view_open()
             || (!self.mono_active(cx) && !self.git.read(cx).available())

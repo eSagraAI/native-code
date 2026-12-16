@@ -117,8 +117,18 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   controles fantasma hasta el hover. Los tintes de pestaña y navegación
   seleccionadas se atenúan.
 
+### Corregido
+
+- Las notas planas largas (avisos `advisor`/`custom`) muestran un único botón
+  `Show more`/`Show less`; antes duplicaban el control con el disclosure de
+  tarjetas estructuradas, que además no desplegaba nada en notas planas.
+
 ### Cambiado
 
+- El hub de herramientas del sidebar derecho se reduce a **Browser** y
+  **Terminal** (Archivos, Cambios, Historial, Hilos y Ajustes del agente ya
+  están en los botones superiores y el sidebar principal) y estrena tarjetas
+  más altas con icono enmarcado, descripción y chevron circular.
 - Se pulen filas de razonamiento (icono propio, hover y chevron al abrir), los
   bloques de código (radio 12, cabecera diferenciada y borde más contenido) y
   los botones `Show more`/`Show less` de mensajes largos (píldora con chevron y

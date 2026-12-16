@@ -7,7 +7,7 @@ use crate::{
     explorer::Explorer,
     git_status::{GitChanged, ProjectGit},
     history::History,
-    hub::{Hub, HubAction, HubEvent, HubToolId},
+    hub::{Hub, HubEvent, HubToolId},
     project_tabs::{TabLabel, TabReveal, tab_button},
     theme::*,
 };
@@ -348,15 +348,9 @@ impl RightPanel {
         let subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe(&git, |_, _, _: &GitChanged, cx| cx.notify()),
-            cx.subscribe_in(&hub, window, |this, _, event: &HubEvent, window, cx| {
+            cx.subscribe_in(&hub, window, |_, _, event: &HubEvent, _, cx| {
                 let HubEvent::Open(tool) = event;
-                match tool.action {
-                    HubAction::Tab(tab) => {
-                        this.select(tab, cx);
-                        this.focus_pane(window, cx);
-                    }
-                    _ => cx.emit(PanelEvent::Hub(tool.id)),
-                }
+                cx.emit(PanelEvent::Hub(tool.id));
             }),
             cx.subscribe_in(
                 &browser,

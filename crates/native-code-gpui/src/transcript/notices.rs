@@ -318,7 +318,7 @@ impl TranscriptView {
                 card_el = card_el.child(
                     div()
                         .id(("interjection-expand", start))
-                        .debug_selector(move || format!("notice-expand-{start}"))
+                        .debug_selector(move || format!("notice-plain-expand-{start}"))
                         .role(Role::Button)
                         .aria_expanded(open_plain)
                         .aria_label(if open_plain { "Show less" } else { "Show more" })
@@ -462,17 +462,15 @@ impl TranscriptView {
             ));
         }
 
-        if expandable {
+        // Plain notes already render their own clamp toggle above; only
+        // structured notices use the animated disclosure button.
+        if structured && expandable {
             let label = if open {
-                if structured { "Hide details" } else { "Hide" }
-            } else if structured {
-                if command_multiline && card.detail.is_empty() {
-                    "Show command"
-                } else {
-                    "Show details"
-                }
+                "Hide details"
+            } else if command_multiline && card.detail.is_empty() {
+                "Show command"
             } else {
-                "Show more"
+                "Show details"
             };
             let rotation = self.agent_panels.progress(&key, open).2;
             card_el = card_el.child(
@@ -578,6 +576,10 @@ mod tests {
                             "Supervised process nc-app failed with exit code 255.",
                         ),
                         note("custom", "Plain note stays exactly as written."),
+                        note(
+                            "custom",
+                            "A long plain note that clamps after four lines or 320 characters. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.",
+                        ),
                     ],
                     cx,
                 );
@@ -594,10 +596,29 @@ mod tests {
         assert!(visual.debug_bounds("notice-exit-2").is_some());
         assert!(visual.debug_bounds("notice-body-3").is_some());
         assert!(visual.debug_bounds("notice-expand-2").is_none());
+        // Long plain notes have exactly one clamp toggle (no duplicate
+        // "Show more" disclosure) and it expands the body in place.
+        let plain_toggle = visual
+            .debug_bounds("notice-plain-expand-4")
+            .expect("plain note clamp toggle");
+        assert!(visual.debug_bounds("notice-expand-4").is_none());
+        let clamped = visual.debug_bounds("notice-body-4").expect("plain body");
+        visual.simulate_click(plain_toggle.center(), Default::default());
+        render(window, cx);
+        let expanded = visual
+            .debug_bounds("notice-body-4")
+            .expect("expanded plain body");
+        assert!(expanded.size.height > clamped.size.height);
+        let plain_less = visual
+            .debug_bounds("notice-plain-expand-4")
+            .expect("plain note collapse toggle");
+        visual.simulate_click(plain_less.center(), Default::default());
+        render(window, cx);
         // Expanding the job reveals its multiline command and output.
         let expand = visual
             .debug_bounds("notice-expand-1")
             .expect("expand button");
+        // (plain note check above already exercised its own toggle)
         visual.simulate_click(expand.center(), Default::default());
         render(window, cx);
         let detail = visual
