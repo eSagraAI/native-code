@@ -54,11 +54,12 @@ impl TitleTab {
     }
 }
 
-/// Saved geometry of the floating live browser preview. Coordinates are in
-/// window-logical pixels and are clamped on screen when the window shrinks.
+/// Saved geometry of a floating live preview (browser or Computer Use).
+/// Coordinates are in window-logical pixels and are clamped on screen when the
+/// window shrinks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct FloatingBrowserState {
+pub(crate) struct FloatingPipState {
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -66,7 +67,7 @@ pub(crate) struct FloatingBrowserState {
     /// False until the first open computes a spot above the active composer.
     pub placed: bool,
 }
-impl Default for FloatingBrowserState {
+impl Default for FloatingPipState {
     fn default() -> Self {
         Self {
             x: 0.,
@@ -135,7 +136,10 @@ pub(crate) struct Workspace {
     pub right_panel_tabs: Vec<crate::right_panel::RightTab>,
     /// Floating live browser preview over the chat (picture-in-picture).
     pub pip_browser_open: bool,
-    pub pip_browser: FloatingBrowserState,
+    pub pip_browser: FloatingPipState,
+    /// Saved geometry of the floating Computer Use live preview. Its open state
+    /// is driven by agent activity and the preview preference, not persisted.
+    pub pip_computer: FloatingPipState,
     pub changes_view: crate::changes::ChangesView,
     /// Each tab's file/review pane beside its chat.
     pub reviews: std::collections::HashMap<i64, crate::review::ReviewState>,
@@ -367,7 +371,8 @@ impl Default for Workspace {
             right_panel_width: crate::right_panel::WIDTH_DEFAULT,
             right_panel_tabs: crate::right_panel::RightTab::normalize(&[]),
             pip_browser_open: false,
-            pip_browser: FloatingBrowserState::default(),
+            pip_browser: FloatingPipState::default(),
+            pip_computer: FloatingPipState::default(),
             changes_view: Default::default(),
             reviews: Default::default(),
             review_owners: Default::default(),
@@ -614,10 +619,19 @@ impl Workspace {
             || !state.pip_browser.width.is_finite()
             || !state.pip_browser.height.is_finite()
         {
-            state.pip_browser = FloatingBrowserState::default();
+            state.pip_browser = FloatingPipState::default();
         }
         state.pip_browser.width = state.pip_browser.width.clamp(260., 900.);
         state.pip_browser.height = state.pip_browser.height.clamp(170., 700.);
+        if !state.pip_computer.x.is_finite()
+            || !state.pip_computer.y.is_finite()
+            || !state.pip_computer.width.is_finite()
+            || !state.pip_computer.height.is_finite()
+        {
+            state.pip_computer = FloatingPipState::default();
+        }
+        state.pip_computer.width = state.pip_computer.width.clamp(260., 900.);
+        state.pip_computer.height = state.pip_computer.height.clamp(170., 700.);
         state
             .reviews
             .retain(|id, review| known.contains(id) && !review.tabs.is_empty());

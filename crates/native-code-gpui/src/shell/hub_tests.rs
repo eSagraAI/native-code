@@ -1,6 +1,8 @@
 use super::tests::window;
 use crate::right_panel::RightTab;
+use crate::settings::Section;
 use gpui::TestAppContext;
+use native_code_core::capabilities::{Capability, CapabilityOverride};
 
 fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
     let bounds = visual
@@ -8,6 +10,201 @@ fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
         .unwrap_or_else(|| panic!("missing {selector}"));
     visual.simulate_click(bounds.center(), Default::default());
     visual.run_until_parked();
+}
+
+#[gpui::test]
+fn computer_pip_opens_drags_resizes_and_closes_without_stealing_focus(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point, px};
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, _, _) = window(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, window, cx| {
+            shell.open_computer_pip(window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("computer-pip-layer").is_some());
+    let header = visual.debug_bounds("computer-pip-header").unwrap();
+    assert!(visual.debug_bounds("computer-pip-resize").is_some());
+    let before = window
+        .update(visual, |shell, _, _| shell.workspace.pip_computer)
+        .unwrap();
+    assert!(before.placed);
+    // Dragging the header moves and persists the saved geometry.
+    let start = header.center();
+    let end = start + point(px(-36.), px(-18.));
+    visual.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    visual.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    visual.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    visual.run_until_parked();
+    let moved = window
+        .update(visual, |shell, _, _| shell.workspace.pip_computer)
+        .unwrap();
+    assert!(
+        moved.x < before.x || moved.y < before.y,
+        "PiP did not move: {before:?} -> {moved:?}"
+    );
+    assert!(moved.placed);
+    // Closing via its header button hides the card and clears it from overlays.
+    let close = visual.debug_bounds("computer-pip-close").unwrap();
+    visual.simulate_click(close.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("computer-pip-layer").is_none());
+    window
+        .update(visual, |shell, window, cx| {
+            assert!(!shell.pip_computer_open);
+            // Preview preference off refuses to open even when called.
+            shell.workspace.preferences.computer_use_preview = false;
+            shell.apply_preferences(cx);
+            shell.open_computer_pip(window, cx);
+            shell.workspace.preferences.computer_use_preview = true;
+            shell.apply_preferences(cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("computer-pip-layer").is_none());
+}
+
+#[gpui::test]
+fn thread_capabilities_gate_browser_hub_entry_and_persist(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, a, b) = window(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let active = window
+        .update(visual, |shell, window, cx| {
+            shell.toggle_right_panel(window, cx);
+            shell.workspace.active.unwrap()
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("hub-view").is_some());
+    assert!(visual.debug_bounds("hub-tool-browser").is_some());
+    assert!(
+        window
+            .update(visual, |shell, _, cx| shell.active_capabilities(cx).browser)
+            .unwrap()
+    );
+
+    // Turn Browser off for the active thread: hub row and Browser tab vanish.
+    window
+        .update(visual, |shell, _, cx| {
+            shell.set_session_capability(active, Capability::Browser, CapabilityOverride::Off, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("hub-tool-browser").is_none());
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(!shell.active_capabilities(cx).browser);
+            let panel = shell.right_panel.as_ref().unwrap().read(cx);
+            assert!(!panel.tabs().contains(&RightTab::Browser));
+            let store = crate::runtime::locked(&shell.store).unwrap();
+            assert_eq!(
+                store.session_capabilities(active).unwrap().browser,
+                CapabilityOverride::Off
+            );
+        })
+        .unwrap();
+    // Another thread still inherits the global Browser default (on).
+    window
+        .update(visual, |shell, _, cx| {
+            let other = if active == a { b } else { a };
+            assert!(
+                crate::runtime::locked(&shell.store)
+                    .unwrap()
+                    .resolve_session_capabilities(other, None)
+                    .browser
+            );
+            // The global default remains untouched by a thread override.
+            assert!(shell.workspace.preferences.browser_enabled);
+            // Restore Inherit: the hub row returns immediately.
+            shell.set_session_capability(
+                active,
+                Capability::Browser,
+                CapabilityOverride::Inherit,
+                cx,
+            );
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("hub-tool-browser").is_some());
+
+    // Computer Use is off globally by default; a thread override enables it
+    // only for that thread without touching the global preference.
+    window
+        .update(visual, |shell, _, cx| {
+            let before = shell.active_capabilities(cx);
+            assert!(!before.computer);
+            shell.set_session_capability(active, Capability::Computer, CapabilityOverride::On, cx);
+            let after = shell.active_capabilities(cx);
+            assert!(after.computer);
+            assert!(!shell.workspace.preferences.computer_use_enabled);
+            // Clean up the persisted override for later tests sharing the file.
+            shell.set_session_capability(
+                active,
+                Capability::Computer,
+                CapabilityOverride::Inherit,
+                cx,
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn settings_computer_use_page_renders_and_toggles_persist(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (window, _, _) = window(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, window, cx| {
+            shell.open_settings(Section::ComputerUse, window, cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("settings-page-header").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-row-computer-use-enabled")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-computer-background-only")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-browser-enabled")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("settings-computer-install").is_some());
+    // Background-only is on by default and can be toggled while persisting.
+    let before = window
+        .update(visual, |shell, _, _| {
+            shell.workspace.preferences.computer_background_only
+        })
+        .unwrap();
+    assert!(before);
+    let toggle = visual
+        .debug_bounds("settings-toggle-computer-background-only")
+        .unwrap();
+    visual.simulate_click(toggle.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(!shell.workspace.preferences.computer_background_only);
+            assert!(!shell.active_capabilities(cx).computer);
+            // Restore default for subsequent tests.
+            shell.workspace.preferences.computer_background_only = true;
+            shell.apply_preferences(cx);
+        })
+        .unwrap();
 }
 
 #[gpui::test]

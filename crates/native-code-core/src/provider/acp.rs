@@ -110,6 +110,11 @@ impl Protocol {
             {
                 list.extend(browser.iter().cloned());
             }
+            if let Some(computer) =
+                crate::computer_bridge::acp_servers(&settings.environment).as_array()
+            {
+                list.extend(computer.iter().cloned());
+            }
         }
         if let (Some(list), Some(app)) = (
             servers.as_array_mut(),

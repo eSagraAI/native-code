@@ -1128,6 +1128,19 @@ impl Conversation {
                                     )
                                     .child(pill_label(self.settings.access.label()))
                                     .child(icon("chevron-down", 12.)),
+                            )
+                            .child(
+                                tool_pill("mono-tools", "Tools")
+                                    .debug_selector(|| "mono-tools".into())
+                                    .aria_label("Browser and Computer Use tools")
+                                    .aria_expanded(self.menu_is(ComposerMenu::Capabilities))
+                                    .child(self.capabilities_anchor.probe())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_menu(ComposerMenu::Capabilities, window, cx)
+                                    }))
+                                    .child(icon("cursor-magic", 14.).text_color(content(0.55)))
+                                    .child(pill_label("Tools"))
+                                    .child(icon("chevron-down", 12.)),
                             ),
                     )
                     .child(

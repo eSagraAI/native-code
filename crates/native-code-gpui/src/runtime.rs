@@ -586,16 +586,33 @@ fn run_turn_using(
                 prompt = discovery.prepend(prompt);
             }
         }
+        // Unified per-thread/Bot capabilities govern provider injection: thread
+        // override -> Bot override -> global preference. Read the thread
+        // override fresh from the store so Settings edits apply on the next turn.
+        let capabilities = {
+            let bot = settings.mono.as_ref().map(|context| &context.mono);
+            match locked(&store) {
+                Ok(store) => store.resolve_session_capabilities(summary.id, bot),
+                Err(_) => {
+                    let thread = Default::default();
+                    native_code_core::capabilities::resolve(
+                        native_code_core::capabilities::global(),
+                        thread,
+                        bot.map(|mono| mono.capabilities),
+                    )
+                }
+            }
+        };
+        let fallback_hint = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
+            || (provider_id.is_some() && matches!(kind, Kind::Grok | Kind::Fx));
         // Integrated browser capability: MCP for Claude/Codex/ACP and a CLI
         // hint for transports that cannot refresh MCP servers per turn (OMP is
         // the primary one). The listener lives for this turn only.
-        let browser_bridge = if !settings.text_only && !raw_native_command {
+        let browser_bridge = if !settings.text_only && !raw_native_command && capabilities.browser {
             let executable = std::env::current_exe().map_err(|e| e.to_string())?;
             let bridge = native_code_core::browser_bridge::Server::start(summary.id)?;
             settings.environment.extend(bridge.environment(&executable));
-            let fallback = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
-                || (provider_id.is_some() && matches!(kind, Kind::Grok | Kind::Fx));
-            if fallback {
+            if fallback_hint {
                 prompt = format!(
                     "{}\n\n{prompt}",
                     native_code_core::browser_bridge::cli_hint(&executable)
@@ -606,6 +623,24 @@ fn run_turn_using(
             None
         };
         let _browser_bridge = &browser_bridge;
+        // Computer Use capability: same ephemeral capability pattern, with
+        // screenshots/observations attached as MCP image content.
+        let computer_bridge = if !settings.text_only && !raw_native_command && capabilities.computer
+        {
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+            let bridge = native_code_core::computer_bridge::Server::start(summary.id)?;
+            settings.environment.extend(bridge.environment(&executable));
+            if fallback_hint {
+                prompt = format!(
+                    "{}\n\n{prompt}",
+                    native_code_core::computer_bridge::cli_hint(&executable)
+                );
+            }
+            Some(bridge)
+        } else {
+            None
+        };
+        let _computer_bridge = &computer_bridge;
         let request = Request {
             kind,
             binary,

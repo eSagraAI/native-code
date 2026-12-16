@@ -134,6 +134,39 @@
   Playwright/DevTools MCP y el `browser_exec` de Hermes Agent), el esquema de
   tools, la seguridad y las limitaciones están en [`BROWSER.md`](BROWSER.md).
 
+## Computer Use y capacidades unificadas (Windows)
+
+- `crates/native-code-core/src/computer/` implementa Computer Use nativo sobre
+  **Cua Driver 0.76.3** (MIT, verificado por SHA-256): descubrimiento/versión,
+  `doctor --json`, instalación gestionada bajo `<datos>/computer/driver`,
+  runtime privado `cua-driver mcp --direct` por stdio, modo de permisos
+  `standard`/`bounded` con manifiesto generado, cliente MCP con timeouts,
+  capturas acotadas en `<datos>/computer/screenshots` y stream de preview
+  adaptativo con un único frame en memoria.
+- `crates/native-code-core/src/computer_bridge.rs` expone por turno el servidor
+  MCP stdio `computer-mcp` y el CLI `native-code computer …`, que reenvían al
+  proceso de la app por un socket loopback con capability efímera e incluyen
+  capturas como bloques `image`.
+- `crates/native-code-core/src/capabilities.rs` define el modelo único de
+  capacidades Browser/Computer Use: override por hilo (`Inherit`/`On`/`Off`
+  persistido en el store), override por Bot (`Mono.capabilities`) y defaults
+  globales (`browser_enabled=true`, `computer_use_enabled=false`). El runtime
+  (`runtime.rs`) resuelve hilo → Bot → global en cada turno y solo inyecta los
+  bridges MCP/CLI y las instrucciones cuando la capacidad efectiva está activa;
+  la misma resolución oculta `Open Browser`/pestaña `Browser` en el hub y en el
+  panel del Bot cuando está desactivada.
+- `crates/native-code-gpui/src/settings/pages/computer.rs` (Settings → Computer
+  Use) concentra el toggle global, estado/doctor/instalación, modo de permisos,
+  background-only, preview y controles por hilo y por Bot. El menú **Tools** del
+  composer permite el mismo control desde el hilo o chat del Bot.
+- `crates/native-code-gpui/src/floating_pip.rs` comparte la carcasa y geometría
+  (`FloatingPipState`) entre `browser_pip.rs` y `computer_pip.rs`; el PiP de
+  Computer Use muestra un stream casi continuo de la ventana/escritorio
+  objetivo solo mientras está visible y hay un turno activo, sin robar foco.
+- El detalle de versión/licencia/procedencia, límites de la “copia” en Windows,
+  esquema de tools, seguridad y verificación está en
+  [`COMPUTER_USE.md`](COMPUTER_USE.md).
+
 ## Proveedores y transporte
 
 Los transportes viven en `crates/native-code-core/src/provider/` y reutilizan la

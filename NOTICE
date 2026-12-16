@@ -35,6 +35,16 @@ Source: https://github.com/zed-industries/zed/blob/93d745668805029476e6d7fbb1965
 License: https://www.apache.org/licenses/LICENSE-2.0
 License text: docs/licenses/LICENSE-GPUI-APACHE
 
+Native Computer Use on Windows integrates Cua Driver 0.76.3 as an optional,
+separately installed external process (trycua/cua, libs/cua-driver), Copyright
+(c) 2025 Cua AI, Inc., licensed under the MIT License.
+Source: https://github.com/trycua/cua/tree/main/libs/cua-driver
+License text: docs/licenses/LICENSE-CUA-DRIVER-MIT
+Native Code downloads the driver only on explicit user action, verifies the
+release archive and executable SHA-256 checksums, and disables the driver's
+telemetry for its private runtime. The optional AGPL-licensed cua-perception
+extension is not used or installed.
+
 Native Mermaid previews use mermaid-rs-renderer 0.3.1, licensed under MIT.
 Copyright (c) 2026 mermaid-rs-renderer contributors.
 Source: https://github.com/1jehuang/mermaid-rs-renderer

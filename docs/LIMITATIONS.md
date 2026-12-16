@@ -45,6 +45,33 @@ resume el estado real; el registro de verificaciones está en
   a releases del proyecto original. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y
   F4.
 
+## Computer Use y capacidades (Windows)
+
+- **Motor externo**: Computer Use usa Cua Driver 0.76.3 (MIT) como proceso
+  privado `cua-driver mcp --direct`; requiere Windows 10/11 x64 con sesión
+  interactiva y UI Automation. Se instala/actualiza bajo demanda en
+  `<datos>/computer/driver` con verificación SHA-256 (o se usa una instalación
+  existente ≥ 0.76.0). No hay Python/Node en runtime y no se usa el daemon global.
+- **Sin copia aislada del escritorio**: Windows no ofrece un compositor público
+  para clonar el escritorio por app sin hipervisor, sesión RDP o driver de
+  pantalla virtual firmado. El modo por defecto es background real (UIA +
+  PostMessage dirigido al HWND + cursor overlay propio + capturas por ventana),
+  sin robar foco ni mover el cursor real; el input desktop-scope, `bring_to_front`
+  y el fallback foreground quedan bloqueados salvo que el usuario desactive
+  «Background only» en Settings → Computer Use. Toolkits como Electron/Chromium,
+  ciertos controles UWP y algunos chords rechazan input background
+  (`background_unavailable`).
+- **Bounded** solo permite Notepad (ejecutable real de WindowsApps en Win11) y
+  Mapa de caracteres; para el resto de apps usar Standard.
+- **Preview PiP**: el stream de ventana está limitado por la captura del driver
+  (~0,3 s/frame en 0.76.3; escritorio ~8–10 fps), usa PNG acotado decodificado a
+  RGBA y un único frame en memoria; se detiene al cerrar el PiP, sin turno activo
+  o tras 12 s sin actividad. No hay audio.
+- **Capacidades**: Browser y Computer Use comparten overrides por hilo y Bot
+  (`Inherit/On/Off`) con precedencia hilo → Bot → global. Los overrides se
+  aplican al siguiente turno (no en caliente a un proveedor ya lanzado) y las
+  sesiones remotas (`remote://`) no reciben el bridge local.
+
 ## Proveedores
 
 Los doce proveedores tienen descubrimiento, selección de modelo y transporte

@@ -85,6 +85,8 @@ pub(crate) struct Monos {
     pub(crate) roster: Roster,
     pub(crate) active: Option<String>,
     chats: HashMap<String, Entity<Conversation>>,
+    browser_service: native_code_core::browser::BrowserService,
+    browser_view: Option<Entity<crate::browser::BrowserView>>,
     bridge: Option<mono::bridge::Server>,
     observations: Vec<Subscription>,
     _bridge_task: Option<gpui::Task<()>>,
@@ -255,6 +257,22 @@ impl Monos {
             view.read(cx).hide();
         }
     }
+    /// Persists a Browser / Computer Use override for one Bot and refreshes
+    /// its chat's Bot context so the next turn resolves the new capability.
+    pub(crate) fn set_mono_capability(
+        &mut self,
+        mono_id: &str,
+        capability: native_code_core::capabilities::Capability,
+        value: native_code_core::capabilities::CapabilityOverride,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mono) = self.roster.get_mut(mono_id) {
+            mono.capabilities.set(capability, value);
+        }
+        self.configure_chat(mono_id, cx);
+        self.save(cx);
+        self.changed(cx);
+    }
     pub(crate) fn sidebar_preferences(
         &mut self,
         id: &str,
@@ -282,6 +300,7 @@ impl Monos {
         owner: WeakEntity<Shell>,
         prefs: crate::settings::Preferences,
         active: Option<String>,
+        browser_service: native_code_core::browser::BrowserService,
         notice_region: AnchorSlot,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -327,6 +346,8 @@ impl Monos {
             roster,
             active: None,
             chats: HashMap::new(),
+            browser_service,
+            browser_view: None,
             bridge,
             observations: Vec::new(),
             _bridge_task: None,
@@ -567,6 +588,24 @@ impl Monos {
     pub(crate) fn current(&self) -> Option<&Mono> {
         self.active.as_deref().and_then(|id| self.roster.get(id))
     }
+    /// Whether the integrated browser capability is on for this Bot (thread
+    /// override of its own chat → Bot override → global).
+    pub(crate) fn browser_enabled_for(&self, mono: &Mono) -> bool {
+        locked(&self.store)
+            .map(|store| store.resolve_bot_capabilities(mono).browser)
+            .unwrap_or_else(|_| {
+                native_code_core::capabilities::resolve(
+                    native_code_core::capabilities::global(),
+                    Default::default(),
+                    Some(mono.capabilities),
+                )
+                .browser
+            })
+    }
+    /// Re-renders capability-gated Bot UI after a Settings/thread change.
+    pub(crate) fn capabilities_changed(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
     pub(crate) fn chat(&self) -> Option<Entity<Conversation>> {
         self.active
             .as_ref()
@@ -789,6 +828,12 @@ impl Monos {
                     &view,
                     move |this, _, _: &SessionChanged, cx| {
                         this.chat_changed(&source, cx);
+                    },
+                ));
+                this.observations.push(cx.subscribe(
+                    &view,
+                    move |this, _, event: &crate::conversation::SetMonoCapability, cx| {
+                        this.set_mono_capability(&event.mono_id, event.capability, event.value, cx);
                     },
                 ));
                 let source = id.clone();

@@ -25,6 +25,29 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   protocolo, icono oficial de Vibe y ajustes con ruta/versión y ayuda. Incluye
   pruebas unitarias de kind/detección/ACP/catálogo/elicitación y humo real en
   Windows con `vibe-acp` 3.2.4 (catálogo + turno local `/help`).
+- **Computer Use nativo para Windows con Cua Driver 0.76.3 (MIT)**:
+  `Settings → Computer Use` con toggle global real, modo de permisos
+  Standard/Bounded, **Background only** (no intrusivo por defecto: sin robar
+  foco, sin mover el cursor real, sin cambiar la ventana en primer plano),
+  preview en vivo, estado/versión/doctor reales e instalación/actualización
+  gestionada del driver con verificación SHA-256 y licencia MIT. Tools
+  `computer_*` (snapshot UIA + screenshot con tokens `snapshotId:N`, click,
+  type, set_value, press_key, scroll, drag, move_cursor, launch, verify, steps,
+  etc.) expuestas por MCP stdio `computer-mcp` y CLI `native-code computer …`
+  por turno con capability efímera, capturas adjuntas como imagen MCP y guía
+  `computer docs`/`docs/COMPUTER_USE.md`. PiP flotante compartido con el patrón
+  del navegador (`floating_pip.rs` + `computer_pip.rs`) con stream adaptativo
+  de baja tasa (downscale en el driver, último frame únicamente, parada al
+  cerrar o terminar el turno) y cursor overlay del agente.
+- **Capacidades unificadas Browser + Computer Use por hilo y por Bot**:
+  modelo `capabilities.rs` con override `Inherit/On/Off` persistido por sesión
+  (`session-capabilities:<id>`) y por Bot (`Mono.capabilities`), precedencia
+  hilo → Bot → global, inyección condicional de bridges MCP/CLI e instrucciones
+  en `runtime.rs` para hilos normales y Bots, hub/pestaña `Browser` y botón
+  `Open Browser` del panel de Bot gobernados por la capacidad efectiva, menú
+  **Tools** en el composer (hilo y Bot) y listas por hilo/Bot en Settings →
+  Computer Use. Defaults: Browser activado (comportamiento previo preservado),
+  Computer Use desactivado.
 - **Navegador integrado en el sidebar derecho** (`Open Browser` en el hub y
   pestaña `Browser`): navegador real con Edge/Chrome/Brave headless y perfil
   aislado propio, renderizado en GPUI mediante screencast CDP. Incluye

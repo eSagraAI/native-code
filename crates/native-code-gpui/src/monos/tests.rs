@@ -1801,6 +1801,69 @@ fn details_tabs_share_the_session_titlebar_in_both_layouts(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn bot_browser_surface_follows_capability_and_persists_override(cx: &mut TestAppContext) {
+    use native_code_core::capabilities::{Capability, CapabilityOverride};
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let s = setup(cx);
+    s.window
+        .update(cx, |shell, _, cx| {
+            shell.workspace.right_panel_width = 400.;
+            s.manager.update(cx, |m, cx| {
+                m.settings = None;
+                cx.notify();
+            });
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    let button = visual
+        .debug_bounds("mono-overview-Browser")
+        .expect("Bot details exposes Open Browser by default");
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+    assert!(
+        s.manager
+            .read_with(visual, |m, _| m.overview_tab == OverviewTab::Browser)
+    );
+    assert!(
+        visual.debug_bounds("browser-view").is_some(),
+        "Bot details renders the shared browser surface"
+    );
+
+    // Turning Browser off for this Bot hides the surface and falls back.
+    s.manager.update(visual, |m, cx| {
+        m.set_mono_capability(&s.id, Capability::Browser, CapabilityOverride::Off, cx)
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-overview-Browser").is_none());
+    assert!(matches!(
+        s.manager.read_with(visual, |m, _| m.overview_tab),
+        OverviewTab::Overview
+    ));
+    let saved = {
+        let db = locked(&s.store).unwrap();
+        Roster::load(&db).unwrap()
+    };
+    assert_eq!(
+        saved.get(&s.id).unwrap().capabilities.browser,
+        CapabilityOverride::Off,
+        "Bot override persists in the roster"
+    );
+
+    // Explicit On brings the Bot Browser button back.
+    s.manager.update(visual, |m, cx| {
+        m.set_mono_capability(&s.id, Capability::Browser, CapabilityOverride::On, cx)
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-overview-Browser").is_some());
+    // Leave the shared roster clean for later tests.
+    s.manager.update(visual, |m, cx| {
+        m.set_mono_capability(&s.id, Capability::Browser, CapabilityOverride::Inherit, cx)
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
 fn titlebar_details_tabs_switch_pages_and_keep_activity_and_habit_actions(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));

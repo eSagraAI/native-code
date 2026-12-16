@@ -285,7 +285,23 @@ stdout.
 - **OMP / Pi / OpenCode** y ACP reanudados sin refresco de MCP: nota breve de
   CLI en el prompt del turno; OMP es el proveedor principal de esta ruta.
 - El servidor del turno se crea solo si el turno no es `text_only` ni un
-  comando nativo; la capacidad no entra en ajustes persistidos.
+  comando nativo y la capacidad efectiva **Browser** está activa; la capacidad
+  no entra en ajustes persistidos.
+
+### Capacidades por hilo y por Bot
+
+El navegador comparte con Computer Use el modelo de
+`crates/native-code-core/src/capabilities.rs`: override por hilo y por Bot
+(`Inherit`/`On`/`Off`) sobre un default global (`browser_enabled=true` en
+Settings → Computer Use). Precedencia: hilo → Bot → global. El runtime solo
+inyecta el bridge MCP/CLI del navegador cuando la capacidad efectiva está
+activa (hilos normales y chats/sesiones de Bots por igual). En la UI, el hub del
+sidebar derecho oculta `Open Browser` y la pestaña `Browser` cuando la capacidad
+está desactivada para el hilo activo; en Bots, el panel de detalles muestra el
+botón `Open Browser` (icono globo) que abre la misma superficie `BrowserView`
+compartida, y lo oculta si Browser está desactivado para ese Bot. El menú
+**Tools** del composer y Settings → Computer Use permiten cambiar los overrides
+con persistencia inmediata.
 
 ## Verificación
 

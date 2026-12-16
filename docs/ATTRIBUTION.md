@@ -46,6 +46,13 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   [`open-bot-avatar`](https://github.com/DominikScholz/open-bot-avatar) 0.5.2
   (MIT, Dominik Scholz); la licencia está en `docs/licenses/LICENSE-OPEN-BOT-AVATAR-MIT`.
 
+- Computer Use en Windows integra **Cua Driver 0.76.3** de
+  [`trycua/cua`](https://github.com/trycua/cua/tree/main/libs/cua-driver)
+  (MIT, Copyright (c) 2025 Cua AI, Inc.) como proceso externo opcional que se
+  descarga bajo demanda con verificación SHA-256; la licencia está en
+  [`docs/licenses/LICENSE-CUA-DRIVER-MIT`](licenses/LICENSE-CUA-DRIVER-MIT).
+  No se incluye ni usa la extensión `cua-perception` (AGPL).
+
 Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 [`docs/licenses/`](licenses/).
 

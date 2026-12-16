@@ -109,10 +109,11 @@ const REGISTRY: [HubTool; 2] = [
 /// The rows the hub shows for this workspace. Only tools with a real
 /// destination are registered; unavailable ones are omitted rather than
 /// rendered as dead controls.
-pub(crate) fn tools(terminal_available: bool) -> Vec<HubTool> {
+pub(crate) fn tools(terminal_available: bool, browser_available: bool) -> Vec<HubTool> {
     REGISTRY
         .into_iter()
         .filter(|tool| terminal_available || !tool.needs_terminal)
+        .filter(|tool| browser_available || tool.id != HubToolId::Browser)
         .collect()
 }
 
@@ -122,6 +123,7 @@ pub(crate) enum HubEvent {
 
 pub(crate) struct Hub {
     terminal_available: bool,
+    browser_available: bool,
     focus: HashMap<HubToolId, FocusHandle>,
 }
 
@@ -135,6 +137,7 @@ impl Hub {
             .collect();
         Self {
             terminal_available: true,
+            browser_available: true,
             focus,
         }
     }
@@ -146,8 +149,16 @@ impl Hub {
         }
     }
 
+    /// Shows or hides the `Open Browser` row for the active thread/Bot.
+    pub(crate) fn set_browser_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.browser_available != available {
+            self.browser_available = available;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn visible_tools(&self) -> Vec<HubTool> {
-        tools(self.terminal_available)
+        tools(self.terminal_available, self.browser_available)
     }
 
     fn activate(&mut self, tool: HubTool, cx: &mut Context<Self>) {
@@ -366,7 +377,7 @@ mod tests {
 
     #[test]
     fn registry_lists_only_real_tools_in_order_and_filters_the_terminal() {
-        let with_terminal = tools(true);
+        let with_terminal = tools(true, true);
         assert_eq!(
             with_terminal.iter().map(|t| t.id).collect::<Vec<_>>(),
             [HubToolId::Browser, HubToolId::Terminal]
@@ -378,10 +389,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("Browser", "globe"), ("Terminal", "terminal")]
         );
-        let remote = tools(false);
+        let remote = tools(false, true);
         assert_eq!(remote.len(), 1);
         assert_eq!(remote[0].id, HubToolId::Browser);
         assert!(!remote.iter().any(|t| t.id == HubToolId::Terminal));
+        let no_browser = tools(true, false);
+        assert_eq!(no_browser.len(), 1);
+        assert_eq!(no_browser[0].id, HubToolId::Terminal);
+        assert!(!no_browser.iter().any(|t| t.id == HubToolId::Browser));
         let mut ids = std::collections::HashSet::new();
         for tool in &with_terminal {
             assert!(ids.insert(tool.id));

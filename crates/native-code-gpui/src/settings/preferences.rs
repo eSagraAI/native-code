@@ -21,6 +21,18 @@ pub(crate) struct Preferences {
     /// Global search floats as a command panel instead of opening a page.
     pub search_panel: bool,
     pub working_agents: bool,
+    // Capabilities (global defaults; threads and Bots can override)
+    /// Integrated browser tools and Browser panel availability by default.
+    pub browser_enabled: bool,
+    /// Native Windows Computer Use (Cua Driver) enabled by default.
+    pub computer_use_enabled: bool,
+    /// Cua Driver permission mode: "standard" or "bounded".
+    pub computer_permission_mode: String,
+    /// Non-intrusive background-only mode: no focus steal, real pointer or
+    /// foreground switching. Off unlocks explicit foreground fallback.
+    pub computer_background_only: bool,
+    /// Show the floating live Computer Use preview while the agent acts.
+    pub computer_use_preview: bool,
     pub close_to_tray: bool,
     /// Running an action shows the terminal it runs in.
     pub action_opens_terminal: bool,
@@ -126,6 +138,11 @@ impl Default for Preferences {
             quick_composer: true,
             search_panel: false,
             working_agents: true,
+            browser_enabled: true,
+            computer_use_enabled: false,
+            computer_permission_mode: "standard".into(),
+            computer_background_only: true,
+            computer_use_preview: true,
             close_to_tray: true,
             action_opens_terminal: true,
             terminal_in_panel: false,

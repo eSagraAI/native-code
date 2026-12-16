@@ -11,6 +11,7 @@ pub(crate) enum Section {
     Appearance,
     Keybindings,
     Chat,
+    ComputerUse,
     Providers,
     Mcp,
     Skills,
@@ -34,6 +35,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         "Agents",
         &[
             Section::Chat,
+            Section::ComputerUse,
             Section::Providers,
             Section::Mcp,
             Section::Skills,
@@ -47,12 +49,13 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 12] = [
+    pub(crate) const ALL: [Section; 13] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
         Section::Keybindings,
         Section::Chat,
+        Section::ComputerUse,
         Section::Providers,
         Section::Mcp,
         Section::Skills,
@@ -68,6 +71,7 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Keybindings => "keybindings",
             Section::Chat => "chat",
+            Section::ComputerUse => "computer-use",
             Section::Providers => "providers",
             Section::Mcp => "mcp",
             Section::Skills => "skills",
@@ -84,6 +88,7 @@ impl Section {
             Section::Appearance => "Appearance",
             Section::Keybindings => "Keybindings",
             Section::Chat => "Chat",
+            Section::ComputerUse => "Computer Use",
             Section::Providers => "Providers",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
@@ -107,6 +112,9 @@ impl Section {
             }
             Section::Chat => {
                 "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
+            }
+            Section::ComputerUse => {
+                "Native Windows Computer Use and the integrated browser: enablement, permissions, diagnostics and per-thread or per-Bot access."
             }
             Section::Providers => {
                 "Provider accounts, agent CLIs Native Code can drive, and the model new sessions start with."
@@ -134,6 +142,9 @@ impl Section {
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
             }
+            Section::ComputerUse => {
+                "computer use cua driver desktop screen accessibility click type screenshot browser capabilities tools threads bots permissions doctor"
+            }
             Section::Providers => {
                 "account sign in login model harness claude codex gemini cli default hooks"
             }
@@ -157,6 +168,7 @@ impl Section {
             Section::Appearance => "palette",
             Section::Keybindings => "keyboard",
             Section::Chat => "message-square",
+            Section::ComputerUse => "cursor-magic",
             Section::Providers => "bot",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
@@ -440,6 +452,36 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Chat,
         "Empty session",
         "ink dither trails ripple games pacman snake arcade fun",
+    ),
+    (
+        "computer-use-enabled",
+        Section::ComputerUse,
+        "Enable Computer Use",
+        "computer use cua driver desktop automation windows toggle",
+    ),
+    (
+        "computer-permission-mode",
+        Section::ComputerUse,
+        "Permission mode",
+        "computer use cua driver standard bounded manifest security",
+    ),
+    (
+        "computer-background-only",
+        Section::ComputerUse,
+        "Background only",
+        "non intrusive focus cursor foreground fallback preview",
+    ),
+    (
+        "browser-enabled",
+        Section::ComputerUse,
+        "Integrated browser",
+        "browser tools hub sidebar toggle per thread bot",
+    ),
+    (
+        "capability-overrides",
+        Section::ComputerUse,
+        "Thread and Bot access",
+        "browser computer use capabilities per thread bot inherit on off",
     ),
     (
         "agent-clis",

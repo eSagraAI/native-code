@@ -15,6 +15,8 @@ pub(super) enum OverviewTab {
     Documents,
     Changes,
     Activity,
+    /// Integrated browser inside the Bot's details panel (capability-gated).
+    Browser,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum SettingsSection {
@@ -1108,6 +1110,9 @@ impl Monos {
             .overview_reveal
             .as_ref()
             .and_then(|r| r.progress(self.overview_tab, window, cx));
+        let browser_available = self
+            .current()
+            .is_some_and(|mono| self.browser_enabled_for(mono));
         let tabs = [
             (OverviewTab::Overview, "Overview", "dashboard", 0),
             (
@@ -1156,6 +1161,7 @@ impl Monos {
                     OverviewTab::Documents => "mono-overview-Documents",
                     OverviewTab::Habits => "mono-overview-Habits",
                     OverviewTab::Changes => "mono-overview-Changes",
+                    OverviewTab::Browser => "mono-overview-Browser",
                     OverviewTab::Activity => unreachable!(),
                 };
                 crate::project_tabs::tab_button(
@@ -1170,6 +1176,19 @@ impl Monos {
                 .on_click(cx.listener(move |this, _, _, cx| this.select_overview(tab, cx)))
             }))
             .child(crate::shell::titlebar_drag_area().flex_1().min_w_0())
+            .when(browser_available, |d| {
+                d.child(
+                    icon_button("mono-browser", "Open Browser", "globe")
+                        .debug_selector(|| "mono-overview-Browser".into())
+                        .aria_label("Open Browser")
+                        .when(self.overview_tab == OverviewTab::Browser, |d| {
+                            d.bg(content(0.1))
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.select_overview(OverviewTab::Browser, cx)
+                        })),
+                )
+            })
             .when(self.overview_tab == OverviewTab::Habits, |d| {
                 d.child(
                     icon_button("mono-new-habit", "New habit", "plus")
@@ -1204,6 +1223,16 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let browser_available = self.browser_enabled_for(mono);
+        if self.overview_tab == OverviewTab::Browser && !browser_available {
+            self.overview_tab = OverviewTab::Overview;
+        }
+        if self.overview_tab != OverviewTab::Browser
+            && let Some(view) = &self.browser_view
+        {
+            let view = view.clone();
+            view.update(cx, |view, cx| view.set_visible(false, cx));
+        }
         self.ensure_changes_summary(mono, cx);
         if self.overview_tab == OverviewTab::Changes {
             self.ensure_changes(mono, window, cx);
@@ -1217,6 +1246,46 @@ impl Monos {
             OverviewTab::Documents => self.document_list(mono, cx),
             OverviewTab::Changes => self.changes_list(mono, cx),
             OverviewTab::Activity => self.activity_view(mono, cx),
+            OverviewTab::Browser => {
+                let view = if let Some(view) = &self.browser_view {
+                    view.clone()
+                } else {
+                    let service = self.browser_service.clone();
+                    let view = cx.new(|cx| crate::browser::BrowserView::new(service, window, cx));
+                    self.observations.push(cx.subscribe_in(
+                        &view,
+                        window,
+                        |this, _, event: &crate::browser::BrowserEvent, window, cx| match event {
+                            crate::browser::BrowserEvent::SendAnnotation { path, prompt } => {
+                                if let Some(chat) = this.chat() {
+                                    chat.update(cx, |chat, cx| {
+                                        chat.attach_browser_annotation(
+                                            path.clone(),
+                                            prompt.clone(),
+                                            cx,
+                                        )
+                                    });
+                                }
+                            }
+                            crate::browser::BrowserEvent::OpenFloating => {
+                                let owner = this.owner.clone();
+                                let _ = owner.update(cx, |shell, cx| {
+                                    shell.open_browser_floating_from_mono(window, cx)
+                                });
+                            }
+                        },
+                    ));
+                    self.browser_view = Some(view.clone());
+                    view
+                };
+                // UI tests render the shared surface without launching a real
+                // headless Chromium engine on the test scheduler.
+                if !cx.is_test() {
+                    view.update(cx, |view, cx| view.set_visible(true, cx));
+                }
+                view.cached(gpui::StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element()
+            }
         };
         div()
             .size_full()

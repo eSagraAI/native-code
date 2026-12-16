@@ -152,6 +152,12 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
                 projects: vec!["native-code".into(), "mono-web".into()],
                 show: false,
                 folders: false,
+                overrides: Default::default(),
+                effective: native_code_core::capabilities::resolve(
+                    native_code_core::capabilities::GlobalCapabilities::default(),
+                    Default::default(),
+                    None,
+                ),
             }];
             cx.notify();
         })

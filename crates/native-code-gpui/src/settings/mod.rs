@@ -65,6 +65,18 @@ pub(crate) struct SettingsContext {
     pub mobile: Option<native_code_core::mobile::Status>,
     /// The pairing code on show.
     pub mobile_invite: Option<native_code_core::mobile::Invite>,
+    /// Browser/Computer Use access per thread (open and recent threads).
+    pub threads: Vec<CapabilityTarget>,
+}
+
+/// One row in the per-thread / per-Bot capability editor.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CapabilityTarget {
+    pub key: String,
+    pub label: String,
+    pub detail: String,
+    pub overrides: native_code_core::capabilities::CapabilityOverrides,
+    pub effective: native_code_core::capabilities::EffectiveCapabilities,
 }
 impl PartialEq for SettingsContext {
     fn eq(&self, other: &Self) -> bool {
@@ -87,6 +99,7 @@ impl PartialEq for SettingsContext {
             && self.inbox_connections == other.inbox_connections
             && self.mobile == other.mobile
             && self.mobile_invite == other.mobile_invite
+            && self.threads == other.threads
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +111,8 @@ pub(crate) struct MonoSetting {
     pub projects: Vec<String>,
     pub show: bool,
     pub folders: bool,
+    pub overrides: native_code_core::capabilities::CapabilityOverrides,
+    pub effective: native_code_core::capabilities::EffectiveCapabilities,
 }
 
 pub(crate) enum SettingsEvent {
@@ -134,6 +149,18 @@ pub(crate) enum SettingsEvent {
     MobilePair,
     MobileCancelInvite,
     MobileRevoke(String),
+    /// Persist a Browser/Computer Use override for one thread.
+    SetSessionCapability {
+        session: i64,
+        capability: native_code_core::capabilities::Capability,
+        value: native_code_core::capabilities::CapabilityOverride,
+    },
+    /// Persist a Browser/Computer Use override for one Bot.
+    SetMonoCapability {
+        mono: String,
+        capability: native_code_core::capabilities::Capability,
+        value: native_code_core::capabilities::CapabilityOverride,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -259,6 +286,7 @@ pub(crate) struct SettingsView {
     accent_custom_open: bool,
     accent_anchor: AnchorSlot,
     mobile: pages::MobileState,
+    computer: pages::ComputerState,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -409,10 +437,12 @@ impl SettingsView {
             accent_custom_open: false,
             accent_anchor: AnchorSlot::default(),
             mobile: pages::MobileState::default(),
+            computer: pages::ComputerState::default(),
             _subscriptions: subscriptions,
         };
         this.watch_mobile(cx);
         this.watch_connections(cx);
+        this.watch_computer(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
@@ -484,6 +514,7 @@ impl SettingsView {
             self.section = section;
             self.watch_mobile(cx);
             self.watch_connections(cx);
+            self.watch_computer(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }

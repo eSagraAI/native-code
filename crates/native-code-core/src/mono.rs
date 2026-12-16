@@ -65,6 +65,12 @@ pub struct Mono {
     /// The model and effort for sessions it starts without naming any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsessions: Option<Subsessions>,
+    /// Browser and Computer Use overrides for this Bot's sessions.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::capabilities::CapabilityOverrides::is_inherit"
+    )]
+    pub capabilities: crate::capabilities::CapabilityOverrides,
 }
 
 /// What a Mono's sessions start with when it names no provider, model or
@@ -134,6 +140,7 @@ impl Default for Mono {
             seen_rows: 0,
             heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
             subsessions: None,
+            capabilities: Default::default(),
         }
     }
 }
@@ -316,6 +323,16 @@ impl Roster {
     }
     pub fn of_session(&self, id: i64) -> Option<&Mono> {
         self.monos.iter().find(|m| m.session_id == Some(id))
+    }
+
+    /// The Bot that owns this session, whether it is the Bot's own chat or a
+    /// session the Bot launched or scheduled.
+    pub fn owner_of_session(&self, id: i64) -> Option<&Mono> {
+        self.monos.iter().find(|m| {
+            m.session_id == Some(id)
+                || m.launches.iter().any(|l| l.session_id == id)
+                || m.habit_sessions.contains(&id)
+        })
     }
     pub fn reorder(&mut self, ids: &[String]) {
         let mut seen = HashSet::new();

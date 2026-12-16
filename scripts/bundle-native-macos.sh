@@ -39,7 +39,7 @@ cp assets/branding/icon.icns "$native_bundle/Contents/Resources/native-code.icns
 # Add these before signing so the signature covers the notices too.
 native_licenses="$native_bundle/Contents/Resources/licenses"
 mkdir -p "$native_licenses"
-cp LICENSE NOTICE docs/licenses/LICENSE-GPUI-APACHE docs/licenses/LICENSE-MERMAID-MIT "$native_licenses/"
+cp LICENSE NOTICE docs/licenses/LICENSE-CUA-DRIVER-MIT docs/licenses/LICENSE-GPUI-APACHE docs/licenses/LICENSE-MERMAID-MIT "$native_licenses/"
 cp crates/native-code/assets/hugeicons.LICENSE \
   crates/native-code/assets/dark-plus.LICENSE \
   crates/native-code/assets/native-editor.LICENSE.txt "$native_licenses/"

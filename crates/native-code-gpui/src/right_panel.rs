@@ -309,6 +309,7 @@ pub(crate) struct RightPanel {
     /// tool directly.
     on_hub: bool,
     hub_available: bool,
+    browser_available: bool,
     order: Vec<RightTab>,
     shown: bool,
     sidebar_tab: Option<RightTab>,
@@ -382,6 +383,7 @@ impl RightPanel {
             tab,
             on_hub: false,
             hub_available: false,
+            browser_available: true,
             order: RightTab::normalize(&order),
             shown: false,
             sidebar_tab: None,
@@ -433,12 +435,34 @@ impl RightPanel {
         if self.terminal_tab {
             tabs.insert(1.min(tabs.len()), RightTab::Terminal);
         }
-        if !tabs.contains(&RightTab::Browser) {
+        if self.browser_available && !tabs.contains(&RightTab::Browser) {
             tabs.push(RightTab::Browser);
+        }
+        if !self.browser_available {
+            tabs.retain(|tab| *tab != RightTab::Browser);
         }
         tabs
     }
     /// Adds or removes the Terminal tab; Explorer takes over when it goes.
+    /// Browser capability for the active thread/Bot: hides the Browser tab and
+    /// the hub's Open Browser row when disabled, and leaves the Browser tab if
+    /// it was showing.
+    pub(crate) fn set_browser_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.browser_available == available {
+            return;
+        }
+        self.browser_available = available;
+        self.hub
+            .update(cx, |hub, cx| hub.set_browser_available(available, cx));
+        if !available && self.tab == RightTab::Browser {
+            if self.hub_active() {
+                self.tab = RightTab::Files;
+            } else {
+                self.select(RightTab::Files, cx);
+            }
+        }
+        cx.notify();
+    }
     pub(crate) fn set_terminal_tab(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.terminal_tab == enabled {
             return;
@@ -749,8 +773,13 @@ impl Render for RightPanel {
                     .clone()
                     .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
                     .into_any_element(),
-                RightTab::Browser => self
+                RightTab::Browser if self.browser_available => self
                     .browser
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element(),
+                RightTab::Browser => self
+                    .explorer
                     .clone()
                     .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
                     .into_any_element(),

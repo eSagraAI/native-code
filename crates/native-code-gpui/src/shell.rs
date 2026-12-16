@@ -613,6 +613,13 @@ struct SessionPreview {
     surface: AnchorSlot,
 }
 
+/// Which floating preview owns the active drag/resize gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PipTarget {
+    Browser,
+    Computer,
+}
+
 pub(crate) struct Shell {
     monos: Option<Entity<crate::monos::Monos>>,
     quick_open: Option<quick_open::Open>,
@@ -794,8 +801,16 @@ pub(crate) struct Shell {
     pub(crate) git: Entity<crate::git_status::ProjectGit>,
     pub(crate) right_panel: Option<Entity<RightPanel>>,
     browser_service: native_code_core::browser::BrowserService,
+    computer_service: Arc<native_code_core::computer::ComputerService>,
     /// Floating live browser preview over the chat and its active gestures.
     pip_browser: Option<Entity<crate::browser_pip::BrowserPip>>,
+    /// Floating live Computer Use preview (auto-shown while the agent acts).
+    pip_computer: Option<Entity<crate::computer_pip::ComputerPip>>,
+    pip_computer_open: bool,
+    /// Turn sequence of the Computer Use activity whose PiP the user closed.
+    pip_computer_suppressed_turn: Option<u64>,
+    pip_target: Option<PipTarget>,
+    preview_task: Option<gpui::Task<()>>,
     pip_drag: Option<(gpui::Point<Pixels>, f32, f32)>,
     pip_resize: Option<(gpui::Point<Pixels>, f32, f32)>,
     right_resize: Option<(Pixels, f32)>,
@@ -897,9 +912,19 @@ impl Shell {
                 ))
                 .expect("start integrated browser service")
             });
+        let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
+            .unwrap_or_else(|_| {
+                Arc::new(
+                    native_code_core::computer::ComputerService::start(std::env::temp_dir().join(
+                        format!("native-code-computer-fallback-{}", std::process::id()),
+                    ))
+                    .expect("start Computer Use service"),
+                )
+            });
         cx.on_app_quit(|_, cx| {
             cx.background_executor().spawn(async {
                 native_code_core::browser::shutdown_global();
+                native_code_core::computer::shutdown_global();
             })
         })
         .detach();
@@ -1182,7 +1207,13 @@ impl Shell {
             git,
             right_panel: None,
             browser_service,
+            computer_service,
             pip_browser: None,
+            pip_computer: None,
+            pip_computer_open: false,
+            pip_computer_suppressed_turn: None,
+            pip_target: None,
+            preview_task: None,
             pip_drag: None,
             pip_resize: None,
             right_resize: None,
@@ -1253,6 +1284,7 @@ impl Shell {
                 mono_owner,
                 this.workspace.preferences.clone(),
                 mono_active,
+                this.browser_service.clone(),
                 this.notification_state.region.clone(),
                 cx,
             )
@@ -1339,6 +1371,15 @@ impl Shell {
         this.apply_preferences(cx);
         this.poll_reminders(cx);
         this.initialize_automations(cx);
+        if !cx.is_test() {
+            let preview_rx = this.computer_service.subscribe_preview();
+            this.preview_task = Some(cx.spawn(async move |this, cx| {
+                while preview_rx.recv().await.is_ok() {
+                    let _ =
+                        this.update_in(cx, |this, window, cx| this.sync_computer_pip(window, cx));
+                }
+            }));
+        }
         if this.workspace.active.is_none() {
             cx.spawn(async move |this, cx| {
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -1454,6 +1495,7 @@ impl Shell {
                 this.notification_session_changed(id, cx);
                 this.update_usage_provider(cx);
                 this.update_chat_visibility(cx);
+                this.sync_right_panel(cx);
                 this.invalidate_chrome(cx);
                 cx.notify();
             }));
@@ -1719,8 +1761,43 @@ impl Shell {
             && !self.search_page()
             && (self.mono_active(cx) || self.git.read(cx).available())
     }
+    /// Browser and Computer Use capabilities for whichever thread or Bot is
+    /// currently in front. Used to gate UI surfaces (hub Browser row, Browser
+    /// tab) so disabled capabilities never leave dead controls.
+    pub(crate) fn active_capabilities(
+        &self,
+        cx: &App,
+    ) -> native_code_core::capabilities::EffectiveCapabilities {
+        if self.mono_active(cx)
+            && let Some(monos) = self.monos.as_ref()
+        {
+            let manager = monos.read(cx);
+            if let Some(mono) = manager.current() {
+                if let Ok(store) = locked(&self.store) {
+                    return store.resolve_bot_capabilities(mono);
+                }
+                return native_code_core::capabilities::resolve(
+                    native_code_core::capabilities::global(),
+                    Default::default(),
+                    Some(mono.capabilities),
+                );
+            }
+        }
+        if let Some(id) = self.workspace.active
+            && let Ok(store) = locked(&self.store)
+        {
+            return store.resolve_session_capabilities(id, None);
+        }
+        native_code_core::capabilities::resolve(
+            native_code_core::capabilities::global(),
+            Default::default(),
+            None,
+        )
+    }
+
     fn sync_right_panel(&mut self, cx: &mut Context<Self>) {
         let opening = self.right_slide.as_ref().is_some_and(PaneSlide::opening);
+        let browser_available = self.active_capabilities(cx).browser;
         let shown = !self.mono_active(cx)
             && !self.workspace.classic_layout
             && self.workspace.right_panel_open
@@ -1745,6 +1822,7 @@ impl Shell {
                 p.set_terminal_tab(terminal_tab, cx);
                 p.set_terminal_available(terminal_available, cx);
                 p.set_hub_available(hub_available, cx);
+                p.set_browser_available(browser_available, cx);
             });
         }
     }
@@ -1812,6 +1890,14 @@ impl Shell {
     /// Opens the integrated browser in the right panel and widens it enough
     /// for a real page while keeping the conversation readable.
     fn open_browser_from_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.active_capabilities(cx).browser {
+            self.error = Some(
+                "The integrated browser is disabled for this thread/Bot. Enable it in Settings → Computer Use."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         self.ensure_right_panel(window, cx);
         let target = 720f32.min((self.viewport_width - 560.).max(420.));
         if self.workspace.right_panel_width < target {
@@ -1850,12 +1936,14 @@ impl Shell {
                 match event {
                     BrowserPipEvent::StartMove { x, y } => {
                         let state = this.workspace.pip_browser;
+                        this.pip_target = Some(PipTarget::Browser);
                         this.pip_drag = Some((gpui::point(px(*x), px(*y)), state.x, state.y));
                         this.pip_resize = None;
                         cx.notify();
                     }
                     BrowserPipEvent::StartResize { x, y } => {
                         let state = this.workspace.pip_browser;
+                        this.pip_target = Some(PipTarget::Browser);
                         this.pip_resize =
                             Some((gpui::point(px(*x), px(*y)), state.width, state.height));
                         this.pip_drag = None;
@@ -1870,16 +1958,65 @@ impl Shell {
         pip
     }
 
+    /// Creates (once) the floating Computer Use preview entity and wires its
+    /// drag, resize, settings and close requests.
+    fn ensure_pip_computer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::computer_pip::ComputerPip> {
+        if let Some(pip) = &self.pip_computer {
+            return pip.clone();
+        }
+        let service = self.computer_service.clone();
+        let pip = cx.new(|cx| crate::computer_pip::ComputerPip::new(service, cx));
+        self.observations.push(cx.subscribe_in(
+            &pip,
+            window,
+            |this, _, event: &crate::computer_pip::ComputerPipEvent, window, cx| {
+                use crate::computer_pip::ComputerPipEvent;
+                match event {
+                    ComputerPipEvent::StartMove { x, y } => {
+                        let state = this.workspace.pip_computer;
+                        this.pip_target = Some(PipTarget::Computer);
+                        this.pip_drag = Some((gpui::point(px(*x), px(*y)), state.x, state.y));
+                        this.pip_resize = None;
+                        cx.notify();
+                    }
+                    ComputerPipEvent::StartResize { x, y } => {
+                        let state = this.workspace.pip_computer;
+                        this.pip_target = Some(PipTarget::Computer);
+                        this.pip_resize =
+                            Some((gpui::point(px(*x), px(*y)), state.width, state.height));
+                        this.pip_drag = None;
+                        cx.notify();
+                    }
+                    ComputerPipEvent::OpenSettings => {
+                        this.open_settings(crate::settings::Section::ComputerUse, window, cx);
+                    }
+                    ComputerPipEvent::Close => this.close_computer_pip(cx, true),
+                }
+            },
+        ));
+        self.pip_computer = Some(pip.clone());
+        pip
+    }
+
     fn active_composer_bounds(&self, cx: &App) -> Option<gpui::Bounds<Pixels>> {
         let id = self.workspace.active?;
         let conversation = self.sessions.get(&id)?;
         conversation.read(cx).composer_bounds()
     }
 
-    /// Parks the preview above the active composer (right-aligned inside the
-    /// chat column); falls back to the chat's lower-right when no composer has
-    /// been painted yet.
-    fn place_pip_default(&mut self, window: &mut Window, cx: &App) {
+    /// Computes the default spot above the active composer (right-aligned
+    /// inside the chat column). Shared by both floating previews.
+    fn default_pip_rect(
+        &self,
+        window: &mut Window,
+        cx: &App,
+        desired_w: f32,
+        desired_h: f32,
+    ) -> (f32, f32, f32, f32) {
         let viewport = window.viewport_size();
         let vw = viewport.width.as_f32().max(320.);
         let vh = viewport.height.as_f32().max(240.);
@@ -1895,8 +2032,8 @@ impl Shell {
         let chat_left = sidebar_w;
         let chat_right = (vw - right_w).max(chat_left + 260.);
         let available_w = (chat_right - chat_left - 24.).max(260.);
-        let w = 360f32.min(available_w);
-        let h = 232f32.min((vh - 96.).max(170.));
+        let w = desired_w.min(available_w);
+        let h = desired_h.min((vh - 96.).max(170.));
         let (x, y) = if let Some(composer) = self.active_composer_bounds(cx) {
             let right_edge = composer.right().as_f32().min(chat_right - 12.);
             let min_x = (chat_left + 12.).min((vw - w - 8.).max(8.));
@@ -1915,19 +2052,44 @@ impl Shell {
             let y = max_y.min((vh - h - 12.).max(min_y));
             (x, y)
         };
-        self.workspace.pip_browser = crate::workspace::FloatingBrowserState {
+        (x, y, w, h)
+    }
+
+    /// Parks the preview above the active composer (right-aligned inside the
+    /// chat column); falls back to the chat's lower-right when no composer has
+    /// been painted yet. The Computer Use card stacks above an open browser
+    /// card on its first placement.
+    fn place_pip_default(&mut self, target: PipTarget, window: &mut Window, cx: &App) {
+        let (mut x, mut y, w, h) = self.default_pip_rect(window, cx, 360., 232.);
+        if target == PipTarget::Computer
+            && self.workspace.pip_browser_open
+            && self.workspace.pip_browser.placed
+        {
+            let browser = self.workspace.pip_browser;
+            x = browser.x;
+            y = (browser.y - h - 12.).max(52.);
+            if y + h > browser.y {
+                y = (browser.y + browser.height + 12.)
+                    .min((window.viewport_size().height.as_f32() - h - 8.).max(44.));
+            }
+        }
+        let state = crate::workspace::FloatingPipState {
             x,
             y,
             width: w,
             height: h,
             placed: true,
         };
+        match target {
+            PipTarget::Browser => self.workspace.pip_browser = state,
+            PipTarget::Computer => self.workspace.pip_computer = state,
+        }
     }
 
     fn open_floating_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pip = self.ensure_pip_browser(window, cx);
         if !self.workspace.pip_browser.placed {
-            self.place_pip_default(window, cx);
+            self.place_pip_default(PipTarget::Browser, window, cx);
         }
         let was_open = self.workspace.pip_browser_open;
         self.workspace.pip_browser_open = true;
@@ -1943,6 +2105,9 @@ impl Shell {
             return;
         }
         self.workspace.pip_browser_open = false;
+        if self.pip_target == Some(PipTarget::Browser) {
+            self.pip_target = None;
+        }
         self.pip_drag = None;
         self.pip_resize = None;
         if let Some(pip) = &self.pip_browser {
@@ -1965,15 +2130,76 @@ impl Shell {
         self.open_browser_from_hub(window, cx);
     }
 
-    fn pip_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.workspace.pip_browser_open {
-            return None;
+    /// Opens the floating live browser preview from the Bot details Browser
+    /// view, keeping the same shared browser surface.
+    pub(crate) fn open_browser_floating_from_mono(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_floating_browser(window, cx);
+    }
+
+    fn open_computer_pip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace.preferences.computer_use_preview {
+            return;
         }
-        let pip = self.ensure_pip_browser(window, cx);
-        if !self.workspace.pip_browser.placed {
-            self.place_pip_default(window, cx);
+        let pip = self.ensure_pip_computer(window, cx);
+        if !self.workspace.pip_computer.placed {
+            self.place_pip_default(PipTarget::Computer, window, cx);
         }
+        self.pip_computer_open = true;
         pip.update(cx, |pip, cx| pip.set_active(true, cx));
+        cx.notify();
+    }
+
+    fn close_computer_pip(&mut self, cx: &mut Context<Self>, suppress_turn: bool) {
+        if !self.pip_computer_open {
+            return;
+        }
+        self.pip_computer_open = false;
+        if self.pip_target == Some(PipTarget::Computer) {
+            self.pip_target = None;
+        }
+        self.pip_drag = None;
+        self.pip_resize = None;
+        if suppress_turn {
+            let snapshot = self.computer_service.preview_snapshot();
+            if snapshot.turn_seq > 0 {
+                self.pip_computer_suppressed_turn = Some(snapshot.turn_seq);
+            }
+        }
+        if let Some(pip) = &self.pip_computer {
+            pip.update(cx, |pip, cx| pip.set_active(false, cx));
+        }
+        cx.notify();
+    }
+
+    /// Opens the Computer Use PiP when the agent starts acting, unless the
+    /// user closed it for this turn or the preview preference is off.
+    fn sync_computer_pip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let preview_pref = self.workspace.preferences.computer_use_preview;
+        let snapshot = self.computer_service.preview_snapshot();
+        if !preview_pref {
+            if self.pip_computer_open {
+                self.close_computer_pip(cx, false);
+            }
+            return;
+        }
+        let fresh_activity = snapshot.turn_seq > 0
+            && snapshot.activity_seq > 0
+            && self.pip_computer_suppressed_turn != Some(snapshot.turn_seq);
+        if fresh_activity && !self.pip_computer_open {
+            self.open_computer_pip(window, cx);
+        }
+        if self.pip_computer_open
+            && let Some(pip) = &self.pip_computer
+        {
+            pip.update(cx, |pip, cx| pip.set_active(true, cx));
+        }
+    }
+
+    fn pip_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let vw = if self.viewport_width > 1. {
             self.viewport_width
         } else {
@@ -1984,19 +2210,53 @@ impl Shell {
         } else {
             800.
         };
-        let (x, y, w, h) = crate::browser_pip::clamp_rect(self.workspace.pip_browser, vw, vh);
-        Some(
-            div()
-                .id("browser-pip-layer")
-                .debug_selector(|| "browser-pip-layer".into())
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(w))
-                .h(px(h))
-                .child(pip)
-                .into_any_element(),
-        )
+        let mut layers = Vec::new();
+        if self.workspace.pip_browser_open {
+            let pip = self.ensure_pip_browser(window, cx);
+            if !self.workspace.pip_browser.placed {
+                self.place_pip_default(PipTarget::Browser, window, cx);
+            }
+            pip.update(cx, |pip, cx| pip.set_active(true, cx));
+            let (x, y, w, h) = crate::floating_pip::clamp_rect(self.workspace.pip_browser, vw, vh);
+            layers.push(
+                div()
+                    .id("browser-pip-layer")
+                    .debug_selector(|| "browser-pip-layer".into())
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(w))
+                    .h(px(h))
+                    .child(pip)
+                    .into_any_element(),
+            );
+        }
+        if self.pip_computer_open {
+            if !self.workspace.preferences.computer_use_preview {
+                self.close_computer_pip(cx, false);
+            } else {
+                let pip = self.ensure_pip_computer(window, cx);
+                if !self.workspace.pip_computer.placed {
+                    self.place_pip_default(PipTarget::Computer, window, cx);
+                }
+                pip.update(cx, |pip, cx| pip.set_active(true, cx));
+                let (x, y, w, h) =
+                    crate::floating_pip::clamp_rect(self.workspace.pip_computer, vw, vh);
+                layers.push(
+                    div()
+                        .id("computer-pip-layer")
+                        .debug_selector(|| "computer-pip-layer".into())
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(w))
+                        .h(px(h))
+                        .child(pip)
+                        .into_any_element(),
+                );
+            }
+        }
+        layers
     }
 
     /// Global capture watcher so drag/resize keeps receiving events over any
@@ -2040,12 +2300,16 @@ impl Shell {
         } else {
             800.
         };
+        let target = self.pip_target.unwrap_or(PipTarget::Browser);
         if let Some((start, ox, oy)) = self.pip_drag {
             if event.pressed_button != Some(MouseButton::Left) {
                 self.finish_pip_gesture(cx);
                 return true;
             }
-            let state = &mut self.workspace.pip_browser;
+            let state = match target {
+                PipTarget::Browser => &mut self.workspace.pip_browser,
+                PipTarget::Computer => &mut self.workspace.pip_computer,
+            };
             let w = state.width;
             let h = state.height;
             let max_x = (vw - w - 8.).max(8.);
@@ -2064,7 +2328,10 @@ impl Shell {
                 self.finish_pip_gesture(cx);
                 return true;
             }
-            let state = &mut self.workspace.pip_browser;
+            let state = match target {
+                PipTarget::Browser => &mut self.workspace.pip_browser,
+                PipTarget::Computer => &mut self.workspace.pip_computer,
+            };
             let max_w = (vw - state.x - 8.).max(260.);
             let max_h = (vh - state.y - 8.).max(170.);
             let dx = (event.position.x - start.x).as_f32();
@@ -2080,7 +2347,10 @@ impl Shell {
 
     fn finish_pip_gesture(&mut self, cx: &mut Context<Self>) {
         if self.pip_drag.take().is_some() || self.pip_resize.take().is_some() {
-            self.workspace.pip_browser.placed = true;
+            match self.pip_target.unwrap_or(PipTarget::Browser) {
+                PipTarget::Browser => self.workspace.pip_browser.placed = true,
+                PipTarget::Computer => self.workspace.pip_computer.placed = true,
+            }
             self.persist(cx);
             cx.notify();
         }
@@ -9433,7 +9703,7 @@ impl Render for Shell {
             .child(self.right_panel_resize_watch(cx))
             .child(self.pip_gesture_watch(cx))
             .children(self.layout_body(sidebar_width, right_shown, right_width, full, window, cx))
-            .children(self.pip_overlay(window, cx))
+            .children(self.pip_overlays(window, cx))
             .children(self.peek_watch(window, cx))
             .child(self.notices_overlay(cx))
             .children(self.menu.as_ref().map(|open| {

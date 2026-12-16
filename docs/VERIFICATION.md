@@ -340,6 +340,82 @@ Anotación enviada al composer del hilo actual (chip + contexto + foco):
 
 ![Anotación adjuntada al composer](screenshots/browser-annotation-sent-light.png)
 
+## Resultados de Computer Use y capacidades (2026-12-16)
+
+Ejecución sobre la rama `feat/computer-use` (worktree
+`mc-native-4255499322286965-1797395493990`), Windows 11 Pro 10.0.26300 x64,
+sin tocar la app abierta en `main`. Motor: **Cua Driver 0.76.3** (release
+`cua-driver-rs-v0.76.3`, licencia MIT verificada en `trycua/cua` y en su
+`LICENSE.md`; el ZIP oficial Windows x64 tiene SHA-256
+`be2aee04a0cb2b9167910f1a34e5a42c7d01d6493dd3123de315cd63ad0899a4` y el
+`cua-driver.exe` extraído
+`6227d4965e0abb8efde049f2df1e4adf1bc4cd83fde6cd81ddd0f965bf76149a`). La UI real
+se probó con `NATIVE_CODE_DATA_DIR=.scratch/ui-data` y el binario
+`crates/native-code-gpui/target/native-dev/native-code.exe`, automatizando la
+ventana con una instancia privada de Cua Driver 0.76.3 (`mcp --direct`).
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all --check` | **OK** — sin diferencias. |
+| Clippy estricto (`-p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`) | **OK** — sin avisos. |
+| Tests de `native-code-core` dirigidos (`computer::`, `capabilities::`, `computer_bridge::`) | **OK** — 17 tests de `computer::` (incluida la integración real con Cua Driver 0.76.3 y Notepad en background), 3 de `capabilities::` y 5 de `computer_bridge::`; 25/25 correctos. |
+| Tests GPUI dirigidos (`shell::hub_tests`, `bot_browser_surface`, `titlebar_details_tabs`, `settings_replace_native_rail`) | **OK** — 6 + 1 + 1 + 1 correctos: Settings, PiP (apertura/arrastre/cierre/preferencia), capacidades por hilo, panel Browser del Bot y pestañas del Bot. |
+| `npm run check:fast` | **OK** — higiene del repo, bundles del editor, fork GPUI y pruebas de scripts. |
+| Build `native-dev` + `native-code.exe --version` | **OK** — binario reconstruido tras el último cambio (`Native Code 0.1.0`); `computer docs` imprime la guía de herramientas. |
+| Integración real `computer::integration_tests` con `NATIVE_CODE_TEST_CUA_DRIVER=<cua-driver 0.76.3>` | **OK** — `real_driver_background_workflow_preserves_focus_and_streams_preview` (Notepad en background: snapshot UIA + PNG, type con readback, click UIA, verify, screenshot, foco intacto, preview en vivo y descarte de frame en vuelo al cerrar el PiP/terminar el turno) y `real_driver_bounded_mode_only_allows_allowlisted_apps` (Bounded rechaza apps fuera de allowlist). |
+| UI real: Settings → Computer Use, instalación gestionada y doctor | **OK** — con datos aislados vacíos, el driver del sistema 0.22.2 aparece como no soportado; el botón *Update to 0.76.3* descarga el ZIP oficial, verifica checksums, instala en `<datos>/computer/driver/cua-driver.exe` (34 223 440 bytes), pasa a *Repair install* y *Refresh diagnostics* muestra todos los probes `ok` (motor 0.76.3, runtime, sesión interactiva, UI Automation, EnumWindows, telemetría desactivada por entorno). |
+| UI real: toggle global y persistencia | **OK** — activar arranca el runtime privado; al cerrar y relanzar la app con el mismo `NATIVE_CODE_DATA_DIR`, `Enable Computer Use` sigue `selected=true` y el motor gestionado 0.76.3 sigue detectado sin reinstalar. |
+| UI real: Test live preview + PiP | **OK** — el botón *Test live preview (8 s)* abre el PiP con captura viva del escritorio, cabecera *Working*, acción `Preview test` y footer `LIVE`; arrastrar/cerrar y la supresión de foco se cubren además en test GPUI. Capturas en `docs/screenshots/computer-pip-dark.png` y `computer-pip-light.png` (el contenido del escritorio dentro del preview está desenfocado en las copias de documentación por privacidad; en la app se ve nítido). |
+| UI real: temas claro/oscuro | **OK** — `docs/screenshots/computer-settings-dark.png`, `computer-settings-light.png` y `computer-engine-dark.png`. |
+| UI real: Tools del composer | **OK** — el menú **Thread tools** muestra las secciones Browser y Computer Use con estado efectivo global y opciones Inherit default/On/Off; captura en `docs/screenshots/computer-tools-capabilities.png`. |
+| UI real: panel Browser del Bot | **OK** — cubierto por `monos::tests::bot_browser_surface_follows_capability_and_persists_override` (botón Overview → Browser, `browser-view`, override Off oculta la superficie y persiste en el roster, On la restaura). |
+
+### Capturas
+
+Settings → Computer Use en tema oscuro (motor gestionado 0.76.3 y toggle activo):
+
+![Computer Use en tema oscuro](screenshots/computer-settings-dark.png)
+
+Settings → Computer Use en tema claro:
+
+![Computer Use en tema claro](screenshots/computer-settings-light.png)
+
+Doctor real de Cua Driver con todos los probes en `ok`:
+
+![Diagnóstico de Cua Driver](screenshots/computer-engine-dark.png)
+
+Vista flotante con preview en vivo del escritorio en tema oscuro (contenido del
+escritorio desenfocado en la copia de documentación):
+
+![PiP de Computer Use en tema oscuro](screenshots/computer-pip-dark.png)
+
+Vista flotante con preview en vivo del escritorio en tema claro:
+
+![PiP de Computer Use en tema claro](screenshots/computer-pip-light.png)
+
+Menú Tools del composer con las capacidades Browser y Computer Use del hilo:
+
+![Menú Tools con capacidades](screenshots/computer-tools-capabilities.png)
+
+### Fallos preexistentes observados en la suite completa de core
+
+La pasada completa `cargo test -p native-code-core` (no exigida para la
+verificación dirigida de esta rama) dio 727 correctos y 5 fallos antes de
+corregir el stream del PiP. De ellos, 4 son ajenos a los archivos tocados y se
+reprodujeron individualmente: `browser_bridge::tests::mcp_exposes_definitions_and_routes_tool_calls_with_errors`
+(espera el texto sin comillas de un `serde_json::Value`),
+`browser::integration_tests::real_browser_end_to_end_fixture_workflow` (no
+recibe el mensaje de consola `warning` a tiempo) y
+`store::shared::tests::original_desktop_schema_opens_without_schema_or_history_migration`
+(la apertura actual migra el esquema legacy de v2 a v7); el cuarto,
+`browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn`,
+pasó al repetirlo solo. El quinto era el test de integración de Computer Use
+(frame en vuelo tras cerrar el PiP y foco cambiado por otro test en paralelo):
+se corrigió el stream para descartar capturas obsoletas y el test pasa en
+ejecución aislada y dirigida; la comprobación estricta de foco sigue siendo
+sensible a otros tests que abran ventanas si se ejecuta en paralelo con toda la
+suite. No se repitió la suite completa tras ese arreglo.
+
 ## Resultados de Mistral Vibe (2026-12-16)
 
 Rama `feat/mistral-vibe` sobre `d240e2e`. Entorno Windows 11 x64; `vibe-acp`

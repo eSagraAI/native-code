@@ -117,6 +117,8 @@ enum ComposerMenu {
     Setting(usize),
     /// The commit pill's chevron above the composer.
     GitActions,
+    /// Browser / Computer Use overrides for this thread and Bot.
+    Capabilities,
 }
 struct OpenMenu {
     kind: ComposerMenu,
@@ -128,6 +130,12 @@ pub(crate) struct SessionChanged;
 pub(crate) struct ChooseFolder(pub(crate) AnchorSlot);
 /// The review card asked to open the session's recorded changes.
 pub(crate) struct OpenSessionChanges(pub(crate) crate::review::ReviewTab);
+/// The Conversation asked to override a Bot-wide capability from its menu.
+pub(crate) struct SetMonoCapability {
+    pub(crate) mono_id: String,
+    pub(crate) capability: native_code_core::capabilities::Capability,
+    pub(crate) value: native_code_core::capabilities::CapabilityOverride,
+}
 pub(crate) struct Conversation {
     editing_last_turn: edit_last_turn::State,
     btw: Option<Entity<btw::Btw>>,
@@ -226,6 +234,7 @@ pub(crate) struct Conversation {
     account_anchor: AnchorSlot,
     workspace_anchor: AnchorSlot,
     git_action_anchor: AnchorSlot,
+    capabilities_anchor: AnchorSlot,
     /// Files this session's edit tools changed, across its whole history.
     session_edits: Vec<String>,
     /// Where `session_edits` stand in Git: uncommitted ones show the pill.
@@ -706,6 +715,7 @@ impl Conversation {
             account_anchor: AnchorSlot::default(),
             workspace_anchor: AnchorSlot::default(),
             git_action_anchor: AnchorSlot::default(),
+            capabilities_anchor: AnchorSlot::default(),
             session_edits: Vec::new(),
             session_git: Default::default(),
             session_unpushed: false,
@@ -1645,6 +1655,7 @@ impl Conversation {
 impl EventEmitter<SessionChanged> for Conversation {}
 impl EventEmitter<ChooseFolder> for Conversation {}
 impl EventEmitter<OpenSessionChanges> for Conversation {}
+impl EventEmitter<SetMonoCapability> for Conversation {}
 impl EventEmitter<Transfer> for Conversation {}
 impl EventEmitter<composer_features::StartOrchestration> for Conversation {}
 impl EventEmitter<composer_features::StopOrchestration> for Conversation {}
@@ -2091,6 +2102,40 @@ impl Conversation {
         if self.git_action_choice(id, cx) {
             return;
         }
+        if let Some(rest) = id.strip_prefix("capability:") {
+            use native_code_core::capabilities::{Capability, CapabilityOverride};
+            let parts: Vec<&str> = rest.split(':').collect();
+            if parts.len() == 3
+                && let Some(capability) = Capability::from_id(parts[1])
+            {
+                let value = CapabilityOverride::from_id(parts[2]);
+                match parts[0] {
+                    "thread" => {
+                        let result = crate::runtime::locked(&self.store).and_then(|store| {
+                            let mut caps = store.session_capabilities(self.summary.id)?;
+                            caps.set(capability, value);
+                            store.save_session_capabilities(self.summary.id, &caps)
+                        });
+                        if let Err(error) = result {
+                            self.status = error;
+                        }
+                        cx.emit(SessionChanged);
+                        cx.notify();
+                    }
+                    "bot" => {
+                        if let Some(context) = &self.settings.mono {
+                            cx.emit(SetMonoCapability {
+                                mono_id: context.mono.id.clone(),
+                                capability,
+                                value,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         if let Some(choice) = id.strip_prefix("recent-model:") {
             if let Ok((provider, model)) = serde_json::from_str::<(String, Option<String>)>(choice)
                 && let Some(kind) = Kind::parse(&provider)
@@ -2451,6 +2496,7 @@ impl Conversation {
             ComposerMenu::Account => &self.account_anchor,
             ComposerMenu::Workspace => &self.workspace_anchor,
             ComposerMenu::GitActions => &self.git_action_anchor,
+            ComposerMenu::Capabilities => &self.capabilities_anchor,
             ComposerMenu::Setting(ix) => self
                 .mono_ui
                 .setting_anchors
@@ -2728,8 +2774,86 @@ impl Conversation {
                 let items = self.mono_access_options();
                 ("Access", items, 288., MenuStyle::Access)
             }
+            ComposerMenu::Capabilities => {
+                let items = self.capability_menu_items();
+                ("Thread tools", items, 280., MenuStyle::Settings)
+            }
             ComposerMenu::Setting(ix) => self.mono_setting_menu(ix),
         }
+    }
+
+    /// Menu for Browser / Computer Use overrides: thread override, plus Bot
+    /// default when this conversation belongs to a Bot. Effective values follow
+    /// thread → Bot → global and are shown in each section header.
+    fn capability_menu_items(&self) -> Vec<MenuItem> {
+        use native_code_core::capabilities::{Capability, CapabilityOverride, resolve};
+        let global = native_code_core::capabilities::global();
+        let thread = crate::runtime::locked(&self.store)
+            .and_then(|store| store.session_capabilities(self.summary.id))
+            .unwrap_or_default();
+        let bot = self
+            .settings
+            .mono
+            .as_ref()
+            .map(|context| context.mono.capabilities);
+        let effective = resolve(global, thread, bot);
+        let mut items = vec![MenuItem::Header("This thread".into())];
+        for capability in Capability::ALL {
+            items.push(MenuItem::Header(
+                format!(
+                    "{} · effective {} ({})",
+                    capability.label(),
+                    if effective.get(capability) {
+                        "On"
+                    } else {
+                        "Off"
+                    },
+                    effective.source(capability).label()
+                )
+                .into(),
+            ));
+            for option in CapabilityOverride::ALL {
+                let label = match option {
+                    CapabilityOverride::Inherit => "Inherit default",
+                    CapabilityOverride::On => "On",
+                    CapabilityOverride::Off => "Off",
+                };
+                items.push(
+                    MenuAction::new(
+                        format!("capability:thread:{}:{}", capability.id(), option.id()),
+                        label,
+                    )
+                    .checked(thread.get(capability) == option)
+                    .into(),
+                );
+            }
+        }
+        if let Some(context) = &self.settings.mono {
+            let bot_caps = context.mono.capabilities;
+            items.push(MenuItem::Separator);
+            items.push(MenuItem::Header(
+                format!("Bot default · {}", context.mono.label()).into(),
+            ));
+            for capability in Capability::ALL {
+                items.push(MenuItem::Header(capability.label().into()));
+                for option in CapabilityOverride::ALL {
+                    let label = match option {
+                        CapabilityOverride::Inherit => "Inherit global",
+                        CapabilityOverride::On => "On",
+                        CapabilityOverride::Off => "Off",
+                    };
+                    items.push(
+                        MenuAction::new(
+                            format!("capability:bot:{}:{}", capability.id(), option.id()),
+                            label,
+                        )
+                        .checked(bot_caps.get(capability) == option)
+                        .into(),
+                    );
+                }
+            }
+        }
+        items
     }
     /// The model trigger: the composer's model menu.
     #[cfg(test)]
@@ -3136,6 +3260,21 @@ impl Conversation {
                                                 ),
                                             )
                                             .child(pill_label(self.settings.access.label()))
+                                            .child(icon("chevron-down", 12.)),
+                                    )
+                                    .child(
+                                        tool_pill("composer-tools", "Tools")
+                                            .debug_selector(|| "composer-tools".into())
+                                            .bg(gpui::transparent_black())
+                                            .px(px(8.))
+                                            .aria_label("Browser and Computer Use tools")
+                                            .aria_expanded(self.menu_is(ComposerMenu::Capabilities))
+                                            .child(self.capabilities_anchor.probe())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_menu(ComposerMenu::Capabilities, window, cx)
+                                            }))
+                                            .child(icon("cursor-magic", 14.).text_color(content(0.55)))
+                                            .child(pill_label("Tools"))
                                             .child(icon("chevron-down", 12.)),
                                     )
                                     .child(
