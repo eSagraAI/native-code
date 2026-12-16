@@ -459,6 +459,19 @@ Capturas:
 - Instalación con el script oficial de macOS/Linux y `vibe --setup` interactivo
   (solo se verificó `uv tool install --python 3.14 mistral-vibe` en Windows).
 
+## Resultados de corrección de tests preexistentes (2026-12-16)
+
+Rama `fix/core-preexisting-tests` sobre `38c9fff`. Se corrigieron los cuatro
+fallos ajenos que aparecían en la suite completa de `native-code-core`:
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all --check` | **OK**. |
+| Clippy estricto (`-p native-code-core --all-targets --profile native-dev -- -D warnings`) | **OK**. |
+| `mcp_exposes_definitions_and_routes_tool_calls_with_errors` | **OK** — el handler del test formatea la URL como `&str`, no como `Value` con comillas JSON. |
+| `original_desktop_schema_opens_preserving_history_and_ensuring_artifacts` | **OK** — verifica que abrir una BD legacy conserva la sesión/historial y añade solo las tablas `artifacts`/`artifact_versions`. |
+| `browser::integration_tests` (incluye `real_browser_end_to_end_fixture_workflow` y `cli_bridge_drives_the_shared_browser_like_a_provider_turn`) | **OK** — 4/4; los tests de motor real se serializan y la consola se sondea hasta recibir el aviso. |
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta

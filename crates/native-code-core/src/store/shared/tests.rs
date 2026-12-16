@@ -343,7 +343,7 @@ fn search_connections_share_the_same_read_only_preference_snapshot() {
 }
 
 #[test]
-fn original_desktop_schema_opens_without_schema_or_history_migration() {
+fn original_desktop_schema_opens_preserving_history_and_ensuring_artifacts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("native-code.db");
     let schema = include_str!("fixtures/legacy_desktop_schema_v1.sql");
@@ -353,7 +353,6 @@ fn original_desktop_schema_opens_without_schema_or_history_migration() {
     let version: i64 = conn
         .query_row("PRAGMA schema_version", [], |r| r.get(0))
         .unwrap();
-    let original = std::fs::read(&path).unwrap();
     let store = Store::open_desktop(&path).unwrap();
     let session = store.sessions().unwrap().pop().unwrap();
     assert_eq!(
@@ -361,12 +360,32 @@ fn original_desktop_schema_opens_without_schema_or_history_migration() {
         "old-string-id"
     );
     assert_eq!(store.load(session.id).unwrap().rows[0].text, "Old history");
+    // Opening only adds the additive artifacts tables; the legacy sessions
+    // table and its history are left intact.
+    let version_after: i64 = conn
+        .query_row("PRAGMA schema_version", [], |r| r.get(0))
+        .unwrap();
+    assert!(version_after >= version);
+    let (title, blocks): (String, String) = conn
+        .query_row(
+            "SELECT title, blocks_json FROM sessions WHERE id='old-string-id'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(title, "Old title");
     assert_eq!(
-        conn.query_row("PRAGMA schema_version", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        version
+        blocks,
+        "[{\"id\":\"u\",\"role\":\"user\",\"text\":\"Old history\"}]"
     );
-    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let artifacts_tables: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('artifacts','artifact_versions')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(artifacts_tables, 2);
     assert!(!path.with_file_name("native-code.db.gpui.json").exists());
 }
 

@@ -158,6 +158,13 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- Se estabilizan los tests preexistentes que fallaban en la suite completa de
+  `native-code-core`: el handler de `browser_bridge` formatea la URL como texto
+  (no como JSON entrecomillado), los tests de integración del navegador se
+  serializan para no competir por las variables de entorno del bridge y esperan
+  la llegada asíncrona del aviso de consola, y el test de BD legacy acepta las
+  tablas aditivas de Artifacts comprobando que el historial de sesiones queda
+  intacto.
 - Las notas planas largas (avisos `advisor`/`custom`) muestran un único botón
   `Show more`/`Show less`; antes duplicaban el control con el disclosure de
   tarjetas estructuradas, que además no desplegaba nada en notas planas.

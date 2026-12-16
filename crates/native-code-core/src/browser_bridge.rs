@@ -631,7 +631,7 @@ mod tests {
                 if args["url"] == "https://bad.example" {
                     return Err("blocked".into());
                 }
-                Ok(format!("snapshot for {}", args["url"]))
+                Ok(format!("snapshot for {}", args["url"].as_str().unwrap()))
             } else if tool == "browser_snapshot" {
                 Ok("snapshot".into())
             } else {

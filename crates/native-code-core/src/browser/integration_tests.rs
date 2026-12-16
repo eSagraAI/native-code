@@ -9,10 +9,14 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
+
+/// The live-engine tests share process environment variables for the CLI
+/// bridge; run them one at a time instead of racing each other.
+static LIVE_BROWSER_LOCK: Mutex<()> = Mutex::new(());
 
 const FIXTURE_PAGE: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Native Fixture</title>
@@ -141,6 +145,7 @@ fn first_tab_id(service: &BrowserService) -> String {
 
 #[test]
 fn real_browser_end_to_end_fixture_workflow() {
+    let _guard = LIVE_BROWSER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if launch::discover_executable().is_err() {
         eprintln!("skipping real browser integration test: no Edge/Chrome executable found");
         return;
@@ -550,7 +555,11 @@ fn real_browser_end_to_end_fixture_workflow() {
         json!({"expression": "console.warn('fixture warning')"}),
     )
     .unwrap();
-    let console = tool(&service, "browser_console", json!({"level": "warning"})).unwrap();
+    let console = wait_for(Duration::from_secs(3), || {
+        let output = tool(&service, "browser_console", json!({"level": "warning"})).unwrap();
+        output.contains("fixture warning").then_some(output)
+    })
+    .expect("fixture warning reaches the console buffer");
     assert!(console.contains("fixture warning"), "{console}");
 
     // 12. Errors are actionable: stale ref, blocked URL, unknown tool.
@@ -583,6 +592,7 @@ fn real_browser_end_to_end_fixture_workflow() {
 
 #[test]
 fn cli_bridge_drives_the_shared_browser_like_a_provider_turn() {
+    let _guard = LIVE_BROWSER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if launch::discover_executable().is_err() {
         eprintln!("skipping live bridge test: no Edge/Chrome executable found");
         return;
