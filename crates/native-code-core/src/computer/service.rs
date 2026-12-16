@@ -23,8 +23,7 @@ use std::{
 
 const MAX_SCREENSHOTS: usize = 80;
 const MAX_MCP_IMAGE_BASE64: usize = 4_500_000;
-const ACTIVE_WINDOW_MS: u64 = 3_500;
-const PAUSE_AFTER_MS: u64 = 12_000;
+const ACTIVE_WINDOW_MS: u64 = 8_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -106,6 +105,9 @@ pub struct PreviewSnapshot {
     pub updated_at_ms: u64,
     pub active: bool,
     pub runtime_running: bool,
+    /// Whether the current turn has a window/desktop target to capture.
+    #[serde(default)]
+    pub has_target: bool,
     pub error: Option<String>,
     /// Increments when a new active Computer Use turn starts.
     pub turn_seq: u64,
@@ -642,6 +644,7 @@ impl ComputerService {
                 updated_at_ms: now_ms(),
                 active: true,
                 runtime_running: true,
+                has_target: true,
                 error: None,
                 turn_seq: shared.turn_seq,
                 activity_seq: shared.activity_seq,
@@ -741,6 +744,7 @@ impl ComputerService {
         let mut snapshot = shared.preview.meta.clone();
         snapshot.sequence = shared.preview.meta.sequence;
         snapshot.runtime_running = runtime_running;
+        snapshot.has_target = shared.target.is_some();
         snapshot.active = snapshot.state == "live"
             && now_ms().saturating_sub(snapshot.updated_at_ms) < ACTIVE_WINDOW_MS;
         snapshot.turn_seq = shared.turn_seq;
@@ -982,6 +986,7 @@ impl ComputerService {
             updated_at_ms: updated,
             active: true,
             runtime_running: true,
+            has_target: shared.target.is_some(),
             error: None,
             turn_seq: shared.turn_seq,
             activity_seq: shared.activity_seq,
@@ -1424,13 +1429,10 @@ fn stream_loop(
                 if state.generation != generation || !runtime.client.is_alive() {
                     return;
                 }
-                let now = now_ms();
-                let fresh = now.saturating_sub(state.last_activity_ms) < PAUSE_AFTER_MS;
                 let runnable = state.preview_enabled
                     && state.preview_visible
                     && !state.sessions.is_empty()
-                    && state.target.is_some()
-                    && fresh;
+                    && state.target.is_some();
                 if runnable {
                     break;
                 }
@@ -1513,6 +1515,7 @@ fn stream_loop(
                         updated_at_ms: updated,
                         active: true,
                         runtime_running: true,
+                        has_target: true,
                         error: None,
                         turn_seq: state.turn_seq,
                         activity_seq: state.activity_seq,

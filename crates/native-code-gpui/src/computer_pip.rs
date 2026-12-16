@@ -270,7 +270,9 @@ impl ComputerPip {
                 } else {
                     "engine idle"
                 },
-                if self.snapshot.active {
+                if self.snapshot.state == "waiting" {
+                    "waiting for a window action"
+                } else if self.snapshot.active {
                     "background delivery"
                 } else {
                     "stream paused"

@@ -182,6 +182,11 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- El PiP de Computer Use ya no se abre en «Paused» al listar ventanas
+  (`computer_windows`): espera a tener una ventana/escritorio objetivo, sigue
+  emitiendo en vivo mientras el PiP esté visible y la sesión activa (bajando
+  FPS en reposo en lugar de pausar a los 12 s) y muestra «waiting for a window
+  action» mientras aún no hay captura.
 - Se estabilizan los tests preexistentes que fallaban en la suite completa de
   `native-code-core`: el handler de `browser_bridge` formatea la URL como texto
   (no como JSON entrecomillado), los tests de integración del navegador se

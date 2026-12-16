@@ -2191,6 +2191,7 @@ impl Shell {
         }
         let fresh_activity = snapshot.turn_seq > 0
             && snapshot.activity_seq > 0
+            && snapshot.has_target
             && self.pip_computer_suppressed_turn != Some(snapshot.turn_seq);
         if fresh_activity && !self.pip_computer_open {
             self.open_computer_pip(window, cx);
