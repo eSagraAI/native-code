@@ -668,7 +668,7 @@ impl Conversation {
             draft_hint: false,
             model: std::env::var(format!(
                 "NATIVE_CODE_{}_MODEL",
-                summary.provider.to_uppercase()
+                summary.provider.to_uppercase().replace('-', "_")
             ))
             .ok(),
             resolved_model: None,

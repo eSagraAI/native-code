@@ -429,13 +429,13 @@ fn run_turn_using(
             format!(
                 "{} Set NATIVE_CODE_{}_BINARY to choose a different path.",
                 kind.unavailable_hint(),
-                kind.id().to_uppercase()
+                kind.env_id()
             )
         })?;
         // These providers parse slash arguments themselves. App context before
         // the command would turn it into an ordinary message instead.
         let prompt = settings.prepared_prompt.take().unwrap_or(prompt);
-        let raw_native_command = matches!(kind, Kind::Omp | Kind::Devin)
+        let raw_native_command = matches!(kind, Kind::Omp | Kind::Devin | Kind::MistralVibe)
             && provider::native_prompt(kind, &prompt)
                 .trim_start()
                 .starts_with('/');

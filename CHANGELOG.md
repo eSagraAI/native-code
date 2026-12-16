@@ -9,6 +9,22 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Mistral Vibe como proveedor nativo ACP**: se añade `mistral-vibe`
+  (`Mistral Vibe`) con binario `vibe-acp` sin argumentos, detección en `PATH` y
+  rutas de `uv tool` (`~/.local/bin`, `UV_TOOL_BIN_DIR`, `UV_TOOL_DIR`,
+  `%APPDATA%`/`%LOCALAPPDATA%\uv\tools\mistral-vibe\Scripts`), override
+  `NATIVE_CODE_MISTRAL_VIBE_BINARY`, pista de instalación (`uv tool install
+  --python 3.14 mistral-vibe`) y login (`vibe --setup` / `MISTRAL_API_KEY`).
+  Integración ACP real: catálogo de modelos con niveles de pensamiento por
+  modelo, ajuste de modelo y `effort` vía `configOptions`, políticas de
+  aprobación mapeadas desde el modo de acceso (`ask`, `accept-edits`,
+  `auto-approve`), permisos, streaming de texto/razonamiento/herramientas,
+  preguntas mediante elicitación ACP de formulario, comandos nativos
+  (`/compact`, `/help`, …), MCP servers al crear o reanudar sesión, reanudación
+  con `session/resume`/`session/load`, errores accionables de autenticación y
+  protocolo, icono oficial de Vibe y ajustes con ruta/versión y ayuda. Incluye
+  pruebas unitarias de kind/detección/ACP/catálogo/elicitación y humo real en
+  Windows con `vibe-acp` 3.2.4 (catálogo + turno local `/help`).
 - **Navegador integrado en el sidebar derecho** (`Open Browser` en el hub y
   pestaña `Browser`): navegador real con Edge/Chrome/Brave headless y perfil
   aislado propio, renderizado en GPUI mediante screencast CDP. Incluye

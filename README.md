@@ -58,10 +58,10 @@ procedencia y las obligaciones de licencia están documentadas en
 
 - **Sesiones por pestañas y paneles**: cada pestaña es una conversación con un
   agente; puedes dividir el área de trabajo para ver varias sesiones a la vez.
-- **11 proveedores de agentes**: Claude Code, Codex, Cursor, Grok Build,
-  OpenCode, Antigravity, Pi, omp, fx, Hermes Agent y Devin. Native Code reutiliza
-  los CLIs instalados y sus sesiones iniciadas; no vende tokens ni requiere claves
-  propias.
+- **12 proveedores de agentes**: Claude Code, Codex, Cursor, Grok Build,
+  OpenCode, Antigravity, Pi, omp, fx, Hermes Agent, Devin y Mistral Vibe. Native
+  Code reutiliza los CLIs instalados y sus sesiones iniciadas; no vende tokens ni
+  requiere claves propias.
 - **Proyectos, Git y worktrees**: conversaciones organizadas por proyecto, árbol
   de archivos, editor con resaltado y diffs, cambios de Git, commits y worktrees
   para tareas en paralelo.
@@ -207,12 +207,12 @@ Comandos y funciones destacadas:
 ## Proveedores de agentes
 
 Native Code orquesta los CLIs que ya usas y respeta su autenticación. La tabla de
-transportes y las instrucciones de instalación/inicio de sesión de los 11
+transportes y las instrucciones de instalación/inicio de sesión de los 12
 proveedores están en [`docs/PROVIDERS.md`](docs/PROVIDERS.md). En resumen:
 
 - Transportes propios por proveedor: `stream-json` (Claude Code), app-server
   (Codex), HTTP/SSE (OpenCode), ACP (Cursor, Grok Build, Antigravity, fx, Hermes
-  Agent, Devin) y RPC (Pi, omp).
+  Agent, Devin, Mistral Vibe) y RPC (Pi, omp).
 - El catálogo de modelos, permisos, modo plan, preguntas, compactación, rewind y
   MCP se gestionan desde el motor (`crates/native-code-core/src/provider/`).
 - Las builds locales no requieren claves ni servicios de Native Code.

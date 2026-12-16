@@ -261,11 +261,16 @@ impl SettingsView {
             }
             let description = installed
                 .map(|_| {
-                    format!(
+                    let base = format!(
                         "{} {} available.",
                         models.len(),
                         if models.len() == 1 { "model" } else { "models" }
-                    )
+                    );
+                    if kind == Kind::MistralVibe {
+                        format!("{base} Sign-in is shared with the CLI (`vibe --setup`).")
+                    } else {
+                        base
+                    }
                 })
                 .unwrap_or_else(|| kind.unavailable_hint());
             clis.push(self.row(None, index == 0, label, Some(description.into()), controls));

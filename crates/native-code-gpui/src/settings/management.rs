@@ -378,6 +378,35 @@ impl SettingsView {
                             .into_any_element(),
                     );
                 }
+                if *kind == Kind::MistralVibe {
+                    rows.push(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(content(0.55))
+                            .child(
+                                "Mistral Vibe reuses the CLI sign-in. Run `vibe --setup` in a terminal or set MISTRAL_API_KEY (or ~/.vibe/.env).",
+                            )
+                            .into_any_element(),
+                    );
+                    rows.push(
+                        div()
+                            .flex()
+                            .child(
+                                secondary_button(
+                                    "mistral-vibe-docs",
+                                    "Mistral Vibe docs",
+                                    false,
+                                    false,
+                                )
+                                .child("Mistral Vibe docs")
+                                .on_click(|_, _, cx| {
+                                    cx.open_url("https://docs.mistral.ai/vibe/code/overview")
+                                }),
+                            )
+                            .into_any_element(),
+                    );
+                }
             }
             Target::Mcp => {
                 let available = self.scroll.bounds().size.width.as_f32();

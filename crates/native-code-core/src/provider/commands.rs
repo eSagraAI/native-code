@@ -50,7 +50,9 @@ pub fn prepare_prompt(
     attachments: &[PathBuf],
 ) -> Result<String, String> {
     let text = native_prompt(kind, text);
-    if matches!(kind, Kind::Omp | Kind::Devin) && text.trim_start().starts_with('/') {
+    if matches!(kind, Kind::Omp | Kind::Devin | Kind::MistralVibe)
+        && text.trim_start().starts_with('/')
+    {
         crate::composer::validate_attachments(attachments)?;
         return Ok(text);
     }
@@ -133,6 +135,7 @@ pub fn supports_compact(kind: Kind) -> bool {
             | Kind::Grok
             | Kind::Devin
             | Kind::OpenCode
+            | Kind::MistralVibe
     )
 }
 
@@ -263,6 +266,17 @@ mod tests {
             .unwrap(),
             "/custom @missing-file"
         );
+        assert_eq!(
+            prepare_prompt(
+                Kind::MistralVibe,
+                "/compact @missing-file",
+                "/missing-project",
+                &[]
+            )
+            .unwrap(),
+            "/compact @missing-file"
+        );
+        assert!(supports_compact(Kind::MistralVibe));
     }
     #[test]
     fn pi_command_probe_never_starts_or_resumes_a_user_prompt() {

@@ -340,6 +340,49 @@ Anotación enviada al composer del hilo actual (chip + contexto + foco):
 
 ![Anotación adjuntada al composer](screenshots/browser-annotation-sent-light.png)
 
+## Resultados de Mistral Vibe (2026-12-16)
+
+Rama `feat/mistral-vibe` sobre `d240e2e`. Entorno Windows 11 x64; `vibe-acp`
+3.2.4 instalado con `uv tool install --python 3.14 mistral-vibe` en un
+directorio temporal (`%LOCALAPPDATA%\Temp\vibe-tool`) y seleccionado con
+`NATIVE_CODE_MISTRAL_VIBE_BINARY`; los smokes usaron `VIBE_HOME` temporal para
+no escribir en el `~/.vibe` del usuario.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --all --check` (en `crates/native-code-gpui`) | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos (2m13s). |
+| Higiene + scripts | `npm run check:fast` | **OK** — 80 archivos obligatorios, 315 includes, 247 enlaces Markdown, bundles/fork sin deriva, 14 tests de scripts correctos y 2 omitidos (macOS). |
+| Tests dirigidos de core | `cargo test --locked -p native-code-core --profile native-dev <filtro>` para `provider::acp::tests`, `provider::questions::tests`, `catalog::tests`, `provider::commands::tests`, `provider::kind::tests`, `provider::tests::mistral_vibe_binary_override_wins_over_auto_detection`, `desktop_preferences::session_defaults` | **OK** — todos los tests de Vibe y de regresión ACP/catálogo pasan (incluye lifecycle de todos los ACP, modos/modelo/thinking, resume con MCP, error de autenticación, protocolo incompatible, elicitación y streaming de herramientas/permisos/preguntas). |
+| Suite completa de `native-code-core` | `cargo test --locked -p native-code-core --profile native-dev` | **710 correctos, 4 fallos ajenos al cambio, 2 ignorados**. Los fallos observados están en `browser_bridge::tests::mcp_exposes_definitions_and_routes_tool_calls_with_errors`, `browser::integration_tests` (2) y `store::shared::tests::original_desktop_schema_opens_without_schema_or_history_migration`; no tocan `provider/*` ni Mistral Vibe y no se modificaron. |
+| Tests dirigidos de GPUI | `cargo test --locked -p native-code-gpui --profile native-dev runtime::visual_discovery` y `settings::layout_tests` | **OK** — 3 + 3 correctos. |
+| Build de desarrollo | `cargo build --locked -p native-code-gpui --bin native-code --profile native-dev` | **OK** — `native-code.exe` (98 MiB) actualizado. |
+| Catálogo real de Vibe | `NATIVE_CODE_MISTRAL_VIBE_BINARY=... VIBE_HOME=<tmp> cargo run --locked -p native-code-core --profile native-dev --example provider_smoke -- mistral-vibe --models` | **OK** — devuelve `mistral-large-4-0 \| Mistral Large 4 \| ["low", "medium", "high"] \| fast=false`. |
+| Transporte real ACP | Test de integración temporal (eliminado tras la prueba) con `provider::run` sobre `vibe-acp` 3.2.4 real, prompt local `/help`, modelo `mistral-medium-latest`, `effort=high`, `Supervised` | **OK** — `Event::SessionId`, `Event::Model("mistral-medium-latest")`, `Commands` (13 comandos nativos), texto `### Available Commands` y `Event::Done`; sin llamada LLM de pago. |
+| Initialize real | Sonda JSON-RPC directa a `vibe-acp --help`/initialize/session | **OK** — `agentInfo` `@mistralai/mistral-vibe` 3.2.4, `protocolVersion: 1`, `loadSession`, `sessionCapabilities {resume, load, list, delete, fork, close}`, `authMethods: [browser-auth]`, modos `ask`/`accept-edits`/`auto-approve`, `configOptions` con `mode`/`model`/`thinking` y `thinking_levels` por modelo. |
+| UI real aislada | `NATIVE_CODE_DATA_DIR=<tmp> NATIVE_CODE_MISTRAL_VIBE_BINARY=... native-code.exe --dev-data --cwd <worktree>` | **OK** — Settings → Providers muestra **Mistral Vibe** con icono oficial, insignia `INSTALLED`, pista de login (`vibe --setup`) y botón de detalles con ruta, versión (`python.exe …\vibe-acp 3.2.4`), documentación y ruta editable; el selector de modelos muestra la pestaña `Mistral Vibe` con los modelos reales del CLI. Ventana cerrada tras las capturas sin tocar la app del usuario. |
+
+Capturas:
+
+- Settings → Providers con Mistral Vibe instalado:
+  [`screenshots/mistral-vibe-providers.png`](screenshots/mistral-vibe-providers.png)
+- Detalles del CLI (ruta, versión, login y docs):
+  [`screenshots/mistral-vibe-cli-dialog.png`](screenshots/mistral-vibe-cli-dialog.png)
+- Selector de modelos con la pestaña Mistral Vibe:
+  [`screenshots/mistral-vibe-picker.png`](screenshots/mistral-vibe-picker.png)
+
+### No verificado en vivo
+
+- Turno LLM real contra la API de Mistral (no se envió ninguna petición de pago
+  para no consumir la cuota del usuario). El catálogo, el handshake ACP y un
+  turno local `/help` sí se ejecutaron contra `vibe-acp` 3.2.4 real.
+- Aprobación de permisos, elicitación de preguntas y `session/resume` con una
+  sesión persistida con historial LLM real: cubiertos por pruebas unitarias de
+  protocolo con las formas de mensaje reales de Vibe 3.2.4, no contra el
+  servidor real.
+- Instalación con el script oficial de macOS/Linux y `vibe --setup` interactivo
+  (solo se verificó `uv tool install --python 3.14 mistral-vibe` en Windows).
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta

@@ -1,4 +1,4 @@
-//! ACP lifecycle shared by Cursor, Grok, OpenCode, Antigravity, fx, Hermes and Devin.
+//! ACP lifecycle shared by Cursor, Grok, OpenCode, Antigravity, fx, Hermes, Devin and Mistral Vibe.
 //! Mirrors the ACP adapters in src/integrations/harness/providers. Providers own
 //! filesystem/terminal access; we never claim client capabilities we cannot serve.
 use super::*;
@@ -89,6 +89,9 @@ pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), 
                 command.args(["--model", model]);
             }
         }
+        // vibe-acp takes no arguments and reads its config, MCP servers and
+        // credentials through ACP / ~/.vibe.
+        Kind::MistralVibe => {}
         _ => {
             command.arg("acp");
         }
@@ -207,6 +210,7 @@ impl Protocol {
                 (Kind::Cursor | Kind::Grok | Kind::Antigravity, _) => Some(12),
                 (Kind::Hermes, _) => Some(20),
                 (Kind::Devin, _) => Some(30),
+                (Kind::MistralVibe, _) => Some(45),
                 _ => None,
             }
         } else {
@@ -214,6 +218,9 @@ impl Protocol {
                 (Kind::Cursor, _) => None,
                 (Kind::Grok | Kind::Fx | Kind::Antigravity, Stage::Initialize) => Some(12),
                 (Kind::Hermes | Kind::Devin, Stage::Initialize) => Some(20),
+                // A cold Python start plus Vibe's harness handshake can take
+                // ~20 s on Windows; leave headroom before declaring failure.
+                (Kind::MistralVibe, Stage::Initialize) => Some(45),
                 (Kind::Grok, Stage::Authenticate) => Some(15),
                 (Kind::Devin, Stage::Authenticate) => {
                     Some(if params["_meta"]["api_key"].is_string() {
@@ -226,6 +233,7 @@ impl Protocol {
                 (_, Stage::New | Stage::Load | Stage::Resume) => Some(45),
                 (Kind::Grok | Kind::Fx | Kind::Antigravity, Stage::Configure) => Some(15),
                 (Kind::Hermes | Kind::Devin, Stage::Configure) => Some(20),
+                (Kind::MistralVibe, Stage::Configure) => Some(30),
                 (_, Stage::Prompt) => Some(30 * 60),
                 (Kind::Devin, Stage::ThoughtProbe) => Some(5),
                 (Kind::Devin, Stage::DeleteProbe) => Some(30),
@@ -253,14 +261,22 @@ impl Protocol {
         if self.request.kind == Kind::Cursor {
             params["clientCapabilities"]["_meta"] = json!({"parameterizedModelPicker":true});
         }
+        if self.request.kind == Kind::MistralVibe {
+            // Vibe disables ask_user_question unless the client advertises
+            // ACP form elicitation; its only form shape is the question tool.
+            params["clientCapabilities"]["elicitation"] = json!({"form":{}});
+        }
         self.acp_send(Stage::Initialize, "initialize", params, stdin)
     }
     fn acp_session(&mut self, stdin: &mut impl Write) -> Result<(), String> {
         let mut params = json!({"cwd":self.request.cwd,"mcpServers":self.mcp_servers()});
         if let Some(id) = &self.request.provider_id {
             params["sessionId"] = id.clone().into();
-            if matches!(self.request.kind, Kind::Grok | Kind::Fx | Kind::Antigravity) {
-                if self.request.kind != Kind::Antigravity {
+            if matches!(
+                self.request.kind,
+                Kind::Grok | Kind::Fx | Kind::Antigravity | Kind::MistralVibe
+            ) {
+                if !matches!(self.request.kind, Kind::Antigravity | Kind::MistralVibe) {
                     params = json!({"sessionId":id});
                 }
                 return self.acp_send(Stage::Resume, "session/resume", params, stdin);
@@ -378,6 +394,20 @@ impl Protocol {
                     "code"
                 }
             }
+            // Vibe's ACP modes are approval policies, not a plan mode. The
+            // permission gate below enforces planning/read-only by denying
+            // non-read requests, while Supervised always asks.
+            Kind::MistralVibe => {
+                if planning || settings.access == AccessMode::Supervised {
+                    "ask"
+                } else {
+                    match settings.access {
+                        AccessMode::AutoAcceptEdits => "accept-edits",
+                        AccessMode::Auto | AccessMode::FullAccess => "auto-approve",
+                        _ => "ask",
+                    }
+                }
+            }
             Kind::OpenCode => {
                 if planning {
                     "plan"
@@ -395,7 +425,7 @@ impl Protocol {
             && (modes.is_some_and(|modes| modes.iter().any(|m| m["id"] == mode))
                 || matches!(
                     kind,
-                    Kind::Antigravity | Kind::Hermes | Kind::Devin | Kind::Fx
+                    Kind::Antigravity | Kind::Hermes | Kind::Devin | Kind::Fx | Kind::MistralVibe
                 ))
         {
             self.acp.mode = Some(mode);
@@ -418,9 +448,18 @@ impl Protocol {
             .filter(|model| {
                 !matches!(kind, Kind::Hermes | Kind::Devin) || model.as_str() != "default"
             })
-            .filter(|model| {
-                !matches!(kind, Kind::Hermes | Kind::Grok)
-                    || setup["models"]["currentModelId"].as_str() != Some(model.as_str())
+            .filter(|model| match kind {
+                Kind::MistralVibe => {
+                    config
+                        .iter()
+                        .find(|o| config_id(o) == "model")
+                        .and_then(|o| o["currentValue"].as_str())
+                        != Some(model.as_str())
+                }
+                Kind::Hermes | Kind::Grok => {
+                    setup["models"]["currentModelId"].as_str() != Some(model.as_str())
+                }
+                _ => true,
             })
         {
             if let Some(option) = config.iter().find(|o| config_id(o) == "model").or_else(|| {
@@ -430,17 +469,22 @@ impl Protocol {
             }) {
                 let mut choices = Vec::new();
                 config_choices(&option["options"], &mut choices);
-                if kind != Kind::Devin
-                    || choices.is_empty()
-                    || choices.iter().any(|choice| choice == model)
-                {
+                let stale = matches!(kind, Kind::Devin | Kind::MistralVibe)
+                    && !choices.is_empty()
+                    && !choices.iter().any(|choice| choice == model);
+                if !stale {
                     self.acp.options.push_back((
                         "session/set_config_option",
                         json!({"sessionId":self.acp.session,"configId":config_id(option),"value":model}),
                     ));
                 } else if self.acp.stale_model.as_ref() != Some(model) {
                     self.acp.stale_model = Some(model.clone());
-                    self.acp.notices.push(Event::Status(format!("Devin no longer offers the model \"{model}\"; using its current model. Pick another model to change it.")));
+                    let label = if kind == Kind::Devin {
+                        "Devin"
+                    } else {
+                        "Mistral Vibe"
+                    };
+                    self.acp.notices.push(Event::Status(format!("{label} no longer offers the model \"{model}\"; using its current model. Pick another model to change it.")));
                 }
                 if kind == Kind::Fx && config_id(option) != "model" {
                     self.acp.options.push_back((
@@ -453,7 +497,7 @@ impl Protocol {
                     "session/set_config_option",
                     json!({"sessionId":self.acp.session,"configId":"model","value":model}),
                 ));
-            } else if matches!(kind, Kind::Antigravity | Kind::Devin) {
+            } else if matches!(kind, Kind::Antigravity | Kind::Devin | Kind::MistralVibe) {
                 // These servers only accept config options they advertised.
             } else {
                 self.acp.options.push_back((
@@ -476,10 +520,14 @@ impl Protocol {
         selected
             .entry("fast".into())
             .or_insert_with(|| settings.fast.to_string());
-        if let Some(thinking) = settings.thinking {
-            selected
-                .entry("thinking".into())
-                .or_insert_with(|| thinking.to_string());
+        // `thinking` is a boolean in Native Code's common settings. Vibe
+        // exposes it as a thought-level select, fed by `effort` instead.
+        if kind != Kind::MistralVibe {
+            if let Some(thinking) = settings.thinking {
+                selected
+                    .entry("thinking".into())
+                    .or_insert_with(|| thinking.to_string());
+            }
         }
         if kind == Kind::Hermes {
             selected.retain(|id, _| id == "effort");
@@ -512,18 +560,20 @@ impl Protocol {
             {
                 continue;
             }
-            let Some(option) = setting_option(&config, &id) else {
+            let Some(option) = setting_option(&config, &id, kind) else {
                 continue;
             };
             let config_id = config_id(option);
             if matches!(config_id, "provider" | "model" | "mode") || !resolved.insert(config_id) {
                 continue;
             }
-            if kind == Kind::Devin {
+            if matches!(kind, Kind::Devin | Kind::MistralVibe) {
                 let mut choices = Vec::new();
                 config_choices(&option["options"], &mut choices);
                 if !choices.is_empty() && !choices.contains(&value) {
-                    let Some(nearest) = (if matches!(id.as_str(), "effort" | "reasoning") {
+                    let Some(nearest) = (if matches!(id.as_str(), "effort" | "reasoning")
+                        || kind == Kind::MistralVibe
+                    {
                         nearest_effort(&value, &choices)
                     } else {
                         None
@@ -559,6 +609,15 @@ impl Protocol {
             self.done = true;
             return Ok(());
         }
+        if kind == Kind::MistralVibe {
+            let lower = detail.to_lowercase();
+            if error["code"].as_i64() == Some(-32000)
+                || lower.contains("missing api key")
+                || lower.contains("sign in to mistral")
+            {
+                return Err("Mistral Vibe is not signed in. Run `vibe --setup` in a terminal or set MISTRAL_API_KEY, then retry.".into());
+            }
+        }
         match self.acp.stage {
             Stage::DeleteProbe => {
                 self.done = true;
@@ -579,13 +638,13 @@ impl Protocol {
             }
             Stage::Load => {
                 let lower = detail.to_lowercase();
-                let devin_missing = lower.contains("unknown session")
+                let session_missing = lower.contains("unknown session")
                     || lower.contains("no such session")
                     || (lower.contains("session") && lower.contains("not found"));
                 let replace = match kind {
                     Kind::Cursor | Kind::Grok | Kind::Fx | Kind::Hermes => true,
                     Kind::Antigravity => !timed_out,
-                    Kind::Devin => !timed_out && devin_missing,
+                    Kind::Devin | Kind::MistralVibe => !timed_out && session_missing,
                     _ => false,
                 };
                 if replace {
@@ -654,6 +713,21 @@ impl Protocol {
                         &mut events,
                         stdin,
                     )?;
+                } else if method == "elicitation/create" {
+                    if self.request.kind == Kind::MistralVibe {
+                        self.question(
+                            v["id"].clone(),
+                            "acp-elicit",
+                            v["params"].clone(),
+                            &mut events,
+                            stdin,
+                        )?;
+                    } else {
+                        write_json(
+                            stdin,
+                            json!({"jsonrpc":"2.0","id":v["id"],"result":{"action":"decline"}}),
+                        )?;
+                    }
                 } else if method == "session/request_permission" {
                     let request = &v["params"];
                     let subject = request.get("subject").unwrap_or(request);
@@ -785,6 +859,16 @@ impl Protocol {
         };
         match self.acp.stage {
             Stage::Initialize => {
+                if self.request.kind == Kind::MistralVibe
+                    && result["protocolVersion"]
+                        .as_i64()
+                        .is_some_and(|version| version != 1)
+                {
+                    return Err(format!(
+                        "Mistral Vibe speaks an unsupported ACP protocol version ({}). Update Native Code or Mistral Vibe.",
+                        result["protocolVersion"]
+                    ));
+                }
                 if self.probe && self.request.kind == Kind::Cursor {
                     self.acp_send(
                         Stage::ListModels,
@@ -889,6 +973,16 @@ impl Protocol {
                     events.push(Event::SessionId(self.acp.session.clone()));
                     if let Some(model) = result["models"]["currentModelId"].as_str() {
                         events.push(Event::Model(model.into()));
+                    } else if self.request.kind == Kind::MistralVibe {
+                        if let Some(model) = result["configOptions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|option| config_id(option) == "model")
+                            .and_then(|option| option["currentValue"].as_str())
+                        {
+                            events.push(Event::Model(model.into()));
+                        }
                     }
                     self.acp_options(result)?;
                     self.acp_next(stdin)?;
@@ -897,6 +991,17 @@ impl Protocol {
             Stage::Configure => {
                 if result["configOptions"].is_array() {
                     self.acp.setup["configOptions"] = result["configOptions"].clone();
+                    if self.request.kind == Kind::MistralVibe {
+                        if let Some(model) = result["configOptions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|option| config_id(option) == "model")
+                            .and_then(|option| option["currentValue"].as_str())
+                        {
+                            events.push(Event::Model(model.into()));
+                        }
+                    }
                 }
                 self.acp_next(stdin)?;
             }
@@ -1045,8 +1150,26 @@ impl Protocol {
                 }
             }
             "config_option_update" | "config_options_update" => {
-                if update["configOptions"].is_array() {
-                    self.acp.setup["configOptions"] = update["configOptions"].clone();
+                let options = if update["configOptions"].is_array() {
+                    Some(&update["configOptions"])
+                } else if update["config_options"].is_array() {
+                    Some(&update["config_options"])
+                } else {
+                    None
+                };
+                if let Some(options) = options {
+                    self.acp.setup["configOptions"] = options.clone();
+                    if self.request.kind == Kind::MistralVibe {
+                        if let Some(model) = options
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|option| config_id(option) == "model")
+                            .and_then(|option| option["currentValue"].as_str())
+                        {
+                            events.push(Event::Model(model.into()));
+                        }
+                    }
                 }
             }
             "plan" => {
@@ -1152,7 +1275,7 @@ fn config_id(option: &Value) -> &str {
         .or_else(|| option["configId"].as_str())
         .unwrap_or("")
 }
-fn setting_option<'a>(options: &'a [Value], setting: &str) -> Option<&'a Value> {
+fn setting_option<'a>(options: &'a [Value], setting: &str, kind: Kind) -> Option<&'a Value> {
     let setting = setting.trim().to_lowercase();
     options
         .iter()
@@ -1162,14 +1285,16 @@ fn setting_option<'a>(options: &'a [Value], setting: &str) -> Option<&'a Value> 
                 let id = config_id(option);
                 match setting.as_str() {
                     "effort" | "reasoning" => {
-                        matches!(
-                            id,
-                            "effort"
-                                | "reasoning"
-                                | "reasoning_effort"
-                                | "thought_level"
-                                | "thinking_level"
-                        ) || (option["category"] == "thought_level" && id != "thinking")
+                        (kind == Kind::MistralVibe && id == "thinking")
+                            || matches!(
+                                id,
+                                "effort"
+                                    | "reasoning"
+                                    | "reasoning_effort"
+                                    | "thought_level"
+                                    | "thinking_level"
+                            )
+                            || (option["category"] == "thought_level" && id != "thinking")
                     }
                     "fast" | "fastmode" => id.to_lowercase().contains("fast"),
                     "context" | "contextwindow" => matches!(id, "context" | "context_size"),
@@ -1189,7 +1314,9 @@ fn config_choices(options: &Value, choices: &mut Vec<String>) {
     }
 }
 fn nearest_effort(value: &str, choices: &[String]) -> Option<String> {
-    let order = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let order = [
+        "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+    ];
     let requested = order.iter().position(|effort| *effort == value)?;
     order
         .iter()
@@ -1469,6 +1596,288 @@ mod tests {
             }
             assert!(p.done);
         }
+    }
+    #[test]
+    fn vibe_launches_bare_acp_and_maps_modes_models_and_thinking() {
+        let mut p = protocol(Kind::MistralVibe);
+        let mut command = Command::new("unused");
+        configure(&mut command, &p.request).unwrap();
+        assert_eq!(command.get_args().count(), 0);
+        let mut out = Vec::new();
+        p.acp_start(&mut out).unwrap();
+        let init = last(&mut out);
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(
+            init["params"]["clientCapabilities"]["elicitation"]["form"],
+            json!({})
+        );
+        p.request.settings.access = AccessMode::Supervised;
+        p.acp.session = "s".into();
+        p.acp_options(&json!({
+            "modes":{"availableModes":[{"id":"ask"},{"id":"accept-edits"},{"id":"auto-approve"}]},
+            "configOptions":[
+                {"id":"model","category":"model","currentValue":"m","options":[{"value":"m"},{"value":"n"}]},
+                {"id":"thinking","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(p.acp.mode, Some("ask"));
+        p.acp.mode = None;
+        p.acp.options.clear();
+        p.request.model = Some("n".into());
+        p.request.settings.effort = Some("high".into());
+        p.acp_options(&json!({
+            "configOptions":[
+                {"id":"model","category":"model","currentValue":"m","options":[{"value":"m"},{"value":"n"}]},
+                {"id":"thinking","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(p.acp.options[0].0, "session/set_config_option");
+        assert_eq!(p.acp.options[0].1["configId"], "model");
+        assert_eq!(p.acp.options[0].1["value"], "n");
+        p.acp.options.clear();
+        p.acp_settings(&json!({"configOptions":[
+            {"id":"thinking","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]},
+            {"id":"mode","category":"mode","currentValue":"ask","options":[{"value":"ask"}]}
+        ]}));
+        assert_eq!(p.acp.options.len(), 1);
+        assert_eq!(p.acp.options[0].1["configId"], "thinking");
+        assert_eq!(p.acp.options[0].1["value"], "high");
+        p.acp.options.clear();
+        p.request.model = Some("retired".into());
+        p.request.settings.effort = None;
+        p.acp_options(&json!({
+            "configOptions":[
+                {"id":"model","category":"model","currentValue":"m","options":[{"value":"m"},{"value":"n"}]},
+                {"id":"thinking","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}
+            ]
+        }))
+        .unwrap();
+        assert!(p.acp.options.is_empty());
+        assert!(
+            matches!(p.acp.notices.last(), Some(Event::Status(text)) if text.contains("no longer offers the model"))
+        );
+    }
+    #[test]
+    fn vibe_resumes_with_mcp_and_reports_unauthorized_and_protocol_errors() {
+        let mut p = protocol(Kind::MistralVibe);
+        p.request.provider_id = Some("saved".into());
+        p.request
+            .settings
+            .environment
+            .insert("TEST_BRIDGE".into(), "1".into());
+        let mut out = Vec::new();
+        p.acp_session(&mut out).unwrap();
+        let resume = last(&mut out);
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "saved");
+        assert_eq!(resume["params"]["cwd"], "/tmp");
+        p.frame(
+            json!({"id":resume["id"],"error":{"code":-32602,"message":"Session not found: saved"}}),
+            &mut out,
+        )
+        .unwrap();
+        let load = last(&mut out);
+        assert_eq!(load["method"], "session/load");
+        p.frame(
+            json!({"id":load["id"],"error":{"code":-32602,"message":"Session not found: saved"}}),
+            &mut out,
+        )
+        .unwrap();
+        let new = last(&mut out);
+        assert_eq!(new["method"], "session/new");
+        let mut p = protocol(Kind::MistralVibe);
+        let mut out = Vec::new();
+        p.acp_session(&mut out).unwrap();
+        let new = last(&mut out);
+        let error = p
+            .frame(
+                json!({"id":new["id"],"error":{"code":-32000,"message":"Missing API key for mistral provider."}}),
+                &mut out,
+            )
+            .unwrap_err();
+        assert!(error.contains("vibe --setup") && error.contains("MISTRAL_API_KEY"));
+        let mut p = protocol(Kind::MistralVibe);
+        let mut out = Vec::new();
+        p.acp_start(&mut out).unwrap();
+        let init = last(&mut out);
+        let error = p
+            .frame(
+                json!({"id":init["id"],"result":{"protocolVersion":2,"agentCapabilities":{}}}),
+                &mut out,
+            )
+            .unwrap_err();
+        assert!(error.contains("unsupported ACP protocol version (2)"));
+    }
+    #[test]
+    fn vibe_streams_tools_permissions_questions_and_completion() {
+        let mut p = protocol(Kind::MistralVibe);
+        p.request.settings.access = AccessMode::Supervised;
+        let mut out = Vec::new();
+        p.acp_session(&mut out).unwrap();
+        let new = last(&mut out);
+        p.frame(
+            json!({"id":new["id"],"result":{
+                "sessionId":"s",
+                "modes":{"currentModeId":"accept-edits","availableModes":[{"id":"ask"},{"id":"accept-edits"},{"id":"auto-approve"}]},
+                "configOptions":[
+                    {"id":"model","category":"model","currentValue":"m","options":[{"value":"m"}]},
+                    {"id":"thinking","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}
+                ]
+            }}),
+            &mut out,
+        )
+        .unwrap();
+        let mode = last(&mut out);
+        assert_eq!(mode["method"], "session/set_mode");
+        assert_eq!(mode["params"]["modeId"], "ask");
+        p.frame(json!({"id":mode["id"],"result":{}}), &mut out)
+            .unwrap();
+        let prompt = last(&mut out);
+        assert_eq!(prompt["method"], "session/prompt");
+        let update = |p: &mut Protocol, update: Value, out: &mut Vec<u8>| {
+            p.frame(
+                json!({"method":"session/update","params":{"sessionId":"s","update":update}}),
+                out,
+            )
+            .unwrap()
+        };
+        let events = update(
+            &mut p,
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking the suite"}}),
+            &mut Vec::new(),
+        );
+        assert!(events.contains(&Event::Reasoning("Checking the suite".into())));
+        let events = update(
+            &mut p,
+            json!({"sessionUpdate":"tool_call","toolCallId":"call-1","title":"Run the test suite","kind":"execute","status":"pending","rawInput":{"command":"cargo test"},"content":[{"type":"content","content":{"type":"text","text":"cargo test"}}]}),
+            &mut Vec::new(),
+        );
+        let Event::Tool(tool) = &events[0] else {
+            panic!("expected tool")
+        };
+        assert_eq!(tool.name, "Run the test suite");
+        assert!(tool.input.contains("cargo test"));
+        let events = p
+            .frame(
+                json!({"id":41,"method":"session/request_permission","params":{
+                    "sessionId":"s","toolCall":{"toolCallId":"call-1"},
+                    "options":[
+                        {"optionId":"allow_once","name":"Allow once","kind":"allow_once"},
+                        {"optionId":"allow_always","name":"Allow for remainder of this session","kind":"allow_always"},
+                        {"optionId":"reject_once","name":"Deny","kind":"reject_once"}
+                    ]
+                }}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let Event::Approval(approval) = &events[0] else {
+            panic!("expected approval")
+        };
+        assert_eq!(approval.title, "Allow this command?");
+        assert!(approval.can_remember);
+        assert!(approval.detail.contains("cargo test"));
+        p.respond(
+            Control {
+                id: approval.id.clone(),
+                decision: Decision::Session,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let permission = last(&mut out);
+        assert_eq!(
+            permission["result"]["outcome"],
+            json!({"outcome":"selected","optionId":"allow_always"})
+        );
+        let events = p
+            .frame(
+                json!({"id":42,"method":"elicitation/create","params":{
+                    "message":"User input required","mode":"form","sessionId":"s","toolCallId":"call-1",
+                    "requestedSchema":{"type":"object","properties":{
+                        "q0":{"type":"string","title":"Mode","description":"Pick one","oneOf":[{"const":"fix","title":"Fix"},{"const":"explain","title":"Explain"}]}
+                    },"required":["q0"]}
+                }}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let Event::Question(question) = &events[0] else {
+            panic!("expected question")
+        };
+        assert_eq!(question.title, "User input required");
+        p.respond(
+            Control {
+                id: question.id.clone(),
+                decision: Decision::Answer(vec![vec!["Explain".into()]]),
+            },
+            &mut out,
+        )
+        .unwrap();
+        let answer = last(&mut out);
+        assert_eq!(
+            answer["result"],
+            json!({"action":"accept","content":{"q0":"explain"}})
+        );
+        let events = update(
+            &mut p,
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"call-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"ok. 3 passed"}}]}),
+            &mut Vec::new(),
+        );
+        let Event::Tool(tool) = &events[0] else {
+            panic!("expected tool update")
+        };
+        assert_eq!(tool.state, ToolState::Completed);
+        assert_eq!(tool.output, "ok. 3 passed");
+        let events = update(
+            &mut p,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"All set"}}),
+            &mut Vec::new(),
+        );
+        assert!(events.contains(&Event::Text("All set".into())));
+        let events = update(
+            &mut p,
+            json!({"sessionUpdate":"config_option_update","configOptions":[
+                {"id":"model","category":"model","currentValue":"m2","options":[{"value":"m2"}]}
+            ]}),
+            &mut Vec::new(),
+        );
+        assert!(events.contains(&Event::Model("m2".into())));
+        let done = p
+            .frame(
+                json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(done, vec![Event::Done]);
+        assert!(p.done);
+    }
+    #[test]
+    fn vibe_session_result_emits_model_and_round_trips_elicitation_capability() {
+        let mut p = protocol(Kind::MistralVibe);
+        let mut out = Vec::new();
+        p.acp_session(&mut out).unwrap();
+        let new = last(&mut out);
+        let events = p
+            .frame(
+                json!({"id":new["id"],"result":{
+                    "sessionId":"s",
+                    "configOptions":[
+                        {"id":"model","category":"model","currentValue":"mistral-large-4-0","options":[{"value":"mistral-large-4-0"}]},
+                        {"id":"thinking","category":"thought_level","currentValue":"high","options":[{"value":"high"}]}
+                    ]
+                }}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(events.contains(&Event::Model("mistral-large-4-0".into())));
+        let configure = last(&mut out);
+        assert_eq!(configure["method"], "session/set_mode");
+        assert_eq!(configure["params"]["modeId"], "ask");
+        p.frame(json!({"id":configure["id"],"result":{}}), &mut out)
+            .unwrap();
+        let prompt = last(&mut out);
+        assert_eq!(prompt["method"], "session/prompt");
     }
     #[test]
     fn hermes_sends_only_an_advertised_reasoning_effort() {

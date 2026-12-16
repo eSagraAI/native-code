@@ -385,6 +385,7 @@ impl Conversation {
         items.extend(ACCESS_MODES.iter().map(|(id, label, hint, glyph)| {
                     let hint = match (provider,*id) {
                         (Kind::Cursor,"supervised") => "Confirm commands using Cursor's permission policy; Cursor may accept edits automatically.",
+                        (Kind::MistralVibe,"supervised") => "Vibe asks before tool calls via its Ask approval policy; edits are not auto-approved.",
                         (Kind::Pi | Kind::Omp,_) => "Tool confirmations follow this provider's configured extensions.",
                         _ => *hint,
                     };

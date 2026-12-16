@@ -291,7 +291,7 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
     } else if kind == Kind::Devin {
         provider::devin::catalog_models(&value)
     } else if kind.is_acp() {
-        acp_models(&value)
+        acp_models(kind, &value)
     } else if kind.is_pi() {
         pi_models(kind, &value)
     } else if kind == Kind::Claude {
@@ -416,7 +416,7 @@ fn leaves<'a>(values: &'a Value, out: &mut Vec<&'a Value>) {
         }
     }
 }
-fn acp_models(value: &Value) -> Vec<Model> {
+fn acp_models(kind: Kind, value: &Value) -> Vec<Model> {
     let configs: Vec<_> = value["configOptions"]
         .as_array()
         .into_iter()
@@ -440,20 +440,21 @@ fn acp_models(value: &Value) -> Vec<Model> {
     if rows.is_empty() {
         leaves(&value["availableModels"], &mut rows);
     }
-    let effort = configs.iter().find(|o| {
-        o["id"] != "thinking"
-            && o["type"] != "boolean"
+    // Vibe names its thought-level select `thinking` (a real level list),
+    // while Cursor uses the same id for a boolean-like on/off control.
+    let effort = configs.iter().copied().find(|o| {
+        let id = o["id"].as_str().unwrap_or("");
+        o["type"] != "boolean"
             && (o["category"] == "thought_level"
                 || matches!(
-                    o["id"].as_str(),
-                    Some(
-                        "thought_level"
-                            | "effort"
-                            | "reasoning"
-                            | "reasoning_effort"
-                            | "thinking_level"
-                    )
+                    id,
+                    "thought_level"
+                        | "effort"
+                        | "reasoning"
+                        | "reasoning_effort"
+                        | "thinking_level"
                 ))
+            && (kind == Kind::MistralVibe || id != "thinking")
     });
     let mut choices = Vec::new();
     if let Some(effort) = effort {
@@ -491,19 +492,27 @@ fn acp_models(value: &Value) -> Vec<Model> {
                 .flatten()
                 .collect();
             let row_effort = row_config.iter().find(|o| {
-                o["id"] != "thinking"
-                    && o["type"] != "boolean"
+                let id = o["id"].as_str().unwrap_or("");
+                o["type"] != "boolean"
                     && (o["category"] == "thought_level"
-                        || matches!(
-                            o["id"].as_str(),
-                            Some("reasoning" | "effort" | "reasoning_effort")
-                        ))
+                        || matches!(id, "reasoning" | "effort" | "reasoning_effort"))
+                    && (kind == Kind::MistralVibe || id != "thinking")
             });
             let mut row_choices = Vec::new();
             if let Some(option) = row_effort {
                 leaves(&option["options"], &mut row_choices);
             }
-            model.efforts = if row_choices.is_empty() {
+            let meta_levels: Vec<String> = row["_meta"]["thinking_levels"]
+                .as_array()
+                .or_else(|| row["_meta"]["thinkingLevels"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            model.efforts = if !meta_levels.is_empty() {
+                meta_levels
+            } else if row_choices.is_empty() {
                 efforts.clone()
             } else {
                 row_choices
@@ -545,6 +554,9 @@ fn acp_models(value: &Value) -> Vec<Model> {
                             | "thinking_level"
                     ) || matches!(option["category"].as_str(), Some("model" | "mode"))
                         || (option["category"] == "thought_level" && id != "thinking")
+                        || (kind == Kind::MistralVibe
+                            && id == "thinking"
+                            && option["category"] == "thought_level")
                     {
                         return None;
                     }
@@ -935,15 +947,19 @@ mod tests {
     }
     #[test]
     fn acp_catalogs_accept_grouped_options_and_legacy_models() {
-        let rows = acp_models(&json!({"configOptions":[
-            {"id":"model","category":"model","currentValue":"a","options":[{"group":"Anthropic","options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]}]},
-            {"id":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}
-        ]}));
+        let rows = acp_models(
+            Kind::Devin,
+            &json!({"configOptions":[
+                {"id":"model","category":"model","currentValue":"a","options":[{"group":"Anthropic","options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]}]},
+                {"id":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}
+            ]}),
+        );
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "A");
         assert!(rows[0].default);
         assert_eq!(rows[0].efforts, vec!["low", "high"]);
         let rows = acp_models(
+            Kind::Devin,
             &json!({"models":{"currentModelId":"x","availableModels":[{"modelId":"x","name":"X"},{"modelId":"x","name":"Duplicate"}]}}),
         );
         assert_eq!(rows.len(), 1);
@@ -964,6 +980,7 @@ mod tests {
     #[test]
     fn parameterized_cursor_catalog_keeps_thinking_and_context_controls() {
         let rows = acp_models(
+            Kind::Cursor,
             &json!({"models":[{"value":"opus","name":"Opus","configOptions":[
                 {"id":"thinking","category":"thought_level","name":"Thinking","currentValue":"false","options":[{"value":"false","name":"Off"},{"value":"true","name":"On"}]},
                 {"id":"context","name":"Context window","currentValue":"300k","options":[{"value":"300k","name":"300K"},{"value":"1m","name":"1M"}]}
@@ -973,5 +990,25 @@ mod tests {
         assert_eq!(rows[0].controls.len(), 2);
         assert_eq!(rows[0].controls[0].current, "false");
         assert_eq!(rows[0].controls[1].choices[1], ("1m".into(), "1M".into()));
+    }
+    #[test]
+    fn vibe_catalog_reads_model_thinking_levels_and_ignores_boolean_thinking() {
+        let rows = acp_models(
+            Kind::MistralVibe,
+            &json!({"configOptions":[
+                {"id":"model","category":"model","currentValue":"m","options":[
+                    {"value":"m","name":"Mistral Model","_meta":{"thinking_levels":["low","medium","high"]}},
+                    {"value":"n","name":"Other","_meta":{"thinking_levels":["off","high"]}}
+                ]},
+                {"id":"thinking","category":"thought_level","currentValue":"high","options":[{"value":"off","name":"Off"},{"value":"low","name":"Low"},{"value":"high","name":"High"}]}
+            ]}),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "m");
+        assert!(rows[0].default);
+        assert_eq!(rows[0].efforts, vec!["low", "medium", "high"]);
+        assert_eq!(rows[0].default_effort.as_deref(), Some("high"));
+        assert_eq!(rows[1].efforts, vec!["off", "high"]);
+        assert!(rows[0].controls.is_empty());
     }
 }

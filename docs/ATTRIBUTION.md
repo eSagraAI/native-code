@@ -29,6 +29,14 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   `assets/branding/` y `crates/native-code-gpui/assets/native-code.png` son obra
   propia de Native Code bajo la licencia MIT del repositorio (ver
   [`BRANDING.md`](BRANDING.md)); sustituyen a los recursos heredados en F1.
+- Icono de proveedor de Mistral Vibe:
+  `crates/native-code-gpui/assets/mistral-vibe.svg` procede de la extensión de
+  Zed de `mistral-vibe` (`distribution/zed/icons/mistral_vibe.svg`,
+  https://github.com/mistralai/mistral-vibe), Copyright Mistral AI, bajo
+  Apache-2.0; la licencia se distribuye en
+  [`licenses/LICENSE-MISTRAL-VIBE-APACHE`](licenses/LICENSE-MISTRAL-VIBE-APACHE).
+  El icono se pinta monocromo con el color de tinta del tema, como el resto de
+  marcas de proveedor.
 - `scripts/editor-tools/`: subconjunto de fuentes y generadores del editor y de
   los ajustes adaptado de la base original (MIT) para regenerar los bundles sin
   React ni la app web; las licencias de dependencias embebidas se distribuyen
@@ -64,9 +72,10 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 - `NOTICE` conserva la atribución de GPUI/Zed, mermaid-rs-renderer, Hugeicons,
   iconos/temas, bundles CodeMirror/Lezer/Prettier, recetas de sonido Cuelume y
   las modificaciones heredadas del framework.
-- Las licencias Apache-2.0 de GPUI y MIT de mermaid-rs-renderer se distribuyen
+- Las licencias Apache-2.0 de GPUI y de mermaid-rs-renderer (MIT) se distribuyen
   en `docs/licenses/` y se copian en los paquetes que generan los scripts de
-  empaquetado.
+  empaquetado. La licencia Apache-2.0 del icono de Mistral Vibe también vive
+  en `docs/licenses/LICENSE-MISTRAL-VIBE-APACHE`.
 
 ## Identificadores
 

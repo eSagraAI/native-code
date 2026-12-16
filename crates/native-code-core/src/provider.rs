@@ -143,7 +143,7 @@ pub fn resolve(kind: Kind) -> Option<PathBuf> {
     resolve_auto(kind)
 }
 pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
-    let key = format!("NATIVE_CODE_{}_BINARY", kind.id().to_uppercase());
+    let key = format!("NATIVE_CODE_{}_BINARY", kind.env_id());
     if let Some(path) = std::env::var_os(key).filter(|s| !s.is_empty()) {
         return Some(path.into());
     }
@@ -155,6 +155,24 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
     .filter(|p| !p.as_os_str().is_empty())
     .map(|p| p.join(kind.binary_name()))
     .collect();
+    if kind == Kind::MistralVibe {
+        // uv tool installs console scripts outside PATH on Windows unless the
+        // user ran `uv tool update-shell`. Honour uv's own directory variables
+        // and its documented default tool layout.
+        if let Some(dir) = std::env::var_os("UV_TOOL_BIN_DIR").filter(|s| !s.is_empty()) {
+            candidates.push(PathBuf::from(dir).join(kind.binary_name()));
+        }
+        if let Some(dir) = std::env::var_os("UV_TOOL_DIR").filter(|s| !s.is_empty()) {
+            for sub in ["bin", "Scripts"] {
+                candidates.push(
+                    PathBuf::from(&dir)
+                        .join("mistral-vibe")
+                        .join(sub)
+                        .join(kind.binary_name()),
+                );
+            }
+        }
+    }
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let home = PathBuf::from(home);
         for dir in kind.install_dirs().iter().copied().chain([
@@ -187,6 +205,18 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
         }
         #[cfg(windows)]
         candidates.push(home.join("AppData/Roaming/npm").join(kind.binary_name()));
+    }
+    #[cfg(windows)]
+    if kind == Kind::MistralVibe {
+        for root in ["APPDATA", "LOCALAPPDATA"] {
+            if let Some(dir) = std::env::var_os(root).filter(|s| !s.is_empty()) {
+                candidates.push(
+                    PathBuf::from(dir)
+                        .join("uv/tools/mistral-vibe/Scripts")
+                        .join(kind.binary_name()),
+                );
+            }
+        }
     }
     for dir in [
         "/opt/homebrew/bin",
@@ -1851,6 +1881,7 @@ fn run_operation(
                 Kind::Cursor | Kind::Grok => Some(15),
                 Kind::Hermes => Some(30),
                 Kind::Pi | Kind::Omp => Some(45),
+                Kind::MistralVibe => Some(90),
                 Kind::Antigravity => None,
                 _ => Some(60),
             };
@@ -1996,6 +2027,36 @@ mod tests {
             used: Some(2050),
             window: Some(200000)
         }));
+    }
+    #[test]
+    fn mistral_vibe_binary_override_wins_over_auto_detection() {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join(if cfg!(windows) {
+            "vibe-acp.exe"
+        } else {
+            "vibe-acp"
+        });
+        std::fs::write(&binary, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let key = "NATIVE_CODE_MISTRAL_VIBE_BINARY";
+        let previous = std::env::var_os(key);
+        unsafe {
+            std::env::set_var(key, &binary);
+        }
+        let resolved = resolve_auto(Kind::MistralVibe);
+        match previous {
+            Some(value) => unsafe {
+                std::env::set_var(key, value);
+            },
+            None => unsafe {
+                std::env::remove_var(key);
+            },
+        }
+        assert_eq!(resolved, Some(binary));
     }
     #[test]
     fn claude_replayed_task_notification_result_does_not_end_the_turn() {

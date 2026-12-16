@@ -12,9 +12,10 @@ pub enum Kind {
     Fx,
     Hermes,
     Devin,
+    MistralVibe,
 }
 impl Kind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Claude,
         Self::Codex,
         Self::Cursor,
@@ -26,6 +27,7 @@ impl Kind {
         Self::Hermes,
         Self::Antigravity,
         Self::Devin,
+        Self::MistralVibe,
     ];
     pub fn id(self) -> &'static str {
         match self {
@@ -40,6 +42,7 @@ impl Kind {
             Self::Fx => "fx",
             Self::Hermes => "hermes",
             Self::Devin => "devin",
+            Self::MistralVibe => "mistral-vibe",
         }
     }
     pub fn label(self) -> &'static str {
@@ -55,10 +58,15 @@ impl Kind {
             Self::Fx => "fx",
             Self::Hermes => "Hermes Agent",
             Self::Devin => "Devin",
+            Self::MistralVibe => "Mistral Vibe",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
+    }
+    /// Uppercase id for `NATIVE_CODE_<ID>_BINARY` style environment variables.
+    pub fn env_id(self) -> String {
+        self.id().to_uppercase().replace('-', "_")
     }
     pub fn from_id(id: &str) -> Self {
         Self::parse(id).unwrap_or(Self::Codex)
@@ -67,6 +75,7 @@ impl Kind {
         match self {
             Self::Cursor => "cursor-agent",
             Self::Antigravity => "agy_acp_server.par",
+            Self::MistralVibe => "vibe-acp",
             _ => self.id(),
         }
     }
@@ -79,6 +88,13 @@ impl Kind {
             Self::Hermes => &[
                 ".hermes/hermes-agent/venv/bin",
                 ".hermes/hermes-agent/.venv/bin",
+            ],
+            // uv tool installs into ~/.local/bin; these cover custom layouts
+            // when that bin directory is not on PATH.
+            Self::MistralVibe => &[
+                ".local/bin",
+                ".local/share/uv/tools/mistral-vibe/bin",
+                ".local/share/uv/tools/mistral-vibe/Scripts",
             ],
             _ => &[],
         }
@@ -106,6 +122,7 @@ impl Kind {
             Self::Fx => "fx CLI",
             Self::Hermes => "Hermes Agent CLI",
             Self::Devin => "Devin CLI",
+            Self::MistralVibe => "Mistral Vibe CLI",
         }
     }
     /// The install command React shows in its hint, when it has one.
@@ -118,6 +135,7 @@ impl Kind {
             Self::Hermes => {
                 Some("Install from hermes-agent.nousresearch.com, then run hermes model")
             }
+            Self::MistralVibe => Some("uv tool install --python 3.14 mistral-vibe"),
             #[cfg(windows)]
             Self::Devin => Some("irm https://static.devin.ai/cli/setup.ps1 | iex"),
             #[cfg(not(windows))]
@@ -128,6 +146,9 @@ impl Kind {
     /// The same "not found" copy React uses. React only checks that a binary
     /// exists, so the hint never mentions signing in.
     pub fn unavailable_hint(self) -> String {
+        if self == Self::MistralVibe {
+            return "Mistral Vibe CLI not found (`uv tool install --python 3.14 mistral-vibe`). Install it, run `vibe --setup` to sign in, or restart Native Code if it is already installed.".into();
+        }
         let name = self.install_name();
         match self.install_command() {
             Some(install) => format!(
@@ -172,6 +193,19 @@ mod tests {
             Kind::Codex.unavailable_hint(),
             "Codex CLI not found. Install it, or restart Native Code if it is already installed."
         );
+        assert_eq!(Kind::MistralVibe.binary_name(), "vibe-acp");
+        assert_eq!(Kind::parse("mistral-vibe"), Some(Kind::MistralVibe));
+        assert_eq!(Kind::MistralVibe.env_id(), "MISTRAL_VIBE");
+        assert!(Kind::MistralVibe.is_acp());
+        assert!(Kind::MistralVibe
+            .install_dirs()
+            .contains(&".local/share/uv/tools/mistral-vibe/bin"));
+        assert!(Kind::MistralVibe
+            .install_dirs()
+            .contains(&".local/share/uv/tools/mistral-vibe/Scripts"));
+        let vibe = Kind::MistralVibe.unavailable_hint();
+        assert!(vibe.contains("uv tool install --python 3.14 mistral-vibe"));
+        assert!(vibe.contains("vibe --setup"));
     }
     #[test]
     fn unavailable_hints_include_the_install_guidance() {

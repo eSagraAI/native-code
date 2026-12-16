@@ -47,7 +47,7 @@ resume el estado real; el registro de verificaciones está en
 
 ## Proveedores
 
-Los once proveedores tienen descubrimiento, selección de modelo y transporte
+Los doce proveedores tienen descubrimiento, selección de modelo y transporte
 nativo. La cobertura en vivo que se registró en el proyecto original (octubre de
 2026) fue:
 
@@ -64,6 +64,7 @@ nativo. La cobertura en vivo que se registró en el proyecto original (octubre d
 | Hermes Agent | ACP | Catálogo; el envío de prompt quedó bloqueado por crédito de la cuenta upstream (19 oct). |
 | Antigravity | ACP | Solo fixtures de protocolo; no había servidor instalado para prueba en vivo. |
 | Devin | ACP | Catálogo, streaming, reanudación en dos turnos y aprobación de escritura supervisada (19 oct). |
+| Mistral Vibe | ACP | Catálogo real (`vibe-acp` 3.2.4 en Windows), `initialize`, `session/new`, modelo/nivel de pensamiento/modo y turno local `/help` por el transporte nativo (16 dic). Sin turno LLM real para no consumir cuota. |
 
 Advertencias:
 
@@ -76,6 +77,14 @@ Advertencias:
   aprobación para cada edición y el modo Supervisado nativo no añade esa garantía.
 - Las pruebas en vivo son comprobaciones puntuales, no certificación de todas las
   funciones de cada proveedor ni de la revisión actual.
+- **Mistral Vibe**: envía `vibe-acp` sin argumentos y reutiliza la sesión y
+  credenciales del CLI (`vibe --setup`, llavero, `MISTRAL_API_KEY` o
+  `~/.vibe/.env`). Vibe no tiene un modo Plan en ACP: Plan y Solo lectura se
+  aplican con la política `ask` más la denegación en cliente de permisos que no
+  sean de lectura. Los archivos de sesión/resume a largo plazo con un turno LLM
+  real, los permisos interactivos y las preguntas de elicitación no se
+  probaron contra el servidor real en esta máquina (sin gastar cuota); están
+  cubiertos por pruebas unitarias del protocolo ACP y fixtures.
 
 ## Aplicación
 

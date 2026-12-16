@@ -86,7 +86,7 @@ impl DesktopPreferences {
 fn effort_keys(provider: &str) -> &'static [&'static str] {
     match provider {
         "codex" => &["reasoningEffort"],
-        "claude" | "grok" | "fx" | "devin" | "antigravity" => &["effort"],
+        "claude" | "grok" | "fx" | "devin" | "antigravity" | "mistral-vibe" => &["effort"],
         "cursor" => &["reasoning", "reasoning_effort"],
         "pi" | "omp" => &["thinking"],
         "opencode" => &["variant"],

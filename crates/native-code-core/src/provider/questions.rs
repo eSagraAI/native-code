@@ -47,6 +47,8 @@ impl Protocol {
             vec![
                 json!({"id":request["id"],"question":request["title"],"options":request["options"],"allowCustom":request["method"] != "select"}),
             ]
+        } else if kind == "acp-elicit" {
+            elicitation_rows(raw)?
         } else {
             raw["questions"].as_array().cloned().unwrap_or_default()
         };
@@ -146,6 +148,11 @@ impl Protocol {
             id: id.clone(),
             title: request["title"]
                 .as_str()
+                .or_else(|| {
+                    (kind == "acp-elicit")
+                        .then(|| request["message"].as_str())
+                        .flatten()
+                })
                 .unwrap_or("The agent has a question")
                 .into(),
             items,
@@ -319,9 +326,117 @@ pub(super) fn respond(
                 },
             );
         }
+        "acp-elicit" => {
+            if !answered {
+                json!({"action":"decline"})
+            } else {
+                let mut content = serde_json::Map::new();
+                for (q, answer) in pairs {
+                    let values: Vec<String> = answer
+                        .iter()
+                        .map(|label| {
+                            q.options
+                                .iter()
+                                .find(|option| option.label == *label)
+                                .map(|option| option.id.clone())
+                                .unwrap_or_else(|| label.clone())
+                        })
+                        .collect();
+                    if values.is_empty() {
+                        continue;
+                    }
+                    content.insert(
+                        q.id.clone(),
+                        if q.multiple {
+                            json!(values)
+                        } else {
+                            json!(values[0])
+                        },
+                    );
+                }
+                json!({"action":"accept","content":content})
+            }
+        }
         _ => json!({}),
     };
     write_json(stdin, json!({"jsonrpc":"2.0","id":wire,"result":result}))
+}
+
+/// Flatten ACP `elicitation/create` form schemas into the shared question rows.
+/// Vibe uses one string (or string-array) property per question with `qN` keys.
+fn elicitation_rows(request: &Value) -> Result<Vec<Value>, String> {
+    if request["mode"].as_str().is_some_and(|mode| mode != "form") {
+        return Err(
+            "Mistral Vibe requested an interactive prompt that Native Code does not support."
+                .into(),
+        );
+    }
+    let properties = request["requestedSchema"]["properties"]
+        .as_object()
+        .filter(|properties| !properties.is_empty())
+        .ok_or("The provider sent an empty form request.")?;
+    let mut entries: Vec<_> = properties.iter().collect();
+    entries.sort_by_key(|(key, _)| {
+        key.strip_prefix('q')
+            .and_then(|number| number.parse::<usize>().ok())
+            .map_or((usize::MAX, key.as_str()), |number| (number, ""))
+    });
+    let mut rows = Vec::with_capacity(entries.len());
+    for (key, property) in entries {
+        let field_type = property["type"].as_str().unwrap_or("string");
+        if !matches!(field_type, "string" | "array") {
+            return Err(format!(
+                "Mistral Vibe requested an unsupported form field type: {field_type}."
+            ));
+        }
+        let multiple = field_type == "array";
+        let option_rows = if multiple {
+            property["items"]
+                .get("anyOf")
+                .or_else(|| property["items"].get("oneOf"))
+                .or_else(|| property["items"].get("any_of"))
+                .or_else(|| property["items"].get("one_of"))
+                .or_else(|| property["items"].get("enum"))
+        } else {
+            property
+                .get("oneOf")
+                .or_else(|| property.get("anyOf"))
+                .or_else(|| property.get("one_of"))
+                .or_else(|| property.get("any_of"))
+                .or_else(|| property.get("enum"))
+        };
+        let options: Vec<Value> = option_rows
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|choice| {
+                if let Some(value) = choice.as_str() {
+                    return Some(json!({"id": value, "label": value}));
+                }
+                let value = choice["const"]
+                    .as_str()
+                    .or_else(|| choice["value"].as_str())?;
+                Some(json!({
+                    "id": value,
+                    "label": choice["title"].as_str().or_else(|| choice["name"].as_str()).unwrap_or(value),
+                    "description": choice["description"].as_str().unwrap_or(""),
+                }))
+            })
+            .collect();
+        let prompt = property["description"]
+            .as_str()
+            .or_else(|| property["title"].as_str())
+            .filter(|text| !text.trim().is_empty())
+            .ok_or("The provider sent a form field without a prompt.")?;
+        rows.push(json!({
+            "id": key,
+            "question": prompt,
+            "options": options,
+            "multiple": multiple,
+            "allowCustom": !multiple || options.is_empty(),
+        }));
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -405,6 +520,82 @@ mod tests {
             response,
             json!({"type":"extension_ui_response","id":"r","value":"Second"})
         );
+    }
+    #[test]
+    fn vibe_elicitation_forms_reuse_the_question_card_and_reply_with_schema_keys() {
+        let mut p = protocol(Kind::MistralVibe);
+        let mut out = Vec::new();
+        let events = p
+            .frame(
+                json!({"id":7,"method":"elicitation/create","params":{
+                    "message":"User input required","mode":"form","sessionId":"s","toolCallId":"t",
+                    "requestedSchema":{"type":"object","properties":{
+                        "q1":{"type":"array","title":"Targets","description":"Pick targets","items":{"anyOf":[{"const":"build","title":"Build"},{"const":"test","title":"Test (Recommended)"}]}},
+                        "q0":{"type":"string","title":"Mode","description":"Choose a mode","oneOf":[{"const":"fast","title":"Fast"},{"const":"safe","title":"Safe"}]}
+                    },"required":["q0","q1"]}
+                }}),
+                &mut out,
+            )
+            .unwrap();
+        let Event::Question(question) = &events[0] else {
+            panic!("expected question")
+        };
+        assert_eq!(question.items.len(), 2);
+        assert_eq!(question.items[0].id, "q0");
+        assert!(!question.items[0].multiple);
+        assert_eq!(question.items[0].options[1].id, "safe");
+        assert_eq!(question.items[1].id, "q1");
+        assert!(question.items[1].multiple);
+        assert_eq!(question.items[1].options[1].label, "Test (Recommended)");
+        let response = answer(
+            &mut p,
+            &events[0],
+            vec![
+                vec!["Safe".into()],
+                vec!["Build".into(), "Test (Recommended)".into()],
+            ],
+        );
+        assert_eq!(response["result"]["action"], "accept");
+        assert_eq!(
+            response["result"]["content"],
+            json!({"q0":"safe","q1":["build","test"]})
+        );
+        let mut p = protocol(Kind::MistralVibe);
+        let events = p
+            .frame(
+                json!({"id":8,"method":"elicitation/create","params":{
+                    "message":"User input required","mode":"form",
+                    "requestedSchema":{"type":"object","properties":{"q0":{"type":"string","description":"Name?"}}}
+                }}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let response = answer(&mut p, &events[0], vec![vec!["Native".into()]]);
+        assert_eq!(response["result"]["content"], json!({"q0":"Native"}));
+        let mut p = protocol(Kind::MistralVibe);
+        let events = p
+            .frame(
+                json!({"id":9,"method":"elicitation/create","params":{
+                    "message":"User input required","mode":"form",
+                    "requestedSchema":{"type":"object","properties":{"q0":{"type":"string","description":"Name?"}}}
+                }}),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let Event::Question(question) = &events[0] else {
+            panic!("expected question")
+        };
+        let mut out = Vec::new();
+        p.respond(
+            Control {
+                id: question.id.clone(),
+                decision: Decision::Deny,
+            },
+            &mut out,
+        )
+        .unwrap();
+        let response: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(response["result"]["action"], "decline");
     }
     #[test]
     fn secret_and_duplicate_questions_are_rejected() {

@@ -128,7 +128,8 @@
   MCP stdio (`browser-mcp`) y un CLI (`native-code browser …`) que reenvían las
   tools al proceso de la app por un socket loopback con capacidad efímera. Los
   proveedores con MCP por turno (Claude, Codex, ACP) lo reciben inyectado; OMP,
-  Pi, OpenCode y ACP reanudados reciben una referencia breve al CLI.
+  Pi, OpenCode y los ACP reanudados sin `mcpServers` en su petición de reanudación
+  (Grok, fx) reciben una referencia breve al CLI.
 - La comparativa de alternativas (WebView2, CDP+screencast, Edge visible,
   Playwright/DevTools MCP y el `browser_exec` de Hermes Agent), el esquema de
   tools, la seguridad y las limitaciones están en [`BROWSER.md`](BROWSER.md).
@@ -143,12 +144,17 @@ autenticación de cada CLI:
 | Claude Code | `stream-json` |
 | Codex | app-server |
 | OpenCode | HTTP/SSE (v1/v2) |
-| Cursor, Grok Build, Antigravity, fx, Hermes Agent, Devin | ACP |
+| Cursor, Grok Build, Antigravity, fx, Hermes Agent, Devin, Mistral Vibe | ACP |
 | Pi, omp | RPC |
 
 La lista de proveedores y su configuración de instalación está en
 [`PROVIDERS.md`](PROVIDERS.md). El catálogo de modelos, permisos, modo plan,
 preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
+El mismo transporte ACP cubre las particularidades de cada servidor: Cursor y
+Grok usan métodos propietarios de preguntas, Devin su propio adaptador de
+modelos y Mistral Vibe su política de aprobación (`session/set_mode`), niveles
+de pensamiento (`configOptions.thinking`), elicitación de formulario para
+`ask_user_question` y reanudación con `mcpServers` en `session/resume`.
 
 ## Presentación del transcript
 
