@@ -9,6 +9,8 @@ mod classic_surface_tests;
 mod classic_surfaces;
 mod file_panes;
 mod github_star;
+#[cfg(test)]
+mod hub_tests;
 mod idle_agents;
 #[cfg(test)]
 mod image_lightbox_tests;
@@ -53,6 +55,7 @@ mod worktrees;
 
 use crate::{
     conversation::{Conversation, SessionChanged},
+    hub::{HubAction, HubToolId},
     input,
     notes::Notes,
     pane_layout::{Edge, LayoutLeaf, Rect, SplitDir},
@@ -1701,10 +1704,15 @@ impl Shell {
             .then(|| self.classic_sidebar_tab.tool_tab())
             .flatten();
             let terminal_tab = self.terminal_in_panel(cx);
+            let hub_available = !self.workspace.classic_layout;
+            let terminal_available = !self.workspace.project.is_empty()
+                && !self.workspace.project.starts_with("remote://");
             panel.update(cx, |p, cx| {
                 p.set_shown(shown, cx);
                 p.set_sidebar_tab(sidebar_tab, cx);
                 p.set_terminal_tab(terminal_tab, cx);
+                p.set_terminal_available(terminal_available, cx);
+                p.set_hub_available(hub_available, cx);
             });
         }
     }
@@ -1752,7 +1760,39 @@ impl Shell {
         }
     }
     fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workspace.right_panel_open
+            && !self.workspace.classic_layout
+            && !self.mono_active(cx)
+            && let Some(panel) = &self.right_panel
+        {
+            // Opening the tools sidebar lands on the hub; explicit deep links
+            // (diff stat, file search, terminal) still select their own tab.
+            panel.update(cx, |panel, cx| panel.show_hub(cx));
+        }
         self.set_right_panel_open(!self.workspace.right_panel_open, window, cx);
+    }
+    fn run_hub_tool(&mut self, tool: HubToolId, window: &mut Window, cx: &mut Context<Self>) {
+        match tool.action() {
+            HubAction::Tab(tab) => {
+                if let Some(panel) = self.right_panel.clone() {
+                    panel.update(cx, |panel, cx| panel.select(tab, cx));
+                }
+            }
+            HubAction::Threads => self.open_threads_from_hub(window, cx),
+            HubAction::Terminal => self.open_terminal_from_hub(window, cx),
+            HubAction::AgentSettings => {
+                self.open_settings(crate::settings::Section::Providers, window, cx)
+            }
+        }
+    }
+    /// The hub's Threads row reveals the conversation list and gives it focus.
+    fn open_threads_from_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_preview(cx);
+        self.sidebar_auto_hidden = false;
+        self.set_sidebar_visible(true, cx);
+        window.focus(&self.sidebar_focus, cx);
+        self.persist(cx);
+        cx.notify();
     }
     fn set_right_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.app_view_open()
@@ -1859,8 +1899,10 @@ impl Shell {
         ));
         let changes = panel.read(cx).changes.clone();
         changes.update(cx, |c, cx| c.set_view(view, cx));
-        self.observations
-            .push(cx.subscribe(&panel, |this, _, event: &PanelEvent, cx| {
+        self.observations.push(cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &PanelEvent, window, cx| {
                 match event {
                     PanelEvent::Tab(tab) => {
                         this.workspace.right_panel_tab = *tab;
@@ -1869,9 +1911,14 @@ impl Shell {
                         }
                     }
                     PanelEvent::Reordered(order) => this.workspace.right_panel_tabs = order.clone(),
+                    PanelEvent::Hub(tool) => {
+                        this.run_hub_tool(*tool, window, cx);
+                        return;
+                    }
                 }
                 this.persist(cx);
-            }));
+            },
+        ));
         self.observations.push(cx.subscribe_in(
             &changes,
             window,
@@ -4805,6 +4852,7 @@ impl Shell {
                         .into_any_element()
                 }
             } else if self.terminal_in_panel(cx)
+                && !panel.read(cx).hub_active()
                 && panel.read(cx).tab() == crate::right_panel::RightTab::Terminal
             {
                 self.panel_terminal(window, cx)
@@ -5206,10 +5254,10 @@ impl Shell {
         // With no Changes tab, the stat marks the open Changes pane.
         let selected = self.workspace.right_panel_open
             && !self.app_view_open()
-            && self
-                .right_panel
-                .as_ref()
-                .is_some_and(|p| p.read(cx).tab() == crate::right_panel::RightTab::Changes);
+            && self.right_panel.as_ref().is_some_and(|p| {
+                let p = p.read(cx);
+                !p.hub_active() && p.tab() == crate::right_panel::RightTab::Changes
+            });
         (width > 0.).then(|| {
             crate::right_panel::diff_stat(self.git.read(cx).stats.as_ref(), width)
                 .when(selected, |d| d.bg(content(0.1)))
@@ -5279,10 +5327,11 @@ impl Shell {
                 crate::right_panel::tabs_width(self.right_tab_count(cx)),
             )
     }
-    /// Explorer and History, and Terminal when it lives in the panel. Changes
-    /// opens from the diff stat instead.
+    /// Explorer and History, Terminal when it lives in the panel, and the
+    /// Hub button leading the focused layout's tabs. Changes opens from the
+    /// diff stat instead.
     fn right_tab_count(&self, cx: &App) -> usize {
-        2 + usize::from(self.terminal_in_panel(cx))
+        2 + usize::from(self.terminal_in_panel(cx)) + usize::from(!self.workspace.classic_layout)
     }
     /// The toggle's room at the end of the strip: `pl-1.5`, the button, `pr-3`.
     fn toggle_room(&self, cx: &App) -> f32 {
@@ -8885,6 +8934,7 @@ impl Render for Shell {
                     && this.right_panel_shown(cx)
                     && !this.mono_active(cx)
                     && let Some(panel) = &this.right_panel
+                    && !panel.read(cx).hub_active()
                     && panel.read(cx).tab() == crate::right_panel::RightTab::Files
                 {
                     let explorer = panel.read(cx).explorer.clone();
@@ -11258,15 +11308,18 @@ mod tests {
                 .unwrap();
             let (_, main, tabs) = frames(cx);
             let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            let hub = visual.debug_bounds("right-panel-hub").unwrap();
             let explorer = visual.debug_bounds("right-panel-explorer").unwrap();
             assert!(visual.debug_bounds("right-panel-changes").is_none());
             let history = visual.debug_bounds("right-panel-history").unwrap();
-            assert_eq!(explorer.left(), main.right() + px(6.));
+            assert_eq!(hub.left(), main.right() + px(6.));
+            assert_eq!(hub.center().y, closed_corner.center().y);
+            assert!(hub.right() <= explorer.left());
             assert_eq!(explorer.center().y, closed_corner.center().y);
             assert_eq!(history.top(), explorer.top());
             assert!(explorer.right() <= history.left());
             assert!(history.right() <= closed_corner.left());
-            assert!(tabs.right() <= explorer.left());
+            assert!(tabs.right() <= hub.left());
             assert_eq!(corner(cx), closed_corner);
         }
         let history = gpui::VisualTestContext::from_window(window.into(), cx)

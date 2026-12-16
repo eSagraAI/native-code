@@ -6,6 +6,7 @@ use crate::{
     explorer::Explorer,
     git_status::{GitChanged, ProjectGit},
     history::History,
+    hub::{Hub, HubAction, HubEvent, HubToolId},
     project_tabs::{TabLabel, TabReveal, tab_button},
     theme::*,
 };
@@ -91,6 +92,42 @@ impl RightTab {
 pub(crate) enum PanelEvent {
     Tab(RightTab),
     Reordered(Vec<RightTab>),
+    /// A hub row whose destination lives outside the panel's tab set.
+    Hub(HubToolId),
+}
+
+/// The hub's title-bar button. Shared by the rounded corner strip and the
+/// boxy corner so both layouts return to the same launch screen.
+pub(crate) fn hub_tab_button(active: bool) -> Stateful<gpui::Div> {
+    let ink = content(if active { 1. } else { 0.5 });
+    div()
+        .id("right-panel-hub")
+        .debug_selector(|| "right-panel-hub".into())
+        .role(Role::Button)
+        .aria_label("Open Hub")
+        .aria_toggled(if active {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .group("right-panel-hub")
+        .cursor_pointer()
+        .h(px(24.))
+        .w(px(26.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .when(active, |d| d.bg(content(0.1)))
+        .opacity(if active { 1. } else { 0.65 })
+        .hover(|s| s.bg(content(0.1)).opacity(1.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            icon("dashboard", 14.)
+                .text_color(ink)
+                .group_hover("right-panel-hub", |s| s.text_color(content(1.))),
+        )
 }
 
 /// Tool headers share the open-file tab bar's height and bottom rule.
@@ -250,8 +287,14 @@ pub(crate) struct RightPanel {
     pub explorer: Entity<Explorer>,
     pub changes: Entity<Changes>,
     pub history: Entity<History>,
+    pub hub: Entity<Hub>,
     focus: FocusHandle,
     tab: RightTab,
+    /// The launch screen is on top of the saved tool tab. Not persisted: the
+    /// focused layout opens on the hub, while explicit deep links select their
+    /// tool directly.
+    on_hub: bool,
+    hub_available: bool,
     order: Vec<RightTab>,
     shown: bool,
     sidebar_tab: Option<RightTab>,
@@ -285,9 +328,20 @@ impl RightPanel {
         let explorer = cx.new(|cx| Explorer::new(git.clone(), window, cx));
         let changes = cx.new(|cx| Changes::new(git.clone(), window, cx));
         let history = cx.new(|cx| History::new(git.clone(), window, cx));
+        let hub = cx.new(Hub::new);
         let subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe(&git, |_, _, _: &GitChanged, cx| cx.notify()),
+            cx.subscribe_in(&hub, window, |this, _, event: &HubEvent, window, cx| {
+                let HubEvent::Open(tool) = event;
+                match tool.action {
+                    HubAction::Tab(tab) => {
+                        this.select(tab, cx);
+                        this.focus_pane(window, cx);
+                    }
+                    _ => cx.emit(PanelEvent::Hub(tool.id)),
+                }
+            }),
         ];
         let panel = cx.entity();
         let tabs = cx.new(|cx| ProjectTabs {
@@ -300,7 +354,10 @@ impl RightPanel {
             explorer,
             changes,
             history,
+            hub,
             tab,
+            on_hub: false,
+            hub_available: false,
             order: RightTab::normalize(&order),
             shown: false,
             sidebar_tab: None,
@@ -316,6 +373,34 @@ impl RightPanel {
     }
     pub(crate) fn tab(&self) -> RightTab {
         self.tab
+    }
+    /// Whether the launch screen is the visible pane.
+    pub(crate) fn hub_active(&self) -> bool {
+        self.hub_available && self.on_hub
+    }
+    /// The focused layout's right sidebar is a hub; classic keeps its own
+    /// sidebar tabs and never shows it.
+    pub(crate) fn set_hub_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.hub_available == available {
+            return;
+        }
+        self.hub_available = available;
+        self.on_hub = available;
+        self.sync_panes(cx);
+        cx.notify();
+    }
+    pub(crate) fn set_terminal_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        self.hub
+            .update(cx, |hub, cx| hub.set_terminal_available(available, cx));
+    }
+    /// Return to the launch screen without changing the remembered tool tab.
+    pub(crate) fn show_hub(&mut self, cx: &mut Context<Self>) {
+        if !self.hub_available || self.on_hub {
+            return;
+        }
+        self.on_hub = true;
+        self.sync_panes(cx);
+        cx.notify();
     }
     /// The tabs in strip order: the saved two, with Terminal between them
     /// when enabled.
@@ -333,7 +418,11 @@ impl RightPanel {
         }
         self.terminal_tab = enabled;
         if !enabled && self.tab == RightTab::Terminal {
-            self.select(RightTab::Files, cx);
+            if self.hub_active() {
+                self.tab = RightTab::Files;
+            } else {
+                self.select(RightTab::Files, cx);
+            }
         }
         cx.notify();
     }
@@ -369,6 +458,7 @@ impl RightPanel {
             self.reveal = Some(TabReveal::new(tab, self.tab));
         }
         self.tab = tab;
+        self.on_hub = false;
         self.sync_panes(cx);
         cx.emit(PanelEvent::Tab(tab));
         cx.notify();
@@ -382,7 +472,7 @@ impl RightPanel {
     fn sync_panes(&mut self, cx: &mut Context<Self>) {
         let (shown, tab) = match self.sidebar_tab {
             Some(tab) => (true, tab),
-            None => (self.shown, self.tab),
+            None => (self.shown && !self.hub_active(), self.tab),
         };
         self.explorer.update(cx, |e, cx| {
             e.set_enabled(shown && tab == RightTab::Files, cx)
@@ -395,7 +485,7 @@ impl RightPanel {
         });
     }
     pub(crate) fn focus_pane(&self, window: &mut Window, cx: &mut App) {
-        let focus = match (self.shown, self.tab) {
+        let focus = match (self.shown && !self.hub_active(), self.tab) {
             (true, RightTab::Files) => self.explorer.focus_handle(cx),
             (true, RightTab::Graph) => self.history.focus_handle(cx),
             _ => self.focus.clone(),
@@ -493,19 +583,21 @@ impl RightPanel {
         let progress = self
             .reveal
             .as_ref()
+            .filter(|_| !self.hub_active())
             .and_then(|reveal| reveal.progress(self.tab, window, cx));
         let dragging = self
             .drag
             .as_ref()
             .filter(|d| d.active)
             .map(|d| (d.tab, d.offset));
-        let count = self.tabs().len();
+        let hub_active = self.hub_active();
+        let count = self.tabs().len() + usize::from(self.hub_available);
         let tabs: Vec<AnyElement> = self
             .tabs()
             .into_iter()
             .enumerate()
             .map(|(ix, tab)| {
-                let active = self.tab == tab;
+                let active = !hub_active && self.tab == tab;
                 let (id, path) = match tab {
                     RightTab::Files => ("right-panel-tab-Explorer", "file-script"),
                     RightTab::Changes => ("right-panel-tab-Changes", "git-branch"),
@@ -584,6 +676,14 @@ impl RightPanel {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.finish_drag(cx)),
             )
+            .when(self.hub_available, |d| {
+                d.child(
+                    hub_tab_button(hub_active).on_click(cx.listener(|this, _, window, cx| {
+                        this.show_hub(cx);
+                        this.focus_pane(window, cx);
+                    })),
+                )
+            })
             .children(tabs)
             .into_any_element()
     }
@@ -591,24 +691,31 @@ impl RightPanel {
 
 impl Render for RightPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let pane: AnyElement = match self.tab {
-            RightTab::Files => self
-                .explorer
+        let pane: AnyElement = if self.hub_active() {
+            self.hub
                 .clone()
                 .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                .into_any_element(),
-            RightTab::Changes => self
-                .changes
-                .clone()
-                .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                .into_any_element(),
-            RightTab::Graph => self
-                .history
-                .clone()
-                .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
-                .into_any_element(),
-            // The shell paints the terminal over this pane.
-            RightTab::Terminal => div().into_any_element(),
+                .into_any_element()
+        } else {
+            match self.tab {
+                RightTab::Files => self
+                    .explorer
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element(),
+                RightTab::Changes => self
+                    .changes
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element(),
+                RightTab::Graph => self
+                    .history
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element(),
+                // The shell paints the terminal over this pane.
+                RightTab::Terminal => div().into_any_element(),
+            }
         };
         div()
             .id("right-panel")

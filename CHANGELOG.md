@@ -9,6 +9,19 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- El sidebar derecho de los hilos/workspace se abre en un **hub de
+  herramientas** centrado: botones grandes y redondeados con icono, etiqueta en
+  negrita, hover/foco con el acento activo y una entrada sutil al aparecer
+  (respeta movimiento reducido). Conecta con superficies reales: Archivos,
+  Cambios, Historial, Hilos (revela y enfoca la lista de conversaciones),
+  Terminal (panel, dock o pestaña según preferencia) y Ajustes del agente
+  (Settings → Providers). El registro de herramientas vive en `hub.rs` y no
+  incluye un botón de navegador porque aún no existe superficie web embebida.
+  Un botón `Open Hub` en la barra superior devuelve al inicio desde cualquier
+  vista; el hub es el estado por defecto al abrir el sidebar en el layout
+  Focused (redondeado o boxy), mientras el layout clásico y el sidebar de Bots
+  conservan su comportamiento. Capturas en
+  `docs/screenshots/hub-dark.png` y `docs/screenshots/hub-light.png`.
 - Los avisos inyectados por OMP y proveedores compatibles se presentan como
   tarjetas semánticas en el transcript: el XML `<system-notice>` se interpreta y
   deja de mostrarse literal; `async-result` y `async-notify` se convierten en

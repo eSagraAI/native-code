@@ -5,7 +5,7 @@ certificación de todas las funciones: las pruebas Rust y de scripts son
 automáticas y reproducibles; lo que no se ha ejecutado se indica como
 **pendiente** o **no ejecutado**.
 
-Última actualización: **2026-12-15**.
+Última actualización: **2026-12-16**.
 
 ## Entorno
 
@@ -202,6 +202,22 @@ revisión crítica de las capturas de la primera pasada.
 | Tests GPUI dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1 <filtro>` | **OK** — `theme::` (2), `composer_motion_tests` (5), `follow_up::` (12/12 de la ejecución completa: 43 correctos + 1 test de shell corregido y reverificado), `btw::` (3) y `shell::tests::new_boxy_layout_runs_the_sidebar_and_workspace_full_height` (1). Se actualizaron los tests que fijaban el radio 12 y el borde antiguo del composer para leer `COMPOSER_RADIUS` y `composer_border(true)`; `btw` comparte ahora el mismo radio. Los filtros `send_morph` y `empty-session` no tienen tests propios. |
 | UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` aislado y `--dev-data`, temas oscuro y claro | **OK** — campo de puntos difuminado tras el hero, anillo único con resplandor y subtítulo, composer con borde neutro en reposo y acento al enfocar, controles fantasma. Capturas actualizadas en [`screenshots/ui-evolution-dark.png`](screenshots/ui-evolution-dark.png) y [`screenshots/ui-evolution-light.png`](screenshots/ui-evolution-light.png). |
 
+## Resultados del hub del sidebar derecho (2026-12-16)
+
+Pasada del hub de herramientas del sidebar derecho de los hilos sobre la rama
+`feat/sidebar-hub`, creada desde `dev` (`af1e20f`). El layout clásico y el
+sidebar de Bots no cambian de flujo.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Higiene + scripts | `npm run check:fast` | **OK** — 80 archivos obligatorios, 313 includes en 478 `.rs`, 222 enlaces en 33 Markdown; deriva de editor (24 fuentes/5 artefactos) y fork GPUI (8 fuentes/194 archivos) OK; scripts 14 correctos, 2 omitidos (macOS), 0 fallos. |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias tras formatear los módulos tocados. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario `native-code.exe` actualizado en el worktree. |
+| Tests unitarios y de UI del hub | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev hub -- --test-threads=1` | **OK** — 5 correctos: registro/filtrado del terminal y acciones de pestaña en `hub::tests`; apertura en hub, ida y vuelta con Files/Changes/History, Threads/Terminal/Agent Settings y ausencia de hub en clásico en `shell::hub_tests`. |
+| Tests de módulos tocados | `cargo test ... "shell::"` y `cargo test ... "right_panel::"` | **OK** — `shell::` 243 correctos, 0 fallos (incluye layout rounded/boxy, sidebar clásico, paneles, terminal en panel, atajos, Mono y tabs); `right_panel::` 1 correcto. Se actualizó el umbral de etiqueta de pestaña (nuevo botón Hub de 26px) y la posición del primer control en el corner boxy. |
+| UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` temporal y `--dev-data --cwd` sobre un proyecto Git de demostración | **OK** — el toggle `Ctrl+Shift+B` abre el hub centrado con el rótulo `Workspace tools` y seis acciones (`Open Files`, `Open Changes`, `Open History`, `Open Threads`, `Open Terminal`, `Open Agent Settings`); `Open Files` abre Explorer y el botón de inicio de la barra superior devuelve al hub; tema claro cambiado desde Settings → Appearance. Capturas en [`screenshots/hub-dark.png`](screenshots/hub-dark.png) y [`screenshots/hub-light.png`](screenshots/hub-light.png). |
+| No ejecutado en esta pasada | `npm run check` completo y `npm run build` (release) | **No ejecutado** — se cubrieron formato, Clippy estricto, `check:fast` y los tests dirigidos de shell/panel/hub; la suite completa y el build release quedan como verificación de integración. |
 ## Resultados del pulido del chat y avisos OMP (2026-12-16)
 
 Pasada «chat polish» sobre la rama `feat/chat-polish`: interpretación semántica

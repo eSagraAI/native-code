@@ -562,14 +562,19 @@ impl Shell {
         let panel_off = self.app_view_open();
         let changes = !panel_off && self.git.read(cx).has_changes();
         let open = self.corner_tabs_shown();
-        let current = self
-            .right_panel
-            .as_ref()
-            .map_or(self.workspace.right_panel_tab, |p| p.read(cx).tab());
+        let (current, hub_active) =
+            self.right_panel
+                .as_ref()
+                .map_or((self.workspace.right_panel_tab, false), |p| {
+                    let p = p.read(cx);
+                    (p.tab(), p.hub_active())
+                });
+        let hub = !self.workspace.classic_layout;
         // How far the open tab's label has unfolded, and the old one folded.
         let progress = self
             .corner_reveal
             .as_ref()
+            .filter(|_| !hub_active)
             .and_then(|reveal| reveal.progress(current, window, cx));
         let mut tabs = vec![
             (
@@ -591,7 +596,7 @@ impl Shell {
                 ),
             );
         }
-        let count = tabs.len();
+        let count = tabs.len() + usize::from(hub);
         row.pl_1p5()
             .pr(px(12. + self.window_controls))
             .when(open, |d| {
@@ -608,8 +613,21 @@ impl Shell {
                             .items_center()
                             .gap(px(2.))
                             .mr(px(6.))
+                            .when(hub, |d| {
+                                d.child(crate::right_panel::hub_tab_button(hub_active).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        let Some(panel) = this.right_panel.clone() else {
+                                            return;
+                                        };
+                                        panel.update(cx, |p, cx| p.show_hub(cx));
+                                        this.corner_reveal = None;
+                                        this.invalidate_chrome(cx);
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
                             .children(tabs.into_iter().map(|(id, label, path, tab)| {
-                                let selected = tab == current;
+                                let selected = !hub_active && tab == current;
                                 let unfolded = match progress {
                                     Some((_, p)) if selected => p,
                                     Some((closing, p)) if tab == closing => 1. - p,
@@ -636,7 +654,7 @@ impl Shell {
                                             return;
                                         };
                                         let closing = panel.read(cx).tab();
-                                        if closing == tab {
+                                        if !panel.read(cx).hub_active() && closing == tab {
                                             return;
                                         }
                                         this.corner_reveal = Some(TabReveal::new(tab, closing));
@@ -968,7 +986,7 @@ mod tests {
             };
             let label_selector = Box::leak(format!("{}-label", selectors[1]).into_boxed_str());
             let mut full_label_width = None;
-            for width in [420., 290., 270., 260., 220., 420.] {
+            for width in [420., 320., 270., 260., 220., 420.] {
                 window
                     .update(visual, |shell, _, cx| {
                         shell.workspace.new_layout_boxy = boxy;
@@ -1001,7 +1019,9 @@ mod tests {
                         assert_eq!(label.size.width, full_width);
                     }
                     full_label_width = Some(label.size.width);
-                } else if width == 290. {
+                } else if width == 320. {
+                    let hub = visual.debug_bounds("right-panel-hub").unwrap();
+                    assert!(hub.right() <= tabs[0].left());
                     let label = visual.debug_bounds(label_selector).unwrap();
                     assert!(label.size.width > px(0.));
                     assert!(label.size.width < full_label_width.unwrap());

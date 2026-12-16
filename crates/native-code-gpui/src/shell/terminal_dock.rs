@@ -205,10 +205,10 @@ impl Shell {
     pub(super) fn panel_terminal_shown(&self, cx: &App) -> bool {
         self.workspace.right_panel_open
             && !self.app_view_open()
-            && self
-                .right_panel
-                .as_ref()
-                .is_some_and(|p| p.read(cx).tab() == crate::right_panel::RightTab::Terminal)
+            && self.right_panel.as_ref().is_some_and(|p| {
+                let p = p.read(cx);
+                !p.hub_active() && p.tab() == crate::right_panel::RightTab::Terminal
+            })
     }
     /// The panel's Terminal tab always has a shell to show.
     pub(super) fn ensure_panel_terminal(&mut self, cx: &mut Context<Self>) {
@@ -244,6 +244,43 @@ impl Shell {
         self.set_right_panel_open(true, window, cx);
         self.focus_terminal(window, cx);
         self.invalidate_chrome(cx);
+        cx.notify();
+    }
+    /// Hub's Terminal row: open the configured terminal surface without
+    /// toggling an already visible terminal closed.
+    pub(super) fn open_terminal_from_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.project.starts_with("remote://") {
+            return;
+        }
+        if self.terminal_in_panel(cx) {
+            self.show_panel_terminal(window, cx);
+            return;
+        }
+        if self.terminal_in_title() {
+            self.new_title_terminal(window, cx);
+            return;
+        }
+        let project = self.workspace.project.clone();
+        let has = self
+            .workspace
+            .docks
+            .get(&project)
+            .is_some_and(|d| !d.terminals.is_empty());
+        if !has {
+            self.new_terminal(window, cx);
+            return;
+        }
+        self.ensure_terminals(&project, cx);
+        let was_open = self.workspace.docks.get(&project).is_some_and(|d| d.open);
+        if let Some(dock) = self.workspace.docks.get_mut(&project) {
+            dock.open = true;
+        }
+        if !was_open {
+            self.slide_dock(true, cx);
+        }
+        self.focus_terminal(window, cx);
+        self.fit_sidebar(cx);
+        self.persist(cx);
         cx.notify();
     }
     /// The panel's Terminal tab: the dock's header and its active terminal.

@@ -83,6 +83,29 @@
 - `vendor/gpui-pre/build.rs` rechaza la feature `screen-capture` antes de
   compilar su implementación.
 
+## Sidebar derecho y hub de herramientas
+
+- El sidebar derecho del layout Focused (redondeado o boxy) se abre en un
+  **hub** de herramientas descrito por un registro ordenado en
+  `crates/native-code-gpui/src/hub.rs`: cada entrada declara icono, etiqueta,
+  acción y disponibilidad. La vista solo dibuja entradas con un destino real;
+  `RightPanel` la mantiene como vista inicial y expone el botón `Open Hub` en
+  la esquina superior derecha para volver desde cualquier herramienta.
+- Acciones conectadas hoy: **Open Files** (`RightTab::Files`, Explorer),
+  **Open Changes** (`RightTab::Changes`), **Open History** (`RightTab::Graph`),
+  **Open Threads** (revela y enfoca la lista de conversaciones del sidebar
+  izquierdo), **Open Terminal** (terminal del panel, del dock o en pestaña
+  según `terminal_placement`; oculta en proyectos remotos) y **Open Agent
+  Settings** (`Settings → Providers`, cuentas/CLIs/modelos del agente). No hay
+  entrada de navegador porque la app no tiene todavía una superficie web
+  embebida; el registro queda preparado para añadirla cuando exista.
+- El hub es el estado por defecto al abrir el sidebar derecho con el toggle o
+  al arrancar con él abierto en el layout Focused, pero no se persiste como
+  pestaña: los accesos directos existentes (stat de cambios, búsqueda de
+  archivos, terminal) siguen abriendo su herramienta directamente, y el layout
+  clásico conserva sus pestañas de sidebar sin hub. La vista de Bots usa su
+  propio panel de overview y no pasa por el hub.
+
 ## Proveedores y transporte
 
 Los transportes viven en `crates/native-code-core/src/provider/` y reutilizan la
