@@ -142,7 +142,7 @@ impl MarkdownParser {
         self.tree.blocks.retain(|block| block.range.end <= boundary);
         self.tree
             .blocks
-            .extend(parse_at(&text[boundary..], boundary, false).blocks);
+            .extend(parse_at(&text[boundary..], boundary).blocks);
         // Display repairs flush at blank lines, not Markdown block borders.
         // Adjacent blocks may therefore share one synthetic closer.
         self.display_full |= self.tree.blocks.windows(2).any(|pair| {
@@ -254,7 +254,7 @@ impl DisplayCache {
         self.tree.blocks.retain(|block| block.range.end <= boundary);
         self.tree
             .blocks
-            .extend(parse_at(&text[boundary..], boundary, false).blocks);
+            .extend(parse_at(&text[boundary..], boundary).blocks);
         self.source = text;
     }
 }
@@ -432,19 +432,14 @@ fn mend_prose(source: &str) -> String {
 }
 type Events<'a> = Peekable<std::vec::IntoIter<Event<'a>>>;
 pub(crate) fn parse_full(text: &str) -> BlockTree {
-    parse_with_breaks(text, false)
+    parse_with_breaks(text)
 }
 
-/// Notes preserve prose line breaks, matching AgentMarkdown's hardBreaks flag.
-pub(crate) fn parse_full_hard_breaks(text: &str) -> BlockTree {
-    parse_with_breaks(text, true)
+fn parse_with_breaks(text: &str) -> BlockTree {
+    parse_at(text, 0)
 }
 
-fn parse_with_breaks(text: &str, hard_breaks: bool) -> BlockTree {
-    parse_at(text, 0, hard_breaks)
-}
-
-fn parse_at(text: &str, base: usize, hard_breaks: bool) -> BlockTree {
+fn parse_at(text: &str, base: usize) -> BlockTree {
     let parser = Parser::new_ext(
         text,
         Options::ENABLE_TABLES
@@ -465,11 +460,7 @@ fn parse_at(text: &str, base: usize, hard_breaks: bool) -> BlockTree {
             Event::End(_) => depth = depth.saturating_sub(1),
             _ => {}
         }
-        pending.push(if hard_breaks && matches!(event, Event::SoftBreak) {
-            Event::HardBreak
-        } else {
-            event
-        });
+        pending.push(event);
         if depth == 0 {
             let mut events = std::mem::take(&mut pending).into_iter().peekable();
             tree.blocks
@@ -736,28 +727,6 @@ fn append_run(out: &mut Vec<InlineRun>, event: Event<'_>, mut style: InlineStyle
         _ => return,
     };
     out.push(InlineRun { text, style });
-}
-
-#[cfg(test)]
-mod note_break_tests {
-    use super::*;
-
-    #[test]
-    fn notes_preserve_prose_breaks_without_changing_chat_or_code() {
-        fn prose(tree: &BlockTree) -> String {
-            let Block::Paragraph { runs } = &tree.blocks[0].block else {
-                panic!("expected paragraph")
-            };
-            runs.iter().map(|run| run.text.as_str()).collect()
-        }
-        assert_eq!(prose(&parse_full("one\ntwo")), "one two");
-        assert_eq!(prose(&parse_full_hard_breaks("one\ntwo")), "one\ntwo");
-        let tree = parse_full_hard_breaks("```text\none\ntwo\n```");
-        let Block::CodeBlock { code, .. } = &tree.blocks[0].block else {
-            panic!("expected code")
-        };
-        assert_eq!(code, "one\ntwo\n");
-    }
 }
 
 #[cfg(test)]

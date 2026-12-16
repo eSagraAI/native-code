@@ -42,7 +42,7 @@ const COMMANDS: [(Command, &str); 4] = [
     ),
     (
         Command::Operator,
-        "Give this thread access to Native Code sessions, folders, and notes.",
+        "Give this thread access to Native Code sessions, folders, and to-dos.",
     ),
     (Command::Orchestrator, "Plan and coordinate agent work."),
     (

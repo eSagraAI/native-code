@@ -18,6 +18,7 @@ mod edit;
 mod shared;
 mod side_threads;
 mod thread_files;
+mod todos;
 use crate::transcript::{Row, Transcript};
 pub use edit::EditSnapshot;
 pub use legacy_import::native_model;
@@ -154,6 +155,7 @@ impl Store {
                 .map_err(|e| e.to_string())?;
         }
         artifacts::ensure(&conn)?;
+        todos::ensure(&conn)?;
         // Older native histories have completion times in their turn receipts.
         // Preserve unknown ages instead of stamping all old conversations now.
         let recorded = conn.prepare("SELECT s.id,a.value FROM native_sessions s JOIN native_settings a ON a.key='agent:'||s.id WHERE s.updated_at=0")
@@ -177,11 +179,13 @@ impl Store {
                 }
             }
         }
-        Ok(Self {
+        let store = Self {
             conn,
             path: path.into(),
             shared: None,
-        })
+        };
+        store.migrate_notes_to_todos()?;
+        Ok(store)
     }
     /// The selected desktop or isolated-development database.
     pub fn database_path(&self) -> &Path {

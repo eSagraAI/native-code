@@ -352,10 +352,147 @@ pub(crate) fn artifacts(
     t
 }
 
+/// Demo thread for the To-dos fixture: the board links one To-do to it.
+pub(crate) fn todo_thread() -> Transcript {
+    let mut t = Transcript::default();
+    t.begin("user");
+    t.append("Let's finish the release readiness report and get it ready to share.");
+    t.begin("assistant");
+    t.append("I'll tighten the rollout section, cross-check the checklist and link the latest artifact from this thread.");
+    t
+}
+
+/// Native To-dos demo: one To-do per lane plus a linked thread and a second
+/// project so filters, projects and linked-thread rows are real.
+pub(crate) fn todos(
+    store: &native_code_core::store::Store,
+    session: &native_code_core::store::Session,
+) -> usize {
+    use native_code_core::todos::{TodoCreate, TodoPriority, TodoStatus};
+    let cwd = session.cwd.as_str();
+    let sibling = |name: &str| {
+        std::path::Path::new(cwd)
+            .with_file_name(name)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let orbit = sibling("orbit-web");
+    let pulse = sibling("pulse-api");
+    let add = |title: &str,
+               status: TodoStatus,
+               priority: TodoPriority,
+               project: &str,
+               tags: &[&str],
+               body: &str|
+     -> native_code_core::todos::Todo {
+        store
+            .create_todo(&TodoCreate {
+                title: title.into(),
+                body: body.into(),
+                status,
+                priority,
+                project: Some(project.into()),
+                tags: tags.iter().map(|tag| tag.to_string()).collect(),
+                source_session_id: store.persisted_session_id(session.id).ok(),
+                ..Default::default()
+            })
+            .expect("seed todo fixture")
+    };
+    add(
+        "Explore a keyboard-first command palette for the board",
+        TodoStatus::Backlog,
+        TodoPriority::Low,
+        &orbit,
+        &["idea", "ux"],
+        "Compare with `/` search and keep shortcuts discoverable without taking over typing.\n\n- [ ] Sketch the flow\n- [ ] Decide the shortcut",
+    );
+    add(
+        "Ship onboarding checklist for the new workspace",
+        TodoStatus::Todo,
+        TodoPriority::High,
+        cwd,
+        &["release", "docs"],
+        "## Checklist\n- [ ] Record a 60-second walkthrough\n- [ ] Update the README quickstart\n- [ ] Link the checklist from the empty state",
+    );
+    add(
+        "Add empty states to the To-dos board",
+        TodoStatus::Todo,
+        TodoPriority::Medium,
+        cwd,
+        &["design"],
+        "Friendly copy when a lane or project has no cards. Keep the accent wash subtle in both themes.",
+    );
+    add(
+        "Audit Bot bridge scopes after Computer Use",
+        TodoStatus::Todo,
+        TodoPriority::Urgent,
+        &pulse,
+        &["backend", "security"],
+        "Verify `todos.*` and `sessions.*` stay inside assigned projects and document any merge overlap with the Computer Use branch.",
+    );
+    let release = add(
+        "Polish release readiness report",
+        TodoStatus::InProgress,
+        TodoPriority::High,
+        cwd,
+        &["release"],
+        "Tighten the rollout section, confirm the checklist and link the latest artifact from this thread.",
+    );
+    store
+        .attach_todo_session(&release.id, session.id, Some(&session.provider), false)
+        .expect("link fixture thread");
+    add(
+        "Migrate Notes into To-dos without losing history",
+        TodoStatus::Done,
+        TodoPriority::Medium,
+        cwd,
+        &["migration"],
+        "Legacy notes now land in Backlog; the `notes` table stays untouched for @note references.",
+    );
+    add(
+        "Design luminous cards for the board",
+        TodoStatus::Done,
+        TodoPriority::Low,
+        &orbit,
+        &["design", "board"],
+        "Priority chips, linked-thread strip and a calm wash per lane.",
+    );
+    store.list_todos().map(|todos| todos.len()).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use native_code_core::artifacts::ROLE;
     use native_code_core::store::Store;
+
+    #[test]
+    fn todo_fixture_seeds_every_lane_and_links_a_thread() {
+        use native_code_core::todos::TodoStatus;
+        let store = Store::open_desktop(std::path::Path::new(":memory:")).unwrap();
+        let session = store.create("codex", "/work/atlas-app").unwrap();
+        assert_eq!(super::todos(&store, &session), 8);
+        let todos = store.list_todos().unwrap();
+        for status in TodoStatus::ALL {
+            assert!(todos.iter().any(|todo| todo.status == status), "{status:?}");
+        }
+        let linked = todos
+            .iter()
+            .find(|todo| todo.session_id == Some(session.id))
+            .expect("a linked thread");
+        assert_eq!(linked.session_provider.as_deref(), Some("codex"));
+        assert!(todos.iter().any(|todo| todo.priority.id() == "urgent"));
+        assert!(
+            todos
+                .iter()
+                .any(|todo| todo.tags.contains(&"release".into()))
+        );
+        assert!(
+            todos
+                .iter()
+                .any(|todo| todo.project.as_deref() == Some("/work/orbit-web"))
+        );
+        assert_eq!(store.todo_open_count().unwrap(), 5);
+    }
 
     #[test]
     fn artifact_fixture_seeds_every_kind_and_cards_match_the_store() {

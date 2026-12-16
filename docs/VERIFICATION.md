@@ -340,6 +340,35 @@ Anotación enviada al composer del hilo actual (chip + contexto + foco):
 
 ![Anotación adjuntada al composer](screenshots/browser-annotation-sent-light.png)
 
+## Resultados de To-dos nativos (2026-12-16)
+
+Rama `feat/todos` creada desde `dev` (`d240e2e`), sin tocar la app abierta en
+`main`. Datos aislados en `%TEMP%\nc-todos-ui-data` y proyecto de demo en
+`%TEMP%\nc-todos-demo\atlas-app`.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Higiene + scripts | `npm run check:fast` | **OK** — 80 archivos obligatorios, 314 includes literales en 509 `.rs`, 252 enlaces locales en 36 Markdown (incluidos `docs/todos-*.png`), deriva de editor y fork GPUI OK; scripts Node 16 tests (14 correctos, 2 omitidos macOS, 0 fallos). |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos tras corregir `large_enum_variant` (evento `StartThread` con `Box<Todo>`), `collapsible_if`, `bool_assert_comparison` y `let_unit_value`. |
+| Tests core de To-dos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev todos -- --test-threads=1` | **OK** — 11 correctos: modelo/validación/aliases, preview y prompt de hilo, CRUD/orden/completado/vinculación, migración única de Notes a Backlog con exclusión de artifacts y reapertura idempotente, solo lectura y acciones `todos.*` con alcance, paginación, validación estricta y compatibilidad `notes.*`. |
+| Tests GPUI de To-dos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev todos -- --test-threads=1` | **OK** — 8 correctos: quick-add + edición/estado/prioridad + refresco en vivo, borrado con confirmación, drag & drop entre carriles (con píldora de estado como ruta equivalente), contraste AA de tonos de estado/prioridad en oscuro/claro, `operator_todos_refresh_the_open_board_and_sidebar_live`, superficie clásica `To-dos`, visibilidad/restauración del sidebar y `working_on_a_todo_opens_a_linked_thread_with_a_preloaded_prompt`. |
+| Tests GPUI afectados | binario de test dirigido con filtros `shell::sidebar_list::tests::`, `shell::classic_surface_tests::`, `shell::tests::sidebar_hover`, `title_tabs`, `settings::`, `monos::tests::mono_todo_actions`, `monos::tests::note_actions`, `shell::project_rail`, `shell::tests::tab_lifecycle`, `shell::tests::backgrounds_survive`, `transcript::tests::`, `shell::app_commands::tests::operator_notes_and_conversation` | **OK** — sidebar 10/10, superficies clásicas 17/17, hover 1/1, title tabs 11/11, settings 26/26, Mono To-dos 1/1 y Notes 1/1, project rail 5/5, tab lifecycle 11/11, backgrounds 1/1, transcript 14/14, operator notes 1/1. |
+| Tests core completos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev` | **715 correctos, 3 fallos, 2 ignorados**. Fallos no introducidos por esta rama: dos tests de navegador/CDP (`browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn`, `browser_bridge::tests::mcp_exposes_definitions_and_routes_tool_calls_with_errors`, dependientes del motor/entorno) y `store::shared::tests::original_desktop_schema_opens_without_schema_or_history_migration` (en `dev` `artifacts::ensure` ya crea tablas al abrir una base heredada y cambia `schema_version`; esta rama añade `todos::ensure` en el mismo punto, de modo que el test ya fallaba en la base y no se corrigió por ser ajeno). Los 11 tests de To-dos pasan. |
+| Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario `native-code.exe` actualizado en el worktree. |
+| UI real en Windows (oscuro y claro) | binario del worktree con `NATIVE_CODE_DATA_DIR` temporal, `--dev-data --todo-fixture --cwd %TEMP%\nc-todos-demo\atlas-app`, ventana redimensionada a ~1479×933; tema claro fijado en el snapshot de preferencias aislado (misma UI real, `theme:"light"`) | **OK** — tablero con 4 carriles visibles, contadores `5 open · 1 in progress · 2 done`, sidebar `To-dos 5`, chips de proyecto/prioridad/estado, hilo vinculado con `Open thread`, drawer de detalle completo con `Work on this` visible y temas claro/oscuro con contraste AA. En la UI real: quick-add con Enter creó `Review release notes`, el contador pasó a `6 open`/sidebar `6` y `Work on this` abrió la pestaña `Review release notes` con el composer pre-cargado (`Work on this to-do: Review release notes`, `Project: …`, `To-do ID: todo-…`) sin enviar el turno. Capturas en `docs/screenshots/todos-dark.png` y `docs/screenshots/todos-light.png`. |
+
+No se ejecutó la suite GPUI completa (`889` tests) ni `npm run check`
+completo; se ejecutaron los tests dirigidos anteriores, los checks estáticos y
+el build/UI real. El fixture `--todo-fixture` crea 8 To-dos en los cuatro
+carriles, dos proyectos, tags, prioridades y un hilo vinculado real.
+
+### Capturas de la UI
+
+![Tablero de To-dos en tema oscuro](screenshots/todos-dark.png)
+
+![Tablero de To-dos en tema claro](screenshots/todos-light.png)
+
 ## Resultados de Computer Use y capacidades (2026-12-16)
 
 Ejecución sobre la rama `feat/computer-use` (worktree

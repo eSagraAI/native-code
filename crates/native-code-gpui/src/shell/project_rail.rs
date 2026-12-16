@@ -617,15 +617,15 @@ impl Shell {
             .children(
                 [
                     ("Inbox", "inbox"),
-                    ("Notes", "file"),
+                    ("To-dos", "check-circle-2"),
                     ("Artifacts", "sticky-note"),
                     ("Automations", "zap"),
                 ]
                 .into_iter()
                 .filter(|(label, _)| match *label {
                     "Inbox" => self.workspace.sidebar_inbox_visible,
-                    "Notes" => {
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
+                    "To-dos" => {
+                        self.workspace.preferences.todos && self.workspace.sidebar_todos_visible
                     }
                     "Artifacts" => true,
                     "Automations" => self.workspace.sidebar_automations_visible,
@@ -667,7 +667,7 @@ impl Shell {
                         })
                         .on_click(cx.listener(move |this, _, w, cx| match label {
                             "Inbox" => this.open_inbox(w, cx),
-                            "Notes" => this.open_notes(w, cx),
+                            "To-dos" => this.open_todos(w, cx),
                             "Artifacts" => this.open_artifacts(w, cx),
                             "Automations" => this.open_automations(w, cx),
                             _ => (),
@@ -842,8 +842,8 @@ impl Shell {
                         self.workspace.sidebar_inbox_visible,
                     ),
                     (
-                        workspace::AppView::Notes,
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible,
+                        workspace::AppView::Todos,
+                        self.workspace.preferences.todos && self.workspace.sidebar_todos_visible,
                     ),
                     (workspace::AppView::Artifacts, true),
                     (
@@ -855,20 +855,15 @@ impl Shell {
                 .filter(|(_, v)| *v)
                 .map(|(view, _)| {
                     let selected = self.app_view_label() == Some(view.label());
-                    let glyph = if view == workspace::AppView::Notes {
-                        "sticky-note"
-                    } else {
-                        view.icon()
-                    };
                     icon_button(
                         match view {
                             workspace::AppView::Inbox => "rail-inbox",
-                            workspace::AppView::Notes => "rail-notes",
+                            workspace::AppView::Todos => "rail-todos",
                             workspace::AppView::Artifacts => "rail-artifacts",
                             workspace::AppView::Automations => "rail-automations",
                         },
                         view.label(),
-                        glyph,
+                        view.icon(),
                     )
                     .size(px(32.))
                     .relative()
@@ -890,7 +885,7 @@ impl Shell {
                         } else {
                             match view {
                                 workspace::AppView::Inbox => this.open_inbox(w, cx),
-                                workspace::AppView::Notes => this.open_notes(w, cx),
+                                workspace::AppView::Todos => this.open_todos(w, cx),
                                 workspace::AppView::Artifacts => this.open_artifacts(w, cx),
                                 workspace::AppView::Automations => this.open_automations(w, cx),
                             }
@@ -2122,8 +2117,8 @@ mod tests {
                 let inbox = visual.debug_bounds("sidebar-navigation-Inbox").unwrap();
                 visual.simulate_mouse_move(inbox.center(), None, Default::default());
                 visual.run_until_parked();
-                let notes = visual.debug_bounds("sidebar-navigation-Notes").unwrap();
-                visual.simulate_mouse_move(notes.center(), None, Default::default());
+                let todos = visual.debug_bounds("sidebar-navigation-To-dos").unwrap();
+                visual.simulate_mouse_move(todos.center(), None, Default::default());
                 visual.run_until_parked();
                 assert_eq!(
                     transcript.read_with(visual, |v, _| v.render_passes),

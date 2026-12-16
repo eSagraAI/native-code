@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum AppView {
     Inbox,
-    Notes,
+    Todos,
     Artifacts,
     Automations,
 }
@@ -17,7 +17,7 @@ impl AppView {
     pub fn label(self) -> &'static str {
         match self {
             Self::Inbox => "Inbox",
-            Self::Notes => "Notes",
+            Self::Todos => "To-dos",
             Self::Artifacts => "Artifacts",
             Self::Automations => "Automations",
         }
@@ -25,7 +25,7 @@ impl AppView {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Inbox => "inbox",
-            Self::Notes => "note",
+            Self::Todos => "check-circle-2",
             Self::Artifacts => "sticky-note",
             Self::Automations => "zap",
         }
@@ -125,7 +125,8 @@ pub(crate) struct Workspace {
     pub compact_session_cards: bool,
     /// The Search field heading the sidebar; ⌘K opens search either way.
     pub sidebar_search_visible: bool,
-    pub sidebar_notes_visible: bool,
+    #[serde(alias = "sidebar_notes_visible")]
+    pub sidebar_todos_visible: bool,
     pub sidebar_automations_visible: bool,
     pub sidebar_inbox_visible: bool,
     pub sidebar_activity_visible: bool,
@@ -362,7 +363,7 @@ impl Default for Workspace {
             sidebar_width: 260.,
             compact_session_cards: true,
             sidebar_search_visible: true,
-            sidebar_notes_visible: true,
+            sidebar_todos_visible: true,
             sidebar_automations_visible: true,
             sidebar_inbox_visible: true,
             sidebar_activity_visible: true,

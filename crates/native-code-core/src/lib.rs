@@ -37,6 +37,7 @@ pub mod session_groups;
 pub mod session_title;
 pub mod store;
 pub mod time;
+pub mod todos;
 pub mod tool;
 pub mod transcript;
 pub mod usage;

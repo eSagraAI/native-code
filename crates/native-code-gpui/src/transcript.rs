@@ -747,8 +747,8 @@ pub(crate) struct TranscriptView {
     highlight_bytes: usize,
     copied: Option<u64>,
     copied_response: Option<(usize, Instant)>,
-    note_pending: HashSet<usize>,
-    note_feedback: HashMap<usize, Result<(), String>>,
+    todo_pending: HashSet<usize>,
+    todo_feedback: HashMap<usize, Result<(), String>>,
     action_anchors: HashMap<(usize, &'static str), AnchorSlot>,
     hovered_action: Option<(usize, &'static str)>,
     /// Each work phase's tile, its own view so a hover redraws only it.
@@ -1027,15 +1027,15 @@ impl TranscriptView {
             self.source[..end].to_vec(),
         )
     }
-    pub(crate) fn note_result(
+    pub(crate) fn todo_result(
         &mut self,
         turn: usize,
         result: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        self.note_pending.remove(&turn);
+        self.todo_pending.remove(&turn);
         let success = result.is_ok();
-        self.note_feedback.insert(turn, result);
+        self.todo_feedback.insert(turn, result);
         if success && self.selection_turn() == Some(turn) {
             self.selection.clear();
         }
@@ -1046,14 +1046,14 @@ impl TranscriptView {
                     .timer(std::time::Duration::from_secs(2))
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    this.note_feedback.remove(&turn);
+                    this.todo_feedback.remove(&turn);
                     cx.notify();
                 });
             })
             .detach();
         }
     }
-    /// TurnDuration with `revealOnHover`: copy, save as note and activity in
+    /// TurnDuration with `revealOnHover`: copy, save as to-do and activity in
     /// the turn's fixed gap, then its time, shown while the turn is hovered.
     fn mono_actions(
         &mut self,
@@ -1063,8 +1063,8 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let copied = self.copied_response.is_some_and(|(id, _)| id == turn);
-        let saved = self.note_feedback.get(&turn).is_some_and(|r| r.is_ok());
-        let pending = self.note_pending.contains(&turn);
+        let saved = self.todo_feedback.get(&turn).is_some_and(|r| r.is_ok());
+        let pending = self.todo_pending.contains(&turn);
         let opacity = match self.hovered_turn {
             Some((hovered, since)) if hovered == turn => {
                 (since.elapsed().as_secs_f32() / HOVER_FADE).min(1.)
@@ -1124,20 +1124,20 @@ impl TranscriptView {
                         turn,
                         "mono-note-response",
                         if saved {
-                            "Saved to Notes"
+                            "Saved to To-dos"
                         } else if pending {
-                            "Saving note…"
+                            "Saving to-do…"
                         } else {
-                            "Save as note"
+                            "Save as to-do"
                         },
                         if saved { "check" } else { "response-note" },
                         false,
                     )
                     .when(pending, |d| d.opacity(0.4))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.note_pending.insert(turn) {
-                            this.note_feedback.remove(&turn);
-                            cx.emit(ResponseRequest::SaveNote {
+                        if this.todo_pending.insert(turn) {
+                            this.todo_feedback.remove(&turn);
+                            cx.emit(ResponseRequest::SaveTodo {
                                 turn,
                                 text: output.clone(),
                                 selection: false,
@@ -2255,8 +2255,8 @@ impl TranscriptView {
             return self.mono_actions(turn, output, before_user, cx);
         }
         let copied = self.copied_response.is_some_and(|(id, _)| id == turn);
-        let saved = self.note_feedback.get(&turn).is_some_and(|r| r.is_ok());
-        let pending = self.note_pending.contains(&turn);
+        let saved = self.todo_feedback.get(&turn).is_some_and(|r| r.is_ok());
+        let pending = self.todo_pending.contains(&turn);
         let info = self.turns.get(&turn).cloned().unwrap_or_default();
         let metrics = info.metrics.filter(|m| m.reported());
         // Reserve the full icon strip before the sibling clock is laid out.
@@ -2320,11 +2320,11 @@ impl TranscriptView {
                     turn,
                     "response-note",
                     if saved {
-                        "Saved to Notes"
+                        "Saved to To-dos"
                     } else if pending {
-                        "Saving note…"
+                        "Saving to-do…"
                     } else {
-                        "Save as note"
+                        "Save as to-do"
                     },
                     if saved { "check" } else { "response-note" },
                     false,
@@ -2335,9 +2335,9 @@ impl TranscriptView {
                     this.action_hover(turn, "note", *hovered, cx)
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.note_pending.insert(turn) {
-                        this.note_feedback.remove(&turn);
-                        cx.emit(ResponseRequest::SaveNote {
+                    if this.todo_pending.insert(turn) {
+                        this.todo_feedback.remove(&turn);
+                        cx.emit(ResponseRequest::SaveTodo {
                             turn,
                             text: output.clone(),
                             selection: false,
@@ -2438,13 +2438,13 @@ impl TranscriptView {
                         .child(native_code_core::response::local_clock(time)),
                 )
             });
-        if let Some(Err(error)) = self.note_feedback.get(&turn) {
+        if let Some(Err(error)) = self.todo_feedback.get(&turn) {
             row = row.child(
                 div()
-                    .id(("note-save-error", turn))
+                    .id(("todo-save-error", turn))
                     .role(Role::Alert)
                     .text_size(px(11.))
-                    .child(format!("Could not save note. {error}")),
+                    .child(format!("Could not save to-do. {error}")),
             );
         }
         if let Some((hover_turn, action)) = self.hovered_action
@@ -2454,9 +2454,9 @@ impl TranscriptView {
                 "copy" => (if copied { "Copied" } else { "Copy response" }.into(), None),
                 "note" => (
                     if saved {
-                        "Saved to Notes"
+                        "Saved to To-dos"
                     } else {
-                        "Save as note"
+                        "Save as to-do"
                     }
                     .into(),
                     None,
@@ -2587,8 +2587,8 @@ impl TranscriptView {
             highlight_bytes: 0,
             copied: None,
             copied_response: None,
-            note_pending: HashSet::new(),
-            note_feedback: HashMap::new(),
+            todo_pending: HashSet::new(),
+            todo_feedback: HashMap::new(),
             action_anchors: HashMap::new(),
             hovered_action: None,
             phase_tiles: HashMap::new(),

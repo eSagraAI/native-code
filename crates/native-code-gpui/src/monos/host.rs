@@ -15,6 +15,7 @@ enum Effect {
         Option<(i64, crate::pane_layout::Edge)>,
     ),
     Groups(String, Groups),
+    Todos,
 }
 fn text(v: &Value, key: &str, max: usize) -> Result<String, String> {
     v.get(key)
@@ -110,6 +111,11 @@ impl Monos {
                         Effect::Groups(project, groups) => {
                             let _ = this.owner.update(cx, |owner, cx| {
                                 owner.mono_apply_groups(project, groups, cx)
+                            });
+                        }
+                        Effect::Todos => {
+                            let _ = this.owner.update(cx, |owner, cx| {
+                                owner.todos_changed(cx);
                             });
                         }
                         Effect::Start(summary, settings, _prompt, draft, placement) => {
@@ -718,10 +724,13 @@ impl Monos {
             "soul.read" | "soul.update" | "memory.read" | "memory.search" | "memory.add"
             | "memory.replace" | "memory.remove" | "habits.list" | "habits.add"
             | "habits.update" | "habits.run" | "habits.remove" | "notes.list" | "notes.read"
-            | "notes.write" | "worktrees.list" | "worktrees.create" => {
+            | "notes.write" | "todos.list" | "todos.read" | "todos.create" | "todos.update"
+            | "todos.complete" | "todos.delete" | "worktrees.list" | "worktrees.create" => {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = mono.projects.clone();
+                let todos_mutation = action.starts_with("todos.")
+                    && !matches!(action.as_str(), "todos.list" | "todos.read");
                 self.call_work(call,target.clone(),move|store|{
                     let value=match action.as_str(){
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
@@ -736,10 +745,11 @@ if let Some(instructions)=input.get("instructions").and_then(Value::as_str){if i
 if let Some(schedule)=input.get("schedule"){h.schedule=serde_json::from_value(schedule.clone()).map_err(|e|e.to_string())?;h.schedule.validate()?;h.next_run_at=h.schedule.next(now_ms())?;}
 if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=enabled;if enabled{h.next_run_at=h.schedule.next(now_ms())?;}}}Ok(json!(h))})?},
                         "notes.list"|"notes.read"|"notes.write"=>app::notes_action(&*locked(&store)?,caller,&request,&action,&input,&projects)?,
+                        "todos.list"|"todos.read"|"todos.create"|"todos.update"|"todos.complete"|"todos.delete"=>app::todos_action(&*locked(&store)?,caller,&request,&action,&input,&projects)?,
                         "worktrees.list"=>json!(native_code_core::git::snapshot(Path::new(&project))?.worktrees.iter().map(|w|json!({"path":w.path,"branch":w.branch,"head":w.head,"main":w.main})).collect::<Vec<_>>()),
                         "worktrees.create"=>{let branch=text(&input,"branch",240)?;let tree=native_code_core::git::create_project_worktree(Path::new(&project),&branch,input.get("base").and_then(Value::as_str),flag(&input,"existing",false))?;json!({"path":tree.path,"branch":tree.branch})},
                         _=>unreachable!(),
-                    };Ok((value,Effect::None))
+                    };Ok((value,if todos_mutation {Effect::Todos}else{Effect::None}))
                 },cx);
                 return;
             }

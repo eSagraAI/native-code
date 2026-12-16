@@ -567,10 +567,10 @@ impl Shell {
                 .icon("search")
                 .toggle(self.workspace.sidebar_search_visible)
                 .into(),
-            MenuAction::new("sidebar-notes", "Notes")
-                .icon("note")
-                .toggle(self.workspace.sidebar_notes_visible)
-                .disabled(!self.workspace.preferences.notes)
+            MenuAction::new("sidebar-todos", "To-dos")
+                .icon("check-circle-2")
+                .toggle(self.workspace.sidebar_todos_visible)
+                .disabled(!self.workspace.preferences.todos)
                 .into(),
             MenuAction::new("sidebar-automations", "Automations")
                 .icon("zap")
@@ -600,7 +600,7 @@ impl Shell {
     pub(super) fn change_sidebar_option(&mut self, action: &str, cx: &mut Context<Self>) {
         let value = match action {
             "sidebar-search" => &mut self.workspace.sidebar_search_visible,
-            "sidebar-notes" => &mut self.workspace.sidebar_notes_visible,
+            "sidebar-todos" => &mut self.workspace.sidebar_todos_visible,
             "sidebar-automations" => &mut self.workspace.sidebar_automations_visible,
             "sidebar-inbox" => &mut self.workspace.sidebar_inbox_visible,
             "sidebar-monos" => &mut self.workspace.preferences.monos,
@@ -713,7 +713,7 @@ impl Shell {
                 [
                     ("New", "square-plus"),
                     ("Inbox", "inbox"),
-                    ("Notes", "note"),
+                    ("To-dos", "check-circle-2"),
                     ("Artifacts", "sticky-note"),
                     ("Automations", "zap"),
                 ]
@@ -721,8 +721,8 @@ impl Shell {
                 .filter(|(label, _)| match *label {
                     // Only the Focused layout lists New here.
                     "New" => focused,
-                    "Notes" => {
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
+                    "To-dos" => {
+                        self.workspace.preferences.todos && self.workspace.sidebar_todos_visible
                     }
                     "Artifacts" => true,
                     "Automations" => self.workspace.sidebar_automations_visible,
@@ -730,11 +730,6 @@ impl Shell {
                     _ => true,
                 })
                 .map(|(label, glyph)| {
-                    let glyph = if self.workspace.classic_layout && label == "Notes" {
-                        "file"
-                    } else {
-                        glyph
-                    };
                     let selected = if label == "New" {
                         blank_session
                     } else {
@@ -793,8 +788,8 @@ impl Shell {
                         .when_some(
                             match label {
                                 "New" => Some(format!("{MOD}T").into_any_element()),
-                                "Notes" => self
-                                    .note_count
+                                "To-dos" => self
+                                    .todo_count
                                     .map(|count| count.to_string().into_any_element()),
                                 "Artifacts" => self
                                     .artifact_count
@@ -835,7 +830,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, window, cx| match label {
                             "New" => this.new_chat(cx),
                             "Inbox" => this.open_inbox(window, cx),
-                            "Notes" => this.open_notes(window, cx),
+                            "To-dos" => this.open_todos(window, cx),
                             "Artifacts" => this.open_artifacts(window, cx),
                             "Automations" => this.open_automations(window, cx),
                             _ => (),
@@ -937,7 +932,7 @@ mod tests {
         for count in [0, 128] {
             window
                 .update(visual, |shell, _, cx| {
-                    shell.note_count = Some(count);
+                    shell.todo_count = Some(count);
                     shell.artifact_count = Some(count);
                     shell.notify_sidebar(cx);
                 })
@@ -950,11 +945,11 @@ mod tests {
                 .x;
             for selector in [
                 "sidebar-navigation-trailing-New",
-                "sidebar-navigation-trailing-Notes",
+                "sidebar-navigation-trailing-To-dos",
                 "sidebar-navigation-trailing-Artifacts",
             ] {
                 let trailing = visual.debug_bounds(selector).unwrap();
-                assert_eq!(trailing.center().x, axis, "{selector} with {count} notes");
+                assert_eq!(trailing.center().x, axis, "{selector} with {count} to-dos");
             }
         }
     }
@@ -1135,12 +1130,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sidebar_visibility_switches_stay_open_preserve_notes_and_survive_restart(
+    fn sidebar_visibility_switches_stay_open_preserve_todos_and_survive_restart(
         cx: &mut TestAppContext,
     ) {
         let (window, _, _) = super::super::tests::window(cx);
         window
-            .update(cx, |shell, w, cx| shell.open_notes(w, cx))
+            .update(cx, |shell, w, cx| shell.open_todos(w, cx))
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
@@ -1156,8 +1151,8 @@ mod tests {
             })
             .unwrap();
         let search = visual.debug_bounds("menu-action-sidebar-search").unwrap();
-        let notes = visual.debug_bounds("menu-action-sidebar-notes").unwrap();
-        assert!(search.bottom() <= notes.top());
+        let todos = visual.debug_bounds("menu-action-sidebar-todos").unwrap();
+        assert!(search.bottom() <= todos.top());
         let automations = visual
             .debug_bounds("menu-action-sidebar-automations")
             .unwrap();
@@ -1167,7 +1162,7 @@ mod tests {
         let compact = visual
             .debug_bounds("menu-action-compact-session-cards")
             .unwrap();
-        assert!(notes.bottom() <= automations.top() && automations.bottom() <= inbox.top());
+        assert!(todos.bottom() <= automations.top() && automations.bottom() <= inbox.top());
         assert!(inbox.bottom() <= monos.top() && monos.bottom() <= activity.top());
         assert!(
             activity.bottom() < compact.top(),
@@ -1175,7 +1170,7 @@ mod tests {
         );
         for (action, navigation) in [
             ("menu-action-sidebar-search", "sidebar-search-button"),
-            ("menu-action-sidebar-notes", "sidebar-navigation-Notes"),
+            ("menu-action-sidebar-todos", "sidebar-navigation-To-dos"),
             (
                 "menu-action-sidebar-automations",
                 "sidebar-navigation-Automations",
@@ -1196,16 +1191,16 @@ mod tests {
         }
         window
             .update(visual, |shell, _, cx| {
-                assert_eq!(shell.active_app_view, Some(app_views::AppView::Notes));
-                assert!(shell.notes.is_some());
+                assert_eq!(shell.active_app_view, Some(app_views::AppView::Todos));
+                assert!(shell.todos.is_some());
                 assert!(
-                    shell.workspace.preferences.notes,
-                    "hiding the shortcut leaves Notes enabled"
+                    shell.workspace.preferences.todos,
+                    "hiding the shortcut leaves To-dos enabled"
                 );
                 let menu = shell.menu.as_ref().unwrap().menu.read(cx);
                 for id in [
                     "sidebar-search",
-                    "sidebar-notes",
+                    "sidebar-todos",
                     "sidebar-automations",
                     "sidebar-inbox",
                     "sidebar-monos",
@@ -1216,7 +1211,7 @@ mod tests {
                 let saved = shell.latest_state.lock().unwrap().clone();
                 let restored = Workspace::restore(Some(&saved), &[], "/work/native-code");
                 assert!(!restored.sidebar_search_visible);
-                assert!(!restored.sidebar_notes_visible);
+                assert!(!restored.sidebar_todos_visible);
                 assert!(!restored.sidebar_automations_visible);
                 assert!(!restored.sidebar_inbox_visible);
                 assert!(!restored.preferences.monos);
@@ -1224,7 +1219,7 @@ mod tests {
             .unwrap();
         for (action, navigation) in [
             ("menu-action-sidebar-search", "sidebar-search-button"),
-            ("menu-action-sidebar-notes", "sidebar-navigation-Notes"),
+            ("menu-action-sidebar-todos", "sidebar-navigation-To-dos"),
             (
                 "menu-action-sidebar-automations",
                 "sidebar-navigation-Automations",

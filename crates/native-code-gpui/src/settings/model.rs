@@ -133,7 +133,7 @@ impl Section {
     }
     fn keywords(self) -> &'static str {
         match self {
-            Section::General => "version update sounds notifications notes rail",
+            Section::General => "version update sounds notifications notes todos to-dos tasks rail",
             Section::Connections => "ssh remote host machine server environment always on",
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
@@ -249,10 +249,10 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "notify alert toast permission reminder background",
     ),
     (
-        "notes",
+        "todos",
         Section::General,
-        "Notes",
-        "notebook markdown rail scratchpad",
+        "To-dos",
+        "todo to-do task tasks board checklist kanban rail notes legacy",
     ),
     (
         "quick-composer",

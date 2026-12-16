@@ -474,39 +474,43 @@ impl Btw {
                 });
                 self.close(window, cx);
             }
-            ResponseRequest::SaveNote {
+            ResponseRequest::SaveTodo {
                 turn,
                 text,
                 selection,
             } => {
                 let turn = *turn;
-                let note = native_code_core::response::Note {
-                    id: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_nanos() as u64,
-                    title: if *selection {
-                        native_code_core::notes::title(text)
-                    } else {
-                        "Side question".into()
-                    },
-                    body: text.clone(),
-                    tags: Vec::new(),
-                    source_session: self.session,
-                    source_cwd: self
-                        .active()
-                        .map(|thread| thread.cwd.clone())
-                        .unwrap_or_else(|| self.target.cwd.clone()),
+                let title = if *selection {
+                    native_code_core::notes::title(text)
+                } else {
+                    "Side question".into()
                 };
+                let body = text.clone();
+                let cwd = self
+                    .active()
+                    .map(|thread| thread.cwd.clone())
+                    .unwrap_or_else(|| self.target.cwd.clone());
+                let session_id = self.session;
                 let store = self.store.clone();
-                let work = cx
-                    .background_executor()
-                    .spawn(async move { locked(&store)?.save_note(&note) });
+                let work = cx.background_executor().spawn(async move {
+                    let store = locked(&store)?;
+                    let source_session_id = store.persisted_session_id(session_id).ok();
+                    store
+                        .create_todo(&native_code_core::todos::TodoCreate {
+                            title,
+                            body,
+                            project: Some(cwd)
+                                .filter(|path| native_code_core::notes::is_project(path)),
+                            source_session_id,
+                            ..Default::default()
+                        })
+                        .map(|_| ())
+                });
                 cx.spawn(async move |this, cx| {
                     let result = work.await;
                     let _ = this.update(cx, |this, cx| {
                         this.transcript
-                            .update(cx, |view, cx| view.note_result(turn, result, cx))
+                            .update(cx, |view, cx| view.todo_result(turn, result, cx))
                     });
                 })
                 .detach();

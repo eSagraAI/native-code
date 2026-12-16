@@ -29,7 +29,9 @@ worktrees.list {project?}
 worktrees.create {branch,base?,existing?,project?}
 folders.list {project?}
 folders.move {sessionId,folderId?,newFolderName?,project?}
-notes.list {limit?,offset?}; notes.read {id}; notes.write {id?,title?,body?,tags?}
+notes.list {limit?,offset?}; notes.read {id}; notes.write {id?,title?,body?,tags?}  (legacy Notes; prefer todos.* for work)
+todos.list {status?,project?,limit?,offset?}; todos.read {id}; todos.create {title,body?,status?,priority?,project?,tags?}
+todos.update {id,title?,body?,status?,priority?,project?,tags?}; todos.complete {id,done?}; todos.delete {id}
 artifacts.list {kind?,limit?,offset?}; artifacts.read {id}; artifacts.write {id?,kind:"document",title,body,summary?}
 soul.read {}; soul.update {text,expectedHash}
 memory.read {topic?}; memory.search {query,since?}; memory.add {fact,topic?,until?}; memory.replace {find,fact,topic?,until?}; memory.remove {find,topic?}
@@ -38,6 +40,7 @@ chat.card {type:"pr",repo?,number,note?} / {type:"session",sessionId,note?} / {t
 Ordinary Operator sessions are visible in project history. Mono launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
 sessions.read returns up to three prose exchanges and nextBefore for older turns; pass that turn ID as before. maxChars (200-6000) caps each message; a longer one has nextCharOffset, so read on by repeating the call with that value as charOffset (without limit, charOffset reads only the latest exchange).
 notes.write requires body for a new note; existing notes accept title, body or tags independently.
+To-dos are actionable work: status is backlog|todo|in_progress|done (default todo), priority is none|low|medium|high|urgent; project must be an assigned project; an empty project clears it on update. todos.complete defaults done:true and done:false reopens.
 Artifacts, memory, soul, habits, cards and notifyOnComplete:true require a Mono.
 The CLI returns {ok,result,requestId}. Retry uncertain mutations with the same request ID and identical input.
 Assigned projects alone may be addressed. Credentials are provided in the environment; never print them.
@@ -337,7 +340,7 @@ pub fn configure_codex(
 pub fn tool_definitions() -> Vec<Value> {
     vec![json!({
         "name": "app",
-        "description": format!("Run a Native Code app action: sessions, worktrees, folders, notes, artifacts, soul, memory, habits and chat cards. Pass the action name and its JSON input. Retry an uncertain mutation with the same requestId and identical input.\n\n{HELP}"),
+        "description": format!("Run a Native Code app action: sessions, worktrees, folders, to-dos, artifacts, legacy notes, soul, memory, habits and chat cards. Pass the action name and its JSON input. Retry an uncertain mutation with the same requestId and identical input.\n\n{HELP}"),
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -17,6 +17,7 @@ enum Effect {
     Start(Box<(Session, Settings, bool, bool, Placement)>),
     Groups(String, native_code_core::session_groups::Groups),
     Archive(i64),
+    Todos,
 }
 impl Shell {
     pub(super) fn init_app_bridge(&mut self, cx: &mut Context<Self>) {
@@ -123,6 +124,7 @@ impl Shell {
                                 this.close_pane(id, window, cx);
                             }
                         }
+                        Effect::Todos => this.todos_changed(cx),
                     }
                     this.invalidate_chrome(cx);
                     cx.notify();
@@ -175,6 +177,8 @@ impl Shell {
                     | "folders.list"
                     | "notes.list"
                     | "notes.read"
+                    | "todos.list"
+                    | "todos.read"
                     | "worktrees.list"
             )
         {
@@ -539,6 +543,31 @@ impl Shell {
                 );
                 return;
             }
+            "todos.list" | "todos.read" | "todos.create" | "todos.update" | "todos.complete"
+            | "todos.delete" => {
+                let caller = call.session;
+                let request = call.request_id.clone();
+                let mutate = !matches!(action.as_str(), "todos.list" | "todos.read");
+                let scope = project.clone();
+                self.app_background(
+                    call,
+                    move |store| {
+                        Ok((
+                            app::todos_action(
+                                &*locked(&store)?,
+                                caller,
+                                &request,
+                                &action,
+                                &input,
+                                &[scope],
+                            )?,
+                            if mutate { Effect::Todos } else { Effect::None },
+                        ))
+                    },
+                    cx,
+                );
+                return;
+            }
             "folders.list" => Ok(
                 json!({"cwd":project,"folders":self.groups.get(&project).cloned().unwrap_or_default().folders.iter().map(|f|json!({"id":f.id,"name":f.name,"sessionIds":f.session_ids})).collect::<Vec<_>>()}),
             ),
@@ -618,6 +647,8 @@ fn mutating(action: &str) -> bool {
             | "folders.list"
             | "notes.list"
             | "notes.read"
+            | "todos.list"
+            | "todos.read"
             | "worktrees.list"
     )
 }

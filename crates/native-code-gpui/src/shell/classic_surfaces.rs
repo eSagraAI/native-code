@@ -37,17 +37,7 @@ impl Shell {
             .pl(px(inset))
             .pr(px(12. + self.window_controls))
             .gap_2()
-            .child(
-                icon(
-                    if view == app_views::AppView::Notes {
-                        "file"
-                    } else {
-                        view.icon()
-                    },
-                    14.,
-                )
-                .text_color(content(0.45)),
-            )
+            .child(icon(view.icon(), 14.).text_color(content(0.45)))
             .child(
                 div()
                     .debug_selector(|| "classic-app-surface-title".into())

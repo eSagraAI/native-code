@@ -1,6 +1,6 @@
 //! Application destinations share one navigation and focus boundary.
 use super::*;
-use crate::{artifacts, automations, inbox, notes};
+use crate::{artifacts, automations, inbox, todos};
 
 pub(super) use crate::workspace::AppView;
 
@@ -12,7 +12,7 @@ impl Shell {
     pub(super) fn app_view_label(&self) -> Option<&'static str> {
         self.active_app_view.map(|view| match view {
             AppView::Inbox => "Inbox",
-            AppView::Notes => "Notes",
+            AppView::Todos => "To-dos",
             AppView::Artifacts => "Artifacts",
             AppView::Automations => "Automations",
         })
@@ -130,19 +130,19 @@ impl Shell {
                 this.open_title_tab(&TitleTab::App(view), window, cx);
             }))
     }
-    /// Reads how many notes the store holds for the sidebar's Notes row.
-    pub(super) fn load_note_count(&mut self, cx: &mut Context<Self>) {
+    /// Reads how many open To-dos the store holds for the sidebar's row.
+    pub(super) fn load_todo_count(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { locked(&store)?.list_notes().map(|notes| notes.len()) });
+            .spawn(async move { locked(&store)?.todo_open_count() });
         cx.spawn(async move |this, cx| {
             let Ok(count) = work.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                if this.note_count != Some(count) {
-                    this.note_count = Some(count);
+                if this.todo_count != Some(count) {
+                    this.todo_count = Some(count);
                     this.notify_sidebar(cx);
                 }
             });
@@ -150,11 +150,54 @@ impl Shell {
         .detach();
     }
 
+    pub(super) fn todo_sessions(&self) -> HashMap<i64, String> {
+        self.session_summaries
+            .iter()
+            .map(|(id, summary)| (*id, summary.title.clone()))
+            .collect()
+    }
+
+    /// Re-reads the open To-dos view with fresh context and data.
+    pub(super) fn refresh_todos_view(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = &self.todos {
+            let sessions = self.todo_sessions();
+            let cwd = self.workspace.project.clone();
+            let projects = self.workspace.projects.clone();
+            let appearances = self.workspace.project_appearance.clone();
+            view.update(cx, |view, cx| {
+                view.set_context(cwd, projects, appearances, sessions, cx);
+                view.refresh(cx);
+            });
+        }
+    }
+
+    /// Called after agents, Bots or the view itself change To-dos so both the
+    /// board and the sidebar counter update without a reload.
+    pub(crate) fn todos_changed(&mut self, cx: &mut Context<Self>) {
+        self.load_todo_count(cx);
+        self.refresh_todos_view(cx);
+    }
+
+    /// Test-visible snapshot of the open board and its sidebar counter.
+    #[cfg(test)]
+    pub(crate) fn todos_for_test(
+        &self,
+        cx: &App,
+    ) -> (Vec<native_code_core::todos::Todo>, Option<usize>) {
+        (
+            self.todos
+                .as_ref()
+                .map(|view| view.read(cx).items().to_vec())
+                .unwrap_or_default(),
+            self.todo_count,
+        )
+    }
+
     pub(super) fn leave_app_views(&mut self, cx: &mut Context<Self>) {
-        if self.active_app_view == Some(AppView::Notes)
-            && let Some(notes) = &self.notes
+        if self.active_app_view == Some(AppView::Todos)
+            && let Some(view) = &self.todos
         {
-            notes.update(cx, |notes, cx| notes.flush(cx));
+            view.update(cx, |view, cx| view.flush(cx));
         }
         if self.active_app_view == Some(AppView::Artifacts)
             && let Some(page) = &self.artifacts_page
@@ -223,7 +266,7 @@ impl Shell {
 
     pub(super) fn app_view_body(&self) -> Option<AnyElement> {
         match self.active_app_view? {
-            AppView::Notes => self.notes.clone().map(IntoElement::into_any_element),
+            AppView::Todos => self.todos.clone().map(IntoElement::into_any_element),
             AppView::Inbox => self.inbox.clone().map(IntoElement::into_any_element),
             AppView::Artifacts => self
                 .artifacts_page
@@ -235,7 +278,7 @@ impl Shell {
 
     pub(super) fn focus_app_view(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let focus = match self.active_app_view {
-            Some(AppView::Notes) => self.notes.as_ref().map(|view| view.focus_handle(cx)),
+            Some(AppView::Todos) => self.todos.as_ref().map(|view| view.focus_handle(cx)),
             Some(AppView::Inbox) => self.inbox.as_ref().map(|view| view.focus_handle(cx)),
             Some(AppView::Artifacts) => self
                 .artifacts_page
@@ -311,40 +354,55 @@ impl Shell {
         self.show_app_view(AppView::Artifacts, window, cx);
     }
 
-    pub(super) fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_todos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prepare_app_view(window, cx);
-        if self.notes.is_none() {
-            let view = cx.new(|cx| notes::Notes::new(self.store.clone(), cx));
+        if self.todos.is_none() {
+            let view = cx.new(|cx| todos::Todos::new(self.store.clone(), cx));
             self.app_view_events.push(cx.subscribe_in(
                 &view,
                 window,
-                |this, _, event: &notes::Event, window, cx| match event {
-                    notes::Event::Close => this.close_app_view(window, cx),
-                    notes::Event::OpenSource(id) => this.open(*id, window, cx),
-                    notes::Event::AddToChat(note) => this.note_to_chat(note.clone(), window, cx),
+                |this, _, event: &todos::Event, window, cx| match event {
+                    todos::Event::Close => this.close_app_view(window, cx),
+                    todos::Event::Changed => this.load_todo_count(cx),
+                    todos::Event::OpenThread(id) => {
+                        let id = *id;
+                        if !this.session_summaries.contains_key(&id) {
+                            let summary = locked(&this.store).ok().and_then(|store| {
+                                store
+                                    .sessions()
+                                    .ok()?
+                                    .into_iter()
+                                    .find(|summary| summary.id == id)
+                            });
+                            if let Some(summary) = summary {
+                                this.add(summary, cx);
+                            }
+                        }
+                        if this.session_summaries.contains_key(&id) {
+                            this.open(id, window, cx);
+                        } else {
+                            this.error = Some("Linked thread is no longer available.".into());
+                            cx.notify();
+                        }
+                    }
+                    todos::Event::StartThread { todo, worktree } => {
+                        this.work_on_todo(todo.as_ref().clone(), *worktree, window, cx)
+                    }
                 },
             ));
             self.app_view_events
-                .push(cx.observe(&view, |this, notes, cx| {
-                    if let Some(count) = notes.read(cx).count()
-                        && this.note_count != Some(count)
+                .push(cx.observe(&view, |this, view, cx| {
+                    if let Some(count) = view.read(cx).count()
+                        && this.todo_count != Some(count)
                     {
-                        this.note_count = Some(count);
+                        this.todo_count = Some(count);
                         this.notify_sidebar(cx);
                     }
                 }));
-            self.notes = Some(view);
+            self.todos = Some(view);
         }
-        if let Some(notes) = &self.notes {
-            let cwd = self.workspace.project.clone();
-            let projects = self.workspace.projects.clone();
-            notes.update(cx, |notes, cx| {
-                notes.set_appearances(self.workspace.project_appearance.clone(), cx);
-                notes.set_context(cwd, projects, cx);
-                notes.refresh(cx);
-            });
-        }
-        self.show_app_view(AppView::Notes, window, cx);
+        self.refresh_todos_view(cx);
+        self.show_app_view(AppView::Todos, window, cx);
     }
 
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -456,20 +514,22 @@ impl Shell {
         self.show_app_view(AppView::Automations, window, cx);
     }
 
-    fn note_to_chat(
+    /// Opens a new conversation for a To-do in its project: title derived from
+    /// the To-do, prompt pre-loaded with its details, and a bidirectional link.
+    fn work_on_todo(
         &mut self,
-        note: native_code_core::notes::Note,
-        window: &mut Window,
+        todo: native_code_core::todos::Todo,
+        worktree: bool,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cwd = note
-            .source_cwd
+        let cwd = todo
+            .project
             .clone()
-            .filter(|path| !path.is_empty())
+            .filter(|path| native_code_core::notes::is_project(path))
             .unwrap_or_else(|| self.workspace.project.clone());
         let choice = self.new_chat_choice(&cwd);
         let kind = choice.kind;
-        let store = self.store.clone();
         let settings = native_code_core::agent::Settings {
             model: choice.model,
             effort: crate::conversation::preferred_effort(kind.id(), cx),
@@ -483,33 +543,51 @@ impl Shell {
             account: crate::accounts::get(cx)
                 .map(|accounts| accounts.read(cx).selected(kind, &cwd))
                 .unwrap_or_default(),
+            new_worktree: worktree,
             ..Default::default()
         };
-        self.leave_app_views(cx);
+        let title = todo.thread_title();
+        let prompt = todo.thread_prompt();
+        let todo_id = todo.id.clone();
+        let provider = kind.id().to_owned();
+        let store = self.store.clone();
         self.navigation_revision += 1;
         let revision = self.navigation_revision;
         let work = cx.background_executor().spawn(async move {
-            let store = locked(&store)?;
-            let mut summary = store.create(kind.id(), &cwd)?;
-            if !note.title.trim().is_empty() {
-                store.title(summary.id, &note.title)?;
-                summary.title = note.title.clone();
+            if !std::path::Path::new(&cwd).is_dir() {
+                return Err(format!(
+                    "The project folder for this to-do is not available: {cwd}"
+                ));
             }
-            store.save_agent_settings(summary.id, &settings)?;
-            Ok::<_, String>((summary, settings, note))
+            let mut store = locked(&store)?;
+            let mut summary = store.create(&provider, &cwd)?;
+            let result = (|| -> Result<(), String> {
+                summary.title = title.clone();
+                store.title(summary.id, &title)?;
+                store.save_agent_settings(summary.id, &settings)?;
+                store.attach_todo_session(&todo_id, summary.id, Some(&provider), true)?;
+                Ok(())
+            })();
+            if let Err(error) = result {
+                let _ = store.delete(summary.id);
+                return Err(error);
+            }
+            Ok::<_, String>((summary, settings, prompt))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((summary, settings, note)) => {
+                Ok((summary, settings, prompt)) => {
                     let id = summary.id;
                     this.add(summary, cx);
-                    this.sessions[&id].update(cx, |view, cx| {
-                        view.seed_new_settings(settings, cx);
-                        view.input.update(cx, |input, cx| {
-                            input.set_text(format!("@note/{} ", note.slug), cx)
+                    if let Some(view) = this.sessions.get(&id) {
+                        view.update(cx, |view, cx| {
+                            view.seed_new_settings(settings, cx);
+                            view.input
+                                .update(cx, |input, cx| input.set_text(prompt.clone(), cx));
                         });
-                    });
+                    }
+                    this.todos_changed(cx);
                     if this.navigation_revision == revision {
                         this.activate_session(id, window, cx);
                     }
@@ -522,8 +600,6 @@ impl Shell {
             });
         })
         .detach();
-        self.update_chat_visibility(cx);
-        self.focus_active(window, cx);
     }
 
     fn start_inbox_session(

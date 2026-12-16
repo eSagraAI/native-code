@@ -252,7 +252,7 @@ impl SettingsView {
                 "sounds"
                     | "notifications"
                     | "tab-animations"
-                    | "notes"
+                    | "todos"
                     | "quick-composer"
                     | "working-agents"
                     | "action-opens-terminal"

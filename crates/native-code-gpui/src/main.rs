@@ -58,7 +58,6 @@ mod metal_tests;
 mod mobile;
 mod modal;
 mod monos;
-mod notes;
 mod notifications;
 mod pane_layout;
 mod pane_motion;
@@ -95,6 +94,7 @@ mod tab_motion;
 mod tab_tile;
 mod terminal;
 mod theme;
+mod todos;
 #[cfg(target_os = "macos")]
 mod traffic_lights;
 mod transcript;
@@ -314,6 +314,7 @@ fn main() {
     let mut chat_fixture = false;
     let mut visual_fixture = false;
     let mut artifact_fixture = false;
+    let mut todo_fixture = false;
     // Development stays separate; release builds use the installed app's data.
     let mut use_desktop = bundle_uses_desktop_data().unwrap_or(!cfg!(debug_assertions));
     let mut desktop_db = native_code_core::store::desktop_database();
@@ -326,6 +327,7 @@ fn main() {
             "--chat-fixture" => chat_fixture = true,
             "--visual-fixture" => visual_fixture = true,
             "--artifact-fixture" => artifact_fixture = true,
+            "--todo-fixture" => todo_fixture = true,
             "--dev-data" => use_desktop = false,
             "--native-code-data" => {
                 use_desktop = true;
@@ -350,7 +352,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "native-code [--cwd PATH] [--dev-data | --native-code-data | --native-code-db PATH | --legacy-data | --legacy-db PATH]\nDevelopment builds use a separate database; release builds use the installed Native Code database.\n--dev-data opens an isolated development database under Native Code Development.\n--native-code-data opens the installed desktop database (ai.esagra.nativecode/native-code.db).\n--native-code-db PATH opens a specific desktop database.\n--legacy-data opens the legacy desktop database from the original app.\n--legacy-db PATH opens a specific legacy-schema database.\n--fixture, --chat-fixture, --visual-fixture and --artifact-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nartifact docs prints the artifact guide; artifact publish/update publish into a live session.\nvisual-mcp runs the session visual and artifact tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "native-code [--cwd PATH] [--dev-data | --native-code-data | --native-code-db PATH | --legacy-data | --legacy-db PATH]\nDevelopment builds use a separate database; release builds use the installed Native Code database.\n--dev-data opens an isolated development database under Native Code Development.\n--native-code-data opens the installed desktop database (ai.esagra.nativecode/native-code.db).\n--native-code-db PATH opens a specific desktop database.\n--legacy-data opens the legacy desktop database from the original app.\n--legacy-db PATH opens a specific legacy-schema database.\n--fixture, --chat-fixture, --visual-fixture, --artifact-fixture and --todo-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nartifact docs prints the artifact guide; artifact publish/update publish into a live session.\nvisual-mcp runs the session visual and artifact tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
                 );
                 return;
             }
@@ -360,7 +362,9 @@ fn main() {
             }
         }
     }
-    if use_desktop && (fixture || chat_fixture || visual_fixture || artifact_fixture) {
+    if use_desktop
+        && (fixture || chat_fixture || visual_fixture || artifact_fixture || todo_fixture)
+    {
         eprintln!(
             "Fixtures require --dev-data; they cannot be written into your Native Code database."
         );
@@ -478,6 +482,13 @@ fn main() {
             .unwrap();
         let transcript = fixtures::artifacts(&db, &s);
         db.write_rows(s.id, 0, &transcript.rows).unwrap();
+    }
+    if todo_fixture {
+        let s = db.create("codex", &cwd).expect("create todo fixture");
+        db.title(s.id, "Polish release readiness report").unwrap();
+        db.write_rows(s.id, 0, &fixtures::todo_thread().rows)
+            .unwrap();
+        fixtures::todos(&db, &s);
     }
     if visual_fixture {
         let s = db.create("codex", &cwd).expect("create visual fixture");

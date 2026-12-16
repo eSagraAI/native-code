@@ -49,6 +49,8 @@ mod terminal_dock;
 mod terminal_panes;
 use terminal_panes::terminal_drag_ghost;
 mod title_tabs;
+#[cfg(test)]
+mod todos_tests;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_chrome;
 mod worktrees;
@@ -57,7 +59,6 @@ use crate::{
     conversation::{Conversation, SessionChanged},
     hub::{HubAction, HubToolId},
     input,
-    notes::Notes,
     pane_layout::{Edge, LayoutLeaf, Rect, SplitDir},
     pane_motion::PaneSlide,
     pickers::{ProjectPicked, ProjectPicker},
@@ -73,6 +74,7 @@ use crate::{
     tab_tile::{Face, NARROW_TAB, TAB_TILE, TAB_TILE_GAP, mark_tile},
     terminal::{Terminal, TerminalEvent},
     theme::*,
+    todos::Todos,
     usage_footer::UsageFooter,
     workspace::{DockSide, TitleTab, VisitHistory, Workspace, project_name},
 };
@@ -140,7 +142,7 @@ actions!(
         GoToFile,
         OpenCommandPalette,
         OpenInbox,
-        OpenNotes,
+        OpenTodos,
         CheckForUpdates,
         MinimizeWindow,
         ZoomWindow,
@@ -724,9 +726,9 @@ pub(crate) struct Shell {
     folder_picker: Option<session_folders::Open>,
     pending_folder: Option<(i64, AnchorSlot)>,
     _session_clock: gpui::Task<()>,
-    notes: Option<Entity<Notes>>,
-    /// The sidebar's Notes count; `None` until the store has answered.
-    note_count: Option<usize>,
+    todos: Option<Entity<Todos>>,
+    /// The sidebar's open To-dos count; `None` until the store has answered.
+    todo_count: Option<usize>,
     artifacts_page: Option<Entity<crate::artifacts::Artifacts>>,
     artifact_count: Option<usize>,
     inbox: Option<Entity<crate::inbox::Inbox>>,
@@ -1143,8 +1145,8 @@ impl Shell {
             folder_picker: None,
             pending_folder: None,
             _session_clock: session_clock,
-            notes: None,
-            note_count: None,
+            todos: None,
+            todo_count: None,
             artifacts_page: None,
             artifact_count: None,
             inbox: None,
@@ -1266,7 +1268,7 @@ impl Shell {
             this.scan_external_editors(cx);
         }
         this.observe_accounts(cx);
-        this.load_note_count(cx);
+        this.load_todo_count(cx);
         this.load_artifact_count(cx);
         this.observe_picker_preferences(cx);
         let mono_owner = cx.weak_entity();
@@ -1490,6 +1492,7 @@ impl Shell {
                 this.sync_search_session(id, cx);
                 this.orchestration_session_changed(id, cx);
                 this.automation_session_changed(id, cx);
+                this.load_todo_count(cx);
                 this.sync_review_locks(cx);
                 this.refresh_session_mark(id, cx);
                 this.notification_session_changed(id, cx);
@@ -9326,7 +9329,7 @@ impl Render for Shell {
                 this.open_settings(crate::settings::Section::General, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenNotes, window, cx| this.open_notes(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenTodos, window, cx| this.open_todos(window, cx)))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
                 this.notification_state
                     .updater
@@ -10201,9 +10204,9 @@ mod tests {
         let (window, a, b) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.open_notes(w, cx);
+                shell.open_todos(w, cx);
                 shell.close(a, w, cx);
-                assert!(shell.notes.is_some());
+                assert!(shell.todos.is_some());
                 assert_eq!(shell.workspace.active, Some(b));
                 assert_eq!(shell.workspace.project, "/work/native-code");
             })
@@ -10223,9 +10226,9 @@ mod tests {
                 shell.open(a, w, cx);
                 shell.workspace.split(c, SplitDir::Right);
                 shell.open(b, w, cx);
-                shell.open_notes(w, cx);
+                shell.open_todos(w, cx);
                 shell.close_pane(a, w, cx);
-                assert!(shell.notes.is_some());
+                assert!(shell.todos.is_some());
                 assert_eq!(shell.workspace.active, Some(b));
                 assert_eq!(shell.workspace.tabs, [c, b]);
                 assert_eq!(shell.workspace.project, "/work/native-code");
@@ -10908,7 +10911,7 @@ mod tests {
                 .unwrap();
         }
         window
-            .update(cx, |shell, w, cx| shell.open_notes(w, cx))
+            .update(cx, |shell, w, cx| shell.open_todos(w, cx))
             .unwrap();
         cx.run_until_parked();
         window
@@ -12450,7 +12453,7 @@ mod tests {
         })
         .unwrap();
         cx.run_until_parked();
-        assert_eq!(root.read_with(cx, |s, _| s.sidebar_hover), Some("Notes"));
+        assert_eq!(root.read_with(cx, |s, _| s.sidebar_hover), Some("To-dos"));
         assert_eq!(transcript.read_with(cx, |t, _| t.render_passes), before);
     }
     #[gpui::test]

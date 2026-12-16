@@ -286,6 +286,7 @@ impl Store {
         }
         if !read_only {
             super::artifacts::ensure(&conn)?;
+            super::todos::ensure(&conn)?;
         }
         let (extras, extras_db) = settings::open(path, read_only)?;
         let store = Self {
@@ -317,6 +318,9 @@ impl Store {
             store.shared_register(&sql(id)?)?;
         }
         drop(query);
+        if !read_only {
+            store.migrate_notes_to_todos()?;
+        }
         Ok(store)
     }
     pub fn uses_desktop_schema(&self) -> bool {

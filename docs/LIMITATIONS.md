@@ -122,7 +122,7 @@ Advertencias:
 | Archivos y Git | Comprobaciones visuales de plataforma e IME; alojamiento de medios en Linux/Windows; checkpoints fuera de Git; Undo/Keep por archivo en checkpoints e integración con checkpoints de orquestación. |
 | Cuentas y ajustes | Comprobaciones en vivo de autenticación OAuth/MCP y comportamiento restante de ajustes por plataforma. |
 | Inbox | Comprobaciones de ejecución/visuales, vídeo en línea, avisos de actualizaciones vinculadas y evidencia/reparación de CI más rica. |
-| Notas | Comprobaciones de ejecución/visuales y presentación de tarjetas de notas en el composer. |
+| To-dos | Comprobaciones visuales de plataforma/IME, fechas de vencimiento o recordatorios propios (no incluidos) y sincronización móvil. La tabla y las herramientas `notes.*` heredadas siguen disponibles sin pérdida; las notas creadas después de la migración no se copian solas a To-dos. |
 | Automatizaciones | Comprobaciones de planificador, proveedor y recuperación; la implementación actual solo tiene revisión de código. |
 | Bots | Comprobaciones con datos existentes, heartbeat y delegación en segundo plano en vivo, accesibilidad de visuales/documentos nativos, interacciones de documentos flotantes y recuperación duradera de orquestación. |
 | Conexiones remotas | Instalación/actualización en máquina real, restauración de datos existentes y comprobaciones multiplataforma; además, el host (`host/`) es una fuente heredada que aún no compila de forma autónoma (F4). |

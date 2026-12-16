@@ -12,6 +12,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "worktrees.create"=>"branch base existing project",
         "folders.move"=>"sessionId folderId newFolderName project",
         "notes.list"=>"limit offset","notes.read"=>"id","notes.write"=>"id title body tags",
+        "todos.list"=>"status project limit offset","todos.read"=>"id",
+        "todos.create"=>"title body status priority project tags",
+        "todos.update"=>"id title body status priority project tags",
+        "todos.complete"=>"id done","todos.delete"=>"id",
         "artifacts.list"=>"kind limit offset","artifacts.read"=>"id","artifacts.write"=>"id kind title body summary",
         "soul.update"=>"text expectedHash","memory.read"=>"topic","memory.search"=>"query since",
         "memory.add"=>"fact topic until","memory.replace"=>"find fact topic until","memory.remove"=>"find topic",
@@ -23,7 +27,15 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if !fields.split_whitespace().any(|f| f == key) {
             return Err(format!("{action} does not take {key}"));
         }
-        if ["draft", "reveal", "notifyOnComplete", "existing", "enabled"].contains(&key.as_str())
+        if [
+            "draft",
+            "reveal",
+            "notifyOnComplete",
+            "existing",
+            "enabled",
+            "done",
+        ]
+        .contains(&key.as_str())
             && !value.is_boolean()
         {
             return Err(format!("{key} must be true or false"));
@@ -48,6 +60,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "notifyOnComplete",
             "existing",
             "enabled",
+            "done",
             "before",
             "limit",
             "offset",
@@ -105,14 +118,33 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }
     if input.get("tags").is_some_and(|v| {
         v.as_array().is_none_or(|a| {
-            a.len() > crate::notes::MAX_TAGS
+            a.len() > crate::todos::MAX_TAGS
                 || a.iter().any(|v| {
                     v.as_str()
-                        .is_none_or(|s| s.len() > crate::notes::MAX_TAG_LENGTH)
+                        .is_none_or(|s| s.len() > crate::todos::MAX_TAG_LENGTH)
                 })
         })
     }) {
         return Err("tags must be an array of up to 20 short strings".into());
+    }
+    if action.starts_with("todos.") {
+        if input.get("status").is_some_and(|v| {
+            v.as_str()
+                .and_then(crate::todos::TodoStatus::from_id)
+                .is_none()
+        }) {
+            return Err("status must be backlog, todo, in_progress or done".into());
+        }
+        if input.get("priority").is_some_and(|v| {
+            v.as_str()
+                .and_then(crate::todos::TodoPriority::from_id)
+                .is_none()
+        }) {
+            return Err("priority must be none, low, medium, high or urgent".into());
+        }
+        if input.get("id").is_some_and(|v| v.as_str().is_none()) {
+            return Err("id must be a to-do ID".into());
+        }
     }
     Ok(())
 }

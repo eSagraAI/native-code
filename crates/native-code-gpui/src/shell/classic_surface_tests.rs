@@ -6,7 +6,7 @@ use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 #[derive(Clone, Copy, Debug)]
 enum Surface {
     Inbox,
-    Notes,
+    Todos,
     Artifacts,
     Automations,
     Search,
@@ -17,7 +17,7 @@ impl Surface {
     fn open(self, shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
         match self {
             Self::Inbox => shell.open_inbox(window, cx),
-            Self::Notes => shell.open_notes(window, cx),
+            Self::Todos => shell.open_todos(window, cx),
             Self::Artifacts => shell.open_artifacts(window, cx),
             Self::Automations => {
                 // An empty in-memory service keeps this navigation test
@@ -45,7 +45,7 @@ impl Surface {
 
     fn close(self, shell: &mut Shell, session: i64, window: &mut Window, cx: &mut Context<Shell>) {
         match self {
-            Self::Inbox | Self::Notes | Self::Artifacts | Self::Automations => {
+            Self::Inbox | Self::Todos | Self::Artifacts | Self::Automations => {
                 shell.close_app_view(window, cx)
             }
             Self::Search => shell.close_app_search(window, cx),
@@ -304,8 +304,8 @@ fn original_app_surfaces_inbox_uses_own_header_and_restores_sessions(cx: &mut Te
 }
 
 #[gpui::test]
-fn original_app_surfaces_notes_uses_own_header_and_restores_sessions(cx: &mut TestAppContext) {
-    assert_original_surface(Surface::Notes, cx);
+fn original_app_surfaces_todos_uses_own_header_and_restores_sessions(cx: &mut TestAppContext) {
+    assert_original_surface(Surface::Todos, cx);
 }
 
 #[gpui::test]
@@ -697,7 +697,7 @@ fn original_app_surfaces_keep_icon_rail_and_remember_closed_sessions(cx: &mut Te
     assert_eq!(sessions_forward.right(), px(TRAFFIC_LIGHTS + 72.));
     for surface in [
         Surface::Inbox,
-        Surface::Notes,
+        Surface::Todos,
         Surface::Artifacts,
         Surface::Automations,
         Surface::Search,
@@ -822,7 +822,7 @@ fn original_app_surfaces_leave_both_new_layout_styles_tabbed(cx: &mut TestAppCon
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         for surface in [
             Surface::Inbox,
-            Surface::Notes,
+            Surface::Todos,
             Surface::Artifacts,
             Surface::Automations,
             Surface::Search,
@@ -843,7 +843,7 @@ fn original_app_surfaces_leave_both_new_layout_styles_tabbed(cx: &mut TestAppCon
             );
             let app = match surface {
                 Surface::Inbox => Some(app_views::AppView::Inbox),
-                Surface::Notes => Some(app_views::AppView::Notes),
+                Surface::Todos => Some(app_views::AppView::Todos),
                 Surface::Artifacts => Some(app_views::AppView::Artifacts),
                 Surface::Automations => Some(app_views::AppView::Automations),
                 _ => None,
@@ -889,7 +889,7 @@ fn new_layout_app_tabs_survive_frame_changes_and_close_like_session_tabs(cx: &mu
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         for surface in [
             Surface::Inbox,
-            Surface::Notes,
+            Surface::Todos,
             Surface::Artifacts,
             Surface::Automations,
         ] {
@@ -902,7 +902,7 @@ fn new_layout_app_tabs_survive_frame_changes_and_close_like_session_tabs(cx: &mu
             .update(visual, |shell, _, cx| {
                 for app in [
                     app_views::AppView::Inbox,
-                    app_views::AppView::Notes,
+                    app_views::AppView::Todos,
                     app_views::AppView::Artifacts,
                     app_views::AppView::Automations,
                 ] {
@@ -926,7 +926,7 @@ fn new_layout_app_tabs_survive_frame_changes_and_close_like_session_tabs(cx: &mu
         visual.refresh().unwrap();
         for app in [
             app_views::AppView::Inbox,
-            app_views::AppView::Notes,
+            app_views::AppView::Todos,
             app_views::AppView::Artifacts,
             app_views::AppView::Automations,
         ] {

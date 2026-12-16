@@ -258,7 +258,7 @@ impl TranscriptView {
         map(&mut self.prepared_parsers, f);
         map(&mut self.entrances, f);
         map(&mut self.reactions, f);
-        map(&mut self.note_feedback, f);
+        map(&mut self.todo_feedback, f);
         map(&mut self.phases, f);
         map(&mut self.phase_scrolls, f);
         map(&mut self.work_folds, f);
@@ -270,7 +270,7 @@ impl TranscriptView {
         for target in self.fold_targets.values_mut() {
             *target = target.and_then(f);
         }
-        set(&mut self.note_pending, f);
+        set(&mut self.todo_pending, f);
         set(&mut self.expanded, f);
         set(&mut self.expanded_prompts, f);
         set(&mut self.clamped_prompts, f);
@@ -392,7 +392,7 @@ impl TranscriptView {
             || self.history_position.is_some()
             || !self.pending.is_empty()
             || self.saved_draft.is_some()
-            || !self.note_pending.is_empty()
+            || !self.todo_pending.is_empty()
             || self.target_action.is_some()
         {
             return false;
@@ -787,9 +787,9 @@ mod tests {
             view.streaming = true;
             assert!(!view.suspend_history(cx));
             view.streaming = false;
-            view.note_pending.insert(1);
+            view.todo_pending.insert(1);
             assert!(!view.suspend_history(cx));
-            view.note_pending.clear();
+            view.todo_pending.clear();
             assert!(view.suspend_history(cx));
             view.restore_history(Vec::new(), cx);
             assert!(view.source.is_empty());

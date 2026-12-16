@@ -952,6 +952,83 @@ fn floating_chat_leaves_the_workspace_selection_alone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn mono_todo_actions_update_the_store_and_the_open_board(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.window
+        .update(cx, |shell, window, cx| shell.open_todos(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let created = call(
+        &s,
+        "todo-create",
+        "todos.create",
+        json!({"title":"Follow up with design","body":"Share the board mock","priority":"high","tags":["Bot"]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["status"], "todo");
+    assert_eq!(created["priority"], "high");
+    assert_eq!(created["project"], s.project);
+    assert_eq!(created["tags"], json!(["bot"]));
+    cx.run_until_parked();
+    s.window
+        .read_with(cx, |shell, cx| {
+            let (todos, badge) = shell.todos_for_test(cx);
+            assert!(todos.iter().any(|todo| todo.id == id));
+            assert_eq!(badge, Some(1));
+        })
+        .unwrap();
+    let updated = call(
+        &s,
+        "todo-update",
+        "todos.update",
+        json!({"id": id, "priority": "urgent", "body": "Updated by the Bot"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(updated["priority"], "urgent");
+    assert_eq!(updated["title"], "Follow up with design");
+    let completed = call(&s, "todo-complete", "todos.complete", json!({"id": id}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed["status"], "done");
+    cx.run_until_parked();
+    s.window
+        .read_with(cx, |shell, cx| {
+            let (todos, badge) = shell.todos_for_test(cx);
+            assert_eq!(
+                todos.iter().find(|todo| todo.id == id).unwrap().status,
+                native_code_core::todos::TodoStatus::Done
+            );
+            assert_eq!(badge, Some(0));
+        })
+        .unwrap();
+    let page = call(&s, "todo-list", "todos.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(page["total"], 1);
+    assert!(
+        call(
+            &s,
+            "todo-bad-field",
+            "todos.update",
+            json!({"id": id, "typo": true}),
+            cx
+        )
+        .try_recv()
+        .unwrap()
+        .is_err()
+    );
+}
+
+#[gpui::test]
 fn note_actions_preserve_tags_when_updating_the_body(cx: &mut TestAppContext) {
     let s = setup(cx);
     let note = call(

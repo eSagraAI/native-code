@@ -608,10 +608,10 @@ impl TranscriptView {
             })
             .when(quote, |d| {
                 d.child(
-                    button("selection-note", "Add to notes", "response-note").on_click(
+                    button("selection-note", "Add to to-dos", "response-note").on_click(
                         cx.listener(move |this, _, _, cx| {
-                            if this.note_pending.insert(turn) {
-                                cx.emit(ResponseRequest::SaveNote {
+                            if this.todo_pending.insert(turn) {
+                                cx.emit(ResponseRequest::SaveTodo {
                                     turn,
                                     text: note.clone(),
                                     selection: true,
@@ -623,7 +623,7 @@ impl TranscriptView {
                 )
             })
             .when_some(
-                self.note_feedback
+                self.todo_feedback
                     .get(&turn)
                     .and_then(|result| result.as_ref().err()),
                 |d, error| {

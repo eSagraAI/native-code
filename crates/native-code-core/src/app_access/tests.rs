@@ -444,6 +444,209 @@ fn operator_notes_support_desktop_ids_partial_updates_empty_bodies_and_paginatio
 }
 
 #[test]
+fn operator_todos_cover_crud_scope_pagination_and_legacy_notes_stay_intact() {
+    let store = Store::open_desktop(Path::new(":memory:")).unwrap();
+    let caller = store.create("codex", "/project").unwrap();
+    let projects = vec!["/project".to_string()];
+    let created = todos_action(
+        &store,
+        caller.id,
+        "create-1",
+        "todos.create",
+        &json!({
+            "title": "Ship the To-dos board",
+            "body": "- [ ] Polish lanes\n- [ ] Test live updates",
+            "priority": "high",
+            "tags": ["#Release", "board"]
+        }),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(created["status"], "todo");
+    assert_eq!(created["priority"], "high");
+    assert_eq!(created["project"], "/project");
+    assert_eq!(created["tags"], json!(["release", "board"]));
+    assert_eq!(
+        created["sourceSessionId"].as_str(),
+        store.persisted_session_id(caller.id).ok().as_deref()
+    );
+    let again = todos_action(
+        &store,
+        caller.id,
+        "create-1",
+        "todos.create",
+        &json!({
+            "title": "Ship the To-dos board",
+            "body": "- [ ] Polish lanes\n- [ ] Test live updates",
+            "priority": "high",
+            "tags": ["#Release", "board"]
+        }),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(
+        created["id"], again["id"],
+        "retries share one deterministic id"
+    );
+
+    let updated = todos_action(
+        &store,
+        caller.id,
+        "update-1",
+        "todos.update",
+        &json!({"id": created["id"], "status": "in_progress", "body": "Only details changed", "priority": "urgent"}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(updated["title"], "Ship the To-dos board");
+    assert_eq!(updated["status"], "in_progress");
+    assert_eq!(updated["priority"], "urgent");
+    assert_eq!(updated["body"], "Only details changed");
+
+    let general = todos_action(
+        &store,
+        caller.id,
+        "create-general",
+        "todos.create",
+        &json!({"title": "Read the release notes", "project": "", "priority": "low"}),
+        &projects,
+    )
+    .unwrap();
+    assert!(general["project"].is_null());
+    let page = todos_action(
+        &store,
+        caller.id,
+        "list-1",
+        "todos.list",
+        &json!({"limit": 1, "offset": 0}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["todos"].as_array().unwrap().len(), 1);
+    let filtered = todos_action(
+        &store,
+        caller.id,
+        "list-status",
+        "todos.list",
+        &json!({"status": "in_progress", "project": "/project"}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(filtered["todos"][0]["id"], created["id"]);
+    assert!(filtered["todos"][0]["preview"]
+        .as_str()
+        .unwrap()
+        .contains("Only details changed"));
+
+    let completed = todos_action(
+        &store,
+        caller.id,
+        "complete-1",
+        "todos.complete",
+        &json!({"id": created["id"]}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(completed["status"], "done");
+    assert!(completed["completedAt"].is_number());
+    let reopened = todos_action(
+        &store,
+        caller.id,
+        "complete-2",
+        "todos.complete",
+        &json!({"id": created["id"], "done": false}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(reopened["status"], "todo");
+    assert!(reopened["completedAt"].is_null());
+
+    assert!(todos_action(
+        &store,
+        caller.id,
+        "outside",
+        "todos.read",
+        &json!({"id": created["id"]}),
+        &["/other".into()]
+    )
+    .is_err());
+    assert!(todos_action(
+        &store,
+        caller.id,
+        "bad-project",
+        "todos.create",
+        &json!({"title": "Nope", "project": "/other"}),
+        &projects
+    )
+    .is_err());
+    assert!(todos_action(
+        &store,
+        caller.id,
+        "empty-update",
+        "todos.update",
+        &json!({"id": created["id"]}),
+        &projects
+    )
+    .is_err());
+    let read = todos_action(
+        &store,
+        caller.id,
+        "read",
+        "todos.read",
+        &json!({"id": created["id"]}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(read["body"], "Only details changed");
+    let deleted = todos_action(
+        &store,
+        caller.id,
+        "delete",
+        "todos.delete",
+        &json!({"id": general["id"]}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(deleted, json!({"id": general["id"], "deleted": true}));
+    assert_eq!(store.list_todos().unwrap().len(), 1);
+
+    // Legacy notes keep their own table and tool behavior for compatibility.
+    let note = notes_action(
+        &store,
+        caller.id,
+        "legacy-note",
+        "notes.write",
+        &json!({"body": "# Legacy\n\nStill readable"}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(note["title"], "Legacy");
+    assert_eq!(store.list_notes().unwrap().len(), 1);
+    assert_eq!(store.list_todos().unwrap().len(), 1);
+}
+
+#[test]
+fn todos_validation_rejects_unknown_fields_and_bad_enums() {
+    assert!(validate_operator("todos.create", &json!({"title": "Ok"})).is_ok());
+    assert!(validate_operator("todos.create", &json!({"title": "Ok", "status": "doing"})).is_ok());
+    assert!(validate_operator("todos.create", &json!({"title": "Ok", "status": "later"})).is_ok());
+    assert!(validate_operator("todos.create", &json!({"title": "Ok", "status": "wip"})).is_err());
+    assert!(
+        validate_operator("todos.create", &json!({"title": "Ok", "priority": "asap"})).is_err()
+    );
+    assert!(validate_operator("todos.create", &json!({"title": "Ok", "typo": 1})).is_err());
+    assert!(validate_operator("todos.complete", &json!({"id": "todo-1", "done": "yes"})).is_err());
+    assert!(validate_operator("todos.complete", &json!({"id": 7})).is_err());
+    assert!(validate_operator(
+        "todos.create",
+        &json!({"title": "Ok", "tags": vec!["a"; 21]})
+    )
+    .is_err());
+}
+
+#[test]
 fn launch_identity_and_unsent_prompt_survive_reopen_without_duplicate_sessions() {
     let dir = tempfile::tempdir().unwrap();
     for shared in [false, true] {

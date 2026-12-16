@@ -85,7 +85,7 @@ impl Shell {
                 TitleTab::Search => !self.workspace.preferences.search_panel,
                 TitleTab::App(view) => {
                     !self.workspace.classic_layout
-                        && (*view != app_views::AppView::Notes || self.workspace.preferences.notes)
+                        && (*view != app_views::AppView::Todos || self.workspace.preferences.todos)
                 }
                 TitleTab::Session(tab) => {
                     self.workspace.tabs.contains(tab) && {
@@ -189,7 +189,7 @@ impl Shell {
             TitleTab::Search => self.open_app_search(window, cx),
             TitleTab::App(view) => match view {
                 app_views::AppView::Inbox => self.open_inbox(window, cx),
-                app_views::AppView::Notes => self.open_notes(window, cx),
+                app_views::AppView::Todos => self.open_todos(window, cx),
                 app_views::AppView::Artifacts => self.open_artifacts(window, cx),
                 app_views::AppView::Automations => self.open_automations(window, cx),
             },

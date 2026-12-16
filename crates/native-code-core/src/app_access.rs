@@ -29,10 +29,16 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
             | "notes.list"
             | "notes.read"
             | "notes.write"
+            | "todos.list"
+            | "todos.read"
+            | "todos.create"
+            | "todos.update"
+            | "todos.complete"
+            | "todos.delete"
             | "worktrees.list"
             | "worktrees.create"
     ) {
-        return Err("Unknown Operator action. Run app help for project actions; memory, habits, chat cards and Bot documents require a Bot. Thread artifacts are published with the session artifact tools or `native-code artifact`.".into());
+        return Err("Unknown Operator action. Run app help for project actions; To-dos use todos.*, documents use artifacts, and memory, habits, chat cards and Bot documents require a Bot.".into());
     }
     crate::mono::api::validate(action, input)?;
     if input["notifyOnComplete"] == true {
@@ -498,4 +504,262 @@ pub fn notes_action(
         finalize_slug: true,
     })?;
     Ok(json!(note))
+}
+
+fn todo_project_arg(input: &Value) -> Result<Option<Option<String>>, String> {
+    match input.get("project") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(raw)) => {
+            let raw = raw.trim();
+            if raw.is_empty() || raw == "~" {
+                return Ok(Some(None));
+            }
+            if raw.len() > crate::todos::MAX_PROJECT {
+                return Err(format!(
+                    "project is too long (up to {} bytes)",
+                    crate::todos::MAX_PROJECT
+                ));
+            }
+            Ok(Some(Some(raw.to_owned())))
+        }
+        Some(_) => Err("project must be text".into()),
+    }
+}
+
+fn todo_project_allowed(project: &str, projects: &[String]) -> bool {
+    projects
+        .iter()
+        .any(|allowed| crate::files::path_key(allowed) == crate::files::path_key(project))
+}
+
+fn todo_status_arg(input: &Value) -> Result<Option<crate::todos::TodoStatus>, String> {
+    input
+        .get("status")
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(crate::todos::TodoStatus::from_id)
+                .ok_or_else(|| "status must be backlog, todo, in_progress or done".to_owned())
+        })
+        .transpose()
+}
+
+fn todo_priority_arg(input: &Value) -> Result<Option<crate::todos::TodoPriority>, String> {
+    input
+        .get("priority")
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(crate::todos::TodoPriority::from_id)
+                .ok_or_else(|| "priority must be none, low, medium, high or urgent".to_owned())
+        })
+        .transpose()
+}
+
+/// To-dos are actionable work shared by threads, Bots and the board. Callers
+/// only address unassigned To-dos or those in their assigned projects.
+pub fn todos_action(
+    store: &Store,
+    caller: i64,
+    request: &str,
+    action: &str,
+    input: &Value,
+    projects: &[String],
+) -> Result<Value, String> {
+    let allowed = |todo: &crate::todos::Todo| todo.in_projects(projects);
+    let missing = || "To-do not found in this project".to_owned();
+    let current = |id: &str| -> Result<crate::todos::Todo, String> {
+        let todo = store.get_todo(id)?.ok_or_else(missing)?;
+        if allowed(&todo) {
+            Ok(todo)
+        } else {
+            Err(missing())
+        }
+    };
+    match action {
+        "todos.list" => {
+            let limit = bounded(input, "limit", 30, 1, 100)?;
+            let offset = bounded(input, "offset", 0, 0, usize::MAX)?;
+            let status = todo_status_arg(input)?;
+            let project_filter = match todo_project_arg(input)? {
+                Some(Some(project)) => {
+                    if !todo_project_allowed(&project, projects) {
+                        return Err("Project is outside this scope".into());
+                    }
+                    Some(project)
+                }
+                Some(None) => return Err("Project filter must be an assigned project path".into()),
+                None => None,
+            };
+            let todos: Vec<_> = store
+                .list_todos()?
+                .into_iter()
+                .filter(|todo| allowed(todo))
+                .filter(|todo| status.is_none_or(|status| todo.status == status))
+                .filter(|todo| {
+                    project_filter.as_deref().is_none_or(|project| {
+                        todo.project.as_deref().is_some_and(|cwd| {
+                            crate::files::path_key(cwd) == crate::files::path_key(project)
+                        })
+                    })
+                })
+                .collect();
+            let total = todos.len();
+            let page: Vec<_> = todos
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|todo| {
+                    json!({
+                        "id": todo.id,
+                        "title": todo.title,
+                        "preview": todo.preview(),
+                        "status": todo.status,
+                        "priority": todo.priority,
+                        "project": todo.project,
+                        "tags": todo.tags,
+                        "sessionId": todo.session_id,
+                        "createdAt": todo.created_at,
+                        "updatedAt": todo.updated_at,
+                        "completedAt": todo.completed_at,
+                    })
+                })
+                .collect();
+            Ok(json!({"total": total, "offset": offset, "todos": page}))
+        }
+        "todos.read" => {
+            let id = input
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("Provide id of the to-do")?;
+            let todo = current(id)?;
+            Ok(json!(todo))
+        }
+        "todos.create" => {
+            let title = input
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or("Provide title for the to-do")?
+                .to_owned();
+            let body = match input.get("body") {
+                Some(Value::String(body)) => body.clone(),
+                Some(_) => return Err("body must be text".into()),
+                None => String::new(),
+            };
+            let status = todo_status_arg(input)?.unwrap_or_default();
+            let priority = todo_priority_arg(input)?.unwrap_or_default();
+            let project = match todo_project_arg(input)? {
+                Some(Some(project)) => {
+                    if !todo_project_allowed(&project, projects) {
+                        return Err("Project is outside this scope".into());
+                    }
+                    Some(project)
+                }
+                Some(None) => None,
+                None => projects.first().cloned(),
+            };
+            let tags: Vec<String> = input
+                .get("tags")
+                .map(|value| serde_json::from_value(value.clone()).map_err(|e| e.to_string()))
+                .transpose()?
+                .unwrap_or_default();
+            let hash = crate::mono::files::content_hash(request);
+            let id = format!("app-todo-{caller}-{}", &hash[..16]);
+            if let Some(existing) = store.get_todo(&id)? {
+                if !allowed(&existing) {
+                    return Err(missing());
+                }
+                return Ok(json!(existing));
+            }
+            let source_session_id = store.persisted_session_id(caller).ok();
+            let todo = store.create_todo(&crate::todos::TodoCreate {
+                id: Some(id),
+                title,
+                body,
+                status,
+                priority,
+                project,
+                tags,
+                session_id: None,
+                session_provider: None,
+                source_session_id,
+            })?;
+            Ok(json!(todo))
+        }
+        "todos.update" => {
+            let id = input
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("Provide id of the to-do")?;
+            current(id)?;
+            let title = input
+                .get("title")
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or("title must be text")
+                })
+                .transpose()?;
+            let body = input
+                .get("body")
+                .map(|value| value.as_str().map(str::to_owned).ok_or("body must be text"))
+                .transpose()?;
+            let status = todo_status_arg(input)?;
+            let priority = todo_priority_arg(input)?;
+            let project_patch = todo_project_arg(input)?;
+            if let Some(Some(project)) = &project_patch {
+                if !todo_project_allowed(project, projects) {
+                    return Err("Project is outside this scope".into());
+                }
+            }
+            let tags = input
+                .get("tags")
+                .map(|value| {
+                    serde_json::from_value::<Vec<String>>(value.clone()).map_err(|e| e.to_string())
+                })
+                .transpose()?;
+            let patch = crate::todos::TodoPatch {
+                title,
+                body,
+                status,
+                priority,
+                project: project_patch,
+                tags,
+                session_id: None,
+                session_provider: None,
+                position: None,
+            };
+            if patch.is_empty() {
+                return Err(
+                    "Supply title, body, status, priority, project or tags to update a to-do"
+                        .into(),
+                );
+            }
+            Ok(json!(store.update_todo(id, &patch)?))
+        }
+        "todos.complete" => {
+            let id = input
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("Provide id of the to-do")?;
+            let done = match input.get("done") {
+                Some(value) => value.as_bool().ok_or("done must be true or false")?,
+                None => true,
+            };
+            current(id)?;
+            Ok(json!(store.complete_todo(id, done)?))
+        }
+        "todos.delete" => {
+            let id = input
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or("Provide id of the to-do")?;
+            current(id)?;
+            store.delete_todo(id)?;
+            Ok(json!({"id": id, "deleted": true}))
+        }
+        _ => Err("Unknown to-do action".into()),
+    }
 }

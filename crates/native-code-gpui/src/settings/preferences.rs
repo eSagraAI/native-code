@@ -16,7 +16,8 @@ pub(crate) struct Preferences {
     pub file_word_wrap: bool,
     pub file_view_mode: String,
     pub tab_animations: bool,
-    pub notes: bool,
+    #[serde(alias = "notes")]
+    pub todos: bool,
     pub quick_composer: bool,
     /// Global search floats as a command panel instead of opening a page.
     pub search_panel: bool,
@@ -134,7 +135,7 @@ impl Default for Preferences {
             file_word_wrap: true,
             file_view_mode: "preview".into(),
             tab_animations: false,
-            notes: true,
+            todos: true,
             quick_composer: true,
             search_panel: false,
             working_agents: true,

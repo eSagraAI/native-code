@@ -32,7 +32,7 @@
 │ crates/native-code-core  (motor sin dependencia de UI)                  │
 │  providers/transports · store SQLite · accounts · git/scm/worktrees  │
 │  files/search/checkpoint/diff · inbox · remote SSH · mobile host     │
-│  automations · orquestación · visual bridge · notes/skills/mcp       │
+│  automations · orquestación · visual bridge · todos/notes/skills     │
 └───────┬───────────────────────────┬──────────────────────────────────┘
         │                           │
 ┌───────▼────────┐          ┌───────▼──────────────┐
@@ -221,15 +221,42 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   hilo; el sidebar derecho de herramientas no incluye Artifacts. Ver
   [`ARTIFACTS.md`](ARTIFACTS.md).
 
+## To-dos, Notes y Artifacts
+
+- **To-dos** (`crates/native-code-core/src/todos.rs`, `store/todos.rs` y
+  `crates/native-code-gpui/src/todos/`) son el trabajo accionable: tabla
+  `todos` con estado (`backlog`/`todo`/`in_progress`/`done`), prioridad,
+  proyecto, tags, posición, timestamps y vínculo a hilo (`session_id`/
+  `session_provider`). El tablero nativo (`AppView::Todos`, entrada **To-dos**
+  del sidebar izquierdo, icono `check-circle-2` y contador de abiertos) ofrece
+  carriles con drag & drop, quick-add, drawer de detalle, filtros, búsqueda,
+  sección de hilo y `Work on this`, que crea una conversación real con título
+  derivado, prompt pre-cargado y enlace bidireccional. Las acciones `todos.*`
+  están disponibles para hilos `/operator` y Bots; cualquier mutación refresca
+  el tablero y el contador en vivo (`Shell::todos_changed`). Ver
+  [`TODOS.md`](TODOS.md).
+- **Notes** quedan como compatibilidad heredada: la tabla `notes` no se
+  reescribe (`@note/slug`, `notes.*` y documentos de Bots siguen funcionando) y
+  su contenido `content_kind='note'` se copia una vez a `todos` en Backlog
+  mediante el marcador `todo_migrations` (`notes-to-todos-v1`). La antigua
+  vista Notes se retiró; `Save as to-do` crea un To-do real.
+- **Artifacts** (`crates/native-code-core/src/artifacts.rs`, `store/artifacts.rs`
+  y `crates/native-code-gpui/src/artifacts/`) siguen siendo los documentos y
+  visuales versionados de los hilos. Ver [`ARTIFACTS.md`](ARTIFACTS.md).
+- Los prompts de agentes y Bots (`runtime.rs`, `mono.rs`, `mono/bridge.rs`)
+  separan explícitamente ambos dominios: `todos.*` para trabajo accionable,
+  Artifacts/`visual_show` para entregables y `notes.*` solo como legado.
+
 ## Persistencia y datos
 
 - SQLite con `rusqlite` (bundled). El esquema compartido está en
   `crates/native-code-core/src/store/shared_schema.sql` y las pruebas de
   compatibilidad usan fixtures de esquemas heredados en
   `crates/native-code-core/src/store/shared/fixtures/`.
-- Los artifacts viven en tablas nativas (`artifacts` y `artifact_versions`)
-  creadas de forma idempotente al abrir una base escribible; las bases
-  existentes conservan sus tablas y notas sin migraciones destructivas.
+- Los artifacts viven en tablas nativas (`artifacts` y `artifact_versions`) y
+  los To-dos en `todos` + `todo_migrations`, creadas de forma idempotente al
+  abrir una base escribible; las bases existentes conservan sus tablas y notas
+  sin migraciones destructivas (las notas solo se copian a `todos`).
   `crates/native-code-core/src/artifacts.rs` concentra el modelo, la validación
   por tipo y los límites; `visual_bridge` generaliza la capacidad efímera de
   sesión para publicar visuales y artifacts desde el turno activo.

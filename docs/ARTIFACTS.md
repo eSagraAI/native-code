@@ -85,7 +85,7 @@ tienen la transición de entrada estándar del transcript.
 La biblioteca se abre de dos formas, con la misma vista nativa:
 
 - **Desde cualquier hilo**: la entrada **Artifacts** del sidebar principal
-  izquierdo (junto a New, Inbox, Notes y Automations) muestra el contador de la
+  izquierdo (junto a Inbox, To-dos y Automations) muestra el contador de la
   biblioteca y el estado activo, y abre el destino de app a pantalla completa
   con pestaña propia, alcance **Project** por defecto y botón `Back` para volver
   al hilo. En el layout clásico la misma entrada aparece en la navegación
@@ -129,7 +129,9 @@ Capturas reales con el fixture aislado:
 - La base de datos puede abrirse en solo lectura sin crear tablas; los
   artifacts se muestran vacíos si la tabla aún no existe.
 - `artifacts.write` de los Bots sigue gestionando sus documentos existentes;
-  los artifacts de hilo no interfieren con notas ni con tablas heredadas.
+  los artifacts de hilo no interfieren con `todos` ni con la tabla heredada
+  `notes`. El trabajo accionable vive en los To-dos ([`TODOS.md`](TODOS.md));
+  los documentos y visuales viven en Artifacts.
 
 ## Demostración local
 

@@ -21,7 +21,7 @@ pub(crate) enum Request {
     Draft {
         send: bool,
     },
-    SaveNote {
+    SaveTodo {
         turn: usize,
         text: String,
         selection: bool,

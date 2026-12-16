@@ -90,13 +90,16 @@ impl SettingsView {
                 )],
             ),
             self.row(
-                Some("notes"),
+                Some("todos"),
                 false,
-                "Notes",
-                Some("Show Notes in project navigation. Mention saved notes with @note.".into()),
+                "To-dos",
+                Some(
+                    "Show To-dos in project navigation. Actionable work lives in To-dos; documents go to Artifacts."
+                        .into(),
+                ),
                 vec![
-                    self.toggle("notes", "Notes", p.notes, false, cx, |this, on, cx| {
-                        this.update(cx, |p| p.notes = on)
+                    self.toggle("todos", "To-dos", p.todos, false, cx, |this, on, cx| {
+                        this.update(cx, |p| p.todos = on)
                     }),
                 ],
             ),

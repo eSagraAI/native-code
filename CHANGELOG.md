@@ -9,6 +9,30 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **To-dos nativos con tablero vivo** para sustituir la vista Notes: tabla
+  `todos` en SQLite (creada de forma idempotente), modelo con título, detalles,
+  estado (`backlog`/`todo`/`in_progress`/`done`), prioridad, proyecto, tags,
+  posición, timestamps y vínculo a hilo; tablero nativo GPUI con cuatro
+  carriles, drag & drop, quick-add inline, filtros por proyecto y búsqueda,
+  contadores en cabecera y sidebar, drawer de detalle con autoguardado,
+  animaciones y temas claro/oscuro. La entrada **To-dos** sustituye a Notes en
+  el sidebar principal y en el menú; Settings → General estrena la preferencia
+  `todos` (lee `notes` como alias). Ver [`docs/TODOS.md`](docs/TODOS.md).
+- **Acciones `todos.*`** (`list`, `read`, `create`, `update`, `complete`,
+  `delete`) para hilos `/operator` (CLI/MCP) y Bots (`native_code_app`), con
+  validación de campos/estados/prioridades, alcance por proyectos, ids
+  idempotentes y refresco en vivo del tablero y del contador. Los prompts de
+  agentes separan To-dos (trabajo accionable) de Artifacts/visuales
+  (documentos) y mantienen `notes.*` como compatibilidad heredada. Las
+  respuestas del chat se guardan con `Save as to-do`.
+- **Hilo desde un To-do (`Work on this` / `Open thread`)**: crea una sesión
+  real en el proyecto del To-do con título derivado, prompt pre-cargado con
+  título/cuerpo/checklist, enlace bidireccional (`sessionId`/`sessionProvider`)
+  y estado `in_progress`, con opción de worktree Git y botón para abrir el hilo
+  vinculado. La migración copia una vez las notas existentes a Backlog
+  (`notes-to-todos-v1`) sin tocar la tabla `notes` ni perder `@note`.
+  Fixture `--todo-fixture` y capturas en `docs/screenshots/todos-dark.png` y
+  `docs/screenshots/todos-light.png`.
 - **Mistral Vibe como proveedor nativo ACP**: se añade `mistral-vibe`
   (`Mistral Vibe`) con binario `vibe-acp` sin argumentos, detección en `PATH` y
   rutas de `uv tool` (`~/.local/bin`, `UV_TOOL_BIN_DIR`, `UV_TOOL_DIR`,

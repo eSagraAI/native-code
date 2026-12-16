@@ -495,6 +495,93 @@ fn operator_notes_and_conversation_paging_use_the_project_api(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn operator_todos_refresh_the_open_board_and_sidebar_live(cx: &mut TestAppContext) {
+    let (window, _, caller) = setup(cx);
+    window
+        .update(cx, |shell, window, cx| shell.open_todos(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let created = call(
+        window,
+        caller,
+        "todo-create",
+        "todos.create",
+        json!({"title":"Ship the To-dos board","body":"- [ ] Polish lanes","priority":"high","tags":["ui"]}),
+        cx,
+    )
+    .unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    cx.run_until_parked();
+    window
+        .read_with(cx, |shell, cx| {
+            let view = shell.todos.as_ref().expect("open To-dos view").read(cx);
+            let todo = view
+                .items()
+                .iter()
+                .find(|todo| todo.id == id)
+                .expect("created To-do landed in the open board");
+            assert_eq!(todo.status, native_code_core::todos::TodoStatus::Todo);
+            assert_eq!(todo.project.as_deref(), Some("/work/native-code"));
+            assert_eq!(shell.todo_count, Some(1));
+        })
+        .unwrap();
+    let completed = call(
+        window,
+        caller,
+        "todo-complete",
+        "todos.complete",
+        json!({"id": id}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(completed["status"], "done");
+    cx.run_until_parked();
+    window
+        .read_with(cx, |shell, cx| {
+            let view = shell.todos.as_ref().expect("open To-dos view").read(cx);
+            assert_eq!(
+                view.items()
+                    .iter()
+                    .find(|todo| todo.id == id)
+                    .unwrap()
+                    .status,
+                native_code_core::todos::TodoStatus::Done
+            );
+            assert_eq!(shell.todo_count, Some(0));
+        })
+        .unwrap();
+    let read = call(
+        window,
+        caller,
+        "todo-read",
+        "todos.read",
+        json!({"id": id}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(read["body"], "- [ ] Polish lanes");
+    let page = call(window, caller, "todo-list", "todos.list", json!({}), cx).unwrap();
+    assert_eq!(page["total"], 1);
+    let deleted = call(
+        window,
+        caller,
+        "todo-delete",
+        "todos.delete",
+        json!({"id": id}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(deleted["deleted"], true);
+    cx.run_until_parked();
+    window
+        .read_with(cx, |shell, cx| {
+            let view = shell.todos.as_ref().unwrap().read(cx);
+            assert!(view.items().is_empty());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn operator_creates_selects_and_validates_real_worktrees(cx: &mut TestAppContext) {
     let root = std::env::temp_dir().join(format!(
         "operator-worktrees-{}",

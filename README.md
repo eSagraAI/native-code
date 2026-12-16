@@ -323,6 +323,9 @@ Las reglas completas, plantillas y convenciones están en
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Registro honesto de lo verificado y lo pendiente, con los resultados reales de la última ejecución. |
 | [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | Instalación y acceso de los 11 proveedores de agentes. |
 | [`docs/INSTALL.md`](docs/INSTALL.md) | Compilación e instalación desde código fuente por sistema operativo. |
+| [`docs/TODOS.md`](docs/TODOS.md) | To-dos nativos: modelo, tablero, acciones `todos.*`, hilos vinculados, migración de Notes y capturas. |
+| [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | Artifacts nativos: tipos, publicación desde hilos, tarjetas, visor, versiones y límites. |
+| [`docs/BROWSER.md`](docs/BROWSER.md) | Navegador integrado, tools CDP, PiP, anotaciones y seguridad. |
 | [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) | Limitaciones conocidas de la base importada. |
 | [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Estado de las conexiones SSH/host y del enlace móvil; deuda y plan F4. |
 | [`docs/VISUALS.md`](docs/VISUALS.md) | API de visuales interactivos para agentes y límites del intérprete. |
