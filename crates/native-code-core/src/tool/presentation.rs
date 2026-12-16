@@ -107,7 +107,15 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
     if let Some(step) = visual_tool(&call.name) {
         let running = call.state == ToolState::Running;
         let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
-        let title = string(&input, &["title"]).unwrap_or_else(|| "a chart".into());
+        let fallback = if matches!(
+            step,
+            VisualStep::ArtifactDocs | VisualStep::ArtifactPublish | VisualStep::ArtifactUpdate
+        ) {
+            "an artifact"
+        } else {
+            "a chart"
+        };
+        let title = string(&input, &["title"]).unwrap_or_else(|| fallback.into());
         let (action, target) = match step {
             VisualStep::Docs => (
                 if running { "Planning" } else { "Planned" },
@@ -118,6 +126,14 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
                 "a chart".into(),
             ),
             VisualStep::Show => (if running { "Drawing" } else { "Drew" }, title),
+            VisualStep::ArtifactDocs => (
+                if running { "Planning" } else { "Planned" },
+                "an artifact".into(),
+            ),
+            VisualStep::ArtifactPublish => {
+                (if running { "Publishing" } else { "Published" }, title)
+            }
+            VisualStep::ArtifactUpdate => (if running { "Updating" } else { "Updated" }, title),
         };
         return ToolPresentation {
             action: action.into(),
@@ -338,12 +354,15 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
     shown.target = shown.target.lines().next().unwrap_or("").into();
     shown
 }
-/// A step of Native Code's own visual tools.
+/// A step of Native Code's own visual and artifact tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VisualStep {
     Docs,
     Check,
     Show,
+    ArtifactDocs,
+    ArtifactPublish,
+    ArtifactUpdate,
 }
 
 /// Recognizes Native Code's visual tools however a provider names an MCP tool:
@@ -362,6 +381,9 @@ pub fn visual_tool(name: &str) -> Option<VisualStep> {
         "visual_docs" => Some(VisualStep::Docs),
         "visual_check" => Some(VisualStep::Check),
         "visual_show" => Some(VisualStep::Show),
+        "artifact_docs" => Some(VisualStep::ArtifactDocs),
+        "artifact_publish" => Some(VisualStep::ArtifactPublish),
+        "artifact_update" => Some(VisualStep::ArtifactUpdate),
         _ => None,
     }
 }

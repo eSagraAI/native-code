@@ -1,6 +1,6 @@
-//! The three application destinations share one navigation and focus boundary.
+//! Application destinations share one navigation and focus boundary.
 use super::*;
-use crate::{automations, inbox, notes};
+use crate::{artifacts, automations, inbox, notes};
 
 pub(super) use crate::workspace::AppView;
 
@@ -13,6 +13,7 @@ impl Shell {
         self.active_app_view.map(|view| match view {
             AppView::Inbox => "Inbox",
             AppView::Notes => "Notes",
+            AppView::Artifacts => "Artifacts",
             AppView::Automations => "Automations",
         })
     }
@@ -155,6 +156,11 @@ impl Shell {
         {
             notes.update(cx, |notes, cx| notes.flush(cx));
         }
+        if self.active_app_view == Some(AppView::Artifacts)
+            && let Some(page) = &self.artifacts_page
+        {
+            page.update(cx, |page, cx| page.hide(cx));
+        }
         self.active_app_view = None;
         self.invalidate_chrome(cx);
     }
@@ -219,6 +225,10 @@ impl Shell {
         match self.active_app_view? {
             AppView::Notes => self.notes.clone().map(IntoElement::into_any_element),
             AppView::Inbox => self.inbox.clone().map(IntoElement::into_any_element),
+            AppView::Artifacts => self
+                .artifacts_page
+                .clone()
+                .map(IntoElement::into_any_element),
             AppView::Automations => self.automations.clone().map(IntoElement::into_any_element),
         }
     }
@@ -227,6 +237,10 @@ impl Shell {
         let focus = match self.active_app_view {
             Some(AppView::Notes) => self.notes.as_ref().map(|view| view.focus_handle(cx)),
             Some(AppView::Inbox) => self.inbox.as_ref().map(|view| view.focus_handle(cx)),
+            Some(AppView::Artifacts) => self
+                .artifacts_page
+                .as_ref()
+                .map(|view| view.focus_handle(cx)),
             Some(AppView::Automations) => {
                 self.automations.as_ref().map(|view| view.focus_handle(cx))
             }
@@ -236,6 +250,65 @@ impl Shell {
             window.focus(&focus, cx);
         }
         true
+    }
+
+    /// Reads the whole library size for the sidebar's Artifacts row.
+    pub(super) fn load_artifact_count(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { locked(&store)?.artifact_total_count() });
+        cx.spawn(async move |this, cx| {
+            let Ok(count) = work.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.artifact_count != Some(count) {
+                    this.artifact_count = Some(count);
+                    this.notify_sidebar(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Open the full-page Artifacts destination, scoped to the active thread's
+    /// project, so the library is reachable from any conversation or the hub.
+    pub(super) fn open_artifacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_app_view(window, cx);
+        let session = self
+            .workspace
+            .active
+            .map(|id| self.workspace.session_for_pane(id))
+            .unwrap_or(0);
+        let project = self.workspace.project.clone();
+        if self.artifacts_page.is_none() {
+            let view = cx.new(|cx| {
+                artifacts::Artifacts::new(self.store.clone(), session, project.clone(), cx)
+            });
+            self.app_view_events.push(cx.subscribe_in(
+                &view,
+                window,
+                |this, _, _: &artifacts::viewer::Close, window, cx| {
+                    this.close_app_view(window, cx);
+                },
+            ));
+            self.app_view_events.push(cx.subscribe_in(
+                &view,
+                window,
+                |this, _, _: &artifacts::viewer::Changed, _, cx| {
+                    this.load_artifact_count(cx);
+                },
+            ));
+            self.artifacts_page = Some(view);
+        }
+        if let Some(page) = &self.artifacts_page {
+            page.update(cx, |page, cx| {
+                page.set_context(session, project, cx);
+                page.open_page(window, cx);
+            });
+        }
+        self.show_app_view(AppView::Artifacts, window, cx);
     }
 
     pub(super) fn open_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {

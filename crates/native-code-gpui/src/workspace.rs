@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) enum AppView {
     Inbox,
     Notes,
+    Artifacts,
     Automations,
 }
 impl AppView {
@@ -17,6 +18,7 @@ impl AppView {
         match self {
             Self::Inbox => "Inbox",
             Self::Notes => "Notes",
+            Self::Artifacts => "Artifacts",
             Self::Automations => "Automations",
         }
     }
@@ -24,6 +26,7 @@ impl AppView {
         match self {
             Self::Inbox => "inbox",
             Self::Notes => "note",
+            Self::Artifacts => "sticky-note",
             Self::Automations => "zap",
         }
     }

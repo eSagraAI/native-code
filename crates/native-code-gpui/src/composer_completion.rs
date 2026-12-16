@@ -52,6 +52,7 @@ impl Choice {
             Some("stage") => (GitAction::Stage.icon(), 0xbbf7d0, 0x15803d),
             Some("commit") => (GitAction::Commit.icon(), 0xfed7aa, 0xc2410c),
             Some("visualize") => return ("command-visualize", accent_color()),
+            Some("artifact") => return ("sticky-note", accent_color()),
             _ => {
                 return (
                     if self.insertion.starts_with("@note/") {
@@ -164,6 +165,7 @@ impl Completion {
                 "/stage",
                 "/commit",
                 "/visualize",
+                "/artifact",
             ]
             .map(str::to_owned)
             .into_iter()
@@ -233,6 +235,7 @@ impl Completion {
             "/stage",
             "/commit",
             "/visualize",
+            "/artifact",
         ]
         .map(str::to_owned)
         .into_iter()

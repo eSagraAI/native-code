@@ -142,6 +142,18 @@ preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
   cabecera (`Error output`), y el estado de streaming ocupa la fila de acciones
   reservada con un spinner y una etiqueta que refleja la fase
   (`Thinking…`/`Streaming…`/`Working…`).
+- Los **artifacts** publicados desde un hilo se guardan en las tablas locales
+  `artifacts`/`artifact_versions` y se referencian en el transcript con filas
+  `artifact` (descriptor `ArtifactCardRef`). El chat dibuja una tarjeta nativa
+  por artifact y turno con vista previa real (Markdown, código, Mermaid, visual
+  QuickJS o imagen), versión y estado en vivo; el visor de Artifacts
+  (`crates/native-code-gpui/src/artifacts/`) ofrece galería por hilo/proyecto,
+  búsqueda, historial de versiones, fuente, copia, exportación, renombrado y
+  borrado. La biblioteca es además un destino de app (`AppView::Artifacts`)
+  accesible desde la entrada **Artifacts** del sidebar principal izquierdo y
+  desde el riel clásico, con pestaña en el strip y botón `Back` para volver al
+  hilo; el sidebar derecho de herramientas no incluye Artifacts. Ver
+  [`ARTIFACTS.md`](ARTIFACTS.md).
 
 ## Persistencia y datos
 
@@ -149,6 +161,12 @@ preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
   `crates/native-code-core/src/store/shared_schema.sql` y las pruebas de
   compatibilidad usan fixtures de esquemas heredados en
   `crates/native-code-core/src/store/shared/fixtures/`.
+- Los artifacts viven en tablas nativas (`artifacts` y `artifact_versions`)
+  creadas de forma idempotente al abrir una base escribible; las bases
+  existentes conservan sus tablas y notas sin migraciones destructivas.
+  `crates/native-code-core/src/artifacts.rs` concentra el modelo, la validación
+  por tipo y los límites; `visual_bridge` generaliza la capacidad efímera de
+  sesión para publicar visuales y artifacts desde el turno activo.
 - Preferencias nativas de GPUI: archivo `*.gpui.sqlite3` junto a la base de
   datos (p. ej. `native-code.db.gpui.sqlite3`).
 - Directorio de **desarrollo**:
@@ -175,7 +193,10 @@ preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
   streaming preservan la posición del lector.
 - Los visuales interactivos se ejecutan en un intérprete QuickJS acotado
   (16 MiB de memoria y 60 ms por llamada, entre otros límites; ver
-  [`VISUALS.md`](VISUALS.md)).
+  [`VISUALS.md`](VISUALS.md)). Los artifacts aplican límites propios por tipo
+  (256 KiB de cuerpo, 64 KiB y validación QuickJS para visuales, 2 MiB para
+  imágenes, 100 versiones retenidas) y se persisten antes de confirmar la
+  publicación al hilo.
 - El análisis del editor usa tree-sitter en Rust y un bundle QuickJS
   (`native-editor.js` / `native-format.js`) para lenguajes sin gramática nativa;
   ambos se regeneran desde `scripts/editor-tools/` con `npm run editor:build` y

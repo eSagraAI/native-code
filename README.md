@@ -318,6 +318,7 @@ Las reglas completas, plantillas y convenciones están en
 | [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) | Limitaciones conocidas de la base importada. |
 | [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Estado de las conexiones SSH/host y del enlace móvil; deuda y plan F4. |
 | [`docs/VISUALS.md`](docs/VISUALS.md) | API de visuales interactivos para agentes y límites del intérprete. |
+| [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | Artifacts nativos: tipos, publicación desde hilos, tarjetas del chat, visor, versiones y límites. |
 | [`docs/MERMAID.md`](docs/MERMAID.md) | Renderizado nativo de diagramas Mermaid y sus límites. |
 | [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md) | Origen del código, qué se conserva y compromisos de licencia. |
 | [`docs/adr/`](docs/adr/) | Registros de decisiones de arquitectura (ADR 0001–0007). |

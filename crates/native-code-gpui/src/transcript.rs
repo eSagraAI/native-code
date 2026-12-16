@@ -1,3 +1,5 @@
+mod artifact_rows;
+pub(crate) use artifact_rows::OpenArtifact;
 pub(crate) mod attachments;
 pub(crate) mod burst;
 pub(crate) mod dates;
@@ -149,6 +151,7 @@ enum Body {
     /// A dithered break between text replies in one Mono turn.
     MonoDivider,
     Visual(Arc<native_code_core::visual::VisualDocument>),
+    Artifact(Arc<native_code_core::artifacts::ArtifactCardRef>),
     Plain(SharedString),
     Interjection(native_code_core::transcript::Interjection),
     MonoCard(serde_json::Value),
@@ -664,6 +667,8 @@ pub(crate) struct TranscriptView {
     source_bytes: usize,
     attachment_images: HashMap<String, gpui::Entity<attachments::Photo>>,
     visuals: HashMap<usize, visuals::CachedVisual>,
+    store: Option<crate::runtime::Database>,
+    artifact_cards: HashMap<usize, artifact_rows::CachedArtifact>,
     /// Visual ids the answers place in their prose.
     placed: HashSet<String>,
     /// Placed visuals by id: their message's start and document.
@@ -752,6 +757,8 @@ pub(crate) struct TranscriptView {
     work_tiles: HashMap<usize, Entity<crate::phase_tile::PhaseTile>>,
     pub(crate) target_action: Option<(usize, native_code_core::response::TransferKind)>,
     document: bool,
+    /// A read-only document embedded in a card or viewer: no jump-to-tail pill.
+    embedded: bool,
     side_question: bool,
     pub(crate) file_link_base: Option<String>,
     expanded: HashSet<usize>,
@@ -901,9 +908,24 @@ impl TranscriptView {
     pub(crate) fn history_complete(&self) -> bool {
         self.history_before.is_none()
     }
+    /// Local artifact store used by artifact cards.
+    pub(crate) fn set_store(&mut self, store: crate::runtime::Database) {
+        self.store = Some(store);
+    }
     pub(crate) fn document(text: String, cx: &mut Context<Self>) -> Self {
+        Self::document_with(text, false, cx)
+    }
+
+    /// A document rendered inside an artifact card or viewer. It never shows
+    /// the transcript's jump-to-tail pill over its preview.
+    pub(crate) fn document_embedded(text: String, cx: &mut Context<Self>) -> Self {
+        Self::document_with(text, true, cx)
+    }
+
+    fn document_with(text: String, embedded: bool, cx: &mut Context<Self>) -> Self {
         let mut view = Self::new();
         view.document = true;
+        view.embedded = embedded;
         // A document reads from its top. Chat's tail-follow would open it
         // scrolled to the end and keep it pinned there on every rebuild.
         view.list.set_follow_mode(FollowMode::Normal);
@@ -2511,6 +2533,8 @@ impl TranscriptView {
             source_bytes: 0,
             attachment_images: HashMap::new(),
             visuals: HashMap::new(),
+            store: None,
+            artifact_cards: HashMap::new(),
             placed: HashSet::new(),
             published: HashMap::new(),
             history_position: None,
@@ -2571,6 +2595,7 @@ impl TranscriptView {
             work_tiles: HashMap::new(),
             target_action: None,
             document: false,
+            embedded: false,
             side_question: false,
             file_link_base: None,
             expanded: HashSet::new(),
@@ -2963,6 +2988,11 @@ impl TranscriptView {
             self.source
                 .get(start)
                 .is_some_and(|row| row.role == "visual")
+        });
+        self.artifact_cards.retain(|&start, _| {
+            self.source
+                .get(start)
+                .is_some_and(|row| row.role == native_code_core::artifacts::ROLE)
         });
         if start == 0 {
             self.placed.clear();
@@ -3367,6 +3397,7 @@ impl TranscriptView {
             }
             let folded = self.fold_work
                 && !is_prompt
+                && role != native_code_core::artifacts::ROLE
                 && !activity.pinned.contains(&at)
                 && has_work
                 && ready
@@ -3384,6 +3415,7 @@ impl TranscriptView {
                     "mono-card"
                         | "remote-plan"
                         | "visual"
+                        | native_code_core::artifacts::ROLE
                         | "mono-document"
                         | "mono-note"
                         | "mono-launch"
@@ -3515,6 +3547,23 @@ impl TranscriptView {
                     self.rows.push(UiRow {
                         key: (0, 0),
                         body: Body::RemotePlan(plan),
+                        message,
+                        first: false,
+                        last: false,
+                        work: false,
+                        work_tail: false,
+                        thought_phase: None,
+                    });
+                }
+            } else if role == native_code_core::artifacts::ROLE {
+                if let Ok(reference) =
+                    serde_json::from_str::<native_code_core::artifacts::ArtifactCardRef>(&text)
+                    && let Some(reference) =
+                        artifact_rows::resolve(&self.source, at, turn, turn_end, &reference)
+                {
+                    self.rows.push(UiRow {
+                        key: (0, 0),
+                        body: Body::Artifact(Arc::new(reference)),
                         message,
                         first: false,
                         last: false,
@@ -4291,7 +4340,10 @@ impl TranscriptView {
                 if step
                     || matches!(
                         row.body,
-                        Body::Tool { .. } | Body::Reasoning | Body::Interjection(_)
+                        Body::Tool { .. }
+                            | Body::Reasoning
+                            | Body::Interjection(_)
+                            | Body::Artifact(_)
                     )
                     || self.expanded.contains(&row.key.0)
                     || row.work
@@ -4849,6 +4901,7 @@ impl TranscriptView {
             Body::GitAction(card) => self.git_card_row(&card, message_start, cx),
             Body::RemotePlan(plan) => self.remote_plan_card(&plan, cx),
             Body::Visual(document) => self.visual_row(message_start, document, cx),
+            Body::Artifact(reference) => self.artifact_row(message_start, reference, cx),
             Body::Interjection(note) => self.notice_card(&note, message_start, cx),
             Body::MonoCard(ref value) => {
                 let chosen = self.reply_after(row.message);
@@ -5768,8 +5821,9 @@ impl TranscriptView {
             .into_any_element()
     }
     fn update_jump(&mut self, cx: &mut Context<Self>) {
-        let show =
-            !self.list.is_following_tail() && self.list.max_offset_for_scrollbar().y > px(1.);
+        let show = !self.embedded
+            && !self.list.is_following_tail()
+            && self.list.max_offset_for_scrollbar().y > px(1.);
         if self.show_jump != show {
             self.show_jump = show;
             cx.notify();

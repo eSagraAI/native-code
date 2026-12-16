@@ -7,6 +7,7 @@ use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 enum Surface {
     Inbox,
     Notes,
+    Artifacts,
     Automations,
     Search,
     Mono,
@@ -17,6 +18,7 @@ impl Surface {
         match self {
             Self::Inbox => shell.open_inbox(window, cx),
             Self::Notes => shell.open_notes(window, cx),
+            Self::Artifacts => shell.open_artifacts(window, cx),
             Self::Automations => {
                 // An empty in-memory service keeps this navigation test
                 // independent of asynchronous service initialization.
@@ -43,7 +45,9 @@ impl Surface {
 
     fn close(self, shell: &mut Shell, session: i64, window: &mut Window, cx: &mut Context<Shell>) {
         match self {
-            Self::Inbox | Self::Notes | Self::Automations => shell.close_app_view(window, cx),
+            Self::Inbox | Self::Notes | Self::Artifacts | Self::Automations => {
+                shell.close_app_view(window, cx)
+            }
             Self::Search => shell.close_app_search(window, cx),
             // Returning to a conversation is the same route used by the
             // original project rail and by opening a Mono's launched session.
@@ -694,6 +698,7 @@ fn original_app_surfaces_keep_icon_rail_and_remember_closed_sessions(cx: &mut Te
     for surface in [
         Surface::Inbox,
         Surface::Notes,
+        Surface::Artifacts,
         Surface::Automations,
         Surface::Search,
         Surface::Mono,
@@ -818,6 +823,7 @@ fn original_app_surfaces_leave_both_new_layout_styles_tabbed(cx: &mut TestAppCon
         for surface in [
             Surface::Inbox,
             Surface::Notes,
+            Surface::Artifacts,
             Surface::Automations,
             Surface::Search,
             Surface::Mono,
@@ -838,6 +844,7 @@ fn original_app_surfaces_leave_both_new_layout_styles_tabbed(cx: &mut TestAppCon
             let app = match surface {
                 Surface::Inbox => Some(app_views::AppView::Inbox),
                 Surface::Notes => Some(app_views::AppView::Notes),
+                Surface::Artifacts => Some(app_views::AppView::Artifacts),
                 Surface::Automations => Some(app_views::AppView::Automations),
                 _ => None,
             };
@@ -880,7 +887,12 @@ fn new_layout_app_tabs_survive_frame_changes_and_close_like_session_tabs(cx: &mu
     for boxy in [false, true] {
         let (window, session) = setup(cx, false, boxy);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
-        for surface in [Surface::Inbox, Surface::Notes, Surface::Automations] {
+        for surface in [
+            Surface::Inbox,
+            Surface::Notes,
+            Surface::Artifacts,
+            Surface::Automations,
+        ] {
             window
                 .update(visual, |shell, window, cx| surface.open(shell, window, cx))
                 .unwrap();
@@ -891,6 +903,7 @@ fn new_layout_app_tabs_survive_frame_changes_and_close_like_session_tabs(cx: &mu
                 for app in [
                     app_views::AppView::Inbox,
                     app_views::AppView::Notes,
+                    app_views::AppView::Artifacts,
                     app_views::AppView::Automations,
                 ] {
                     assert_eq!(
@@ -914,6 +927,7 @@ fn new_layout_app_tabs_survive_frame_changes_and_close_like_session_tabs(cx: &mu
         for app in [
             app_views::AppView::Inbox,
             app_views::AppView::Notes,
+            app_views::AppView::Artifacts,
             app_views::AppView::Automations,
         ] {
             let selector = Box::leak(format!("app-title-tab-{}", app.label()).into_boxed_str());
@@ -933,7 +947,7 @@ fn new_layout_app_tabs_survive_frame_changes_and_close_like_session_tabs(cx: &mu
         let close = visual.debug_bounds("close-app-tab-Inbox").unwrap();
         visual.simulate_click(close.center(), Default::default());
         visual.run_until_parked();
-        for _ in 0..2 {
+        for _ in 0..3 {
             visual.simulate_keystrokes("secondary-w");
             visual.run_until_parked();
         }

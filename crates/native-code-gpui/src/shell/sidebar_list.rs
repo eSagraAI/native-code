@@ -714,6 +714,7 @@ impl Shell {
                     ("New", "square-plus"),
                     ("Inbox", "inbox"),
                     ("Notes", "note"),
+                    ("Artifacts", "sticky-note"),
                     ("Automations", "zap"),
                 ]
                 .into_iter()
@@ -723,6 +724,7 @@ impl Shell {
                     "Notes" => {
                         self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
                     }
+                    "Artifacts" => true,
                     "Automations" => self.workspace.sidebar_automations_visible,
                     "Inbox" => self.workspace.sidebar_inbox_visible,
                     _ => true,
@@ -794,6 +796,9 @@ impl Shell {
                                 "Notes" => self
                                     .note_count
                                     .map(|count| count.to_string().into_any_element()),
+                                "Artifacts" => self
+                                    .artifact_count
+                                    .map(|count| count.to_string().into_any_element()),
                                 "Inbox" if unread => Some(
                                     div()
                                         .flex_shrink_0()
@@ -831,6 +836,7 @@ impl Shell {
                             "New" => this.new_chat(cx),
                             "Inbox" => this.open_inbox(window, cx),
                             "Notes" => this.open_notes(window, cx),
+                            "Artifacts" => this.open_artifacts(window, cx),
                             "Automations" => this.open_automations(window, cx),
                             _ => (),
                         }))
@@ -932,6 +938,7 @@ mod tests {
             window
                 .update(visual, |shell, _, cx| {
                     shell.note_count = Some(count);
+                    shell.artifact_count = Some(count);
                     shell.notify_sidebar(cx);
                 })
                 .unwrap();
@@ -944,12 +951,39 @@ mod tests {
             for selector in [
                 "sidebar-navigation-trailing-New",
                 "sidebar-navigation-trailing-Notes",
+                "sidebar-navigation-trailing-Artifacts",
             ] {
                 let trailing = visual.debug_bounds(selector).unwrap();
                 assert_eq!(trailing.center().x, axis, "{selector} with {count} notes");
             }
         }
     }
+    #[gpui::test]
+    fn sidebar_artifacts_entry_opens_the_library_and_returns(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let entry = visual
+            .debug_bounds("sidebar-navigation-Artifacts")
+            .expect("Artifacts row in the main sidebar");
+        visual.simulate_click(entry.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("artifacts-viewer").is_some());
+        assert!(visual.debug_bounds("artifact-page-back").is_some());
+        window
+            .read_with(visual, |shell, _| {
+                assert_eq!(shell.app_view_label(), Some("Artifacts"));
+            })
+            .unwrap();
+        let back = visual.debug_bounds("artifact-page-back").unwrap();
+        visual.simulate_click(back.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("artifacts-viewer").is_none());
+        window
+            .read_with(visual, |shell, _| assert_eq!(shell.app_view_label(), None))
+            .unwrap();
+    }
+
     #[gpui::test]
     fn focused_search_sits_beside_sidebar_options(cx: &mut TestAppContext) {
         let (window, _, _) = super::super::tests::window(cx);

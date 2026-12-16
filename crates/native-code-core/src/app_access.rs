@@ -32,7 +32,7 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
             | "worktrees.list"
             | "worktrees.create"
     ) {
-        return Err("Unknown Operator action. Run app help for project actions; memory, habits and artifacts require a Bot.".into());
+        return Err("Unknown Operator action. Run app help for project actions; memory, habits, chat cards and Bot documents require a Bot. Thread artifacts are published with the session artifact tools or `native-code artifact`.".into());
     }
     crate::mono::api::validate(action, input)?;
     if input["notifyOnComplete"] == true {

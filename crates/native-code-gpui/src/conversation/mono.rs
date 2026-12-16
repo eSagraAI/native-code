@@ -849,10 +849,12 @@ impl Conversation {
                             .wrap(composer, card, &focus, window, cx)
                     }),
             )
+            .relative()
+            .child(self.artifact_viewer())
             .into_any_element()
     }
 
-    /// Whether the model list and a composer menu are open.
+    /// Whether the model list and a composer menu is open.
     #[cfg(test)]
     pub(crate) fn mono_menus_open(&self) -> (bool, bool) {
         (self.mono_ui.models.is_some(), self.menu.is_some())

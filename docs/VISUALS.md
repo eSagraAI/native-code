@@ -1,5 +1,9 @@
 # Visuales interactivos en sesiones
 
+> Los visuales también pueden publicarse como **artifact de tipo `visual`**
+> para conservar versiones y abrirlos en el visor de Artifacts. La publicación,
+> el modelo y el visor se describen en [`ARTIFACTS.md`](ARTIFACTS.md).
+
 Un agente puede publicar un **visual interactivo** dentro de una conversación
 normal: gráficos, comparativas, calculadoras, diagramas o explicaciones 3D. El
 visual permanece en el transcript junto al resto de la respuesta y sigue siendo

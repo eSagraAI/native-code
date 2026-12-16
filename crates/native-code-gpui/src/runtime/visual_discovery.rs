@@ -2,7 +2,7 @@
 use native_code_core::{provider::Kind, store::Store};
 use std::path::Path;
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 pub(super) struct Discovery {
     key: String,
@@ -37,9 +37,9 @@ impl Discovery {
     }
 
     pub(super) fn prepend(&self, prompt: String) -> String {
+        let executable = super::shlex_quote(&self.executable);
         format!(
-            "Optional native visuals are available; API reference: {} visual docs.\n\n{prompt}",
-            super::shlex_quote(&self.executable),
+            "Optional native visuals and artifacts are available; API references: {executable} visual docs and {executable} artifact docs.\n\n{prompt}",
         )
     }
 

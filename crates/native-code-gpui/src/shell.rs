@@ -717,6 +717,8 @@ pub(crate) struct Shell {
     notes: Option<Entity<Notes>>,
     /// The sidebar's Notes count; `None` until the store has answered.
     note_count: Option<usize>,
+    artifacts_page: Option<Entity<crate::artifacts::Artifacts>>,
+    artifact_count: Option<usize>,
     inbox: Option<Entity<crate::inbox::Inbox>>,
     automations: Option<Entity<crate::automations::Automations>>,
     active_app_view: Option<app_views::AppView>,
@@ -1095,6 +1097,8 @@ impl Shell {
             _session_clock: session_clock,
             notes: None,
             note_count: None,
+            artifacts_page: None,
+            artifact_count: None,
             inbox: None,
             automations: None,
             active_app_view: None,
@@ -1205,6 +1209,7 @@ impl Shell {
         }
         this.observe_accounts(cx);
         this.load_note_count(cx);
+        this.load_artifact_count(cx);
         this.observe_picker_preferences(cx);
         let mono_owner = cx.weak_entity();
         let mono_active =

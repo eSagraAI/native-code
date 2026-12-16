@@ -1,5 +1,6 @@
 //! Ephemeral, session-scoped publication of native visuals. No user MCP settings
 //! are changed. Stable provider capabilities can publish only during a live turn.
+use crate::artifacts::{self, ArtifactDraft};
 use crate::visual::{self, VisualDocument};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -93,8 +94,8 @@ it does not capture a screenshot. Fix errors before publishing. Set a concise
 title for the published visual. Never expose capability environment variables.
 "#;
 
-/// The system-prompt rule for when to reach for a visual. Only the trigger
-/// lives here; the SDK stays behind visual_docs.
+/// The system-prompt rule for when to reach for a visual or artifact. Only
+/// the triggers live here; both SDK references stay behind their docs tools.
 const USAGE: &str = "### Native visuals\n\nAnswer data with a trend, comparison or breakdown with an inline visual, and show any chart, diagram or visualizer the user asks for the same way: read `visual_docs` once, then `visual_check` and `visual_show`. Never start a server, open a browser or write an HTML file to show it. Ordinary coding answers need no visual.";
 
 /// Usage guidance for a provider that received the visual MCP server. Claude
@@ -102,9 +103,9 @@ const USAGE: &str = "### Native visuals\n\nAnswer data with a trend, comparison 
 pub fn instructions(environment: &HashMap<String, String>, deferred: bool) -> Option<String> {
     configured(environment).then(|| {
         if deferred {
-            format!("{USAGE} The native_code_visual tools may be deferred: load them with ToolSearch before you call them.")
+            format!("{USAGE}\n\n{}\n\nThe native_code_visual tools (including artifact_docs, artifact_publish and artifact_update) may be deferred: load them with ToolSearch before you call them.", artifacts::USAGE)
         } else {
-            USAGE.to_owned()
+            format!("{USAGE}\n\n{}", artifacts::USAGE)
         }
     })
 }
@@ -134,11 +135,16 @@ struct Wire {
     session: i64,
     token: String,
     request_id: String,
-    document: VisualDocument,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document: Option<VisualDocument>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifact: Option<ArtifactDraft>,
 }
 
 pub struct Publication {
-    pub document: VisualDocument,
+    /// One of `document` or `artifact` is set by the bridge.
+    pub document: Option<VisualDocument>,
+    pub artifact: Option<ArtifactDraft>,
     pub reply: mpsc::Sender<Result<Value, String>>,
     generation: u64,
 }
@@ -319,6 +325,64 @@ fn valid_document(document: &VisualDocument) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate an artifact publication before it reaches a live turn. Kind-specific
+/// body checks run against the store's final record; this catches shape errors
+/// while the agent is still waiting on the request.
+fn valid_artifact(draft: &ArtifactDraft) -> Result<(), String> {
+    if let Some(id) = draft.id.as_deref() {
+        artifacts::validate_id(id)?;
+    }
+    if let Some(title) = draft.title.as_deref() {
+        artifacts::normalize_title(title)?;
+    }
+    if let Some(summary) = draft.summary.as_deref() {
+        artifacts::normalize_summary(summary)?;
+    }
+    if let Some(language) = draft.language.as_deref() {
+        artifacts::normalize_language(language)?;
+    }
+    let creating = draft.id.is_none();
+    if creating {
+        let kind = draft
+            .kind
+            .ok_or("Provide kind: document, code, mermaid, visual or image")?;
+        draft
+            .title
+            .as_deref()
+            .ok_or("Provide a title for a new artifact")?;
+        let body = draft
+            .body
+            .as_deref()
+            .ok_or("Provide body content for a new artifact")?;
+        let body = artifacts::normalize_body(body);
+        artifacts::validate_body(kind, &body)?;
+    } else {
+        if !draft.has_update() {
+            return Err("Supply title, summary, body or streaming to update an artifact".into());
+        }
+        if let Some(body) = draft.body.as_deref() {
+            let body = artifacts::normalize_body(body);
+            let kind = draft
+                .kind
+                .unwrap_or(crate::artifacts::ArtifactKind::Document);
+            if draft.kind.is_some() {
+                artifacts::validate_body(kind, &body)?;
+            } else if body.trim().is_empty() {
+                return Err("Provide non-empty body content".into());
+            } else if body.len() > artifacts::MAX_BODY {
+                return Err(format!(
+                    "Artifact body exceeds {} KiB",
+                    artifacts::MAX_BODY / 1024
+                ));
+            }
+        }
+    }
+    if draft.kind.is_none() && creating {
+        return Err("Provide kind: document, code, mermaid, visual or image".into());
+    }
+    Ok(())
+}
+
 fn active_generation(hub: &Hub, session: i64) -> Option<u64> {
     hub.sessions
         .lock()
@@ -341,18 +405,18 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
         .read_line(&mut line)
         .map_err(|e| e.to_string())?;
     if line.len() > MAX_WIRE_BYTES || !line.ends_with('\n') {
-        return Err("Invalid visual request".into());
+        return Err("Invalid publication request".into());
     }
-    let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid visual request")?;
+    let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid publication request")?;
     // Authenticate and capture the active generation before executing source.
     let generation = {
         let sessions = hub
             .sessions
             .lock()
-            .map_err(|_| "Visual session unavailable")?;
+            .map_err(|_| "Session capability unavailable")?;
         let capability = sessions
             .get(&wire.session)
-            .ok_or("Invalid visual capability")?;
+            .ok_or("Invalid session capability")?;
         let secret = &capability.token;
         let equal = wire.token.len() == secret.len()
             && wire
@@ -362,7 +426,7 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
                 .fold(0u8, |diff, (a, b)| diff | a ^ b)
                 == 0;
         if !equal {
-            return Err("Invalid visual capability".into());
+            return Err("Invalid session capability".into());
         }
         capability.active.as_ref().map(|active| active.generation)
     };
@@ -370,50 +434,58 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
         if wire.request_id.is_empty() || wire.request_id.len() > 128 {
             return Err("Invalid request id".into());
         }
-        let signature =
-            Sha256::digest(serde_json::to_vec(&wire.document).map_err(|e| e.to_string())?)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+        let signature = Sha256::digest(
+            serde_json::to_vec(&(&wire.document, &wire.artifact)).map_err(|e| e.to_string())?,
+        )
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
         {
             let sessions = hub
                 .sessions
                 .lock()
-                .map_err(|_| "Visual session unavailable")?;
+                .map_err(|_| "Session capability unavailable")?;
             let capability = sessions
                 .get(&wire.session)
-                .ok_or("Invalid visual capability")?;
+                .ok_or("Invalid session capability")?;
             if let Some((previous, result)) = capability.receipts.get(&wire.request_id) {
                 if previous != &signature {
-                    return Err("Request id already used for another visual".into());
+                    return Err("Request id already used for another publication".into());
                 }
                 return result.clone().ok_or_else(|| {
-                    "Visual publication is still in progress; retry the same request id".into()
+                    "Publication is still in progress; retry the same request id".into()
                 });
             }
         }
-        let generation = generation.ok_or("Visual publication requires an active session turn")?;
-        valid_document(&wire.document)?;
+        let generation = generation.ok_or("Publication requires an active session turn")?;
+        match (&wire.document, &wire.artifact) {
+            (Some(document), None) => valid_document(document)?,
+            (None, Some(artifact)) => valid_artifact(artifact)?,
+            _ => return Err("Invalid publication payload".into()),
+        }
         let (reply, result) = mpsc::channel();
+        let session_id = wire.session;
+        let request_id = wire.request_id.clone();
+        let (document, artifact) = (wire.document, wire.artifact);
         {
             let mut sessions = hub
                 .sessions
                 .lock()
-                .map_err(|_| "Visual session unavailable")?;
+                .map_err(|_| "Session capability unavailable")?;
             let capability = sessions
-                .get_mut(&wire.session)
-                .ok_or("Invalid visual capability")?;
+                .get_mut(&session_id)
+                .ok_or("Invalid session capability")?;
             let active = capability
                 .active
                 .as_mut()
                 .filter(|active| active.generation == generation)
                 .ok_or("The session turn has ended")?;
             // A concurrent retry may have reserved this request during validation.
-            if capability.receipts.contains_key(&wire.request_id) {
-                return Err("Visual publication is in progress; retry the same request id".into());
+            if capability.receipts.contains_key(&request_id) {
+                return Err("Publication is in progress; retry the same request id".into());
             }
             if active.publications >= 64 {
-                return Err("This turn has reached its visual publication limit".into());
+                return Err("This turn has reached its publication limit".into());
             }
             // Bound remembered receipts across a long-lived session. Pending
             // requests are never evicted; older settled receipt ids may expire.
@@ -426,49 +498,50 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
                 if let Some(expired) = expired {
                     capability.receipts.remove(&expired);
                 } else {
-                    return Err("Visual receipt capacity reached".into());
+                    return Err("Publication receipt capacity reached".into());
                 }
             }
             active
                 .send
                 .try_send(Publication {
-                    document: wire.document,
+                    document,
+                    artifact,
                     reply,
                     generation,
                 })
-                .map_err(|_| "Visual publication queue unavailable")?;
+                .map_err(|_| "Publication queue unavailable")?;
             active.publications += 1;
             capability
                 .receipts
-                .insert(wire.request_id.clone(), (signature, None));
+                .insert(request_id.clone(), (signature, None));
         }
         let started = Instant::now();
         let result = loop {
-            if active_generation(hub, wire.session) != Some(generation) {
+            if active_generation(hub, session_id) != Some(generation) {
                 break Err("The session turn has ended".into());
             }
             match result.recv_timeout(Duration::from_millis(25)) {
                 Ok(result) => {
-                    if active_generation(hub, wire.session) != Some(generation) {
+                    if active_generation(hub, session_id) != Some(generation) {
                         break Err("The session turn has ended".into());
                     }
                     break result;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    break Err("Visual publication was not saved".into());
+                    break Err("Publication was not saved".into());
                 }
                 Err(mpsc::RecvTimeoutError::Timeout)
                     if started.elapsed() < Duration::from_secs(30) => {}
-                Err(_) => break Err("Visual publication timed out".into()),
+                Err(_) => break Err("Publication timed out".into()),
             }
         };
         let value = match result {
-            Ok(value) => json!({"ok":true,"result":value,"requestId":wire.request_id}),
-            Err(error) => json!({"ok":false,"error":error,"requestId":wire.request_id}),
+            Ok(value) => json!({"ok":true,"result":value,"requestId":request_id}),
+            Err(error) => json!({"ok":false,"error":error,"requestId":request_id}),
         };
         if let Ok(mut sessions) = hub.sessions.lock() {
-            if let Some(capability) = sessions.get_mut(&wire.session) {
-                if let Some((_, receipt)) = capability.receipts.get_mut(&wire.request_id) {
+            if let Some(capability) = sessions.get_mut(&session_id) {
+                if let Some((_, receipt)) = capability.receipts.get_mut(&request_id) {
                     *receipt = Some(value.clone());
                 }
             }
@@ -486,6 +559,56 @@ pub fn check(source: &str) -> Result<Value, String> {
     }
     let tree = visual::check(source)?;
     Ok(json!({"ok":true,"tree":tree}))
+}
+
+fn publication_capability(
+    environment: &HashMap<String, String>,
+) -> Result<(SocketAddr, i64, String), String> {
+    let get = |key: &str| {
+        environment
+            .get(key)
+            .ok_or("Publication requires a running Native Code session")
+    };
+    let endpoint: SocketAddr = get(ENV_ENDPOINT)?
+        .parse()
+        .map_err(|_| "Invalid publication endpoint")?;
+    if !endpoint.ip().is_loopback() {
+        return Err("Publication endpoint must be loopback".into());
+    }
+    let session = get(ENV_SESSION)?
+        .parse()
+        .map_err(|_| "Invalid publication session")?;
+    Ok((endpoint, session, get(ENV_TOKEN)?.clone()))
+}
+
+fn exchange(endpoint: SocketAddr, wire: &Wire) -> Result<Value, String> {
+    let mut stream =
+        TcpStream::connect_timeout(&endpoint, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(35)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
+    writeln!(
+        stream,
+        "{}",
+        serde_json::to_string(wire).map_err(|e| e.to_string())?
+    )
+    .map_err(|e| e.to_string())?;
+    let mut response = String::new();
+    BufReader::new(stream.take(MAX_WIRE_BYTES as u64))
+        .read_line(&mut response)
+        .map_err(|e| e.to_string())?;
+    let response: Value = serde_json::from_str(&response)
+        .map_err(|_| "Session closed without a publication response")?;
+    if response["ok"] != true {
+        return Err(response["error"]
+            .as_str()
+            .unwrap_or("Publication failed")
+            .into());
+    }
+    Ok(response)
 }
 
 fn publish_with_environment(
@@ -524,57 +647,106 @@ fn publish_with_environment(
         source: source.to_owned(),
     };
     valid_document(&document)?;
-    let get = |key| {
-        environment
-            .get(key)
-            .ok_or("Visual publication requires a running Native Code session")
-    };
-    let endpoint: SocketAddr = get(ENV_ENDPOINT)?
-        .parse()
-        .map_err(|_| "Invalid visual endpoint")?;
-    if !endpoint.ip().is_loopback() {
-        return Err("Visual endpoint must be loopback".into());
-    }
+    let (endpoint, session, token) = publication_capability(environment)?;
+    let embed_line = embed(&document);
     let wire = Wire {
-        session: get(ENV_SESSION)?
-            .parse()
-            .map_err(|_| "Invalid visual session")?,
-        token: get(ENV_TOKEN)?.clone(),
+        session,
+        token,
         request_id,
-        document,
+        document: Some(document),
+        artifact: None,
     };
-    let mut stream =
-        TcpStream::connect_timeout(&endpoint, Duration::from_secs(3)).map_err(|e| e.to_string())?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(35)))
-        .map_err(|e| e.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .map_err(|e| e.to_string())?;
-    writeln!(
-        stream,
-        "{}",
-        serde_json::to_string(&wire).map_err(|e| e.to_string())?
-    )
-    .map_err(|e| e.to_string())?;
-    let mut response = String::new();
-    BufReader::new(stream.take(MAX_WIRE_BYTES as u64))
-        .read_line(&mut response)
-        .map_err(|e| e.to_string())?;
-    let response: Value =
-        serde_json::from_str(&response).map_err(|_| "Visual session closed without a response")?;
-    if response["ok"] != true {
-        return Err(response["error"]
-            .as_str()
-            .unwrap_or("Visual publication failed")
-            .into());
-    }
-    let mut response = response;
-    response["embed"] = json!(embed(&wire.document));
+    let mut response = exchange(endpoint, &wire)?;
+    response["embed"] = json!(embed_line);
     response["placement"] = json!(
         "Put the embed line on its own line in your final reply, where this visual belongs. Do not describe or restate the visual around it."
     );
     Ok(response)
+}
+
+fn request_id_from(input: &Value) -> Result<String, String> {
+    let request_id = match input.get("requestId") {
+        Some(Value::String(id)) => id.clone(),
+        Some(_) => return Err("requestId must be a string".into()),
+        None => format!("{:032x}", rand::random::<u128>()),
+    };
+    if request_id.is_empty() || request_id.len() > 128 {
+        return Err("Request id must contain 1–128 bytes".into());
+    }
+    Ok(request_id)
+}
+
+fn draft_from_input(input: &Value, require_id: bool) -> Result<ArtifactDraft, String> {
+    if !input.is_object() {
+        return Err("Artifact input must be an object".into());
+    }
+    let optional_string = |key: &str| -> Result<Option<String>, String> {
+        match input.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(_) => Err(format!("{key} must be a string")),
+        }
+    };
+    let kind = match input.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(ArtifactKindOrErr::parse(value)?),
+        Some(_) => return Err("kind must be a string".into()),
+    };
+    let body = optional_string("body")?;
+    let source = optional_string("source")?;
+    if body.is_some() && source.is_some() && body != source {
+        return Err("Provide body or source, not both with different values".into());
+    }
+    let streaming = match input.get("streaming") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return Err("streaming must be true or false".into()),
+    };
+    let draft = ArtifactDraft {
+        id: optional_string("id")?,
+        kind,
+        title: optional_string("title")?,
+        summary: optional_string("summary")?,
+        language: optional_string("language")?,
+        body: body.or(source),
+        streaming,
+    };
+    if require_id && draft.id.is_none() {
+        return Err("Provide id of the artifact to update".into());
+    }
+    Ok(draft)
+}
+
+/// Parse a kind with the artifact error text.
+struct ArtifactKindOrErr;
+impl ArtifactKindOrErr {
+    fn parse(value: &str) -> Result<artifacts::ArtifactKind, String> {
+        artifacts::ArtifactKind::parse(value).ok_or_else(|| {
+            "kind must be document, code, mermaid, visual or image (HTML is not supported; use visual or mermaid)".into()
+        })
+    }
+}
+
+fn publish_artifact_input(
+    input: Value,
+    environment: &HashMap<String, String>,
+    update: bool,
+) -> Result<Value, String> {
+    let request_id = request_id_from(&input)?;
+    let mut draft = draft_from_input(&input, update)?;
+    valid_artifact(&draft)?;
+    if draft.id.is_none() {
+        draft.id = Some(artifacts::generated_id(Some(&request_id)));
+    }
+    let (endpoint, session, token) = publication_capability(environment)?;
+    let wire = Wire {
+        session,
+        token,
+        request_id,
+        document: None,
+        artifact: Some(draft),
+    };
+    exchange(endpoint, &wire)
 }
 
 /// The Markdown line that places a published visual in an answer's prose.
@@ -685,6 +857,158 @@ pub fn client(args: &[String]) -> Result<Value, String> {
     }
 }
 
+fn read_bounded(path: &str, max: usize, label: &str) -> Result<String, String> {
+    let reader: Box<dyn Read> = if path == "-" {
+        Box::new(std::io::stdin())
+    } else {
+        Box::new(std::fs::File::open(path).map_err(|e| e.to_string())?)
+    };
+    let mut text = String::new();
+    reader
+        .take((max + 1) as u64)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() > max {
+        return Err(format!("{label} exceeds {} KiB", max / 1024));
+    }
+    Ok(text)
+}
+
+/// `--input` is usually a raw document, but a JSON descriptor with artifact
+/// fields is accepted too. Plain JSON code without those fields stays a body.
+fn artifact_input_file(text: &str) -> Value {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
+        let descriptor = map.get("body").is_some_and(Value::is_string)
+            || map.get("source").is_some_and(Value::is_string)
+            || (map.get("kind").is_some() && map.get("title").is_some());
+        if descriptor {
+            return Value::Object(map);
+        }
+    }
+    json!({"body": text})
+}
+
+fn artifact_documentation() -> Value {
+    json!({
+        "documentation": artifacts::DOCUMENTATION,
+        "cli": {
+            "docs": "native-code artifact docs",
+            "publish": "native-code artifact publish --input FILE --kind KIND --title TITLE [--summary TEXT] [--language LANG] [--id ID] [--streaming]",
+            "update": "native-code artifact update --id ID --input FILE [--title TITLE] [--summary TEXT] [--body TEXT] [--language LANG] [--streaming]"
+        }
+    })
+}
+
+/// CLI fallback for artifact publication and updates from a live session.
+pub fn artifact_client(args: &[String]) -> Result<Value, String> {
+    let Some(action) = args
+        .first()
+        .filter(|a| !matches!(a.as_str(), "help" | "--help" | "-h"))
+    else {
+        return Ok(json!({
+            "help": format!(
+                "Usage: native-code artifact docs\n       native-code artifact publish|update --input FILE [--kind KIND] [--title TITLE] [--summary TEXT] [--language LANG] [--id ID] [--streaming] [--request-id ID]\nFILE is the raw body or a JSON object with artifact fields. Use - for stdin.\n{}",
+                artifacts::DOCUMENTATION
+            )
+        }));
+    };
+    if action == "docs" {
+        if args.len() != 1 {
+            return Err("Usage: native-code artifact docs".into());
+        }
+        return Ok(artifact_documentation());
+    }
+    if !matches!(action.as_str(), "publish" | "update") {
+        return Err("Expected artifact docs, artifact publish or artifact update".into());
+    }
+    let update = action == "update";
+    let mut input: Option<Value> = None;
+    let mut kind = None;
+    let mut title = None;
+    let mut summary = None;
+    let mut language = None;
+    let mut id = None;
+    let mut body = None;
+    let mut streaming: Option<bool> = None;
+    let mut request_id = None;
+    let mut args = args[1..].iter().peekable();
+    while let Some(arg) = args.next() {
+        let value = |args: &mut std::iter::Peekable<std::slice::Iter<'_, String>>,
+                     flag: &str|
+         -> Result<String, String> {
+            args.next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))
+        };
+        match arg.as_str() {
+            "--input" => {
+                let path = value(&mut args, "--input")?;
+                let text = read_bounded(&path, MAX_WIRE_BYTES, "Artifact input")?;
+                input = Some(artifact_input_file(&text));
+            }
+            "--json" => {
+                let raw = value(&mut args, "--json")?;
+                let parsed: Value =
+                    serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {e}"))?;
+                if !parsed.is_object() {
+                    return Err("Artifact input must be a JSON object".into());
+                }
+                input = Some(parsed);
+            }
+            "--kind" => kind = Some(value(&mut args, "--kind")?),
+            "--title" => title = Some(value(&mut args, "--title")?),
+            "--summary" => summary = Some(value(&mut args, "--summary")?),
+            "--language" => language = Some(value(&mut args, "--language")?),
+            "--id" => id = Some(value(&mut args, "--id")?),
+            "--body" => body = Some(value(&mut args, "--body")?),
+            "--request-id" => request_id = Some(value(&mut args, "--request-id")?),
+            "--streaming" => {
+                streaming = Some(match args.peek().map(|s| s.as_str()) {
+                    Some("true") => {
+                        args.next();
+                        true
+                    }
+                    Some("false") => {
+                        args.next();
+                        false
+                    }
+                    _ => true,
+                });
+            }
+            _ => return Err(format!("Unknown artifact argument: {arg}")),
+        }
+    }
+    let mut input = input.unwrap_or_else(|| json!({}));
+    if !input.is_object() {
+        return Err("Artifact input must be an object".into());
+    }
+    if let Some(kind) = kind {
+        input["kind"] = kind.into();
+    }
+    if let Some(title) = title {
+        input["title"] = title.into();
+    }
+    if let Some(summary) = summary {
+        input["summary"] = summary.into();
+    }
+    if let Some(language) = language {
+        input["language"] = language.into();
+    }
+    if let Some(id) = id {
+        input["id"] = id.into();
+    }
+    if let Some(body) = body {
+        input["body"] = body.into();
+    }
+    if let Some(streaming) = streaming {
+        input["streaming"] = streaming.into();
+    }
+    if let Some(request_id) = request_id {
+        input["requestId"] = request_id.into();
+    }
+    publish_artifact_input(input, &current_environment(), update)
+}
+
 fn documentation() -> Value {
     json!({
         "documentation": DOCUMENTATION,
@@ -751,10 +1075,33 @@ pub fn tool_definitions() -> Vec<Value> {
     show_properties["title"] = json!({"type":"string","maxLength":160});
     show_properties["id"] = json!({"type":"string","maxLength":96,"description":"Optional document identifier. A new request appends a new visual; reuse requestId to retry a publication."});
     show_properties["requestId"] = json!({"type":"string","maxLength":128,"description":"Reuse when retrying an uncertain publication"});
+    let artifact_publish = json!({
+        "kind": {"type":"string","enum":["document","code","mermaid","visual","image"]},
+        "title": {"type":"string","maxLength":200},
+        "body": {"type":"string","description":"Markdown, source, Mermaid diagram, visual JavaScript or image data URI"},
+        "summary": {"type":"string","maxLength":2000},
+        "language": {"type":"string","maxLength":40},
+        "id": {"type":"string","maxLength":96,"description":"Reuse to update this thread's artifact; omit for a new one"},
+        "streaming": {"type":"boolean","description":"true updates the current version in place; false finalizes it"},
+        "requestId": {"type":"string","maxLength":128,"description":"Reuse when retrying an uncertain publication"}
+    });
+    let mut artifact_update = json!({
+        "id": {"type":"string","maxLength":96},
+        "title": {"type":"string","maxLength":200},
+        "summary": {"type":"string","maxLength":2000},
+        "body": {"type":"string"},
+        "language": {"type":"string","maxLength":40},
+        "streaming": {"type":"boolean"},
+        "requestId": {"type":"string","maxLength":128}
+    });
+    artifact_update.as_object_mut().unwrap().remove("kind");
     vec![
         json!({"name":"visual_docs","description":"Read the native visual SDK reference, examples and styling rules before building an inline chart, diagram or visualizer. Does not publish.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"visual_check","description":"Validate a native visual program and representative controls without publishing. Returns its component tree. Read visual_docs for the SDK reference.","inputSchema":{"type":"object","properties":properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"visual_show","description":"Publish a native visual (chart, stat row, diagram, interactive explainer) inline in this conversation. Use it for data with a trend, comparison or breakdown, and whenever the user asks for a visual. Returns an embed line: put it on its own line in your final reply where the visual belongs, between the sentences it supports. Read visual_docs first; validate with visual_check.","inputSchema":{"type":"object","properties":show_properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
+        json!({"name":"artifact_docs","description":"Read the native artifacts guide: kinds (document, code, mermaid, visual, image), fields, versions and streaming. Does not publish.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
+        json!({"name":"artifact_publish","description":"Publish a durable native artifact into this conversation: a card appears in the chat and in the Artifacts viewer with version history. Use for reports, guides, code files, Mermaid diagrams, interactive visuals and images the user will revisit. Read artifact_docs for fields.","inputSchema":{"type":"object","properties":artifact_publish,"required":["kind","title","body"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
+        json!({"name":"artifact_update","description":"Update one of this thread's artifacts by id: send any changed title, summary, language or body. streaming:true updates the current version in place; streaming:false finalizes it, and a later change creates a new version. Read artifact_docs first.","inputSchema":{"type":"object","properties":artifact_update,"required":["id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
     ]
 }
 
@@ -775,6 +1122,9 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
                     .ok_or("source must be a JavaScript string".into())
                     .and_then(check),
                 "visual_show" => publish_with_environment(input, environment),
+                "artifact_docs" => Ok(artifact_documentation()),
+                "artifact_publish" => publish_artifact_input(input, environment, false),
+                "artifact_update" => publish_artifact_input(input, environment, true),
                 _ => Err("Unknown native visual tool".into()),
             };
             Ok(match result {
@@ -879,7 +1229,7 @@ mod tests {
             .publications
             .recv_timeout(Duration::from_secs(3))
             .unwrap();
-        assert_eq!(publication.document.title, "Hello");
+        assert_eq!(publication.document.as_ref().unwrap().title, "Hello");
         assert!(!worker.is_finished());
         publication.reply.send(Ok(json!({"id":"hello"}))).unwrap();
         assert_eq!(worker.join().unwrap().unwrap()["result"]["id"], "hello");
@@ -933,7 +1283,7 @@ mod tests {
         );
         let response = mcp_response(json!({"id":2,"method":"tools/call","params":{"name":"visual_show","arguments":input()}}), &environment).unwrap();
         assert_eq!(response["result"]["isError"], true);
-        assert_eq!(tool_definitions().len(), 3);
+        assert_eq!(tool_definitions().len(), 6);
         assert_eq!(acp_servers(&environment), json!([]));
     }
 
@@ -949,12 +1299,14 @@ mod tests {
         let catalog = mcp_response(json!({"id":2,"method":"tools/list"}), &environment).unwrap();
         let metadata = catalog["result"].to_string();
         assert!(
-            metadata.len() < 2_500,
+            metadata.len() < 6_000,
             "Discovery must stay small: {} bytes",
             metadata.len()
         );
         assert!(!metadata.contains("visual.column"));
         assert!(!metadata.contains("hardcode font"));
+        assert!(metadata.contains("artifact_publish"));
+        assert!(metadata.contains("artifact_update"));
         let response = mcp_response(
             json!({"id":3,"method":"tools/call","params":{"name":"visual_docs","arguments":{}}}),
             &environment,
@@ -974,6 +1326,137 @@ mod tests {
             .contains("Style is inherited from the app"));
         assert_eq!(reference, client(&["docs".into()]).unwrap());
         assert!(client(&["docs".into(), "--input".into(), "unused".into()]).is_err());
+        let response = mcp_response(
+            json!({"id":4,"method":"tools/call","params":{"name":"artifact_docs","arguments":{}}}),
+            &environment,
+        )
+        .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+        let reference: Value =
+            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(reference, artifact_documentation());
+        assert_eq!(reference, artifact_client(&["docs".into()]).unwrap());
+        assert!(artifact_client(&["docs".into(), "--json".into(), "{}".into()]).is_err());
+    }
+
+    #[test]
+    fn scoped_artifact_publication_acknowledges_after_save_and_deduplicates() {
+        let server = Server::start(43).unwrap();
+        let environment = server.environment(std::path::Path::new("/test/native-code"));
+        let child_environment = environment.clone();
+        let request = json!({
+            "kind": "document",
+            "title": "Release report",
+            "body": "# Release\n\nAll checks pass.",
+            "requestId": "artifact-request"
+        });
+        let worker =
+            std::thread::spawn(move || publish_artifact_input(request, &child_environment, false));
+        let publication = server
+            .publications
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        assert!(publication.document.is_none());
+        let draft = publication.artifact.clone().unwrap();
+        assert_eq!(draft.kind, Some(artifacts::ArtifactKind::Document));
+        assert_eq!(draft.title.as_deref(), Some("Release report"));
+        assert_eq!(
+            draft.id.as_deref(),
+            Some(artifacts::generated_id(Some("artifact-request")).as_str())
+        );
+        assert!(!worker.is_finished());
+        publication
+            .reply
+            .send(Ok(json!({"id":"saved","version":1,"saved":true})))
+            .unwrap();
+        let result = worker.join().unwrap().unwrap();
+        assert_eq!(result["result"]["version"], 1);
+        // A retry with the same request id returns the receipt and enqueues nothing.
+        let retry = publish_artifact_input(
+            json!({
+                "kind": "document",
+                "title": "Release report",
+                "body": "# Release\n\nAll checks pass.",
+                "requestId": "artifact-request"
+            }),
+            &environment,
+            false,
+        )
+        .unwrap();
+        assert_eq!(retry["result"]["version"], 1);
+        assert!(server.drain().is_empty());
+        let changed = publish_artifact_input(
+            json!({
+                "kind": "document",
+                "title": "Other",
+                "body": "changed",
+                "requestId": "artifact-request"
+            }),
+            &environment,
+            false,
+        )
+        .unwrap_err();
+        assert!(changed.contains("already used"));
+    }
+
+    #[test]
+    fn artifact_input_validation_rejects_html_bad_kinds_and_missing_update_ids() {
+        let environment = HashMap::new();
+        let error = publish_artifact_input(
+            json!({"kind": "html", "title": "Page", "body": "<h1>x</h1>"}),
+            &environment,
+            false,
+        )
+        .unwrap_err();
+        assert!(error.contains("HTML"));
+        let error =
+            publish_artifact_input(json!({"title": "No kind"}), &environment, false).unwrap_err();
+        assert!(error.contains("kind"));
+        let error = publish_artifact_input(
+            json!({"kind": "visual", "title": "Bad", "body": "while (true) {}"}),
+            &environment,
+            false,
+        )
+        .unwrap_err();
+        assert!(!error.is_empty());
+        let error =
+            publish_artifact_input(json!({"title": "Missing id"}), &environment, true).unwrap_err();
+        assert!(error.contains("id"));
+        // A valid update needs the live session capability only after validation.
+        let error = publish_artifact_input(
+            json!({"id": "report", "title": "Renamed"}),
+            &environment,
+            true,
+        )
+        .unwrap_err();
+        assert!(error.contains("running Native Code session"));
+        // Invalid CLI input fails locally before any capability or network use.
+        assert!(artifact_client(&[
+            "publish".into(),
+            "--json".into(),
+            r#"{"title":"x","body":"no kind"}"#.into(),
+        ])
+        .unwrap_err()
+        .contains("kind"));
+        assert!(artifact_client(&["publish".into(), "--kind".into(), "bogus".into()]).is_err());
+    }
+
+    #[test]
+    fn artifact_input_files_keep_raw_json_code_as_a_body() {
+        assert_eq!(
+            artifact_input_file("{\"not\": \"an artifact descriptor\"}"),
+            json!({"body": "{\"not\": \"an artifact descriptor\"}"})
+        );
+        let descriptor = artifact_input_file(
+            "{\"kind\":\"code\",\"title\":\"Config\",\"body\":\"{\\\"a\\\":1}\"}",
+        );
+        assert_eq!(descriptor["kind"], "code");
+        assert_eq!(descriptor["body"], "{\"a\":1}");
+        assert_eq!(
+            artifact_input_file("# Title\n\nBody"),
+            json!({"body": "# Title\n\nBody"})
+        );
     }
 
     #[test]

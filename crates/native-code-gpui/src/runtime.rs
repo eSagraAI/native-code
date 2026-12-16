@@ -859,14 +859,65 @@ fn run_turn_using(
                         }
                     }
                 }
+                let mut publication_replies: Vec<Result<serde_json::Value, String>> =
+                    Vec::with_capacity(publications.len());
                 for publication in &publications {
-                    let document =
-                        serde_json::to_string(&publication.document).map_err(|e| e.to_string())?;
-                    let at = transcript.begin("visual");
-                    transcript.append(&document);
-                    start = start.min(at);
-                    pending.changed(at);
-                    boundary = true;
+                    if let Some(document) = &publication.document {
+                        let text = match serde_json::to_string(document) {
+                            Ok(text) => text,
+                            Err(error) => {
+                                publication_replies.push(Err(error.to_string()));
+                                continue;
+                            }
+                        };
+                        let at = transcript.begin("visual");
+                        transcript.append(&text);
+                        start = start.min(at);
+                        pending.changed(at);
+                        boundary = true;
+                        publication_replies.push(Ok(serde_json::json!({
+                            "id": document.id,
+                            "title": document.title,
+                            "saved": true
+                        })));
+                    } else if let Some(artifact) = &publication.artifact {
+                        let saved = locked(&store).and_then(|store| {
+                            store.publish_artifact(
+                                artifact.clone(),
+                                summary.id,
+                                &summary.cwd,
+                                &summary.provider,
+                            )
+                        });
+                        match saved {
+                            Ok(saved) => {
+                                let reference =
+                                    native_code_core::artifacts::ArtifactCardRef::of(&saved);
+                                match serde_json::to_string(&reference) {
+                                    Ok(text) => {
+                                        let at =
+                                            transcript.begin(native_code_core::artifacts::ROLE);
+                                        transcript.append(&text);
+                                        start = start.min(at);
+                                        pending.changed(at);
+                                        boundary = true;
+                                        publication_replies.push(Ok(serde_json::json!({
+                                            "id": saved.id,
+                                            "version": saved.version,
+                                            "kind": saved.kind,
+                                            "title": saved.title,
+                                            "streaming": saved.streaming,
+                                            "saved": true
+                                        })));
+                                    }
+                                    Err(error) => publication_replies.push(Err(error.to_string())),
+                                }
+                            }
+                            Err(error) => publication_replies.push(Err(error)),
+                        }
+                    } else {
+                        publication_replies.push(Err("Invalid publication payload".into()));
+                    }
                 }
                 let now = std::time::Instant::now();
                 let publication_result = (|| {
@@ -906,11 +957,12 @@ fn run_turn_using(
                     )
                 })();
                 // A tool succeeds only after both durable storage and the live
-                // transcript update have accepted the visual.
-                for publication in publications {
-                    let result = publication_result.as_ref().map(|_| {
-                        serde_json::json!({"id":publication.document.id,"title":publication.document.title,"saved":true})
-                    }).map_err(Clone::clone);
+                // transcript update have accepted its visual or artifact.
+                for (publication, result) in publications.into_iter().zip(publication_replies) {
+                    let result = publication_result
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and(result);
                     let _ = publication.reply.send(result);
                 }
                 publication_result
@@ -935,6 +987,8 @@ fn run_turn_using(
     })();
     let cancelled =
         cancel.load(Ordering::Relaxed) || result.as_ref().is_err_and(|error| error == "Stopped");
+    // A stream left open by a publisher is finalized with the turn.
+    let _ = locked(&store).and_then(|store| store.finish_streaming_artifacts(summary.id));
     let handoff = prepared_handoff.map(|mut ready| {
         if handoff_accepted {
             None

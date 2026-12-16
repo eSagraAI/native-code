@@ -1,5 +1,6 @@
 //! Session storage. Desktop launches use the desktop schema directly.
 mod app_access;
+mod artifacts;
 mod contributions;
 mod legacy_import;
 mod managed_sessions;
@@ -152,6 +153,7 @@ impl Store {
             conn.execute("ALTER TABLE native_rows ADD COLUMN sent_at INTEGER", [])
                 .map_err(|e| e.to_string())?;
         }
+        artifacts::ensure(&conn)?;
         // Older native histories have completion times in their turn receipts.
         // Preserve unknown ages instead of stamping all old conversations now.
         let recorded = conn.prepare("SELECT s.id,a.value FROM native_sessions s JOIN native_settings a ON a.key='agent:'||s.id WHERE s.updated_at=0")

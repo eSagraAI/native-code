@@ -24,6 +24,10 @@ impl Conversation {
             self.visualize_command(&text, request, cx);
             return true;
         }
+        if let Some(request) = native_code_core::composer::consume_command(&text, "artifact") {
+            self.artifact_command(&text, request, cx);
+            return true;
+        }
         if let Some(question) = native_code_core::composer::consume_command(&text, "btw") {
             let question = question.trim().to_owned();
             self.open_btw(question, false, cx);
@@ -36,6 +40,38 @@ impl Conversation {
         true
     }
 
+    fn artifact_command(&mut self, text: &str, request: &str, cx: &mut Context<Self>) {
+        if self.input.read(cx).is_composing() {
+            return;
+        }
+        if self.busy || self.stopping || !self.follow_ups.state.messages.is_empty() {
+            self.status = "Wait for the current turn and queued messages before /artifact.".into();
+            cx.notify();
+            return;
+        }
+        if !self.history_ready()
+            || self.attaching
+            || self.account_switching
+            || self.preparing_worktree
+            || self.is_remote()
+            || self.settings.mono.is_some()
+            || self.settings.worktree_removed
+        {
+            self.status = "/artifact is not available in this session.".into();
+            cx.notify();
+            return;
+        }
+        let request = self.completion.read(cx).prepare_prompt(request);
+        let attachments = std::mem::take(&mut self.attachments);
+        let mut message = self.message(text.to_owned(), attachments, None, cx);
+        message.prepared_prompt = Some(native_code_core::artifacts::requested_prompt(&request));
+        self.input.update(cx, |input, cx| {
+            input.take(cx);
+        });
+        self.completion
+            .update(cx, |completion, cx| completion.dismiss(cx));
+        self.launch_message(message, cx);
+    }
     fn visualize_command(&mut self, text: &str, request: &str, cx: &mut Context<Self>) {
         if self.input.read(cx).is_composing() {
             return;
@@ -321,6 +357,71 @@ mod tests {
                         .map(|row| row.text.as_str())
                         .collect::<String>(),
                     "/Visualize Compare the two approaches"
+                );
+            })
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod artifact_command_tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use native_code_core::store::Store;
+    use std::{path::PathBuf, sync::Mutex};
+
+    #[gpui::test]
+    fn artifact_command_requires_an_explicit_publication_and_preserves_drafts(
+        cx: &mut TestAppContext,
+    ) {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let mut summary = store.create("codex", "/missing/artifact-command").unwrap();
+        summary.provider = "fixture".into();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
+                    view.loaded = true;
+                    view.summary.has_messages = true;
+                    view
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |view, _, cx| {
+                for text in ["/artifacts", "Explain /artifact", "> /artifact"] {
+                    view.input
+                        .update(cx, |input, cx| input.set_text(text.into(), cx));
+                    assert!(!view.handle_local_command(cx));
+                }
+                view.busy = true;
+                view.attachments = vec![PathBuf::from("/tmp/artifact-context.txt")];
+                view.input
+                    .update(cx, |input, cx| input.set_text("/artifact".into(), cx));
+                view.send(cx);
+                assert_eq!(view.input.read(cx).content, "/artifact");
+                assert_eq!(view.attachments.len(), 1);
+                assert!(view.status.contains("Wait for the current turn"));
+
+                view.busy = false;
+                view.attachments.clear();
+                view.input.update(cx, |input, cx| {
+                    input.set_text("/Artifact Turn the rollout plan into a report".into(), cx)
+                });
+                view.send(cx);
+                assert!(view.busy);
+                assert!(view.input.read(cx).content.is_empty());
+                let rows = view.transcript.read(cx).source_rows();
+                assert_eq!(
+                    rows.iter()
+                        .filter(|row| row.is_prompt())
+                        .map(|row| row.text.as_str())
+                        .collect::<String>(),
+                    "/Artifact Turn the rollout plan into a report"
                 );
             })
             .unwrap();

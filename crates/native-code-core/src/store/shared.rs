@@ -206,6 +206,12 @@ pub(super) fn project_turns(
     Ok(turns)
 }
 
+impl Shared {
+    pub(super) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+}
+
 impl Store {
     /// Open the same sessions, notes and reminders as the desktop app. Only a
     /// brand-new file gets a schema; existing schema/data is not migrated.
@@ -277,6 +283,9 @@ impl Store {
                     "Unsupported Native Code database: missing sessions.{required}. No schema changes were made."
                 ));
             }
+        }
+        if !read_only {
+            super::artifacts::ensure(&conn)?;
         }
         let (extras, extras_db) = settings::open(path, read_only)?;
         let store = Self {

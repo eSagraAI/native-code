@@ -223,8 +223,172 @@ Nearly half come from flaky end-to-end tests rather than real regressions. Quara
     transcript
 }
 
+/// Native artifacts demo: one of each main kind, a document with two
+/// versions and the cards an agent publishes into the chat.
+pub(crate) fn artifacts(
+    store: &native_code_core::store::Store,
+    session: &native_code_core::store::Session,
+) -> Transcript {
+    use base64::Engine;
+    use native_code_core::artifacts::{
+        Artifact, ArtifactCardRef, ArtifactDraft, ArtifactKind, ROLE,
+    };
+    let project = session.cwd.as_str();
+    let author = session.provider.as_str();
+    let publish = |draft: ArtifactDraft| -> Artifact {
+        store
+            .publish_artifact(draft, session.id, project, author)
+            .expect("seed artifact fixture")
+    };
+    let report_v1 = publish(ArtifactDraft {
+        id: Some("release-report".into()),
+        kind: Some(ArtifactKind::Document),
+        title: Some("Release readiness report".into()),
+        summary: Some("Checklist, risks and the rollout plan for this week's release.".into()),
+        body: Some(
+            "# Release readiness\n\nAll blocking checks passed and the rollout can start on Thursday.\n\n## Checklist\n\n- [x] Regression suite green\n- [x] Migrations rehearsed on staging\n- [ ] On-call rota confirmed\n\n## Risk register\n\n| Area | Signal | Mitigation |\n| --- | --- | --- |\n| Queue latency | 99p up 18% | Add two workers before noon |\n| Cache | Hit rate steady | No change |\n\n## Recommendation\n\nShip behind the flag, watch 99p for 30 minutes, then widen to everyone.\n".into(),
+        ),
+        language: None,
+        streaming: false,
+    });
+    let report = publish(ArtifactDraft {
+        id: Some(report_v1.id.clone()),
+        kind: None,
+        title: Some("Release readiness report".into()),
+        summary: Some("Final checklist, risk register and rollout plan for this week's release.".into()),
+        language: None,
+        body: Some(
+            "# Release readiness\n\nAll blocking checks are green and the rollout starts Thursday at 09:00.\n\n## Checklist\n\n- [x] Regression suite green\n- [x] Migrations rehearsed on staging\n- [x] On-call rota confirmed\n\n## Risk register\n\n| Area | Signal | Mitigation |\n| --- | --- | --- |\n| Queue latency | 99p up 18% | Two extra workers on standby |\n| Cache | Hit rate steady | No change |\n\n## Recommendation\n\nShip behind the flag, watch 99p for 30 minutes, then widen to everyone.\n".into(),
+        ),
+        streaming: false,
+    });
+    let pipeline = publish(ArtifactDraft {
+        id: Some("deploy-pipeline".into()),
+        kind: Some(ArtifactKind::Mermaid),
+        title: Some("Deploy pipeline".into()),
+        summary: Some("From pull request to production with the new approval gate.".into()),
+        body: Some(
+            "flowchart LR\n  PR[Pull request] --> CI[Tests & lint]\n  CI --> Review[Review & merge]\n  Review --> Stage[Staging deploy]\n  Stage --> Gate{Approval gate}\n  Gate --> Prod[Production]\n  Prod --> Watch[Watch 99p 30m]\n".into(),
+        ),
+        language: None,
+        streaming: false,
+    });
+    let limiter = publish(ArtifactDraft {
+        id: Some("token-bucket".into()),
+        kind: Some(ArtifactKind::Code),
+        title: Some("Token bucket rate limiter".into()),
+        summary: Some("Small Rust limiter with capacity, refill rate and a monotonic clock.".into()),
+        body: Some(
+            "pub struct TokenBucket {\n    capacity: f64,\n    tokens: f64,\n    refill_per_sec: f64,\n    last: std::time::Instant,\n}\n\nimpl TokenBucket {\n    pub fn new(capacity: f64, refill_per_sec: f64) -> Self {\n        Self { capacity, tokens: capacity, refill_per_sec, last: std::time::Instant::now() }\n    }\n\n    pub fn allow(&mut self, now: std::time::Instant) -> bool {\n        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();\n        self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);\n        self.last = now;\n        if self.tokens >= 1.0 {\n            self.tokens -= 1.0;\n            true\n        } else {\n            false\n        }\n    }\n}\n".into(),
+        ),
+        language: Some("rust".into()),
+        streaming: false,
+    });
+    let visual = publish(ArtifactDraft {
+        id: Some("throughput-explorer".into()),
+        kind: Some(ArtifactKind::Visual),
+        title: Some("Throughput explorer".into()),
+        summary: Some("Interactive dashboard with charts, tabs and controls.".into()),
+        body: Some(include_str!("../assets/examples/visual-dashboard.js").into()),
+        language: None,
+        streaming: false,
+    });
+    let image = {
+        let pixels = image::RgbaImage::from_fn(360, 96, |x, y| {
+            let t = x as f32 / 359.;
+            let sheen = 1.0 - (y as f32 / 95.).min(1.0) * 0.28;
+            image::Rgba([
+                ((38. + 48. * t) * sheen) as u8,
+                ((128. + 72. * t) * sheen) as u8,
+                (232. * sheen).min(255.) as u8,
+                255,
+            ])
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        pixels
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("encode fixture image");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes.into_inner());
+        publish(ArtifactDraft {
+            id: Some("release-banner".into()),
+            kind: Some(ArtifactKind::Image),
+            title: Some("Release banner".into()),
+            summary: Some("Blue gradient banner for the release announcement.".into()),
+            body: Some(format!("data:image/png;base64,{encoded}")),
+            language: None,
+            streaming: false,
+        })
+    };
+
+    let mut t = Transcript::default();
+    t.begin("user");
+    t.append("Turn this week's deploy notes into artifacts I can review: the readiness report, the pipeline diagram, the limiter code and a visual for throughput.");
+    let artifacts = [report, pipeline, limiter, visual, image];
+    for artifact in &artifacts {
+        let input = serde_json::json!({
+            "kind": artifact.kind.id(),
+            "title": artifact.title,
+            "summary": artifact.summary,
+        });
+        let mut call = ToolCall::new(
+            &format!("publish-{}", artifact.id),
+            "native_code_visual:artifact_publish",
+        );
+        call.input = input.to_string();
+        call.output = serde_json::json!({
+            "id": artifact.id,
+            "version": artifact.version,
+            "saved": true
+        })
+        .to_string();
+        call.state = ToolState::Completed;
+        t.begin("tool");
+        t.append(&serde_json::to_string(&call).unwrap());
+        t.begin(ROLE);
+        t.append(&serde_json::to_string(&ArtifactCardRef::of(artifact)).unwrap());
+    }
+    t.begin("assistant");
+    t.append("I published five native artifacts from this thread. The readiness report tracks the rollout plan, the pipeline diagram shows the approval gate, the limiter is ready to review, the throughput explorer is interactive and the banner is ready for the announcement.\n\nOpen any card to read it, switch between versions or inspect the source in the Artifacts viewer.");
+    t
+}
+
 #[cfg(test)]
 mod tests {
+    use native_code_core::artifacts::ROLE;
+    use native_code_core::store::Store;
+
+    #[test]
+    fn artifact_fixture_seeds_every_kind_and_cards_match_the_store() {
+        let store = Store::open_desktop(std::path::Path::new(":memory:")).unwrap();
+        let session = store.create("codex", "/repo").unwrap();
+        let transcript = super::artifacts(&store, &session);
+        let summaries = store
+            .artifact_summaries(&native_code_core::artifacts::ArtifactFilter {
+                session_id: Some(session.id),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(summaries.len(), 5);
+        let kinds: std::collections::HashSet<_> = summaries.iter().map(|item| item.kind).collect();
+        assert_eq!(kinds.len(), 5);
+        let cards: Vec<_> = transcript
+            .rows
+            .iter()
+            .filter(|row| row.role == ROLE)
+            .collect();
+        assert_eq!(cards.len(), 5);
+        for card in cards {
+            let reference: native_code_core::artifacts::ArtifactCardRef =
+                serde_json::from_str(&card.text).unwrap();
+            assert!(store.artifact(&reference.id).unwrap().is_some());
+        }
+        let report = store.artifact("release-report").unwrap().unwrap();
+        assert_eq!(report.version, 2);
+        assert_eq!(store.artifact_versions(&report.id).unwrap().len(), 2);
+        let visual = store.artifact("throughput-explorer").unwrap().unwrap();
+        native_code_core::visual::check(&visual.body).unwrap();
+    }
+
     #[test]
     fn native_visual_examples_pass_the_real_runtime_and_persist_as_messages() {
         let rows = super::visuals().rows;

@@ -22,6 +22,32 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   Focused (redondeado o boxy), mientras el layout clásico y el sidebar de Bots
   conservan su comportamiento. Capturas en
   `docs/screenshots/hub-dark.png` y `docs/screenshots/hub-light.png`.
+- **Artifacts nativos estilo Claude Artifacts**: los hilos (agentes) pueden
+  publicar artifacts directamente con las herramientas MCP `artifact_docs`,
+  `artifact_publish` y `artifact_update` (servidor `native_code_visual`), el
+  comando de respaldo `native-code artifact publish|update|docs` o el comando
+  `/artifact` del composer. Tipos soportados: documento Markdown, código
+  resaltado, diagrama Mermaid, visual interactivo QuickJS e imagen; cada
+  artifact queda asociado a su hilo y proyecto, se guarda en las tablas locales
+  `artifacts`/`artifact_versions` (creadas de forma idempotente sobre bases
+  existentes) y mantiene historial de versiones con soporte de publicación en
+  streaming. En el chat aparece una tarjeta nativa con icono y color por tipo
+  (contraste AA claro/oscuro), título, resumen, chips de versión/actualización,
+  vista previa real del contenido, animación de entrada y acciones de copiar y
+  abrir. El visor de Artifacts (botón en la barra del composer) ofrece galería
+  por hilo/proyecto/todos con búsqueda, pestañas de previsualización y fuente,
+  selector de versiones, renombrado, copia, exportación nativa a archivo,
+  eliminación con confirmación y actualización en vivo. Además, el sidebar
+  principal izquierdo incorpora **Artifacts** junto a New, Inbox, Notes y
+  Automations (icono, contador de la biblioteca, estado activo y navegación)
+  para abrir la biblioteca como destino de la app a pantalla completa en
+  cualquier hilo, con botón `Back` y pestaña propia; el visor se ha pulido con
+  superficie luminosa por tipo, tarjeta de biblioteca con filas y selección
+  semántica, cabecera con título completo y barra de acciones/versiones, y
+  escenario de previsualización enmarcado en temas claro y oscuro. Capturas en
+  `docs/screenshots/artifacts-dark.png` y `docs/screenshots/artifacts-light.png`.
+  Incluye fixture `--artifact-fixture`, guía para agentes y documentación en
+  [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md).
 - Los avisos inyectados por OMP y proveedores compatibles se presentan como
   tarjetas semánticas en el transcript: el XML `<system-notice>` se interpreta y
   deja de mostrarse literal; `async-result` y `async-notify` se convierten en

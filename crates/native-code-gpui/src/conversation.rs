@@ -1,5 +1,6 @@
 mod accounts;
 mod approvals;
+mod artifacts;
 mod attachment_drop;
 mod background_tasks;
 mod btw;
@@ -140,6 +141,10 @@ pub(crate) struct Conversation {
     store: Database,
     pub(crate) transcript: Entity<TranscriptView>,
     pub(crate) review: Entity<crate::session_review::SessionReview>,
+    artifacts: Entity<crate::artifacts::Artifacts>,
+    artifact_count: usize,
+    _artifact_open: Subscription,
+    _artifact_changes: Subscription,
     _review_events: Subscription,
     _review_observation: Subscription,
     pub(crate) input: Entity<input::Input>,
@@ -565,8 +570,26 @@ impl Conversation {
             let mut view = TranscriptView::new();
             view.identity(&summary.provider, Kind::from_id(&summary.provider).label());
             view.file_link_base = Some(summary.cwd.clone());
+            view.set_store(store.clone());
             view
         });
+        let artifacts = cx.new(|cx| {
+            crate::artifacts::Artifacts::new(store.clone(), summary.id, summary.cwd.clone(), cx)
+        });
+        let artifact_open = cx.subscribe(
+            &transcript,
+            |this: &mut Conversation, _, event: &crate::transcript::OpenArtifact, cx| {
+                this.open_artifact(event.0.clone(), cx);
+            },
+        );
+        let artifact_changes = cx.subscribe(
+            &artifacts,
+            |this: &mut Conversation, _, _: &crate::artifacts::viewer::Changed, cx| {
+                this.transcript
+                    .update(cx, |view, cx| view.reload_artifact_cards(cx));
+                this.refresh_artifacts(cx);
+            },
+        );
         let account = crate::accounts::get(cx)
             .map(|center| {
                 center
@@ -603,6 +626,10 @@ impl Conversation {
             mono_ui: mono::ChatState::default(),
             transcript,
             review,
+            artifacts,
+            artifact_count: 0,
+            _artifact_open: artifact_open,
+            _artifact_changes: artifact_changes,
             _review_events: review_events,
             _review_observation: review_observation,
             input,
@@ -825,6 +852,7 @@ impl Conversation {
                         });
                         this.status = "Ready".into();
                         this.loaded = true;
+                        this.refresh_artifacts(cx);
                         if let Some((row, query)) = this.pending_search.take() {
                             this.reveal_search(row, query, cx);
                         }
@@ -1269,12 +1297,23 @@ impl Conversation {
                                 || update.delivered.is_some()
                                 || !update.follow_up_delivered.is_empty()
                                 || !update.follow_up_errors.is_empty());
+                        let artifacts_changed = update
+                            .rows
+                            .iter()
+                            .any(|row| row.role == native_code_core::artifacts::ROLE);
                         this.transcript.update(cx, |v, cx| {
                             v.patch(update.start, update.rows, cx);
                             if stopping {
                                 v.stop_streaming(cx);
                             }
                         });
+                        if finished {
+                            this.transcript
+                                .update(cx, |view, cx| view.reload_artifact_cards(cx));
+                        }
+                        if artifacts_changed || finished {
+                            this.refresh_artifacts(cx);
+                        }
                         if let Some(id) = update.provider_turn_id {
                             this.transcript
                                 .update(cx, |view, _| view.record_provider_turn(id));
@@ -3070,6 +3109,35 @@ impl Conversation {
                                             )
                                             .child(pill_label(self.settings.access.label()))
                                             .child(icon("chevron-down", 12.)),
+                                    )
+                                    .child(
+                                        tool_pill("composer-artifacts", "Open artifacts")
+                                            .debug_selector(|| "composer-artifacts".into())
+                                            .bg(gpui::transparent_black())
+                                            .px(px(7.))
+                                            .aria_label(format!(
+                                                "Open artifacts, {} published in this thread",
+                                                self.artifact_count
+                                            ))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_artifacts(window, cx)
+                                            }))
+                                            .child(
+                                                icon("sticky-note", 14.)
+                                                    .text_color(content(0.55)),
+                                            )
+                                            .when(self.artifact_count > 0, |d| {
+                                                d.child(
+                                                    div()
+                                                        .debug_selector(|| {
+                                                            "composer-artifacts-count".into()
+                                                        })
+                                                        .flex_shrink_0()
+                                                        .text_size(px(11.))
+                                                        .text_color(content(0.62))
+                                                        .child(self.artifact_count.to_string()),
+                                                )
+                                            }),
                                     ),
                             )
                             .child(self.action(has_value, window, cx)),
@@ -3955,6 +4023,10 @@ impl Render for Conversation {
             .relative()
             .capture_action(
                 cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| {
+                    if this.close_artifacts(cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if this.close_remote_plan(cx) {
                         cx.stop_propagation();
                         return;
@@ -4053,6 +4125,7 @@ impl Render for Conversation {
             )
             .when_some(self.btw.as_ref(), |d, sheet| d.child(sheet.clone()))
             .children(self.remote_plan_reader(cx))
+            .child(self.artifact_viewer())
             .into_any()
     }
 }

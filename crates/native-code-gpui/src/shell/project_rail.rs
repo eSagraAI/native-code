@@ -618,6 +618,7 @@ impl Shell {
                 [
                     ("Inbox", "inbox"),
                     ("Notes", "file"),
+                    ("Artifacts", "sticky-note"),
                     ("Automations", "zap"),
                 ]
                 .into_iter()
@@ -626,6 +627,7 @@ impl Shell {
                     "Notes" => {
                         self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
                     }
+                    "Artifacts" => true,
                     "Automations" => self.workspace.sidebar_automations_visible,
                     _ => true,
                 })
@@ -666,6 +668,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, w, cx| match label {
                             "Inbox" => this.open_inbox(w, cx),
                             "Notes" => this.open_notes(w, cx),
+                            "Artifacts" => this.open_artifacts(w, cx),
                             "Automations" => this.open_automations(w, cx),
                             _ => (),
                         }))
@@ -842,6 +845,7 @@ impl Shell {
                         workspace::AppView::Notes,
                         self.workspace.preferences.notes && self.workspace.sidebar_notes_visible,
                     ),
+                    (workspace::AppView::Artifacts, true),
                     (
                         workspace::AppView::Automations,
                         self.workspace.sidebar_automations_visible,
@@ -860,6 +864,7 @@ impl Shell {
                         match view {
                             workspace::AppView::Inbox => "rail-inbox",
                             workspace::AppView::Notes => "rail-notes",
+                            workspace::AppView::Artifacts => "rail-artifacts",
                             workspace::AppView::Automations => "rail-automations",
                         },
                         view.label(),
@@ -886,6 +891,7 @@ impl Shell {
                             match view {
                                 workspace::AppView::Inbox => this.open_inbox(w, cx),
                                 workspace::AppView::Notes => this.open_notes(w, cx),
+                                workspace::AppView::Artifacts => this.open_artifacts(w, cx),
                                 workspace::AppView::Automations => this.open_automations(w, cx),
                             }
                         }

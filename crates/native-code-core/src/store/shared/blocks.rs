@@ -159,7 +159,9 @@ fn project_content(block: &Value) -> Result<Vec<Row>, String> {
         }
         t.begin(match role {
             "user" if block["internal"] == true => "mono-system",
-            "user" | "assistant" | "reasoning" | "error" | "mono-card" | "visual" => role,
+            "user" | "assistant" | "reasoning" | "error" | "mono-card" | "visual" | "artifact" => {
+                role
+            }
             "system" if block["notice"] == "error" => "error",
             "plan" | "tasks" => "assistant",
             _ => "system",
@@ -806,5 +808,49 @@ mod tool_presentation_tests {
             reloaded.presentation_in(Some("/repo/feature")).target,
             "src/lib.rs"
         );
+    }
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+
+    #[test]
+    fn artifact_descriptor_rows_persist_across_turns_and_later_revisions() {
+        let reference = crate::artifacts::ArtifactCardRef {
+            id: "report".into(),
+            version: 1,
+            kind: crate::artifacts::ArtifactKind::Document,
+            title: "Release report".into(),
+            summary: "Checklist".into(),
+            language: String::new(),
+            streaming: false,
+            updated_at: 10,
+        };
+        let mut transcript = Transcript::default();
+        transcript.begin(crate::artifacts::ROLE);
+        transcript.append(&serde_json::to_string(&reference).unwrap());
+        let saved = merge(&[], 0, &transcript.rows).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0]["role"], crate::artifacts::ROLE);
+        assert_eq!(project(&saved).unwrap(), transcript.rows);
+
+        let revision = crate::artifacts::ArtifactCardRef {
+            version: 2,
+            updated_at: 20,
+            ..reference
+        };
+        let start = transcript.rows.len();
+        transcript.begin("assistant");
+        transcript.append("Updated the report.");
+        transcript.begin(crate::artifacts::ROLE);
+        transcript.append(&serde_json::to_string(&revision).unwrap());
+        let saved = merge(&saved, start, &transcript.rows[start..]).unwrap();
+        assert_eq!(saved.len(), 3);
+        assert_eq!(saved[2]["role"], crate::artifacts::ROLE);
+        assert_eq!(project(&saved).unwrap(), transcript.rows);
+        let persisted: crate::artifacts::ArtifactCardRef =
+            serde_json::from_str(saved[2]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((persisted.version, persisted.id.as_str()), (2, "report"));
     }
 }

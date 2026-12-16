@@ -260,6 +260,33 @@ La misma vista en tema claro:
 
 ![Transcript OMP con tarjetas semánticas en tema claro](screenshots/chat-polish-light.png)
 
+## Resultados de Artifacts nativos (2026-12-16)
+
+Rama `feat/artifacts-claude` rebasada sobre `origin/dev` (`8f4f0cc`, hub del
+sidebar derecho incluido). La navegación de Artifacts vive en el sidebar
+principal izquierdo y en el riel clásico, no en el hub derecho.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Higiene + scripts | `npm run check:fast` | **OK** — higiene del repositorio, deriva de bundles del editor y fork GPUI; scripts Node 16 tests (14 correctos, 2 omitidos macOS, 0 fallos). |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos tras corregir `bool_assert_comparison`, `arc_with_non_send_sync`, `too_many_arguments` y `unnecessary_lazy_evaluations` en el código de tests y runtime de artifacts. |
+| Tests de core | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev artifacts -- --test-threads=1` | **OK** — 10 correctos, 0 fallos (modelo/validación de artifacts, versionado, streaming, migración sobre base heredada, exclusión de notes y prompts). |
+| Tests GPUI dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev artifact -- --test-threads=1` | **OK** — 12 correctos, 0 fallos (cuerpo Markdown/código/Mermaid/visual/imagen, tarjeta del chat con actualización/copia/apertura, contraste AA de tipos, visor con búsqueda/alcance/versiones/renombrado/borrado/exportación, comando `/artifact`, fixture, entrada `Artifacts` del sidebar principal y filas del transcript). |
+| Superficies de app clásicas y nuevas | `... original_app_surfaces -- --test-threads=1` y `... new_layout_app_tabs -- --test-threads=1` | **OK** — 8/8 y 1/1; incluye abrir/cerrar Artifacts como pestaña de app y conservar la conversación subyacente. |
+| Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — binario actualizado tras el último cambio de vista. |
+| UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` aislado y `--artifact-fixture`; cambio a claro desde Settings → Appearance | **OK** — el sidebar izquierdo muestra `Artifacts` con icono, contador `5` y selección activa junto a New/Inbox/Notes/Automations; abre la biblioteca con alcance Project, cabecera `Back` y pestaña `Artifacts`; el visor muestra lista, preview real, versiones, selector Preview/Source, acciones y metadatos sin truncar el título; ambos temas mantienen contraste AA. |
+
+Capturas reales con el fixture aislado:
+
+![Visor de Artifacts nativo en tema oscuro](screenshots/artifacts-dark.png)
+
+![Visor de Artifacts nativo en tema claro](screenshots/artifacts-light.png)
+
+No se ejecutó `npm run check` completo en esta pasada (la suite GPUI tarda
+~15 min); se ejecutaron los tests dirigidos de core/GPUI, `fmt`, `clippy`
+estricto y `check:fast`.
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta
