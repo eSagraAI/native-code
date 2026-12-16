@@ -5,7 +5,28 @@ certificación de todas las funciones: las pruebas Rust y de scripts son
 automáticas y reproducibles; lo que no se ha ejecutado se indica como
 **pendiente** o **no ejecutado**.
 
-Última actualización: **2026-12-16**.
+Última actualización: **2026-12-17**.
+
+## Resultados de Dock superior y bandeja (2026-12-17)
+
+Pasada sobre `feat/top-dock-tray` (dock como ventana flotante independiente y
+bandeja de Windows):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — sin errores ni avisos. |
+| Tests dirigidos | `cargo test ... -p native-code-gpui --profile native-dev -- top_dock` y `-- tray::tests` | **OK** — `top_dock` 2/2 y `tray` 2/2. |
+| Build | `cargo build ... -p native-code-gpui --bin native-code --profile native-dev` | **OK**. |
+| Ventana flotante real | `NATIVE_CODE_DATA_DIR=<tmp> native-code.exe --dev-data --dock-fixture --cwd <worktree>` + `EnumWindows` | **OK** — ventana `Zed::Window` sin título a `632,4` de 656×258 px, visible y separada de la ventana principal (1182×799); rediseño final con marca, LIVE, hilos, Bots circulares y composer. |
+| Cerrar → bandeja | `PostMessage(WM_CLOSE)` a la ventana principal | **OK** — la ventana principal queda oculta (`vis=False`) y el dock sigue visible (`vis=True`); el icono `NativeCode::Tray` permanece. |
+| Restaurar | clic izquierdo en el icono de bandeja (`WM_TRAY` + `WM_LBUTTONUP`) | **OK** — la ventana principal vuelve a ser visible. Corregido `tray::set_shown` para que el menú/estado no quede obsoleto al cerrar a bandeja sin render. |
+| Icono de bandeja | `Shell_NotifyIconGetRect` sobre `NativeCode::Tray` | **OK** — `hr=0x0` con rect `1646,1032,1678,1080`; el icono se carga desde `GetModuleHandleW(None)` + recurso 1 (antes `LoadImageW(None, …)` no resolvía el icono del ejecutable). |
+| Clippy estricto | `cargo clippy ... --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Captura | `docs/screenshots/dock-dark.png` | **OK** — dock expandido con cabecera, fila de hilo, Bots y composer. |
+
+No se ejecutó la suite completa `npm run check` en esta pasada; la verificación
+de plataforma se limitó a Windows 11 x64 con datos aislados.
 
 ## Entorno
 
@@ -517,6 +538,8 @@ fallos ajenos que aparecían en la suite completa de `native-code-core`:
 - `host/`: no se ejecutó `tsc`/esbuild ni sus pruebas; faltan ~202 módulos
   TypeScript de `../src/` (F4).
 - Prompts o flujos manuales de la UI con datos reales.
+- Suite completa `npm run check` en la pasada del dock/tray (se ejecutaron
+  `fmt`, `check`, build, tests dirigidos y prueba real de ventana/bandeja).
 - Suite completa `npm run check` en la pasada de pulido del chat (se ejecutaron
   `check:fast`, `fmt`, `clippy` estricto, los tests dirigidos de core y los 141
   tests del módulo `transcript` de GPUI).

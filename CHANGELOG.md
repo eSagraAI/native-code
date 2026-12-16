@@ -9,6 +9,20 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Dock superior flotante y bandeja del sistema**: el dock es ahora una
+  ventana propia `WindowKind::PopUp` siempre encima y fuera de la ventana de la
+  app (`ai.esagra.nativecode.dock`, fondo transparente y arrastrable desde la
+  cabecera), con modo expandido y píldora colapsada, pulso de estado, filas de
+  hilos con proyecto/actividad/tiempo y acciones de abrir/parar, rail de Bots
+  con avatares y estados, y composer rápido para hablar con un Bot. Se activa
+  con **Settings → General → Top dock** (y «Show the dock only while working»),
+  sigue visible cuando Native Code se oculta a la bandeja o pierde el foco, y
+  se cierra solo si no hay trabajo ni Bots. La bandeja de Windows gana icono
+  propio con menú contextual (mostrar/ocultar, hilos activos, Bots, salir),
+  restauración con clic y aviso discreto al terminar un turno mientras está
+  oculta; `tray::set_shown` mantiene el menú sincronizado al cerrar/restaurar y
+  el icono se carga desde el módulo de la app (id de recurso 1). Captura en
+  `docs/screenshots/dock-dark.png` y guía en [`docs/DOCK_TRAY.md`](docs/DOCK_TRAY.md).
 - **To-dos nativos con tablero vivo** para sustituir la vista Notes: tabla
   `todos` en SQLite (creada de forma idempotente), modelo con título, detalles,
   estado (`backlog`/`todo`/`in_progress`/`done`), prioridad, proyecto, tags,

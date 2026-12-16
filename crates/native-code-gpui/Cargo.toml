@@ -81,6 +81,19 @@ mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
 gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders"] }
 parking_lot = "0.12"
 
+# The notification-area icon, its context menu and hiding the workspace window
+# to the tray. `windows` is the version gpui-pre-windows already compiles, so
+# the feature sets merge into the single resolved 0.62 build.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# The workspace window's HWND, the only public route to it from app code.
+raw-window-handle = "0.6"
+
 # Experimental native builds resolve separately from the production Tauri app.
 [workspace]
 resolver = "2"

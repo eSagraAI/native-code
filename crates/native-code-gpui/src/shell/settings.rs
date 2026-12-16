@@ -492,6 +492,8 @@ impl Shell {
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
         self.refresh_notification_permission();
         self.configure_quick_composer(cx);
+        // "Close to tray" owns the notification-area icon.
+        self.init_tray(cx);
         // Switching search styles closes an open search of the other style.
         if self
             .app_search

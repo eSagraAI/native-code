@@ -47,6 +47,8 @@ mod sidebar_list;
 mod sidebar_peek;
 mod terminal_dock;
 mod terminal_panes;
+mod top_dock;
+mod tray_icon;
 use terminal_panes::terminal_drag_ghost;
 mod title_tabs;
 #[cfg(test)]
@@ -689,6 +691,21 @@ pub(crate) struct Shell {
     /// The live agents card's spinners, apart from the sidebar rows' marks.
     live_marks: HashMap<i64, Entity<SessionMark>>,
     live_agents_expanded: bool,
+    /// The floating top-dock window, when it is open.
+    dock_window: Option<gpui::WindowHandle<top_dock::TopDockView>>,
+    /// Prevents opening two dock windows while a deferred open is in flight.
+    dock_opening: bool,
+    /// The workspace window, for the tray's show and hide.
+    window_handle: Option<gpui::AnyWindowHandle>,
+    /// Whether that window is on screen, so a finished turn only announces
+    /// itself while the app sits in the tray.
+    window_visible: bool,
+    /// The channel the notification-area icon sends its clicks through.
+    #[cfg(windows)]
+    tray_commands: Option<gpui::Task<()>>,
+    /// The "still running" balloon is once per run.
+    #[cfg(windows)]
+    tray_hinted: bool,
     /// Repaints the live agents card when one of its elapsed times changes.
     live_tick: Option<gpui::Task<()>>,
     /// Milliseconds until the next elapsed label in the live agents card changes.
@@ -1112,6 +1129,14 @@ impl Shell {
             tab_marks: HashMap::new(),
             live_marks: HashMap::new(),
             live_agents_expanded: false,
+            dock_window: None,
+            dock_opening: false,
+            window_handle: None,
+            window_visible: true,
+            #[cfg(windows)]
+            tray_commands: None,
+            #[cfg(windows)]
+            tray_hinted: false,
             live_tick: None,
             live_next_change: 1000,
             busy_sessions: HashSet::new(),
@@ -1348,6 +1373,7 @@ impl Shell {
         this.monos = Some(monos);
         this.bind_notices(cx);
         this.init_app_bridge(cx);
+        this.init_tray(cx);
         for summary in summaries {
             if this
                 .monos
@@ -1567,6 +1593,10 @@ impl Shell {
             self.unseen_finished.remove(&id);
         } else if self.busy_sessions.remove(&id) && !focused && !session.summary.archived {
             self.unseen_finished.insert(id);
+            #[cfg(all(target_os = "windows", not(test)))]
+            if !self.window_visible && self.workspace.preferences.tray_finish_notifications {
+                crate::tray::balloon("Turn finished", &session.display_title());
+            }
         }
         if focused || session.summary.archived {
             self.unseen_finished.remove(&id);
@@ -9135,6 +9165,16 @@ impl Render for Shell {
                     window.focus(&target, cx);
                 }));
             self.window_active = window.is_window_active();
+            self.window_handle = Some(window.window_handle());
+            self.window_visible = window.is_visible();
+            self.sync_top_dock(window, cx);
+            self.observations.push(cx.observe_window_visibility(
+                window,
+                |this, visibility, _, cx| {
+                    this.window_visible = visibility.is_visible();
+                    cx.notify();
+                },
+            ));
             self.observations
                 .push(cx.observe_window_activation(window, |this, window, cx| {
                     this.window_active = window.is_window_active();
@@ -9158,6 +9198,10 @@ impl Render for Shell {
                             && !shell.unsaved_files(cx)
                         {
                             crate::traffic_lights::hide(window);
+                            return false;
+                        }
+                        #[cfg(all(target_os = "windows", not(test)))]
+                        if shell.hide_to_tray(window, cx) {
                             return false;
                         }
                         if shell.unsaved_files(cx) {

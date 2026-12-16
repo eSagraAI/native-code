@@ -8,20 +8,22 @@ const LIVE_AGENT_CAP: usize = 4;
 const AMBER: u32 = 0xfbbf24;
 const EMERALD: u32 = 0x34d399;
 
-struct LiveAgent {
-    id: i64,
-    cwd: String,
-    provider: String,
-    title: String,
-    activity: String,
-    started_at: Option<u64>,
-    duration_ms: Option<u64>,
-    needs_approval: bool,
-    done: bool,
+/// One working or just-finished thread. The top dock lists the same rows the
+/// sidebar's card does, so both read this one shape.
+pub(super) struct LiveAgent {
+    pub(super) id: i64,
+    pub(super) cwd: String,
+    pub(super) provider: String,
+    pub(super) title: String,
+    pub(super) activity: String,
+    pub(super) started_at: Option<u64>,
+    pub(super) duration_ms: Option<u64>,
+    pub(super) needs_approval: bool,
+    pub(super) done: bool,
 }
 
 /// liveAgents.ts's formatLiveElapsed.
-fn live_elapsed(ms: u64) -> String {
+pub(super) fn live_elapsed(ms: u64) -> String {
     let seconds = ((ms + 500) / 1000).max(1);
     if seconds < 60 {
         return format!("{seconds}s");
@@ -44,7 +46,7 @@ fn live_elapsed(ms: u64) -> String {
 
 /// Milliseconds until `live_elapsed` shows something else for a run this old:
 /// labels count seconds for the first hour and minutes after that.
-fn next_label_change(ms: u64) -> u64 {
+pub(super) fn next_label_change(ms: u64) -> u64 {
     // live_elapsed rounds to the nearest second.
     let shown = ms + 500;
     let step = if shown >= 3_600_000 { 60_000 } else { 1_000 };
@@ -52,7 +54,7 @@ fn next_label_change(ms: u64) -> u64 {
 }
 
 impl Shell {
-    fn live_agents(&self, cx: &App) -> Vec<LiveAgent> {
+    pub(super) fn live_agents(&self, cx: &App) -> Vec<LiveAgent> {
         let mut agents: Vec<_> = self
             .order
             .iter()

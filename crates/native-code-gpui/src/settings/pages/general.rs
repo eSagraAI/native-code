@@ -171,6 +171,36 @@ impl SettingsView {
             )],
         ));
         workspace.push(self.row(
+            Some("top-dock"),
+            false,
+            "Top dock",
+            Some("A floating dock on top of your desktop that follows the threads and Bots working right now, with their state and a way to stop or open each one. It stays visible while Native Code is in the tray or another app has focus.".into()),
+            vec![self.toggle(
+                "top-dock",
+                "Top dock",
+                p.top_dock,
+                false,
+                cx,
+                |this, on, cx| this.update(cx, |p| p.top_dock = on),
+            )],
+        ));
+        if p.top_dock {
+            workspace.push(self.row(
+                Some("top-dock-autohide"),
+                false,
+                "Show the dock only while working",
+                Some("The dock slides in while a thread or Bot is busy and leaves when nothing is running. Off, it waits at the top edge as a slim strip with your Bots.".into()),
+                vec![self.toggle(
+                    "top-dock-autohide",
+                    "Show the dock only while working",
+                    p.top_dock_autohide,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.top_dock_autohide = on),
+                )],
+            ));
+        }
+        workspace.push(self.row(
             Some("terminal-placement"),
             false,
             "Terminal",
@@ -199,6 +229,22 @@ impl SettingsView {
                     |this, on, cx| this.update(cx, |p| p.close_to_tray = on),
                 )],
             ));
+            if p.close_to_tray {
+                workspace.push(self.row(
+                    Some("tray-finish-notifications"),
+                    false,
+                    "Tray notices when a turn finishes",
+                    Some("While Native Code is in the tray, a quiet balloon says which thread finished, so you know when to come back.".into()),
+                    vec![self.toggle(
+                        "tray-finish-notifications",
+                        "Tray notices when a turn finishes",
+                        p.tray_finish_notifications,
+                        false,
+                        cx,
+                        |this, on, cx| this.update(cx, |p| p.tray_finish_notifications = on),
+                    )],
+                ));
+            }
         }
         let version = crate::notifications::updater::version();
         let about = vec![

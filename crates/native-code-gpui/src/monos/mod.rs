@@ -252,6 +252,18 @@ impl Monos {
             }
         }
     }
+    /// Screenshots' fixture: Bots that only exist in a throwaway dev database.
+    #[cfg(debug_assertions)]
+    pub(crate) fn seed_fixture(&mut self, cx: &mut Context<Self>) {
+        for name in ["Atlas", "Marea", "Nube"] {
+            let id = self.roster.create(Vec::new()).id.clone();
+            if let Some(mono) = self.roster.get_mut(&id) {
+                mono.name = name.to_owned();
+            }
+        }
+        self.save(cx);
+        self.changed(cx);
+    }
     pub(crate) fn hide_html(&self, cx: &App) {
         for view in self.html_documents.values() {
             view.read(cx).hide();
@@ -648,6 +660,16 @@ impl Monos {
         self.ensure_chat(id, cx);
         self.enqueue(id, text, attachments, false, cx);
         Ok(())
+    }
+    /// Sends a message to a Bot from a surface outside its chat: the top dock's
+    /// quick composer. Opens the Bot's thread the first time.
+    pub(crate) fn dock_send(
+        &mut self,
+        id: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.mobile_send(id, text, Vec::new(), cx)
     }
     pub(crate) fn account_changed(
         &mut self,

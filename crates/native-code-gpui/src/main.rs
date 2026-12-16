@@ -98,6 +98,8 @@ mod todos;
 #[cfg(target_os = "macos")]
 mod traffic_lights;
 mod transcript;
+#[cfg(windows)]
+mod tray;
 mod usage_footer;
 mod visuals;
 #[cfg(test)]
@@ -315,6 +317,8 @@ fn main() {
     let mut visual_fixture = false;
     let mut artifact_fixture = false;
     let mut todo_fixture = false;
+    #[cfg(debug_assertions)]
+    let mut dock_fixture = false;
     // Development stays separate; release builds use the installed app's data.
     let mut use_desktop = bundle_uses_desktop_data().unwrap_or(!cfg!(debug_assertions));
     let mut desktop_db = native_code_core::store::desktop_database();
@@ -328,6 +332,8 @@ fn main() {
             "--visual-fixture" => visual_fixture = true,
             "--artifact-fixture" => artifact_fixture = true,
             "--todo-fixture" => todo_fixture = true,
+            #[cfg(debug_assertions)]
+            "--dock-fixture" => dock_fixture = true,
             "--dev-data" => use_desktop = false,
             "--native-code-data" => {
                 use_desktop = true;
@@ -362,9 +368,10 @@ fn main() {
             }
         }
     }
-    if use_desktop
-        && (fixture || chat_fixture || visual_fixture || artifact_fixture || todo_fixture)
-    {
+    let any_fixture = fixture || chat_fixture || visual_fixture || artifact_fixture || todo_fixture;
+    #[cfg(debug_assertions)]
+    let any_fixture = any_fixture || dock_fixture;
+    if use_desktop && any_fixture {
         eprintln!(
             "Fixtures require --dev-data; they cannot be written into your Native Code database."
         );
@@ -624,7 +631,13 @@ fn main() {
                             cx,
                         )
                     });
-                    shell.update(cx, |shell, cx| shell.focus_active(window, cx));
+                    shell.update(cx, |shell, cx| {
+                        shell.focus_active(window, cx);
+                        #[cfg(debug_assertions)]
+                        if dock_fixture {
+                            shell.seed_dock_fixture(cx);
+                        }
+                    });
                     #[cfg(target_os = "macos")]
                     {
                         traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT);

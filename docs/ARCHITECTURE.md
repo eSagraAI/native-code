@@ -314,6 +314,25 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   activa si el build define endpoint y clave pública; las builds locales quedan
   con actualizaciones automáticas desactivadas.
 
+## Dock superior y bandeja
+
+- **Dock flotante** (`crates/native-code-gpui/src/shell/top_dock.rs`): ventana
+  GPUI independiente `WindowKind::PopUp` (topmost, sin foco al abrir, arrastrable,
+  fondo transparente) abierta/cerrada desde `Shell::sync_top_dock` según
+  preferencias y trabajo activo. `TopDockView` lee los mismos `live_agents` y
+  Bots que el sidebar, mantiene su propio composer/estado y envía acciones al
+  Shell (`dock_open_thread`, `dock_stop_thread`, `dock_send_bot`,
+  `dock_set_collapsed`). Las preferencias `top_dock`, `top_dock_autohide`,
+  `top_dock_collapsed` y `tray_finish_notifications` viven en
+  `settings/preferences.rs` y se editan en Settings → General.
+- **Bandeja** (`crates/native-code-gpui/src/tray.rs` y
+  `shell/tray_icon.rs`): ventana oculta Win32 `NativeCode::Tray` con
+  `Shell_NotifyIconW`, menú contextual, clic izquierdo para alternar
+  visible/oculta, restauración del foco y avisos `NIF_INFO`. Cerrar la ventana
+  con `close_to_tray` la oculta (`ShowWindowAsync(SW_HIDE)`) sin terminar
+  procesos; `tray::set_shown` sincroniza el estado del menú aunque no haya
+  render del Shell. Ver [`DOCK_TRAY.md`](DOCK_TRAY.md).
+
 ## Deuda técnica conocida (ver ROADMAP)
 
 - El icono Liquid Glass `Assets.car` de macOS 26 se generará cuando se verifique

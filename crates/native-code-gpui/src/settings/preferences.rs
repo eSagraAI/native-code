@@ -114,6 +114,17 @@ pub(crate) struct Preferences {
     pub monos: bool,
     pub rail_monos_pinned: bool,
     pub mono_menu_bar_icon: bool,
+    // Top dock
+    /// The floating dock above the workspace that follows active threads and
+    /// Bots.
+    pub top_dock: bool,
+    /// The dock only appears while something is running or the pointer is at
+    /// the top edge; off keeps it on screen while idle, as a slim strip.
+    pub top_dock_autohide: bool,
+    /// The dock shows only its summary pill until it is opened again.
+    pub top_dock_collapsed: bool,
+    /// A tray balloon when a turn finishes while the window is in the tray.
+    pub tray_finish_notifications: bool,
     // Archive
     pub show_archived: bool,
     // Keybindings: a changed shortcut, or `None` for a disabled one.
@@ -202,6 +213,10 @@ impl Default for Preferences {
             monos: true,
             rail_monos_pinned: false,
             mono_menu_bar_icon: true,
+            top_dock: true,
+            top_dock_autohide: true,
+            top_dock_collapsed: false,
+            tray_finish_notifications: true,
             show_archived: false,
             keybindings: HashMap::new(),
         }
