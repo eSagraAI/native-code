@@ -875,6 +875,34 @@ impl Conversation {
         })
         .detach();
     }
+    /// Attaches a cropped browser annotation and its context to the composer
+    /// draft so the user can review it and send it in this thread.
+    pub(crate) fn attach_browser_annotation(
+        &mut self,
+        path: std::path::PathBuf,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.add_attachments(vec![path], cx);
+        let input = self.input.clone();
+        let draft = input.read(cx).content.to_string();
+        let separator = if draft.is_empty() || draft.ends_with("\n\n") {
+            ""
+        } else if draft.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        input.update(cx, |input, cx| {
+            input.set_text(format!("{draft}{separator}{}\n\n", prompt.trim()), cx);
+        });
+        cx.notify();
+    }
+    /// Last painted bounds of the composer, used to park the floating browser
+    /// preview directly above it on first open.
+    pub(crate) fn composer_bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.composer_anchor.get()
+    }
     /// The quick composer's files, sent with its prompt.
     pub(crate) fn quick_attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         if !paths.is_empty() {

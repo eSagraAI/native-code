@@ -207,6 +207,14 @@ fn icon_body(path: &str) -> Option<&'static str> {
         "arrow-up" => "<path d='M12 19V5m-6 6 6-6 6 6'/>",
         "arrow-down" => "<path d='M12 5v14m-6-6 6 6 6-6'/>",
         "stop" => "<rect x='6' y='6' width='12' height='12' rx='2' fill='white' stroke='none'/>",
+        "browser-forward" => "<path d='M4 12h15m-6-6 6 6-6 6'/>",
+        "browser-download" => "<path d='M12 4v11m-5-4 5 5 5-5M5 20h14'/>",
+        "browser-crop" => {
+            "<path d='M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'/><rect x='9' y='9' width='6' height='6' rx='1'/>"
+        }
+        "browser-pip" => {
+            "<rect x='3' y='5' width='18' height='14' rx='3'/><rect x='11' y='11' width='7' height='5' rx='1.5'/>"
+        }
         "lock" => {
             "<rect x='5' y='10' width='14' height='11' rx='3'/><path d='M8 10V7a4 4 0 0 1 8 0v3'/>"
         }

@@ -9,14 +9,48 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Navegador integrado en el sidebar derecho** (`Open Browser` en el hub y
+  pestaña `Browser`): navegador real con Edge/Chrome/Brave headless y perfil
+  aislado propio, renderizado en GPUI mediante screencast CDP. Incluye
+  pestañas, barra de navegación (atrás/adelante/recargar/parar/URL), zoom
+  reflow 50–250 %, búsqueda en página, historial y marcadores persistentes,
+  descargas con progreso/abrir/carpeta/cancelar, subida de archivos mediante
+  `<input type=file>` y picker nativo, diálogos JavaScript, inspector de
+  elementos y consola. Ver [`docs/BROWSER.md`](docs/BROWSER.md).
+- **Vista flotante en vivo del navegador (picture-in-picture)** sobre el chat:
+  el botón de la tira de pestañas o `Ctrl+Alt+P` abre una tarjeta redondeada
+  con el screencast del mismo navegador compartido, colocada por defecto encima
+  del composer activo. Se mueve arrastrando la cabecera, se redimensiona desde
+  la esquina (260×170 a 900×700), responde al tamaño de ventana y guarda
+  posición/tamaño/estado en el workspace. Incluye botón para abrir el mismo
+  navegador en el sidebar, cierre y reapertura, y el motor mantiene el
+  screencast mientras cualquiera de las dos superficies esté visible. La
+  superficie del sidebar y el flotante comparten pestañas, página, descargas y
+  perfil aislado.
+- **Anotaciones de página al hilo actual**: el botón de recorte (o
+  `Ctrl+Shift+A`) permite arrastrar una región o hacer clic en un elemento;
+  el panel de anotación admite una nota y «Send to chat» adjunta el PNG
+  recortado y el contexto (título, URL, elemento/selector, texto, nota) al
+  composer del hilo activo, sin abrir otro hilo.
+- **Tools de navegador para modelos** (`native_code_browser` por MCP stdio
+  `browser-mcp` y CLI `native-code browser …`): `browser_docs`,
+  `browser_navigate`, `browser_snapshot` (compacto, con refs estables `e1…`),
+  `browser_click`, `browser_type`, `browser_press_key`, `browser_scroll`,
+  `browser_wait`, `browser_navigation`, `browser_tabs`, `browser_history`,
+  `browser_bookmarks`, `browser_extract`, `browser_screenshot`,
+  `browser_upload`, `browser_downloads`, `browser_annotate`,
+  `browser_dialog`, `browser_eval` (con guarda de cookies/almacenamiento y
+  redacción) y `browser_console`. Claude, Codex y ACP reciben el servidor MCP
+  por turno; OMP, Pi, OpenCode y ACP reanudados reciben una referencia CLI.
+  Capacidad efímera por sesión, sin tocar ajustes persistentes.
 - El sidebar derecho de los hilos/workspace se abre en un **hub de
   herramientas** centrado: botones grandes y redondeados con icono, etiqueta en
   negrita, hover/foco con el acento activo y una entrada sutil al aparecer
   (respeta movimiento reducido). Conecta con superficies reales: Archivos,
   Cambios, Historial, Hilos (revela y enfoca la lista de conversaciones),
-  Terminal (panel, dock o pestaña según preferencia) y Ajustes del agente
-  (Settings → Providers). El registro de herramientas vive en `hub.rs` y no
-  incluye un botón de navegador porque aún no existe superficie web embebida.
+  Terminal (panel, dock o pestaña según preferencia), **Open Browser**
+  (navegador integrado en el sidebar derecho) y Ajustes del agente
+  (Settings → Providers). El registro de herramientas vive en `hub.rs`.
   Un botón `Open Hub` en la barra superior devuelve al inicio desde cualquier
   vista; el hub es el estado por defecto al abrir el sidebar en el layout
   Focused (redondeado o boxy), mientras el layout clásico y el sidebar de Bots

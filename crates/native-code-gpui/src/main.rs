@@ -12,6 +12,8 @@ mod artifacts;
 mod assets;
 mod atmosphere;
 mod automations;
+mod browser;
+mod browser_pip;
 mod changes;
 mod composer_completion;
 mod composer_motion;
@@ -203,6 +205,33 @@ fn main() {
         if let Err(error) = native_code_core::mono::bridge::mcp_stdio() {
             eprintln!("{error}");
             std::process::exit(1);
+        }
+        return;
+    }
+    if cli_args.first().is_some_and(|a| a == "browser-mcp") {
+        if let Err(error) = native_code_core::browser_bridge::mcp_stdio() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cli_args.first().is_some_and(|a| a == "browser") {
+        match native_code_core::browser_bridge::client(&cli_args[1..]) {
+            Ok(value) => {
+                if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
+                    println!("{text}");
+                } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
+                    println!("{help}");
+                } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
+                    println!("{guide}");
+                } else {
+                    println!("{value}");
+                }
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
         }
         return;
     }

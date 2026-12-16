@@ -516,6 +516,16 @@ impl Protocol {
                             )
                             .into();
                         }
+                        if let Some(instructions) = crate::browser_bridge::instructions(
+                            &self.request.settings.environment,
+                            false,
+                        ) {
+                            params["developerInstructions"] = format!(
+                                "{}\n\n{instructions}",
+                                params["developerInstructions"].as_str().unwrap_or_default()
+                            )
+                            .into();
+                        }
                         if let Some(mono) = self
                             .request
                             .settings
@@ -1410,6 +1420,7 @@ fn run_operation(
         Kind::Codex => {
             command.arg("app-server");
             crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
+            crate::browser_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::mono::bridge::configure_codex(
                 &mut command,
                 request.settings.mono.as_ref(),
@@ -1484,6 +1495,15 @@ fn run_operation(
                 allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS);
                 if let Some(instructions) =
                     crate::visual_bridge::instructions(&settings.environment, true)
+                {
+                    system.push(instructions);
+                }
+            }
+            if let Some(server) = crate::browser_bridge::mcp_server(&settings.environment) {
+                servers.insert(crate::browser_bridge::MCP_SERVER.into(), server);
+                allowed.push(crate::browser_bridge::CLAUDE_ALLOWED_TOOLS);
+                if let Some(instructions) =
+                    crate::browser_bridge::instructions(&settings.environment, true)
                 {
                     system.push(instructions);
                 }

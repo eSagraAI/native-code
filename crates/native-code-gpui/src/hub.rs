@@ -20,6 +20,8 @@ pub(crate) enum HubAction {
     Threads,
     /// Open the built-in terminal in the surface the user configured.
     Terminal,
+    /// Open the integrated browser panel.
+    Browser,
     /// Open Settings on the agents page.
     AgentSettings,
 }
@@ -33,14 +35,16 @@ pub(crate) enum HubToolId {
     History,
     Threads,
     Terminal,
+    Browser,
     AgentSettings,
 }
 
 impl HubToolId {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::Files,
         Self::Changes,
         Self::History,
+        Self::Browser,
         Self::Threads,
         Self::Terminal,
         Self::AgentSettings,
@@ -53,6 +57,7 @@ impl HubToolId {
             Self::History => "history",
             Self::Threads => "threads",
             Self::Terminal => "terminal",
+            Self::Browser => "browser",
             Self::AgentSettings => "agent-settings",
         }
     }
@@ -64,6 +69,7 @@ impl HubToolId {
             Self::History => "Open History",
             Self::Threads => "Open Threads",
             Self::Terminal => "Open Terminal",
+            Self::Browser => "Open Browser",
             Self::AgentSettings => "Open Agent Settings",
         }
     }
@@ -75,6 +81,7 @@ impl HubToolId {
             Self::History => "clock",
             Self::Threads => "chatting",
             Self::Terminal => "terminal",
+            Self::Browser => "globe",
             Self::AgentSettings => "sliders",
         }
     }
@@ -86,6 +93,7 @@ impl HubToolId {
             Self::History => "hub-tool-history",
             Self::Threads => "hub-tool-threads",
             Self::Terminal => "hub-tool-terminal",
+            Self::Browser => "hub-tool-browser",
             Self::AgentSettings => "hub-tool-agent-settings",
         }
     }
@@ -97,6 +105,7 @@ impl HubToolId {
             Self::History => HubAction::Tab(RightTab::Graph),
             Self::Threads => HubAction::Threads,
             Self::Terminal => HubAction::Terminal,
+            Self::Browser => HubAction::Browser,
             Self::AgentSettings => HubAction::AgentSettings,
         }
     }
@@ -114,7 +123,7 @@ pub(crate) struct HubTool {
 }
 
 /// The hub's single ordered source of truth.
-const REGISTRY: [HubTool; 6] = [
+const REGISTRY: [HubTool; 7] = [
     HubTool {
         id: HubToolId::Files,
         label: HubToolId::Files.label(),
@@ -134,6 +143,13 @@ const REGISTRY: [HubTool; 6] = [
         label: HubToolId::History.label(),
         icon: HubToolId::History.icon(),
         action: HubToolId::History.action(),
+        needs_terminal: false,
+    },
+    HubTool {
+        id: HubToolId::Browser,
+        label: HubToolId::Browser.label(),
+        icon: HubToolId::Browser.icon(),
+        action: HubToolId::Browser.action(),
         needs_terminal: false,
     },
     HubTool {
@@ -385,6 +401,7 @@ mod tests {
                 HubToolId::Files,
                 HubToolId::Changes,
                 HubToolId::History,
+                HubToolId::Browser,
                 HubToolId::Threads,
                 HubToolId::Terminal,
                 HubToolId::AgentSettings,
@@ -399,13 +416,14 @@ mod tests {
                 ("Open Files", "file-script"),
                 ("Open Changes", "git-branch"),
                 ("Open History", "clock"),
+                ("Open Browser", "globe"),
                 ("Open Threads", "chatting"),
                 ("Open Terminal", "terminal"),
                 ("Open Agent Settings", "sliders"),
             ]
         );
         let remote = tools(false);
-        assert_eq!(remote.len(), 5);
+        assert_eq!(remote.len(), 6);
         assert!(!remote.iter().any(|t| t.id == HubToolId::Terminal));
         let mut ids = std::collections::HashSet::new();
         for tool in &with_terminal {

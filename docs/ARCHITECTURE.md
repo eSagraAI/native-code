@@ -93,18 +93,47 @@
   la esquina superior derecha para volver desde cualquier herramienta.
 - Acciones conectadas hoy: **Open Files** (`RightTab::Files`, Explorer),
   **Open Changes** (`RightTab::Changes`), **Open History** (`RightTab::Graph`),
+  **Open Browser** (navegador integrado en el propio sidebar derecho),
   **Open Threads** (revela y enfoca la lista de conversaciones del sidebar
   izquierdo), **Open Terminal** (terminal del panel, del dock o en pestaña
   según `terminal_placement`; oculta en proyectos remotos) y **Open Agent
-  Settings** (`Settings → Providers`, cuentas/CLIs/modelos del agente). No hay
-  entrada de navegador porque la app no tiene todavía una superficie web
-  embebida; el registro queda preparado para añadirla cuando exista.
+  Settings** (`Settings → Providers`, cuentas/CLIs/modelos del agente).
 - El hub es el estado por defecto al abrir el sidebar derecho con el toggle o
   al arrancar con él abierto en el layout Focused, pero no se persiste como
   pestaña: los accesos directos existentes (stat de cambios, búsqueda de
   archivos, terminal) siguen abriendo su herramienta directamente, y el layout
   clásico conserva sus pestañas de sidebar sin hub. La vista de Bots usa su
   propio panel de overview y no pasa por el hub.
+
+## Navegador integrado
+
+- `crates/native-code-core/src/browser/` encapsula un motor Chromium-family
+  (Edge/Chrome/Brave/Chromium instalado) lanzado en modo headless con un perfil
+  aislado bajo `<datos>/browser/profile`. Un cliente WebSocket/CDP propio
+  mantiene las pestañas, recibe el screencast JPEG del tab activo, gestiona
+  descargas (`Browser.setDownloadBehavior allowAndName` + renombrado al nombre
+  sugerido), subidas (`DOM.setFileInputFiles`), diálogos JS y persiste
+  historial/marcadores en JSON.
+- `crates/native-code-gpui/src/browser.rs` dibuja la superficie en la pestaña
+  `Browser` del sidebar derecho: pestañas, barra de navegación, zoom,
+  búsqueda en página, historial/marcadores/descargas, inspector, diálogos y la
+  capa de anotación. Las anotaciones emiten `PanelEvent::Annotation` y el shell
+  las adjunta al composer del hilo activo mediante
+  `Conversation::attach_browser_annotation`.
+- `crates/native-code-gpui/src/browser_pip.rs` implementa la tarjeta flotante
+  en vivo sobre el chat (cabecera arrastrable, asa de redimensión, botón para
+  abrir el navegador en el sidebar y pie `LIVE`). El shell persiste su
+  geometría en `Workspace` y la recorta a la ventana actual en cada frame; el
+  motor referencia los visores (`Sidebar`, `Pip`, `Manual`) para que cerrar uno
+  no corte el screencast del otro.
+- `crates/native-code-core/src/browser_bridge.rs` expone por turno un servidor
+  MCP stdio (`browser-mcp`) y un CLI (`native-code browser …`) que reenvían las
+  tools al proceso de la app por un socket loopback con capacidad efímera. Los
+  proveedores con MCP por turno (Claude, Codex, ACP) lo reciben inyectado; OMP,
+  Pi, OpenCode y ACP reanudados reciben una referencia breve al CLI.
+- La comparativa de alternativas (WebView2, CDP+screencast, Edge visible,
+  Playwright/DevTools MCP y el `browser_exec` de Hermes Agent), el esquema de
+  tools, la seguridad y las limitaciones están en [`BROWSER.md`](BROWSER.md).
 
 ## Proveedores y transporte
 

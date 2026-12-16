@@ -2,6 +2,7 @@
 //! reorderable Explorer / Changes / History tabs in the title bar, and a
 //! trailing Terminal tab when the terminal lives in the panel.
 use crate::{
+    browser::{BrowserEvent, BrowserView},
     changes::Changes,
     explorer::Explorer,
     git_status::{GitChanged, ProjectGit},
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub(crate) const WIDTH_MIN: f32 = 220.;
-pub(crate) const WIDTH_MAX: f32 = 640.;
+pub(crate) const WIDTH_MAX: f32 = 1120.;
 pub(crate) const WIDTH_DEFAULT: f32 = 288.;
 /// `count` 26px icon tabs, one unfolded label with 4px extra padding, and the gaps.
 pub(crate) fn tabs_width(count: usize) -> f32 {
@@ -63,6 +64,9 @@ pub(crate) enum RightTab {
     Files,
     Changes,
     Graph,
+    /// The integrated browser surface. Shown in the tab strip but never part
+    /// of the saved order.
+    Browser,
     /// The project's terminal, when it opens in the panel. Always last and
     /// never part of the saved order.
     Terminal,
@@ -73,6 +77,7 @@ impl RightTab {
             Self::Files => "Explorer",
             Self::Changes => "Changes",
             Self::Graph => "History",
+            Self::Browser => "Browser",
             Self::Terminal => "Terminal",
         }
     }
@@ -81,7 +86,8 @@ impl RightTab {
     pub(crate) fn normalize(order: &[RightTab]) -> Vec<RightTab> {
         let mut out = Vec::new();
         for tab in order.iter().chain(&[Self::Files, Self::Graph]) {
-            if !matches!(tab, Self::Terminal | Self::Changes) && !out.contains(tab) {
+            if !matches!(tab, Self::Terminal | Self::Changes | Self::Browser) && !out.contains(tab)
+            {
                 out.push(*tab);
             }
         }
@@ -94,6 +100,13 @@ pub(crate) enum PanelEvent {
     Reordered(Vec<RightTab>),
     /// A hub row whose destination lives outside the panel's tab set.
     Hub(HubToolId),
+    /// A browser annotation ready to be attached to the active chat.
+    Annotation {
+        path: std::path::PathBuf,
+        prompt: String,
+    },
+    /// Open the live floating preview for the shared browser.
+    OpenFloatingBrowser,
 }
 
 /// The hub's title-bar button. Shared by the rounded corner strip and the
@@ -288,6 +301,7 @@ pub(crate) struct RightPanel {
     pub changes: Entity<Changes>,
     pub history: Entity<History>,
     pub hub: Entity<Hub>,
+    pub browser: Entity<BrowserView>,
     focus: FocusHandle,
     tab: RightTab,
     /// The launch screen is on top of the saved tool tab. Not persisted: the
@@ -322,6 +336,7 @@ impl RightPanel {
         git: Entity<ProjectGit>,
         tab: RightTab,
         order: Vec<RightTab>,
+        browser_service: native_code_core::browser::BrowserService,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -329,6 +344,7 @@ impl RightPanel {
         let changes = cx.new(|cx| Changes::new(git.clone(), window, cx));
         let history = cx.new(|cx| History::new(git.clone(), window, cx));
         let hub = cx.new(Hub::new);
+        let browser = cx.new(|cx| BrowserView::new(browser_service, window, cx));
         let subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe(&git, |_, _, _: &GitChanged, cx| cx.notify()),
@@ -342,6 +358,19 @@ impl RightPanel {
                     _ => cx.emit(PanelEvent::Hub(tool.id)),
                 }
             }),
+            cx.subscribe_in(
+                &browser,
+                window,
+                |_, _, event: &BrowserEvent, _, cx| match event {
+                    BrowserEvent::SendAnnotation { path, prompt } => {
+                        cx.emit(PanelEvent::Annotation {
+                            path: path.clone(),
+                            prompt: prompt.clone(),
+                        });
+                    }
+                    BrowserEvent::OpenFloating => cx.emit(PanelEvent::OpenFloatingBrowser),
+                },
+            ),
         ];
         let panel = cx.entity();
         let tabs = cx.new(|cx| ProjectTabs {
@@ -355,6 +384,7 @@ impl RightPanel {
             changes,
             history,
             hub,
+            browser,
             tab,
             on_hub: false,
             hub_available: false,
@@ -408,6 +438,9 @@ impl RightPanel {
         let mut tabs = self.order.clone();
         if self.terminal_tab {
             tabs.insert(1.min(tabs.len()), RightTab::Terminal);
+        }
+        if !tabs.contains(&RightTab::Browser) {
+            tabs.push(RightTab::Browser);
         }
         tabs
     }
@@ -483,8 +516,16 @@ impl RightPanel {
         self.history.update(cx, |h, cx| {
             h.set_enabled(shown && tab == RightTab::Graph, cx)
         });
+        self.browser.update(cx, |browser, cx| {
+            browser.set_visible(shown && tab == RightTab::Browser, cx)
+        });
     }
     pub(crate) fn focus_pane(&self, window: &mut Window, cx: &mut App) {
+        if self.shown && !self.hub_active() && self.tab == RightTab::Browser {
+            self.browser
+                .update(cx, |browser, cx| browser.focus_page(window, cx));
+            return;
+        }
         let focus = match (self.shown && !self.hub_active(), self.tab) {
             (true, RightTab::Files) => self.explorer.focus_handle(cx),
             (true, RightTab::Graph) => self.history.focus_handle(cx),
@@ -602,6 +643,7 @@ impl RightPanel {
                     RightTab::Files => ("right-panel-tab-Explorer", "file-script"),
                     RightTab::Changes => ("right-panel-tab-Changes", "git-branch"),
                     RightTab::Graph => ("right-panel-tab-History", "clock"),
+                    RightTab::Browser => ("right-panel-tab-Browser", "globe"),
                     RightTab::Terminal => ("right-panel-tab-Terminal", "terminal"),
                 };
                 let unfolded = match progress {
@@ -710,6 +752,11 @@ impl Render for RightPanel {
                     .into_any_element(),
                 RightTab::Graph => self
                     .history
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+                    .into_any_element(),
+                RightTab::Browser => self
+                    .browser
                     .clone()
                     .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
                     .into_any_element(),

@@ -124,6 +124,7 @@ actions!(
         MoveProjectForward,
         SwitchModel,
         ToggleRightPanel,
+        ToggleFloatingBrowser,
         SplitRight,
         SplitDown,
         FocusPaneLeft,
@@ -199,6 +200,7 @@ pub(crate) struct ActivateTab(pub isize);
 pub(crate) fn bind_keys(cx: &mut App) {
     session_groups::bind(cx);
     session_folders::bind(cx);
+    crate::browser::bind(cx);
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
     } else {
@@ -252,6 +254,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-alt-shift-right"), MoveProjectForward, context),
         KeyBinding::new(&format!("{modifier}-."), SwitchModel, context),
         KeyBinding::new(&format!("{modifier}-shift-b"), ToggleRightPanel, context),
+        KeyBinding::new(&format!("{modifier}-alt-p"), ToggleFloatingBrowser, context),
         KeyBinding::new(&format!("{modifier}-d"), SplitRight, context),
         KeyBinding::new(&format!("{modifier}-j"), ToggleTerminal, context),
         KeyBinding::new(&format!("{modifier}-shift-j"), SplitTerminal, context),
@@ -790,6 +793,11 @@ pub(crate) struct Shell {
     resize: Option<(Pixels, f32)>,
     pub(crate) git: Entity<crate::git_status::ProjectGit>,
     pub(crate) right_panel: Option<Entity<RightPanel>>,
+    browser_service: native_code_core::browser::BrowserService,
+    /// Floating live browser preview over the chat and its active gestures.
+    pip_browser: Option<Entity<crate::browser_pip::BrowserPip>>,
+    pip_drag: Option<(gpui::Point<Pixels>, f32, f32)>,
+    pip_resize: Option<(gpui::Point<Pixels>, f32, f32)>,
     right_resize: Option<(Pixels, f32)>,
     /// Either right-panel handle is hovered; both of its hairlines light up.
     right_resize_hovered: bool,
@@ -880,6 +888,21 @@ impl Shell {
             .unwrap_or_else(|| {
                 std::env::temp_dir().join(format!("native-code-remote-{}", std::process::id()))
             });
+        // The integrated browser lives beside the app data (isolated profile,
+        // downloads, history and bookmarks) and is shared by every window.
+        let browser_service = native_code_core::browser::init_global(remote_dir.join("browser"))
+            .unwrap_or_else(|_| {
+                native_code_core::browser::BrowserService::start(std::env::temp_dir().join(
+                    format!("native-code-browser-fallback-{}", std::process::id()),
+                ))
+                .expect("start integrated browser service")
+            });
+        cx.on_app_quit(|_, cx| {
+            cx.background_executor().spawn(async {
+                native_code_core::browser::shutdown_global();
+            })
+        })
+        .detach();
         let remote = Arc::new(native_code_core::remote::Connections::new(remote_dir));
         native_code_core::remote::set_default_connections(remote.clone());
         let quit_remote = remote.clone();
@@ -1158,6 +1181,10 @@ impl Shell {
             resize: None,
             git,
             right_panel: None,
+            browser_service,
+            pip_browser: None,
+            pip_drag: None,
+            pip_resize: None,
             right_resize: None,
             right_resize_hovered: false,
             right_slide: None,
@@ -1785,11 +1812,289 @@ impl Shell {
             }
             HubAction::Threads => self.open_threads_from_hub(window, cx),
             HubAction::Terminal => self.open_terminal_from_hub(window, cx),
+            HubAction::Browser => self.open_browser_from_hub(window, cx),
             HubAction::AgentSettings => {
                 self.open_settings(crate::settings::Section::Providers, window, cx)
             }
         }
     }
+    /// Opens the integrated browser in the right panel and widens it enough
+    /// for a real page while keeping the conversation readable.
+    fn open_browser_from_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_right_panel(window, cx);
+        let target = 720f32.min((self.viewport_width - 560.).max(420.));
+        if self.workspace.right_panel_width < target {
+            self.workspace.right_panel_width = target;
+        }
+        if let Some(panel) = self.right_panel.clone() {
+            panel.update(cx, |panel, cx| {
+                panel.select(crate::right_panel::RightTab::Browser, cx);
+                panel.focus_pane(window, cx);
+            });
+        }
+        self.set_right_panel_open(true, window, cx);
+        if let Some(panel) = self.right_panel.clone() {
+            panel.update(cx, |panel, cx| panel.focus_pane(window, cx));
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+    /// Creates (once) the floating live preview entity and subscribes to its
+    /// drag, resize, switch-to-sidebar and close requests.
+    fn ensure_pip_browser(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::browser_pip::BrowserPip> {
+        if let Some(pip) = &self.pip_browser {
+            return pip.clone();
+        }
+        let service = self.browser_service.clone();
+        let pip = cx.new(|cx| crate::browser_pip::BrowserPip::new(service, cx));
+        self.observations.push(cx.subscribe_in(
+            &pip,
+            window,
+            |this, _, event: &crate::browser_pip::BrowserPipEvent, window, cx| {
+                use crate::browser_pip::BrowserPipEvent;
+                match event {
+                    BrowserPipEvent::StartMove { x, y } => {
+                        let state = this.workspace.pip_browser;
+                        this.pip_drag = Some((gpui::point(px(*x), px(*y)), state.x, state.y));
+                        this.pip_resize = None;
+                        cx.notify();
+                    }
+                    BrowserPipEvent::StartResize { x, y } => {
+                        let state = this.workspace.pip_browser;
+                        this.pip_resize =
+                            Some((gpui::point(px(*x), px(*y)), state.width, state.height));
+                        this.pip_drag = None;
+                        cx.notify();
+                    }
+                    BrowserPipEvent::OpenInSidebar => this.open_browser_from_pip(window, cx),
+                    BrowserPipEvent::Close => this.close_floating_browser(cx),
+                }
+            },
+        ));
+        self.pip_browser = Some(pip.clone());
+        pip
+    }
+
+    fn active_composer_bounds(&self, cx: &App) -> Option<gpui::Bounds<Pixels>> {
+        let id = self.workspace.active?;
+        let conversation = self.sessions.get(&id)?;
+        conversation.read(cx).composer_bounds()
+    }
+
+    /// Parks the preview above the active composer (right-aligned inside the
+    /// chat column); falls back to the chat's lower-right when no composer has
+    /// been painted yet.
+    fn place_pip_default(&mut self, window: &mut Window, cx: &App) {
+        let viewport = window.viewport_size();
+        let vw = viewport.width.as_f32().max(320.);
+        let vh = viewport.height.as_f32().max(240.);
+        let sidebar_w = (self.workspace.sidebar_width * self.sidebar_fraction).clamp(0., vw * 0.45);
+        let right_w = if self.workspace.right_panel_open
+            && !self.workspace.classic_layout
+            && self.settings.is_none()
+        {
+            self.right_panel_width()
+        } else {
+            0.
+        };
+        let chat_left = sidebar_w;
+        let chat_right = (vw - right_w).max(chat_left + 260.);
+        let available_w = (chat_right - chat_left - 24.).max(260.);
+        let w = 360f32.min(available_w);
+        let h = 232f32.min((vh - 96.).max(170.));
+        let (x, y) = if let Some(composer) = self.active_composer_bounds(cx) {
+            let right_edge = composer.right().as_f32().min(chat_right - 12.);
+            let min_x = (chat_left + 12.).min((vw - w - 8.).max(8.));
+            let max_x = (right_edge - w).max(min_x);
+            let x = (right_edge - w).clamp(min_x, max_x);
+            let min_y = 52f32.min((vh - h - 12.).max(12.));
+            let max_y = (composer.top().as_f32() - h - 12.).max(min_y);
+            let y = max_y.min((vh - h - 12.).max(min_y)).max(min_y);
+            (x, y)
+        } else {
+            let min_x = (chat_left + 12.).min((vw - w - 8.).max(8.));
+            let max_x = (chat_right - w - 16.).max(min_x);
+            let x = max_x.min((vw - w - 8.).max(min_x));
+            let min_y = 52f32.min((vh - h - 12.).max(12.));
+            let max_y = (vh - h - 150.).max(min_y);
+            let y = max_y.min((vh - h - 12.).max(min_y));
+            (x, y)
+        };
+        self.workspace.pip_browser = crate::workspace::FloatingBrowserState {
+            x,
+            y,
+            width: w,
+            height: h,
+            placed: true,
+        };
+    }
+
+    fn open_floating_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pip = self.ensure_pip_browser(window, cx);
+        if !self.workspace.pip_browser.placed {
+            self.place_pip_default(window, cx);
+        }
+        let was_open = self.workspace.pip_browser_open;
+        self.workspace.pip_browser_open = true;
+        pip.update(cx, |pip, cx| pip.set_active(true, cx));
+        if !was_open {
+            self.persist(cx);
+        }
+        cx.notify();
+    }
+
+    fn close_floating_browser(&mut self, cx: &mut Context<Self>) {
+        if !self.workspace.pip_browser_open {
+            return;
+        }
+        self.workspace.pip_browser_open = false;
+        self.pip_drag = None;
+        self.pip_resize = None;
+        if let Some(pip) = &self.pip_browser {
+            pip.update(cx, |pip, cx| pip.set_active(false, cx));
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
+    fn toggle_floating_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.pip_browser_open {
+            self.close_floating_browser(cx);
+        } else {
+            self.open_floating_browser(window, cx);
+        }
+    }
+
+    fn open_browser_from_pip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_floating_browser(cx);
+        self.open_browser_from_hub(window, cx);
+    }
+
+    fn pip_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.workspace.pip_browser_open {
+            return None;
+        }
+        let pip = self.ensure_pip_browser(window, cx);
+        if !self.workspace.pip_browser.placed {
+            self.place_pip_default(window, cx);
+        }
+        pip.update(cx, |pip, cx| pip.set_active(true, cx));
+        let vw = if self.viewport_width > 1. {
+            self.viewport_width
+        } else {
+            1280.
+        };
+        let vh = if self.viewport_height > 1. {
+            self.viewport_height
+        } else {
+            800.
+        };
+        let (x, y, w, h) = crate::browser_pip::clamp_rect(self.workspace.pip_browser, vw, vh);
+        Some(
+            div()
+                .id("browser-pip-layer")
+                .debug_selector(|| "browser-pip-layer".into())
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                .child(pip)
+                .into_any_element(),
+        )
+    }
+
+    /// Global capture watcher so drag/resize keeps receiving events over any
+    /// chat surface, mirroring the right-panel resize watch.
+    fn pip_gesture_watch(&self, cx: &Context<Self>) -> AnyElement {
+        let shell = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moves = shell.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = moves.update(cx, |this, cx| {
+                            if this.drag_pip(event, cx) {
+                                cx.stop_propagation();
+                            }
+                        });
+                    }
+                });
+                let release = shell.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = release.update(cx, |this, cx| this.finish_pip_gesture(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
+    }
+
+    fn drag_pip(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        let vw = if self.viewport_width > 1. {
+            self.viewport_width
+        } else {
+            1280.
+        };
+        let vh = if self.viewport_height > 1. {
+            self.viewport_height
+        } else {
+            800.
+        };
+        if let Some((start, ox, oy)) = self.pip_drag {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.finish_pip_gesture(cx);
+                return true;
+            }
+            let state = &mut self.workspace.pip_browser;
+            let w = state.width;
+            let h = state.height;
+            let max_x = (vw - w - 8.).max(8.);
+            let max_y = (vh - h - 8.).max(8.);
+            let min_y = 44f32.min(max_y);
+            let dx = (event.position.x - start.x).as_f32();
+            let dy = (event.position.y - start.y).as_f32();
+            state.x = (ox + dx).clamp(8., max_x);
+            state.y = (oy + dy).clamp(min_y, max_y);
+            state.placed = true;
+            cx.notify();
+            return true;
+        }
+        if let Some((start, ow, oh)) = self.pip_resize {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.finish_pip_gesture(cx);
+                return true;
+            }
+            let state = &mut self.workspace.pip_browser;
+            let max_w = (vw - state.x - 8.).max(260.);
+            let max_h = (vh - state.y - 8.).max(170.);
+            let dx = (event.position.x - start.x).as_f32();
+            let dy = (event.position.y - start.y).as_f32();
+            state.width = (ow + dx).clamp(260., 900f32.min(max_w).max(260.));
+            state.height = (oh + dy).clamp(170., 700f32.min(max_h).max(170.));
+            state.placed = true;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn finish_pip_gesture(&mut self, cx: &mut Context<Self>) {
+        if self.pip_drag.take().is_some() || self.pip_resize.take().is_some() {
+            self.workspace.pip_browser.placed = true;
+            self.persist(cx);
+            cx.notify();
+        }
+    }
+
     /// The hub's Threads row reveals the conversation list and gives it focus.
     fn open_threads_from_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_preview(cx);
@@ -1849,8 +2154,9 @@ impl Shell {
             self.workspace.changes_view,
         );
         let terminal_tab = self.terminal_in_panel(cx);
+        let browser_service = self.browser_service.clone();
         let panel = cx.new(|cx| {
-            let mut panel = RightPanel::new(git, tab, order, window, cx);
+            let mut panel = RightPanel::new(git, tab, order, browser_service, window, cx);
             panel.set_terminal_tab(terminal_tab, cx);
             panel
         });
@@ -1918,6 +2224,14 @@ impl Shell {
                     PanelEvent::Reordered(order) => this.workspace.right_panel_tabs = order.clone(),
                     PanelEvent::Hub(tool) => {
                         this.run_hub_tool(*tool, window, cx);
+                        return;
+                    }
+                    PanelEvent::Annotation { path, prompt } => {
+                        this.add_browser_annotation(path.clone(), prompt.clone(), window, cx);
+                        return;
+                    }
+                    PanelEvent::OpenFloatingBrowser => {
+                        this.open_floating_browser(window, cx);
                         return;
                     }
                 }
@@ -2284,6 +2598,34 @@ impl Shell {
         self.fit_sidebar(cx);
         self.persist(cx);
         cx.notify();
+    }
+    /// Attaches a browser annotation (cropped screenshot + page context) to the
+    /// active thread's composer so the user can add a note and send it.
+    fn add_browser_annotation(
+        &mut self,
+        path: std::path::PathBuf,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.active.is_none() {
+            self.ensure_project_session(window, cx);
+        }
+        let Some(id) = self.workspace.active else {
+            self.error = Some("Open a thread before sending a browser annotation.".into());
+            cx.notify();
+            return;
+        };
+        self.close_preview(cx);
+        if let Some(view) = self.ensure_session(id, cx) {
+            self.chat_hidden_off(id, cx);
+            view.update(cx, |view, cx| {
+                view.attach_browser_annotation(path, prompt, cx)
+            });
+            self.pending_composer_focus = Some(id);
+            self.workspace.active = Some(id);
+            cx.notify();
+        }
     }
     /// requestAddToChat(text, "plain"): appended to the tab's draft as its
     /// own paragraph.
@@ -8972,6 +9314,9 @@ impl Render for Shell {
                     this.toggle_right_panel(window, cx)
                 }
             }))
+            .on_action(cx.listener(|this, _: &ToggleFloatingBrowser, window, cx| {
+                this.toggle_floating_browser(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
                 if this.app_view_open() || this.settings.is_some() || this.mono_active(cx) {
                     return;
@@ -9104,7 +9449,9 @@ impl Render for Shell {
             )
             .relative()
             .child(self.right_panel_resize_watch(cx))
+            .child(self.pip_gesture_watch(cx))
             .children(self.layout_body(sidebar_width, right_shown, right_width, full, window, cx))
+            .children(self.pip_overlay(window, cx))
             .children(self.peek_watch(window, cx))
             .child(self.notices_overlay(cx))
             .children(self.menu.as_ref().map(|open| {

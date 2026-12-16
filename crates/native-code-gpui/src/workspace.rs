@@ -54,6 +54,30 @@ impl TitleTab {
     }
 }
 
+/// Saved geometry of the floating live browser preview. Coordinates are in
+/// window-logical pixels and are clamped on screen when the window shrinks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct FloatingBrowserState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// False until the first open computes a spot above the active composer.
+    pub placed: bool,
+}
+impl Default for FloatingBrowserState {
+    fn default() -> Self {
+        Self {
+            x: 0.,
+            y: 0.,
+            width: 360.,
+            height: 232.,
+            placed: false,
+        }
+    }
+}
+
 /// A named section of projects in the original project navigation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -109,6 +133,9 @@ pub(crate) struct Workspace {
     pub right_panel_tab: crate::right_panel::RightTab,
     pub right_panel_width: f32,
     pub right_panel_tabs: Vec<crate::right_panel::RightTab>,
+    /// Floating live browser preview over the chat (picture-in-picture).
+    pub pip_browser_open: bool,
+    pub pip_browser: FloatingBrowserState,
     pub changes_view: crate::changes::ChangesView,
     /// Each tab's file/review pane beside its chat.
     pub reviews: std::collections::HashMap<i64, crate::review::ReviewState>,
@@ -339,6 +366,8 @@ impl Default for Workspace {
             right_panel_tab: Default::default(),
             right_panel_width: crate::right_panel::WIDTH_DEFAULT,
             right_panel_tabs: crate::right_panel::RightTab::normalize(&[]),
+            pip_browser_open: false,
+            pip_browser: FloatingBrowserState::default(),
             changes_view: Default::default(),
             reviews: Default::default(),
             review_owners: Default::default(),
@@ -580,6 +609,15 @@ impl Workspace {
             .clamp(crate::right_panel::WIDTH_MIN, crate::right_panel::WIDTH_MAX)
             .round();
         state.right_panel_tabs = crate::right_panel::RightTab::normalize(&state.right_panel_tabs);
+        if !state.pip_browser.x.is_finite()
+            || !state.pip_browser.y.is_finite()
+            || !state.pip_browser.width.is_finite()
+            || !state.pip_browser.height.is_finite()
+        {
+            state.pip_browser = FloatingBrowserState::default();
+        }
+        state.pip_browser.width = state.pip_browser.width.clamp(260., 900.);
+        state.pip_browser.height = state.pip_browser.height.clamp(170., 700.);
         state
             .reviews
             .retain(|id, review| known.contains(id) && !review.tabs.is_empty());

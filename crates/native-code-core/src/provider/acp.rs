@@ -101,6 +101,13 @@ impl Protocol {
     fn mcp_servers(&self) -> Value {
         let settings = &self.request.settings;
         let mut servers = crate::visual_bridge::acp_servers(&settings.environment);
+        if let Some(list) = servers.as_array_mut() {
+            if let Some(browser) =
+                crate::browser_bridge::acp_servers(&settings.environment).as_array()
+            {
+                list.extend(browser.iter().cloned());
+            }
+        }
         if let (Some(list), Some(app)) = (
             servers.as_array_mut(),
             crate::mono::bridge::acp_server(settings.mono.as_ref(), &settings.environment),

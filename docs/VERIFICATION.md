@@ -287,6 +287,59 @@ No se ejecutó `npm run check` completo en esta pasada (la suite GPUI tarda
 ~15 min); se ejecutaron los tests dirigidos de core/GPUI, `fmt`, `clippy`
 estricto y `check:fast`.
 
+## Resultados del navegador integrado (2026-12-16)
+
+Rama `feat/embedded-browser` (base `dev` en `8f4f0cc`), perfil `native-dev` y
+datos aislados en `%TEMP%\nc-browser-ui-data`. El motor usa Microsoft Edge
+headless (Chromium) con perfil propio dentro del directorio de datos y una
+página fixture servida en `http://127.0.0.1:8765/index.html`.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --offline -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos (21,88 s incremental). |
+| Tests del navegador (core) | `cargo test --locked --offline -p native-code-core --profile native-dev browser::` | **OK** — 17 correctos, 0 fallos (5,49 s). Incluye `real_browser_end_to_end_fixture_workflow` (navegación, snapshot con refs, click, teclado, pestañas, subida, descarga, screenshot, anotación y eval con Edge real) y `cli_bridge_drives_the_shared_browser_like_a_provider_turn`. |
+| Tests dirigidos GPUI | `cargo test --locked --offline -p native-code-gpui --profile native-dev browser` + filtros `hub::` y `right_panel::` | **OK** — 6 + 2 + 1 correctos, 0 fallos. Cubren filtrado del hub, pestañas del panel, deltas de rueda, geocercas de la vista flotante y serialización de su geometría. |
+| `npm run check:fast` | `npm run check:fast` | **OK** — higiene (80 archivos, 313 includes, enlaces Markdown válidos), deriva de bundles y fork GPUI, scripts Node 14 correctos + 2 omitidos (solo macOS). |
+| Arranque aislado | `NATIVE_CODE_DATA_DIR=%TEMP%\nc-browser-ui-data native-code.exe --dev-data --cwd <worktree>` | **OK** — hub con `Open Browser`, navegador en el sidebar y vista flotante; ambos comparten pestañas, página, perfil y descargas. |
+| Navegación y render | UI real: hub → `Open Browser` → historial → fixture local | **OK** — render screencast real en el sidebar, título/URL/favicon, historial y marcadores persistentes, búsqueda en página, zoom 50–250 %, inspector y consola. |
+| Escritura en página | UI real: clic en `<input>` + texto `Native Code 123` + clic en `Greet` | **OK** — el texto entra por el `EntityInputHandler` de la vista (sin robar foco al composer ni duplicar caracteres) y el botón actualiza el resultado a `Hello Native Code 123`. |
+| Scroll | UI real: rueda sobre la página + test `wheel_deltas_flip_gpui_direction_into_cdp_direction` | **OK** — la dirección GPUI se invierte a convención CDP y la página baja en el sentido de la rueda. |
+| Anotaciones | UI real: botón de recorte → arrastrar región 392×180 → `Send to chat` | **OK** — el overlay dibuja la selección, el panel muestra dimensiones y nota, y el hilo actual recibe la captura recortada + texto/elemento/selector en el composer con chip, foco y aviso `Annotation added to the chat composer.` (sin abrir un hilo nuevo). |
+| Vista flotante en vivo (PiP) | UI real: abrir, arrastrar cabecera, redimensionar esquina, abrir en sidebar, cerrar, reabrir, cambiar de pestaña en el sidebar, reiniciar la app | **OK** — posición/tamaño se guardan en el workspace y se restauran tras reiniciar; el recorte a la ventana mantiene la tarjeta accesible; el screencast sigue vivo con el sidebar oculto o en otra pestaña; pulsar la vista la abre en el sidebar. |
+| Descargas | UI real + test de integración | **OK** — `sample.txt` aparece con progreso/estado y acciones `Open`/`Folder`/`Cancel`; las tools `browser_downloads` y `browser_upload` se ejercitan contra Edge real en el test de integración. |
+| Tema claro y oscuro | UI real; workspace aislado en `dark` y `light` | **OK** — chrome, overlays y tarjeta flotante respetan los tokens de `theme.rs`; la página conserva sus colores. |
+
+### Capturas reales
+
+Sidebar con la fixture renderizada y una interacción completada (tema oscuro):
+
+![Navegador integrado en tema oscuro](screenshots/browser-sidebar-dark.png)
+
+Escritura real en el campo de la página (`Native Code 123`):
+
+![Input de página escribiendo](screenshots/browser-input-dark.png)
+
+Vista flotante en vivo compartiendo el mismo navegador (tema oscuro):
+
+![Vista flotante del navegador en tema oscuro](screenshots/browser-pip-dark.png)
+
+Navegador en sidebar y vista flotante restaurada tras reiniciar (tema claro):
+
+![Navegador en sidebar y vista flotante en tema claro](screenshots/browser-pip-light.png)
+
+Sidebar en tema claro:
+
+![Navegador integrado en tema claro](screenshots/browser-sidebar-light.png)
+
+Selección de región para anotar:
+
+![Overlay de anotación de región](screenshots/browser-annotation-light.png)
+
+Anotación enviada al composer del hilo actual (chip + contexto + foco):
+
+![Anotación adjuntada al composer](screenshots/browser-annotation-sent-light.png)
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta

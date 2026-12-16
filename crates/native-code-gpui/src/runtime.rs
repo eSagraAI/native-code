@@ -586,6 +586,26 @@ fn run_turn_using(
                 prompt = discovery.prepend(prompt);
             }
         }
+        // Integrated browser capability: MCP for Claude/Codex/ACP and a CLI
+        // hint for transports that cannot refresh MCP servers per turn (OMP is
+        // the primary one). The listener lives for this turn only.
+        let browser_bridge = if !settings.text_only && !raw_native_command {
+            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+            let bridge = native_code_core::browser_bridge::Server::start(summary.id)?;
+            settings.environment.extend(bridge.environment(&executable));
+            let fallback = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
+                || (provider_id.is_some() && matches!(kind, Kind::Grok | Kind::Fx));
+            if fallback {
+                prompt = format!(
+                    "{}\n\n{prompt}",
+                    native_code_core::browser_bridge::cli_hint(&executable)
+                );
+            }
+            Some(bridge)
+        } else {
+            None
+        };
+        let _browser_bridge = &browser_bridge;
         let request = Request {
             kind,
             binary,
