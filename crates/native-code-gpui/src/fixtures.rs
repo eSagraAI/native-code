@@ -5,6 +5,8 @@ use native_code_core::{
 };
 pub(crate) fn chat() -> Transcript {
     let mut t = Transcript::default();
+    t.begin("user");
+    t.append("Review the test coverage, check the build and launch the app.");
     t.begin("assistant");
     t.append("The new regression tests pass. They cover Markdown across storage chunks, repeated tool snapshots, and expanding reasoning while output changes. I also fixed a scroll issue where opening a disclosure could jump to the tail, and limited syntax highlighting to one background job at a time.");
     for (id, name, input, output, state) in [
@@ -63,6 +65,36 @@ pub(crate) fn chat() -> Transcript {
         })
         .unwrap();
     }
+    for (custom_type, text) in [
+        (
+            "async-result",
+            "<system-notice>\nBackground job cargo-check (cargo check -p native-code-core\ncargo test -p native-code-core transcript::notice) has completed.\nResume your work using the result below.\nrunning 6 tests\ntest transcript::notice::tests::async_result_with_multiline_command_and_nonzero_exit_is_failed ... ok\ntest transcript::notice::tests::launch_completion_exit_zero_and_255_are_humanized ... ok\n\nexit=0\n</system-notice>",
+        ),
+        (
+            "launch-completion",
+            "Supervised process nc-app failed with exit code 255.",
+        ),
+        (
+            "async-notify",
+            "<system-notice>\nBackground job npm-check-3 (npm run check) is still running. Its output matched /Comprobación completa|error|FAILED|failed|test result/:\n✔ failed macOS packaging keeps the current app running (574.763ms)\n</system-notice>",
+        ),
+        (
+            "launch-completion",
+            "Supervised process nc-app-light completed with exit code 0.",
+        ),
+    ] {
+        let note = native_code_core::transcript::Interjection {
+            text: text.into(),
+            custom_type: custom_type.into(),
+            severity: None,
+        };
+        t.begin("interjection");
+        t.append(&serde_json::to_string(&note).unwrap());
+    }
+    t.begin("assistant");
+    t.append(
+        "The build is clean and the background check is still reporting its matched output. The supervised app exited with code 255, so I kept the logs collapsed for you:\n\n```rust\nfn main() {\n    println!(\"ready\");\n}\n```\n\nOpen the process card for the full status or the background job card for the complete log.",
+    );
     t
 }
 

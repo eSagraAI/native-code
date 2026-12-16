@@ -202,6 +202,48 @@ revisión crítica de las capturas de la primera pasada.
 | Tests GPUI dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1 <filtro>` | **OK** — `theme::` (2), `composer_motion_tests` (5), `follow_up::` (12/12 de la ejecución completa: 43 correctos + 1 test de shell corregido y reverificado), `btw::` (3) y `shell::tests::new_boxy_layout_runs_the_sidebar_and_workspace_full_height` (1). Se actualizaron los tests que fijaban el radio 12 y el borde antiguo del composer para leer `COMPOSER_RADIUS` y `composer_border(true)`; `btw` comparte ahora el mismo radio. Los filtros `send_morph` y `empty-session` no tienen tests propios. |
 | UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` aislado y `--dev-data`, temas oscuro y claro | **OK** — campo de puntos difuminado tras el hero, anillo único con resplandor y subtítulo, composer con borde neutro en reposo y acento al enfocar, controles fantasma. Capturas actualizadas en [`screenshots/ui-evolution-dark.png`](screenshots/ui-evolution-dark.png) y [`screenshots/ui-evolution-light.png`](screenshots/ui-evolution-light.png). |
 
+## Resultados del pulido del chat y avisos OMP (2026-12-16)
+
+Pasada «chat polish» sobre la rama `feat/chat-polish`: interpretación semántica
+de avisos de proveedor en `native-code-core` y tarjetas nativas en el
+transcript GPUI, con foco en el proveedor OMP (`omp` CLI por RPC) y
+compatibilidad con el resto de proveedores.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Higiene + scripts | `npm run check:fast` | **OK** — higiene del repositorio y enlaces Markdown, deriva de bundles del editor y fork GPUI; scripts Node 16 tests (14 correctos, 2 omitidos macOS, 0 fallos). |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests unitarios de avisos OMP | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev transcript::notice` y `... omp_displayed` | **OK** — 6/6 de `transcript::notice` (`system-notice` con XML, `async-result`, comando multilínea, `async-notify`, `launch-completion` con exit code 0/255/127, texto plano intacto y aviso envuelto) y 1/1 de `provider::pi::tests::omp_displayed_custom_messages_become_interjections_and_hidden_ones_are_ignored`. |
+| Tests GPUI dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev transcript:: -- --test-threads=1` y `... transcript::notices:: -- --test-threads=1` | **OK** — 141 tests del módulo `transcript` (incluye tarjetas de aviso, despliegue animado, panel de error de herramientas, indicador de streaming, mensajes largos, scroll y selección) y 2 tests extra de contraste WCAG AA de los tonos de estado en oscuro y claro. |
+| Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario actualizado tras el último cambio. |
+| UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` aislado y `--chat-fixture`; tema oscuro por defecto y cambio a claro desde Settings → Appearance | **OK** — las tarjetas OMP muestran título, chip de estado (`Completed`/`Failed`/`Running`), comando y detalle plegables, sin XML `<system-notice>` literal ni líneas horizontales de log; `launch-completion` con exit 255 muestra chip `Failed`, `exit 255` y pista `Process exited with an error`; el tema claro mantiene contraste AA. |
+| Tests `transcript` tras el último cambio | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev transcript:: -- --test-threads=1` | **OK** — 141 correctos, 0 fallos. |
+
+No se ejecutó `npm run check` completo en esta pasada (la suite GPUI tarda
+~15 min); se ejecutaron los 141 tests del módulo tocado, los tests dirigidos de
+core/GPUI y las comprobaciones estáticas completas (`fmt`, `clippy` y
+`check:fast`).
+
+### Capturas de la UI
+
+Antes, con el transcript OMP crudo (fixture `--chat-fixture` en el binario de
+`main` sobre los mismos datos aislados):
+
+![Transcript OMP antes del pulido](screenshots/chat-polish-before-dark.png)
+
+Después, tarjetas semánticas en tema oscuro:
+
+![Transcript OMP con tarjetas semánticas](screenshots/chat-polish-dark.png)
+
+Detalle desplegado (comando multilínea y salida):
+
+![Tarjeta de trabajo en segundo plano desplegada](screenshots/chat-polish-expanded-dark.png)
+
+La misma vista en tema claro:
+
+![Transcript OMP con tarjetas semánticas en tema claro](screenshots/chat-polish-light.png)
+
 ## Qué no se ha ejecutado
 
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta
@@ -218,6 +260,9 @@ revisión crítica de las capturas de la primera pasada.
 - `host/`: no se ejecutó `tsc`/esbuild ni sus pruebas; faltan ~202 módulos
   TypeScript de `../src/` (F4).
 - Prompts o flujos manuales de la UI con datos reales.
+- Suite completa `npm run check` en la pasada de pulido del chat (se ejecutaron
+  `check:fast`, `fmt`, `clippy` estricto, los tests dirigidos de core y los 141
+  tests del módulo `transcript` de GPUI).
 
 ## Limitaciones y avisos observados
 

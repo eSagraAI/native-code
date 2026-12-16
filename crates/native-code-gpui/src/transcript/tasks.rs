@@ -266,13 +266,16 @@ impl AgentPanels {
     fn override_open(&self, key: &str) -> bool {
         self.parts.get(key).and_then(|part| part.open) == Some(true)
     }
+    pub(super) fn part_visible(&self, key: &str, open: bool) -> bool {
+        self.visible(key, open)
+    }
     fn visible(&self, key: &str, open: bool) -> bool {
         open || self
             .parts
             .get(key)
             .is_some_and(|part| part.motion.is_some())
     }
-    fn progress(&self, key: &str, open: bool) -> (f32, f32, f32) {
+    pub(super) fn progress(&self, key: &str, open: bool) -> (f32, f32, f32) {
         self.parts
             .get(key)
             .and_then(|part| part.motion.as_ref())
@@ -321,7 +324,7 @@ impl TranscriptView {
     }
 }
 
-fn panel_width(view: &TranscriptView, start: usize) -> Pixels {
+pub(super) fn panel_width(view: &TranscriptView, start: usize) -> Pixels {
     let inset = view
         .rows
         .iter()
@@ -335,7 +338,7 @@ fn panel_width(view: &TranscriptView, start: usize) -> Pixels {
     )
 }
 
-fn disclosure(
+pub(super) fn disclosure(
     view: &TranscriptView,
     key: &str,
     open: bool,

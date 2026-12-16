@@ -1,7 +1,7 @@
 //! Compact semantic tool captions with clickable file targets.
 use super::{TranscriptView, tasks};
 use crate::theme::*;
-use gpui::{AnyElement, Context, Div, Role, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, Role, Transformation, div, percentage, prelude::*, px, rgb};
 use native_code_core::tool::{CommandStep, ToolCall, ToolState};
 
 /// Shell plumbing that says nothing about what a chained command was for.
@@ -183,6 +183,7 @@ impl TranscriptView {
         // Chained commands and failures share one disclosure: steps, then error.
         let error_key = format!("tool-detail:{start}:{}", tool.id);
         let error_open = self.agent_panels.part_open(&error_key, false);
+        let rotation = self.agent_panels.progress(&error_key, error_open).2;
         let has_error = failed && !tool.output.trim().is_empty();
         let has_detail = has_error || chain;
         let chips = if chain {
@@ -450,38 +451,40 @@ impl TranscriptView {
                                 if has_error { "error details" } else { "steps" }
                             ))
                             .p_1()
+                            .rounded(px(5.))
+                            .hover(|style| style.bg(content(0.08)))
                             .child(
-                                icon(
-                                    if error_open {
-                                        "chevron-down"
+                                icon("chevron-right", 14.)
+                                    .text_color(if has_error {
+                                        rgb(0xf87171).into()
                                     } else {
-                                        "chevron-right"
-                                    },
-                                    14.,
-                                )
-                                .text_color(if has_error {
-                                    rgb(0xf87171).into()
-                                } else {
-                                    content(0.4)
-                                }),
+                                        content(0.4)
+                                    })
+                                    .with_transformation(Transformation::rotate(percentage(
+                                        rotation * 0.25,
+                                    ))),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_agent_part(toggle_key.clone(), !error_open, start, cx);
                     }))
             });
-        div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(summary)
-            .when(chain && error_open, |d| {
-                d.child(
+        let mut container = div().w_full().min_w_0().flex().flex_col().child(summary);
+        if has_detail && self.agent_panels.part_visible(&error_key, error_open) {
+            let mut body = div().w_full().min_w_0().flex().flex_col();
+            if chain {
+                body = body.child(
                     div()
                         .debug_selector(move || format!("tool-steps-{start}"))
                         .min_w_0()
-                        .pb_2()
+                        .ml(px(2.))
+                        .mb(px(6.))
+                        .pl(px(10.))
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(content(0.07))
+                        .bg(content(0.04))
                         .flex()
                         .flex_col()
                         .font_family(crate::fonts::mono())
@@ -502,14 +505,15 @@ impl TranscriptView {
                                             .flex_shrink_0()
                                             .flex()
                                             .justify_end()
-                                            .text_color(content(0.3))
+                                            .text_color(content(0.68))
                                             .child(op.unwrap_or("")),
                                     )
                                     .child(
                                         div()
-                                            .min_w_0()
+                                            .min_w(px(0.))
+                                            .flex_1()
                                             .truncate()
-                                            .text_color(content(0.6))
+                                            .text_color(content(0.74))
                                             .child(command),
                                     )
                                     .when_some(path, |d, path| {
@@ -529,21 +533,80 @@ impl TranscriptView {
                                     })
                             },
                         )),
-                )
-            })
-            .when(has_error && error_open, |d| {
-                d.child(
+                );
+            }
+            if has_error {
+                let error_color: gpui::Hsla = if crate::theme::is_light() {
+                    rgb(0xb42318).into()
+                } else {
+                    rgb(0xf87171).into()
+                };
+                let lines = error_detail.lines().count();
+                body = body.child(
                     div()
-                        .min_w_0()
-                        .pb_2()
-                        .font_family(crate::fonts::mono())
-                        .text_size(px(12.))
-                        .line_height(px(20.))
-                        .text_color(rgb(0xf87171))
-                        .child(error_detail),
-                )
-            })
-            .into_any_element()
+                        .debug_selector(move || format!("tool-error-{start}"))
+                        .min_w(px(0.))
+                        .mb(px(8.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(error_color.opacity(0.22))
+                        .bg(error_color.opacity(if crate::theme::is_light() { 0.05 } else { 0.08 }))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .px(px(10.))
+                                .py(px(6.))
+                                .border_b_1()
+                                .border_color(error_color.opacity(0.14))
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(error_color)
+                                .child(icon("alert-circle", 13.).text_color(error_color))
+                                .child("Error output")
+                                .child(
+                                    div()
+                                        .font_weight(gpui::FontWeight::NORMAL)
+                                        .text_color(content(0.68))
+                                        .child(format!(
+                                            "{lines} {}",
+                                            if lines == 1 { "line" } else { "lines" }
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "tool-error-scroll:{identity}"
+                                )))
+                                .min_w(px(0.))
+                                .max_h(px(260.))
+                                .overflow_y_scroll()
+                                .px(px(10.))
+                                .py(px(8.))
+                                .font_family(crate::fonts::mono())
+                                .text_size(px(12.))
+                                .line_height(px(19.))
+                                .text_color(content(0.78))
+                                .child(error_detail),
+                        ),
+                );
+            }
+            let disclosure_width = width.unwrap_or_else(|| tasks::panel_width(self, start));
+            container = container.child(tasks::disclosure(
+                self,
+                &error_key,
+                error_open,
+                disclosure_width,
+                body.into_any_element(),
+            ));
+        }
+        container.into_any_element()
     }
 }
 
@@ -849,6 +912,55 @@ mod tests {
                     .any(|r| matches!(r.body, Body::Reasoning | Body::Phase { .. }))
             );
         });
+    }
+
+    #[gpui::test]
+    fn failed_tool_error_opens_in_a_bounded_output_panel(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| TranscriptView::new())
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |view, _, cx| {
+                let row = |role: &str, text: String| Row {
+                    role: role.into(),
+                    text,
+                    first: true,
+                    sent_at: None,
+                };
+                let mut call = ToolCall::new("fail", "Bash");
+                call.input = r#"{"command":"cargo run --app"}"#.into();
+                call.output = "error: process exited with status 255\n".repeat(20);
+                call.state = ToolState::Failed;
+                view.patch(
+                    0,
+                    vec![
+                        row("user", "Launch the app".into()),
+                        row("tool", serde_json::to_string(&call).unwrap()),
+                        row("assistant", "It failed.".into()),
+                    ],
+                    cx,
+                );
+                view.work_folds.insert(1, true);
+                view.phases.insert(1, true);
+                view.rebuild(0, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("tool-error-1").is_none());
+        let row = visual.debug_bounds("tool-1").expect("failed tool row");
+        visual.simulate_click(
+            point(row.right() - px(8.), row.center().y),
+            Default::default(),
+        );
+        visual.run_until_parked();
+        let panel = visual.debug_bounds("tool-error-1").expect("error panel");
+        assert!(panel.size.height > px(40.));
+        assert!(panel.size.height <= px(300.));
     }
 
     #[gpui::test]

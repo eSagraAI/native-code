@@ -12,6 +12,7 @@ mod live_phase;
 mod mascot;
 mod measurements;
 mod mono_divider;
+mod notices;
 mod outline;
 mod perf_scroll;
 pub(crate) mod phases;
@@ -2171,12 +2172,59 @@ impl TranscriptView {
     ) -> gpui::AnyElement {
         if !complete {
             // Reserve the action gap while the ticker works in the header.
+            let height = if self.mono {
+                if before_user { 24. } else { 28. }
+            } else {
+                38.
+            };
+            if self.mono {
+                return div().h(px(height)).into_any_element();
+            }
+            let latest = self
+                .source
+                .iter()
+                .rev()
+                .find(|row| row.first)
+                .map(|row| row.role.as_str());
+            let label = match latest {
+                Some("assistant") => "Streaming…",
+                Some("reasoning") => "Thinking…",
+                _ => "Working…",
+            };
+            let spinner = (!cx.reduce_motion()).then(|| {
+                crate::session_mark::spinner(
+                    gpui::SharedString::from(format!("streaming-spinner-{turn}")),
+                    crate::pulse::Rate::Smooth,
+                )
+            });
             return div()
-                .h(px(if self.mono {
-                    if before_user { 24. } else { 28. }
-                } else {
-                    38.
-                }))
+                .id(gpui::SharedString::from(format!(
+                    "streaming-indicator-{turn}"
+                )))
+                .debug_selector(move || format!("streaming-indicator-{turn}"))
+                .h(px(height))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pt(px(6.))
+                .when_some(spinner, |d, spinner| {
+                    d.child(
+                        div()
+                            .size(px(12.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(spinner),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(content(0.68))
+                        .child(label),
+                )
                 .into_any_element();
         }
         let (rows, _) = self.response_rows(turn);
@@ -4241,7 +4289,10 @@ impl TranscriptView {
                     && unseen
                     && !row.work;
                 if step
-                    || matches!(row.body, Body::Tool { .. } | Body::Reasoning)
+                    || matches!(
+                        row.body,
+                        Body::Tool { .. } | Body::Reasoning | Body::Interjection(_)
+                    )
                     || self.expanded.contains(&row.key.0)
                     || row.work
                 {
@@ -4481,17 +4532,22 @@ impl TranscriptView {
             .w_full()
             .min_w_0()
             .overflow_hidden()
-            .rounded_t(px(if first { 10. } else { 0. }))
-            .rounded_b(px(if last { 10. } else { 0. }))
+            .rounded_t(px(if first { 12. } else { 0. }))
+            .rounded_b(px(if last { 12. } else { 0. }))
             .border_x_1()
             .when(first, |d| d.border_t_1())
             .when(last, |d| d.border_b_1())
-            .border_color(content(0.1))
-            .bg(content(0.06))
+            .border_color(content(0.09))
+            .bg(content(0.05))
             .when(first, |d| {
                 d.child(
                     div()
-                        .when(!fence.label.is_empty(), |d| d.min_h(px(36.)))
+                        .when(!fence.label.is_empty(), |d| {
+                            d.min_h(px(36.))
+                                .bg(content(0.025))
+                                .border_b_1()
+                                .border_color(content(0.07))
+                        })
                         .when(fence.label.is_empty(), |d| {
                             d.absolute().top(px(6.)).right(px(6.))
                         })
@@ -4500,7 +4556,7 @@ impl TranscriptView {
                         .items_center()
                         .gap_2()
                         .text_size(px(12.))
-                        .text_color(content(0.65))
+                        .text_color(content(0.72))
                         .when(!fence.label.is_empty(), |d| {
                             let extension = match fence.language.as_str() {
                                 "rust" => "rs",
@@ -4592,11 +4648,8 @@ impl TranscriptView {
                     .id(("code-scroll", ix))
                     .overflow_x_scroll()
                     .w_full()
-                    .py(px(10.))
+                    .py(px(11.))
                     .pr_2()
-                    .when(first && !fence.label.is_empty(), |d| {
-                        d.border_t_1().border_color(content(0.1))
-                    })
                     .child(markdown::code_lines_selected(
                         &fence,
                         lines,
@@ -4796,80 +4849,7 @@ impl TranscriptView {
             Body::GitAction(card) => self.git_card_row(&card, message_start, cx),
             Body::RemotePlan(plan) => self.remote_plan_card(&plan, cx),
             Body::Visual(document) => self.visual_row(message_start, document, cx),
-            Body::Interjection(ref note) => {
-                let open = self.expanded.contains(&message_start);
-                let long = note.text.lines().count() > 4 || note.text.len() > 300;
-                let severity = note.severity.as_deref();
-                let color = match severity {
-                    Some("blocker") => rgb(0xf87171).into(),
-                    Some("concern") => rgb(0xfbbf24).into(),
-                    _ => content(0.55),
-                };
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(div().h(px(1.)).flex_1().bg(content(0.12)))
-                            .child(
-                                div()
-                                    .id(("interjection-label", message_start))
-                                    .role(Role::Group)
-                                    .aria_label(format!("Interjection: {}", note.label()))
-                                    .text_size(px(12.))
-                                    .text_color(content(0.55))
-                                    .child(note.label().to_owned()),
-                            )
-                            .when_some(severity, |d, severity| {
-                                let label = match severity {
-                                    "blocker" => "Blocker",
-                                    "concern" => "Concern",
-                                    "nit" => "Nit",
-                                    value => value,
-                                };
-                                d.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(color)
-                                        .child(label.to_owned()),
-                                )
-                            })
-                            .child(div().h(px(1.)).flex_1().bg(content(0.12))),
-                    )
-                    .when(!note.text.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .w_full()
-                                .text_size(px(12.5))
-                                .line_height(px(20.))
-                                .text_color(content(0.7))
-                                .when(!open, |d| d.max_h(px(80.)).overflow_hidden())
-                                .child(note.text.clone()),
-                        )
-                    })
-                    .when(long, |d| {
-                        d.child(
-                            div()
-                                .id(("interjection-expand", message_start))
-                                .role(Role::Button)
-                                .aria_expanded(open)
-                                .text_size(px(11.))
-                                .text_color(content(0.5))
-                                .child(if open { "Show less" } else { "Show more" })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle(message_start, cx);
-                                })),
-                        )
-                    })
-                    .into_any_element()
-            }
+            Body::Interjection(note) => self.notice_card(&note, message_start, cx),
             Body::MonoCard(ref value) => {
                 let chosen = self.reply_after(row.message);
                 crate::monos::cards::render(value, chosen.as_deref(), cx)
@@ -5167,20 +5147,37 @@ impl TranscriptView {
                         if open { "Hide" } else { "Show" }
                     ))
                     .aria_expanded(open)
+                    .group("thinking-row")
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap(px(8.))
                     .py_1()
+                    .px(px(6.))
+                    .mx(px(-6.))
+                    .rounded(px(6.))
                     .line_height(px(20.))
-                    .text_size(px(14.))
-                    .text_color(content(0.5))
-                    .hover(|s| s.text_color(content(0.8)))
-                    .when(!nested_phase, |d| d.child(icon("minus", 14.)))
+                    .text_size(px(13.5))
+                    .text_color(content(0.68))
+                    .hover(|s| s.bg(content(0.06)).text_color(content(0.9)))
+                    .when(!nested_phase, |d| {
+                        d.child(
+                            icon("ai-idea", 14.)
+                                .text_color(content(0.55))
+                                .group_hover("thinking-row", |s| s.text_color(content(0.7))),
+                        )
+                    })
                     .child(div().min_w_0().flex_1().truncate().child(if open {
                         "Thinking".into()
                     } else {
                         summary
                     }))
+                    .when(open, |d| {
+                        d.child(
+                            icon("chevron-down", 13.)
+                                .text_color(content(0.55))
+                                .flex_shrink_0(),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(message_start, cx)))
                     .into_any_element()
             }
@@ -5419,13 +5416,27 @@ impl TranscriptView {
                                     .role(Role::Button)
                                     .aria_expanded(!collapsed)
                                     .mt_1()
-                                    .px_1()
+                                    .px(px(6.))
                                     .py(px(2.))
-                                    .rounded(px(4.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
                                     .text_size(px(12.))
                                     .line_height(px(16.))
-                                    .text_color(content(0.6))
-                                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                                    .text_color(content(0.72))
+                                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                                    .child(
+                                        icon(
+                                            if collapsed {
+                                                "chevron-down"
+                                            } else {
+                                                "chevron-up"
+                                            },
+                                            12.,
+                                        )
+                                        .text_color(content(0.58)),
+                                    )
                                     .child(if collapsed { "Show more" } else { "Show less" })
                                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()

@@ -100,6 +100,26 @@ La lista de proveedores y su configuración de instalación está en
 [`PROVIDERS.md`](PROVIDERS.md). El catálogo de modelos, permisos, modo plan,
 preguntas, compactación, rewind, tasks y MCP se gestionan en el mismo módulo.
 
+## Presentación del transcript
+
+- `crates/native-code-core/src/transcript/notice.rs` interpreta los avisos
+  inyectados por proveedores (`Event::Interjection`) sin modificar el texto
+  persistido: desenvuelve `<system-notice>`/`<system-reminder>`, reconoce los
+  mensajes `custom` de OMP (`async-result`, `async-notify`, `advisor`,
+  `launch-completion`) y devuelve una `NoticeCard` con título legible, asunto,
+  estado (`Running`/`Completed`/`Failed`/`Cancelled`), chip, código de salida,
+  comando y detalle. Cualquier texto no reconocido se devuelve verbatim, de modo
+  que los transcripts antiguos y otros proveedores conservan su contenido.
+- `crates/native-code-gpui/src/transcript/notices.rs` dibuja esa tarjeta con la
+  paleta claro/oscuro y el acento activo: icono de estado, chip semántico,
+  comando en una línea monoespaciada, salida o comando multilínea plegable con
+  `Disclosure` y transición de entrada compartida. Las salidas se limitan en
+  altura con scroll propio para no inflar las filas virtualizadas.
+- Los errores de herramientas usan el mismo `Disclosure` y un panel acotado con
+  cabecera (`Error output`), y el estado de streaming ocupa la fila de acciones
+  reservada con un spinner y una etiqueta que refleja la fase
+  (`Thinking…`/`Streaming…`/`Working…`).
+
 ## Persistencia y datos
 
 - SQLite con `rusqlite` (bundled). El esquema compartido está en

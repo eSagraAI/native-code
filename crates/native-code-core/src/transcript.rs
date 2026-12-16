@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 
 pub mod attachments;
+pub mod notice;
+pub use notice::{NoticeCard, NoticeKind, NoticeStatus};
 
 pub const ROW_BYTES: usize = 2048;
 
@@ -18,6 +20,10 @@ impl Interjection {
             "custom" => "Notice",
             label => label,
         }
+    }
+    /// Human-readable card for provider-injected notices; unknown text is kept verbatim.
+    pub fn card(&self) -> NoticeCard {
+        notice::interpret(self)
     }
 }
 

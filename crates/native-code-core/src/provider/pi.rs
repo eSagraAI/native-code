@@ -837,4 +837,86 @@ mod tests {
             .unwrap_err()
             .contains("Unauthorized"));
     }
+
+    #[test]
+    fn omp_displayed_custom_messages_become_interjections_and_hidden_ones_are_ignored() {
+        let mut p = protocol(Kind::Omp);
+        let mut out = Vec::new();
+        let events = p
+            .frame(
+                json!({
+                    "type": "message_start",
+                    "message": {
+                        "role": "custom",
+                        "customType": "async-result",
+                        "display": true,
+                        "content": "<system-notice>\nBackground job build (cargo build\nexit=0) has completed.\nResume your work using the result below.\nFinished\n</system-notice>"
+                    }
+                }),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        let Event::Interjection {
+            text, custom_type, ..
+        } = &events[0]
+        else {
+            panic!("expected interjection, got {:?}", events);
+        };
+        assert_eq!(custom_type, "async-result");
+        assert!(text.contains("<system-notice>"));
+        let card = crate::transcript::Interjection {
+            text: text.clone(),
+            custom_type: custom_type.clone(),
+            severity: None,
+        }
+        .card();
+        assert_eq!(card.subject.as_deref(), Some("build"));
+        assert_eq!(card.status_label, "Completed");
+
+        let events = p
+            .frame(
+                json!({
+                    "type": "message_start",
+                    "message": {
+                        "role": "custom",
+                        "customType": "mid-run-todo-nudge",
+                        "display": false,
+                        "content": "<system-reminder>hidden</system-reminder>"
+                    }
+                }),
+                &mut out,
+            )
+            .unwrap();
+        assert!(events.is_empty());
+
+        let events = p
+            .frame(
+                json!({
+                    "type": "message_start",
+                    "message": {
+                        "role": "custom",
+                        "customType": "launch-completion",
+                        "display": true,
+                        "content": "Supervised process nc-app failed with exit code 255."
+                    }
+                }),
+                &mut out,
+            )
+            .unwrap();
+        let Event::Interjection {
+            text, custom_type, ..
+        } = &events[0]
+        else {
+            panic!("expected launch interjection, got {:?}", events);
+        };
+        let card = crate::transcript::Interjection {
+            text: text.clone(),
+            custom_type: custom_type.clone(),
+            severity: None,
+        }
+        .card();
+        assert_eq!(card.status_label, "Failed");
+        assert_eq!(card.exit_code, Some(255));
+    }
 }

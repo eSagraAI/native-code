@@ -2854,3 +2854,36 @@ fn a_reinstalled_history_keeps_following_the_tail(cx: &mut TestAppContext) {
         assert!(consumed, "the suspended position is still pending");
     }
 }
+
+#[gpui::test]
+fn live_streaming_shows_a_subtle_status_indicator_until_complete(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat_mode(cx, false);
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.streaming(true, cx);
+            view.patch(
+                0,
+                vec![
+                    row("user", "Write a status"),
+                    row("assistant", "Working on it."),
+                ],
+                cx,
+            );
+            view.rebuild(0, cx);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("streaming-indicator-1").is_some());
+    window
+        .update(cx, |view, _, cx| {
+            view.streaming(false, cx);
+        })
+        .unwrap();
+    render(window, cx);
+    assert!(visual.debug_bounds("streaming-indicator-1").is_none());
+}

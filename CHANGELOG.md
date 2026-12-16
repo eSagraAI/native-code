@@ -9,6 +9,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- Los avisos inyectados por OMP y proveedores compatibles se presentan como
+  tarjetas semánticas en el transcript: el XML `<system-notice>` se interpreta y
+  deja de mostrarse literal; `async-result` y `async-notify` se convierten en
+  tarjetas de trabajo en segundo plano con chip de estado
+  (`Completed`/`Failed`/`Running`), comando multilínea y salida colapsable; y
+  `launch-completion` muestra el proceso supervisado con estado, código de
+  salida y pista legible (por ejemplo, `exit 255` como proceso con error). Los
+  avisos planos y tipos desconocidos conservan su texto íntegro y los
+  transcripts existentes se reinterpretan al dibujarse sin migración ni cambios
+  en los datos guardados. El fixture `--chat-fixture` incluye casos OMP reales.
+- Indicador sutil de estado en streaming (`Thinking…`, `Streaming…`,
+  `Working…`) con el spinner de la marca, apertura animada de detalles y
+  paneles de error de herramientas con salida acotada y desplazable; las
+  tarjetas de aviso y los errores también entran con la transición estándar del
+  transcript.
 - Evolución visual «Tinta luminosa»: atmósfera cian/azul con reflejo superior en
   la tarjeta del workspace, pantalla vacía con la marca `N_` dentro de un anillo
   orbital con resplandor y el rótulo `LOCAL AGENT WORKSPACE`, y capturas en
@@ -31,6 +46,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- Se pulen filas de razonamiento (icono propio, hover y chevron al abrir), los
+  bloques de código (radio 12, cabecera diferenciada y borde más contenido) y
+  los botones `Show more`/`Show less` de mensajes largos (píldora con chevron y
+  hover), manteniendo el despliegue inmediato de los mensajes virtualizados.
 - El botón de envío deja el blanco/negro inverso por defecto y pasa a usar el
   acento activo (azul Native Code o el color personalizado) con tinta negra o
   blanca según su luminancia relativa.
