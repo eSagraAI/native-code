@@ -217,6 +217,32 @@ impl Live {
         }
     }
 
+    /// Waits up to `grace` for an interaction (click/key/form submit) to
+    /// start a navigation or enter the loading state. Returns true when it
+    /// should be followed by [`Self::wait_for_navigation`].
+    fn wait_for_navigation_start(&self, tab_id: &str, before_seq: u64, grace: Duration) -> bool {
+        let deadline = Instant::now() + grace;
+        loop {
+            if self.pending_dialog(tab_id).is_some() {
+                return false;
+            }
+            let state = self.with_state(|state| {
+                state
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.target_id == tab_id)
+                    .map(|tab| (tab.nav_seq != before_seq, tab.loading))
+            });
+            if state.is_some_and(|(navigated, loading)| navigated || loading) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+
     pub(super) fn wait_for_navigation(
         &self,
         tab_id: &str,
@@ -1039,18 +1065,10 @@ impl BrowserService {
         thread::sleep(Duration::from_millis(110));
         if live.pending_dialog(&tab).is_none() {
             live.settle_page(&tab);
-            if live.pending_dialog(&tab).is_none() {
-                let navigated = live.nav_seq(&tab)? != before;
-                let loading = live.with_state(|state| {
-                    state
-                        .tabs
-                        .iter()
-                        .find(|record| record.target_id == tab)
-                        .is_some_and(|record| record.loading)
-                });
-                if navigated || loading {
-                    let _ = live.wait_for_navigation(&tab, before, "load", Duration::from_secs(10));
-                }
+            if live.pending_dialog(&tab).is_none()
+                && live.wait_for_navigation_start(&tab, before, Duration::from_millis(400))
+            {
+                let _ = live.wait_for_navigation(&tab, before, "load", Duration::from_secs(10));
             }
         }
         live.snapshot_text(&tab, false, snapshot::SNAPSHOT_DEFAULT_MAX)
@@ -1094,18 +1112,10 @@ impl BrowserService {
         if submit {
             dispatch_key_with(&live.cdp, &session, "Enter", &[])?;
             thread::sleep(Duration::from_millis(150));
-            if live.pending_dialog(&tab).is_none() {
-                let navigated = live.nav_seq(&tab)? != before;
-                let loading = live.with_state(|state| {
-                    state
-                        .tabs
-                        .iter()
-                        .find(|record| record.target_id == tab)
-                        .is_some_and(|record| record.loading)
-                });
-                if navigated || loading {
-                    let _ = live.wait_for_navigation(&tab, before, "load", Duration::from_secs(10));
-                }
+            if live.pending_dialog(&tab).is_none()
+                && live.wait_for_navigation_start(&tab, before, Duration::from_millis(800))
+            {
+                let _ = live.wait_for_navigation(&tab, before, "load", Duration::from_secs(10));
             }
         }
         let info = live
@@ -1149,14 +1159,16 @@ impl BrowserService {
         dispatch_key_with(&live.cdp, &session, &key, &modifiers)?;
         thread::sleep(Duration::from_millis(120));
         if live.pending_dialog(&tab).is_none() {
-            let loading = live.with_state(|state| {
-                state
-                    .tabs
-                    .iter()
-                    .find(|record| record.target_id == tab)
-                    .is_some_and(|record| record.loading)
-            });
-            if live.nav_seq(&tab)? != before || loading {
+            let navigation_key = matches!(
+                key.to_ascii_lowercase().as_str(),
+                "enter" | "return" | "space" | "numpadenter"
+            );
+            let grace = if navigation_key {
+                Duration::from_millis(800)
+            } else {
+                Duration::from_millis(160)
+            };
+            if live.wait_for_navigation_start(&tab, before, grace) {
                 let _ = live.wait_for_navigation(&tab, before, "load", Duration::from_secs(10));
             }
         }

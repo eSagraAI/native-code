@@ -182,6 +182,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- `browser_click`, `browser_press_key` y `browser_type` con `submit` esperan
+  ahora a que arranque la navegación (con un margen breve de gracia) antes de
+  devolver la URL; así Enter/clics que navegan ya no devuelven la página
+  anterior y no hace falta un `browser_wait` inmediato.
 - El PiP de Computer Use ya no se abre en «Paused» al listar ventanas
   (`computer_windows`): espera a tener una ventana/escritorio objetivo, sigue
   emitiendo en vivo mientras el PiP esté visible y la sesión activa (bajando
