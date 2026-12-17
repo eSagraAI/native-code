@@ -555,6 +555,7 @@ impl Shell {
         self.usage_footer.update(cx, |footer, cx| {
             footer.set_remaining(self.workspace.preferences.show_remaining_usage, cx)
         });
+        self.sync_top_dock_deferred(cx);
     }
     fn choose_chat_background(&mut self, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {

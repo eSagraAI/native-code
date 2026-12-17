@@ -16,8 +16,10 @@ bandeja de Windows):
 | --- | --- | --- |
 | Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
 | Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — sin errores ni avisos. |
-| Tests dirigidos | `cargo test ... -p native-code-gpui --profile native-dev -- top_dock` y `-- tray::tests` | **OK** — `top_dock` 2/2 y `tray` 2/2. |
+| Tests dirigidos | `cargo test ... -p native-code-gpui --profile native-dev -- top_dock` y `-- tray::tests` | **OK** — `top_dock` 3/3 (incluye la visibilidad hover/idle) y `tray` 2/2. |
 | Build | `cargo build ... -p native-code-gpui --bin native-code --profile native-dev` | **OK**. |
+| Dock idle + hover | instancia aislada + `WM_MOUSEMOVE` simulado + log de `TopDockView` | **OK** — en reposo la ventana queda en 640×31 px (mínimo de Windows) sin pintar nada (`PrintWindow` vacío); al entrar el puntero `hovered=true` y `visible=true`, y al salir vuelve a la zona oculta. |
+| Borde DWM | `DwmSetWindowAttribute(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE)` | **OK** — desaparece el marco del popup; la zona oculta queda totalmente transparente. |
 | Ventana flotante real | `NATIVE_CODE_DATA_DIR=<tmp> native-code.exe --dev-data --dock-fixture --cwd <worktree>` + `EnumWindows` | **OK** — ventana `Zed::Window` sin título a `632,4` de 656×258 px, visible y separada de la ventana principal (1182×799); rediseño final con marca, LIVE, hilos, Bots circulares y composer. |
 | Cerrar → bandeja | `PostMessage(WM_CLOSE)` a la ventana principal | **OK** — la ventana principal queda oculta (`vis=False`) y el dock sigue visible (`vis=True`); el icono `NativeCode::Tray` permanece. |
 | Restaurar | clic izquierdo en el icono de bandeja (`WM_TRAY` + `WM_LBUTTONUP`) | **OK** — la ventana principal vuelve a ser visible. Corregido `tray::set_shown` para que el menú/estado no quede obsoleto al cerrar a bandeja sin render. |

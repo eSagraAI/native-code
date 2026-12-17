@@ -188,11 +188,11 @@ impl SettingsView {
             workspace.push(self.row(
                 Some("top-dock-autohide"),
                 false,
-                "Show the dock only while working",
-                Some("The dock slides in while a thread or Bot is busy and leaves when nothing is running. Off, it waits at the top edge as a slim strip with your Bots.".into()),
+                "Hide the dock when idle",
+                Some("Keeps an invisible hot zone at the top center of the screen. Move the pointer there to reveal the dock and message a Bot; while a thread or Bot is working, the dock stays visible. Off keeps the dock on screen all the time.".into()),
                 vec![self.toggle(
                     "top-dock-autohide",
-                    "Show the dock only while working",
+                    "Hide the dock when idle",
                     p.top_dock_autohide,
                     false,
                     cx,

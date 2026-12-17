@@ -85,12 +85,13 @@ parking_lot = "0.12"
 # to the tray. `windows` is the version gpui-pre-windows already compiles, so
 # the feature sets merge into the single resolved 0.62 build.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
-    "Win32_Foundation",
-    "Win32_System_LibraryLoader",
-    "Win32_UI_Shell",
-    "Win32_UI_WindowsAndMessaging",
-] }
+ windows = { version = "0.62", features = [
+     "Win32_Foundation",
+     "Win32_Graphics_Dwm",
+     "Win32_System_LibraryLoader",
+     "Win32_UI_Shell",
+     "Win32_UI_WindowsAndMessaging",
+ ] }
 # The workspace window's HWND, the only public route to it from app code.
 raw-window-handle = "0.6"
 

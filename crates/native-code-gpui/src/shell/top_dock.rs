@@ -18,6 +18,10 @@ const DOCK_GAP: f32 = 8.;
 const DOCK_RADIUS: f32 = 20.;
 const DOCK_MAX_WIDTH: f32 = 640.;
 const DOCK_PILL_WIDTH: f32 = 420.;
+/// The invisible strip at the top center that wakes an idle dock.
+const DOCK_HOT_ZONE_HEIGHT: f32 = 12.;
+/// Time the pointer must stay away before an idle dock hides again.
+const DOCK_HIDE_DELAY_MS: u64 = 350;
 /// Rows before the dock asks you to open the list.
 const DOCK_THREADS: usize = 4;
 /// Tailwind amber-400 and emerald-400, as the live agents card uses.
@@ -70,6 +74,11 @@ pub(crate) struct TopDockView {
     dock_tick: Option<Task<()>>,
     dock_next_change: u64,
     last_size: Option<Size<Pixels>>,
+    hovered: bool,
+    hide_task: Option<Task<()>>,
+    window_observed: bool,
+    window_configured: bool,
+    window_observations: Vec<Subscription>,
     _observe: Option<Subscription>,
 }
 
@@ -86,7 +95,68 @@ impl TopDockView {
             dock_tick: None,
             dock_next_change: 1_000,
             last_size: None,
+            hovered: false,
+            hide_task: None,
+            window_observed: false,
+            window_configured: false,
+            window_observations: Vec::new(),
             _observe: observe,
+        }
+    }
+
+    fn composer_focused(&self, window: &Window, cx: &App) -> bool {
+        self.dock_input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// Pointer entered or left the dock window. Leaving an idle dock starts the
+    /// short grace period before it shrinks back to the invisible hot zone.
+    fn set_hovered(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hovered == hovered {
+            return;
+        }
+        self.hovered = hovered;
+        if hovered {
+            self.hide_task = None;
+        } else if !(window.is_window_active() && self.composer_focused(window, cx)) {
+            self.schedule_hide(cx);
+        }
+        cx.notify();
+    }
+
+    fn schedule_hide(&mut self, cx: &mut Context<Self>) {
+        self.hide_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(DOCK_HIDE_DELAY_MS))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.hovered || (window.is_window_active() && this.composer_focused(window, cx))
+                {
+                    return;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Wraps the dock in the window-level hover target. The same root is the
+    /// invisible hot zone when the dock is hidden, so the window can stay alive
+    /// and wake on pointer entry without stealing focus.
+    fn dock_root(&mut self, child: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        let root = div()
+            .id("top-dock-root")
+            .debug_selector(|| "top-dock-root".into())
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                this.set_hovered(*hovered, window, cx)
+            }));
+        match child {
+            Some(child) => root.child(child).into_any_element(),
+            None => root.into_any_element(),
         }
     }
 
@@ -728,6 +798,7 @@ impl TopDockView {
                     if let Some(input) = this.dock_input.clone() {
                         window.focus(&input.read(cx).focus_handle(cx), cx);
                     }
+                    cx.notify();
                 }),
             )
             .into_any()
@@ -851,14 +922,34 @@ impl Render for TopDockView {
                 DockDecor { labels, marks },
             )
         };
-        let working = threads.iter().filter(|t| !t.done).count()
-            + bots.iter().filter(|b| bot_busy(b.state)).count();
-        if !prefs.top_dock
-            || (threads.is_empty() && bots.is_empty())
-            || (prefs.top_dock_autohide && working == 0)
-        {
+        if !prefs.top_dock {
             return div().into_any_element();
         }
+        if !self.window_configured {
+            self.window_configured = true;
+            #[cfg(windows)]
+            {
+                hide_dock_window_border(window);
+                // DWM applies the popup outline asynchronously after the
+                // first present; hide it once more after the frame settles.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                    let _ = this.update_in(cx, |_, window, _| {
+                        hide_dock_window_border(window);
+                    });
+                })
+                .detach();
+            }
+        }
+        if !self.window_observed {
+            self.window_observed = true;
+            self.window_observations
+                .push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+        }
+        let working = threads.iter().filter(|t| !t.done).count()
+            + bots.iter().filter(|b| bot_busy(b.state)).count();
         self.tick_dock(&threads, cx);
         if !bots.is_empty() && self.dock_input.is_none() {
             let input = cx.new(|cx| {
@@ -879,6 +970,20 @@ impl Render for TopDockView {
             .map(|d| d.visible_bounds().size.width)
             .unwrap_or(px(DOCK_MAX_WIDTH));
         let width = f32::from((area_width - px(DOCK_GAP * 2.)).max(px(300.))).min(DOCK_MAX_WIDTH);
+        let visible = dock_content_visible(
+            working,
+            prefs.top_dock_autohide,
+            self.hovered,
+            window.is_window_active() && self.composer_focused(window, cx),
+        );
+        if !visible {
+            let desired = size(px(width), px(DOCK_HOT_ZONE_HEIGHT));
+            if self.last_size != Some(desired) {
+                window.resize(desired);
+                self.last_size = Some(desired);
+            }
+            return self.dock_root(None, cx);
+        }
         let rows = threads.len().min(DOCK_THREADS);
         let extra = threads.len().saturating_sub(DOCK_THREADS);
         let height = if prefs.top_dock_collapsed {
@@ -911,13 +1016,7 @@ impl Render for TopDockView {
             self.dock_card(&threads, &bots, working, width, &mut decor, cx)
         };
         let _ = (active, mono_active);
-        div()
-            .size_full()
-            .flex()
-            .justify_center()
-            .items_start()
-            .child(card)
-            .into_any_element()
+        self.dock_root(Some(card), cx)
     }
 }
 
@@ -942,10 +1041,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// The floating dock's window, opened while there is something to show and
-    /// closed when the preference or the work goes away. It never takes focus
-    /// when it opens.
+    /// The floating dock's window, opened while the preference is on and
+    /// removed when it turns off. It never takes focus when it opens.
     pub(super) fn sync_top_dock(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if cx.is_test() {
+            return;
+        }
         let prefs = self.workspace.preferences.clone();
         let threads = self.live_agents(cx);
         let bots = if prefs.monos {
@@ -956,9 +1057,7 @@ impl Shell {
         self.publish_tray(&threads, &bots, window, cx);
         let working = threads.iter().filter(|t| !t.done).count()
             + bots.iter().filter(|b| bot_busy(b.state)).count();
-        let show = prefs.top_dock
-            && (!threads.is_empty() || !bots.is_empty())
-            && (!prefs.top_dock_autohide || working > 0);
+        let show = prefs.top_dock;
         if !show {
             if let Some(handle) = self.dock_window.take() {
                 let app: &mut App = cx;
@@ -988,7 +1087,13 @@ impl Shell {
                 f32::from((a.size.width - px(DOCK_GAP * 2.)).max(px(300.))).min(DOCK_MAX_WIDTH)
             })
             .unwrap_or(DOCK_MAX_WIDTH);
-        let initial_height = if prefs.top_dock_collapsed { 46. } else { 270. };
+        let initial_height = if prefs.top_dock_autohide && working == 0 {
+            DOCK_HOT_ZONE_HEIGHT
+        } else if prefs.top_dock_collapsed {
+            46.
+        } else {
+            270.
+        };
         let bounds = match area {
             Some(area) => Bounds {
                 origin: point(
@@ -1006,6 +1111,7 @@ impl Shell {
             kind: WindowKind::PopUp,
             is_resizable: false,
             is_movable: true,
+            window_min_size: Some(size(px(300.), px(DOCK_HOT_ZONE_HEIGHT))),
             display_id: display.map(|d| d.id()),
             window_background: WindowBackgroundAppearance::Transparent,
             app_id: Some("ai.esagra.nativecode.dock".into()),
@@ -1022,6 +1128,23 @@ impl Shell {
                 shell.dock_opening = false;
                 shell.dock_window = result.ok();
                 cx.notify();
+            });
+        });
+    }
+
+    /// Re-applies the dock window lifecycle after a preference change. Runs on
+    /// the main window so it has the `Window` `sync_top_dock` needs.
+    pub(super) fn sync_top_dock_deferred(&mut self, cx: &mut Context<Self>) {
+        if cx.is_test() {
+            return;
+        }
+        let Some(handle) = self.window_handle else {
+            return;
+        };
+        let entity = cx.entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                entity.update(cx, |shell, cx| shell.sync_top_dock(window, cx));
             });
         });
     }
@@ -1140,6 +1263,48 @@ impl Shell {
     }
 }
 
+/// Windows 11 outlines overlapped windows with a DWM border; the dock is a
+/// transparent popup, so that outline would frame the empty hot zone and the
+/// centered pill. Ask DWM not to draw it.
+#[cfg(windows)]
+fn hide_dock_window_border(window: &Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute,
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = HWND(raw.hwnd.get() as *mut core::ffi::c_void);
+    let color = DWMWA_COLOR_NONE;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &color as *const _ as *const _,
+            std::mem::size_of_val(&color) as u32,
+        )
+        .is_ok()
+    }
+}
+
+/// Whether the dock should show its card/pill instead of the invisible hot
+/// zone. While work is running or auto-hide is off it stays on screen; when
+/// idle it wakes for pointer hover or while its composer is focused.
+fn dock_content_visible(
+    working: usize,
+    autohide: bool,
+    hovered: bool,
+    composer_focused: bool,
+) -> bool {
+    !autohide || working > 0 || hovered || composer_focused
+}
+
 /// "2 working · 3 bots", the one line the pill and the header share.
 fn dock_summary(working: usize, bots: usize) -> String {
     let mut parts = Vec::new();
@@ -1246,5 +1411,14 @@ mod tests {
         assert!(bot_busy("waiting"));
         assert!(!bot_busy("idle"));
         assert!(!bot_busy("done"));
+    }
+
+    #[test]
+    fn an_idle_autohidden_dock_wakes_on_hover_or_focus() {
+        assert!(!dock_content_visible(0, true, false, false));
+        assert!(dock_content_visible(0, true, true, false));
+        assert!(dock_content_visible(0, true, false, true));
+        assert!(dock_content_visible(1, true, false, false));
+        assert!(dock_content_visible(0, false, false, false));
     }
 }

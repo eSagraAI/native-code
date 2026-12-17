@@ -15,9 +15,12 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   cabecera), con modo expandido y píldora colapsada, pulso de estado, filas de
   hilos con proyecto/actividad/tiempo y acciones de abrir/parar, rail de Bots
   con avatares y estados, y composer rápido para hablar con un Bot. Se activa
-  con **Settings → General → Top dock** (y «Show the dock only while working»),
-  sigue visible cuando Native Code se oculta a la bandeja o pierde el foco, y
-  se cierra solo si no hay trabajo ni Bots. La bandeja de Windows gana icono
+  con **Settings → General → Top dock** (y «Hide the dock when idle»), sigue
+  visible cuando Native Code se oculta a la bandeja o pierde el foco, y con
+  auto-hide permanece siempre vivo como zona invisible en el borde superior
+  central: al pasar el ratón se revela para hablar con un Bot o abrir un hilo,
+  y vuelve a ocultarse al salir (sin borde DWM alrededor de la ventana
+  transparente). La bandeja de Windows gana icono
   propio con menú contextual (mostrar/ocultar, hilos activos, Bots, salir),
   restauración con clic y aviso discreto al terminar un turno mientras está
   oculta; `tray::set_shown` mantiene el menú sincronizado al cerrar/restaurar y

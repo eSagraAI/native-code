@@ -118,8 +118,8 @@ pub(crate) struct Preferences {
     /// The floating dock above the workspace that follows active threads and
     /// Bots.
     pub top_dock: bool,
-    /// The dock only appears while something is running or the pointer is at
-    /// the top edge; off keeps it on screen while idle, as a slim strip.
+    /// The dock hides to an invisible hot zone at the top edge when idle and
+    /// wakes on pointer hover; off keeps it on screen while idle.
     pub top_dock_autohide: bool,
     /// The dock shows only its summary pill until it is opened again.
     pub top_dock_collapsed: bool,

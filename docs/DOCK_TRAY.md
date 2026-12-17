@@ -25,9 +25,15 @@ se oculta a la bandeja o pierde el foco.
 - Se abre en la parte superior central del monitor primario (`visible_bounds`),
   se reposiciona/redimensiona según el contenido y se arrastra desde la
   cabecera con `window.start_window_move()`.
-- `Shell::sync_top_dock` decide si debe existir: preferencia `top_dock`, hilos o
-  Bots disponibles y `top_dock_autohide` (solo mientras hay trabajo). Si deja de
-  haber contenido, la ventana se elimina; al volver, se recrea.
+- `Shell::sync_top_dock` mantiene la ventana viva siempre que `top_dock` esté
+  activo (y la elimina al desactivar la preferencia). Con `top_dock_autohide`,
+  en reposo la ventana se encoge a una zona invisible en el borde superior
+  central; al entrar el puntero se expande al dock real (tarjeta o píldora) y,
+  al salir, vuelve a ocultarse tras 350 ms si no hay trabajo ni el composer
+  tiene el foco. Así se puede abrir el dock y hablar con un Bot sin ocupar
+  pantalla ni robar foco. El borde DWM del popup se desactiva con
+  `DWMWA_BORDER_COLOR` para que la zona oculta y la píldora no muestren un
+  marco alrededor de la ventana transparente.
 
 ## Bandeja de Windows
 
@@ -49,8 +55,9 @@ se oculta a la bandeja o pierde el foco.
 Settings → General:
 
 - **Top dock**: activa la ventana flotante.
-- **Show the dock only while working**: oculta el dock cuando no hay trabajo
-  activo; desactivado deja la píldora visible con los Bots.
+- **Hide the dock when idle**: mantiene una zona invisible en el borde
+  superior central que revela el dock al pasar el ratón y lo oculta al salir;
+  desactivado deja el dock visible todo el tiempo.
 - **Close to tray**: mantiene la app viva en la bandeja al cerrar la ventana.
 - **Tray notices when a turn finishes**: aviso al terminar un turno oculto.
 
