@@ -105,6 +105,7 @@ mod visuals;
 #[cfg(test)]
 mod wheel_glide_tests;
 mod window_state;
+mod window_style;
 mod workspace;
 mod worktree_switcher;
 
@@ -496,6 +497,44 @@ fn main() {
         db.write_rows(s.id, 0, &fixtures::todo_thread().rows)
             .unwrap();
         fixtures::todos(&db, &s);
+    }
+    #[cfg(debug_assertions)]
+    if dock_fixture
+        && !db
+            .sessions()
+            .ok()
+            .is_some_and(|sessions| sessions.iter().any(|s| s.title.starts_with("Dock ")))
+    {
+        let now = native_code_core::time::now_ms();
+        for (index, (provider, title, prompt, reply)) in [
+            (
+                "codex",
+                "Dock polish · marco y popup",
+                "Revisa el marco negro del dock y prepara el popup del hilo.",
+                "Estoy revisando el marco del dock: la ventana PopUp tenía estilo de ventana solapada con marco DWM. Lo estoy corrigiendo y añadiendo el popup del hilo con la conversación en vivo.",
+            ),
+            (
+                "claude",
+                "Dock composer · Bots y estado",
+                "Haz que el composer del dock se vea más limpio y que el estado del Bot no cuente como hilo.",
+                "Voy a separar los hilos de los Bots en el header y a mostrar el estado y los no leídos del Bot. Te aviso en cuanto esté listo.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let s = db.create(provider, &cwd).expect("create dock fixture");
+            db.title(s.id, title).unwrap();
+            let mut transcript = Transcript::default();
+            let prompt_ix = transcript.begin("user");
+            transcript.append(prompt);
+            transcript.begin("assistant");
+            transcript.append(reply);
+            if let Some(row) = transcript.rows.get_mut(prompt_ix) {
+                row.sent_at = Some(now.saturating_sub(if index == 0 { 42_000 } else { 9_000 }));
+            }
+            db.write_rows(s.id, 0, &transcript.rows).unwrap();
+        }
     }
     if visual_fixture {
         let s = db.create("codex", &cwd).expect("create visual fixture");

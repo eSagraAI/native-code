@@ -1,3 +1,4 @@
+use super::floating::Floating;
 use super::*;
 use gpui::{TestAppContext, WindowHandle};
 use native_code_core::store::Store;
@@ -827,12 +828,12 @@ fn floating_chat_opens_after_releasing_the_manager_and_shares_the_runtime(cx: &m
     let s = setup(cx);
     cx.update(|cx| {
         s.manager
-            .update(cx, |m, cx| m.open_floating(s.id.clone(), cx))
+            .update(cx, |m, cx| m.open_floating(s.id.clone(), true, cx))
     });
     cx.run_until_parked();
     cx.update(|cx| {
         s.manager
-            .update(cx, |m, cx| m.open_floating(s.id.clone(), cx))
+            .update(cx, |m, cx| m.open_floating(s.id.clone(), true, cx))
     });
     cx.run_until_parked();
     cx.update(|cx| {
@@ -850,6 +851,69 @@ fn floating_chat_opens_after_releasing_the_manager_and_shares_the_runtime(cx: &m
     });
     cx.run_until_parked();
     cx.update(|cx| assert!(!s.manager.read(cx).floating_shows(&s.id, cx)));
+}
+
+#[gpui::test]
+fn dock_bot_unread_clears_on_seen_and_floating_opens_without_focus_once(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.close(cx);
+        m.roster.get_mut(&s.id).unwrap().seen_rows = 0;
+        let chat = m.chats[&s.id].clone();
+        chat.update(cx, |chat, cx| {
+            chat.mono_post("assistant", "Respuesta lista".into(), cx)
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    s.manager.update(cx, |m, cx| {
+        let mono = m.roster.get(&s.id).unwrap();
+        assert_eq!(mono.seen_rows, 0);
+        let unread = m.chats[&s.id]
+            .read(cx)
+            .mono_rows(cx)
+            .iter()
+            .skip(mono.seen_rows)
+            .filter(|row| row.role == "assistant" && row.first && !row.text.trim().is_empty())
+            .count();
+        assert_eq!(unread, 1);
+        m.mark_seen(&s.id, cx);
+        assert_eq!(
+            m.roster.get(&s.id).unwrap().seen_rows,
+            m.chats[&s.id].read(cx).mono_rows(cx).len()
+        );
+    });
+    cx.run_until_parked();
+    // The dock's automatic open does not focus the composer.
+    s.manager
+        .update(cx, |m, cx| m.open_floating(s.id.clone(), false, cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        assert_eq!(m.floating.len(), 1);
+        assert!(m.floating_shows(&s.id, cx));
+        let view = m.floating[0]
+            .downcast::<Floating>()
+            .unwrap()
+            .read(cx)
+            .unwrap();
+        assert!(!view.focus_on_open());
+        assert!(view.focused().is_none());
+    });
+    // An explicit second open reuses the same window.
+    s.manager
+        .update(cx, |m, cx| m.open_floating(s.id.clone(), true, cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        assert_eq!(m.floating.len(), 1);
+        assert!(m.floating_shows(&s.id, cx));
+    });
+    s.manager.update(cx, |m, cx| m.hide_floating(&s.id, cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(!s.manager.read(cx).floating_shows(&s.id, cx));
+    });
 }
 
 #[gpui::test]
@@ -878,7 +942,7 @@ fn failed_completion_focus_scrolls_after_moving_between_windows(cx: &mut TestApp
     main.run_until_parked();
     main.refresh().unwrap();
     s.manager
-        .update(&mut main, |m, cx| m.open_floating(s.id.clone(), cx));
+        .update(&mut main, |m, cx| m.open_floating(s.id.clone(), true, cx));
     main.run_until_parked();
     let panel = s.manager.read_with(&main, |m, _| m.floating[0]);
     let mut floating = gpui::VisualTestContext::from_window(panel, cx);
@@ -938,7 +1002,7 @@ fn floating_chat_leaves_the_workspace_selection_alone(cx: &mut TestAppContext) {
                 m.active, before,
                 "a panel's new Mono stays out of the workspace"
             );
-            m.open_floating(id.clone(), cx);
+            m.open_floating(id.clone(), true, cx);
             assert_eq!(m.active, before);
             id
         })

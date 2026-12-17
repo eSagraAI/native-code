@@ -9,31 +9,107 @@ se oculta a la bandeja o pierde el foco.
 
 - **Hilos activos**: los mismos agentes vivos del sidebar (trabajo en curso,
   aprobaciones pendientes y recién terminados) con título, proyecto, actividad,
-  tiempo transcurrido y acciones para abrir o parar cada hilo.
-- **Bots**: avatar, nombre y estado de cada Bot; un clic selecciona el Bot del
-  composer rápido y otro envío directo a su conversación sin abrir el workspace.
-- **Modo píldora**: botón para colapsar/expandir; en píldora muestra resumen,
-  avatares de los Bots y un clic para volver a abrir.
-- **Tema**: respeta los tokens de la app (oscuro/claro), radio 18, borde con
+  tiempo transcurrido y tres acciones por fila:
+  - **Parar** (solo mientras corre).
+  - **Popup / desacoplar** (`maximize-2`): abre el hilo en una ventana flotante
+    independiente.
+  - **Abrir en la app** (`chevron-right`): lo abre en el workspace.
+- **Bots**: avatar, nombre, estado y badge de respuestas sin leer. Un clic en el
+  avatar selecciona el Bot del composer; la fila `TO` del composer muestra
+  avatar, nombre, estado (`Thinking`, `Working`, `Needs you`, `Blocked`, `Done`,
+  `Idle`), respuestas nuevas y el botón **Open chat**.
+- **Modo píldora**: botón para colapsar/expandir; en píldora muestra el resumen
+  de hilos y Bots, avatares con punto de no leídos y un clic para volver a abrir.
+- **Tema**: respeta los tokens de la app (oscuro/claro), radio 20, borde con
   acento suave, sombra y glass coherente con popovers/PiP.
 
-## Ventana y foco
+## Hilos y Bots no se mezclan
+
+El header y la píldora separan siempre el trabajo de hilos del estado de los
+Bots (`dock_headline`, `dock_pill_title`, `dock_pill_detail`):
+
+- `2 threads working` solo cuenta hilos en ejecución.
+- Un Bot trabajando dice `1 Bot working` / `2 Bots working`, nunca
+  `1 thread working`.
+- Con hilos y Bots a la vez: `2 threads · 1 Bot working`.
+- Las respuestas de Bot sin leer muestran `1 new` / `n new` en el header, en el
+  chip del Bot y en la fila `TO`, y `Bot replied` en la píldora.
+- `Shell::live_agents` excluye las sesiones que pertenecen a un Bot
+  (`Monos::is_mono_session`), de modo que la conversación propia de un Bot no
+  aparece como hilo en el dock ni en la tarjeta de agentes vivos del sidebar.
+
+## Popup de hilo
+
+La acción de popup de una fila abre `ThreadPopupView`
+(`shell/thread_popup.rs`) en una ventana `WindowKind::PopUp` propia:
+
+- **Una ventana por hilo**: `Shell::thread_popups` guarda el handle por sesión;
+  volver a pulsar popup en ese hilo reutiliza y enfoca la ventana existente.
+  Cerrar la ventana (botón o sistema) elimina la entrada mediante
+  `on_window_closed`.
+- **Misma conversación, sin duplicar estado**: el popup renderiza la entidad
+  `Conversation` ya cargada por el Shell (transcript, streaming, aprobaciones,
+  preguntas y composer reales). Mientras está abierto, el panel del workspace
+  muestra un placeholder con **Show here** en lugar de dibujar la conversación
+  en dos ventanas a la vez.
+- **Trabajo cómodo**: redimensionable (mínimo 420×420, por defecto 600×680),
+  movible arrastrando la cabecera, con título, proyecto, estado y tiempo en
+  vivo, botón de stop, **abrir en el workspace** y **cerrar y volver al dock**.
+- **Foco**: abrir el popup desde el dock es una acción del usuario y enfoca la
+  ventana y el composer; `Shell::open_thread_popup(id, false, cx)` existe para
+  aperturas automáticas y no roba el foco.
+- Al abrirse se considera el hilo visto: no reaparece como «recién terminado»
+  en el dock mientras su popup siga abierto.
+
+## Conversación de Bot
+
+- El composer del dock envía con **Enter** o con el botón de envío (acento
+  cuando hay texto, apagado cuando está vacío). El placeholder es
+  `Ask <Bot>…`; el foco ilumina el borde y la sombra del composer.
+- Al enviar desde el dock, `Monos::dock_send` encola el mensaje en la
+  conversación real del Bot y **abre su ventana flotante automáticamente sin
+  robar el foco** (`open_floating(id, false, cx)`), para ver el turno, el
+  streaming y la respuesta.
+- **Open chat** abre o enfoca la ventana flotante del Bot seleccionado
+  (`open_floating(id, true, cx)`). Se reutiliza el panel flotante de Bots
+  (`monos/floating.rs`): rail de Bots, cabecera con avatar/estado, stop, abrir
+  en Native Code y cerrar; dentro se renderiza la misma entidad `Conversation`
+  (historial, streaming, estado, composer y stop).
+- Hay una ventana por Bot: abrir de nuevo su chat reutiliza la existente.
+  Mientras la ventana flotante está activa, las respuestas nuevas se marcan
+  como vistas (`Monos::mark_seen`) y el badge de no leídos del dock se limpia;
+  si la ventana se abrió automáticamente sin foco, el no leído permanece hasta
+  que el usuario la activa o pulsa **Open chat**.
+- El estado del Bot sale de `bot_state()` de su conversación (`thinking`,
+  `working`, `waiting`, `blocked`, `done`, `idle`) y, si el Bot lanzó sesiones
+  de fondo, se promociona a `working` como en su dashboard.
+
+## Ventana, foco y marco
 
 - `WindowOptions`: `WindowKind::PopUp` (Win32 `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`),
   `focus: false` (se muestra con `SW_SHOWNOACTIVATE`), `is_movable: true`,
   `window_background: Transparent`, `app_id: ai.esagra.nativecode.dock`.
+- **Sin marco negro en Windows**: el fork `gpui-pre-windows` creaba las ventanas
+  `PopUp` con estilo `0`; Windows lo interpreta como ventana solapada con
+  `WS_CAPTION` y marco no cliente, que DWM pintaba negro alrededor del dock
+  transparente. Ahora `PopUp` usa `WS_POPUP` (más `WS_THICKFRAME` solo si es
+  redimensionable), de modo que el área cliente ocupa toda la ventana. Además
+  `window_style::borderless_popup` desactiva el borde DWM
+  (`DWMWA_BORDER_COLOR = NONE`), el redondeo DWM y el render no cliente.
+- La tarjeta mide su contenido real con `on_children_prepainted` y ajusta la
+  ventana a esa altura: no queda banda transparente muerta arriba/abajo ni se
+  recorta la tarjeta. En píldora la ventana mide 46 px de alto; en reposo con
+  auto-hide queda en la zona invisible de 12 px.
 - Se abre en la parte superior central del monitor primario (`visible_bounds`),
   se reposiciona/redimensiona según el contenido y se arrastra desde la
-  cabecera con `window.start_window_move()`.
+  cabecera (`WindowControlArea::Drag` en Windows; `start_window_move()` en
+  macOS/Linux).
 - `Shell::sync_top_dock` mantiene la ventana viva siempre que `top_dock` esté
   activo (y la elimina al desactivar la preferencia). Con `top_dock_autohide`,
   en reposo la ventana se encoge a una zona invisible en el borde superior
   central; al entrar el puntero se expande al dock real (tarjeta o píldora) y,
   al salir, vuelve a ocultarse tras 350 ms si no hay trabajo ni el composer
-  tiene el foco. Así se puede abrir el dock y hablar con un Bot sin ocupar
-  pantalla ni robar foco. El borde DWM del popup se desactiva con
-  `DWMWA_BORDER_COLOR` para que la zona oculta y la píldora no muestren un
-  marco alrededor de la ventana transparente.
+  tiene el foco.
 
 ## Bandeja de Windows
 
@@ -61,16 +137,55 @@ Settings → General:
 - **Close to tray**: mantiene la app viva en la bandeja al cerrar la ventana.
 - **Tray notices when a turn finishes**: aviso al terminar un turno oculto.
 
+## Atajos y acciones
+
+| Acción | Cómo |
+| --- | --- |
+| Enviar mensaje rápido a un Bot | Escribir en el composer del dock y pulsar **Enter** o el botón de envío. |
+| Elegir Bot destinatario | Clic en su avatar del rail; la fila `TO` confirma nombre, estado y no leídos. |
+| Abrir la conversación de un Bot | **Open chat** en el composer (enfoca la ventana flotante del Bot). |
+| Desacoplar un hilo | Botón `maximize-2` en la fila del hilo (abre/enfoca su popup). |
+| Abrir un hilo en la app | `chevron-right` en la fila o el botón de abrir en el workspace del popup. |
+| Parar un hilo o una respuesta | Botón de stop en la fila del dock, en la cabecera del popup o en el composer de la conversación. |
+| Cerrar el popup de hilo | `×` en la cabecera (vuelve al dock); el hilo reaparece en el workspace. |
+| Mover / redimensionar ventanas flotantes | Arrastrar la cabecera; redimensionar desde los bordes. |
+| Colapsar / expandir el dock | Botón `chevron-up` de la cabecera; clic en la píldora para expandir. |
+| Revelar el dock oculto | Pasar el puntero por la zona superior central (12 px de alto). |
+
 ## Archivos
 
 - `crates/native-code-gpui/src/shell/top_dock.rs` — `TopDockView`, ventana
-  flotante, acciones del Shell y fixture `--dock-fixture`.
-- `crates/native-code-gpui/src/tray.rs` — icono/menú Win32 y comandos.
-- `crates/native-code-gpui/src/shell/tray_icon.rs` — integración con Shell.
+  flotante, acciones del Shell, composer, atribución hilos/Bots y fixture
+  `--dock-fixture`.
+- `crates/native-code-gpui/src/shell/thread_popup.rs` — `ThreadPopupView`,
+  ventana única por hilo, placeholder del workspace y limpieza al cerrar.
+- `crates/native-code-gpui/src/monos/floating.rs` y `monos/mod.rs` — ventana
+  flotante de conversación de Bot, `open_floating(id, focus)`, `mark_seen`,
+  envío desde el dock y fixture de Bot.
+- `crates/native-code-gpui/src/window_style.rs` — atributos DWM para popups sin
+  borde en Windows.
+- `vendor/gpui-pre-windows/src/window.rs` (parche
+  `scripts/gpui-fork/patches/gpui-pre-windows.patch`) — `WindowKind::PopUp` con
+  `WS_POPUP` en Windows.
+- `crates/native-code-gpui/src/tray.rs` y `shell/tray_icon.rs` — icono/menú
+  Win32 y comandos.
 - `crates/native-code-gpui/src/settings/preferences.rs` y
   `settings/pages/general.rs` — preferencias y controles.
 
+## Capturas
+
+- `docs/screenshots/dock-dark.png` — dock expandido (oscuro), sin marco negro,
+  con hilos, Bots, no leídos y composer.
+- `docs/screenshots/dock-light.png` — dock expandido en tema claro.
+- `docs/screenshots/dock-pill-dark.png` — dock en píldora.
+- `docs/screenshots/dock-composer-dark.png` — composer con foco, texto y botón
+  de envío activo.
+- `docs/screenshots/thread-popup-dark.png` — popup de hilo movido y
+  redimensionado, con conversación, estado y composer.
+- `docs/screenshots/bot-chat-dark.png` y `docs/screenshots/bot-chat-light.png`
+  — conversación de Bot en ventana flotante, con estado y stop.
+
 ## Verificación
 
-Ver [`VERIFICATION.md`](VERIFICATION.md) (sección «Dock superior y bandeja,
-2026-12-17»). Captura: `docs/screenshots/dock-dark.png`.
+Ver [`VERIFICATION.md`](VERIFICATION.md) (sección «Dock superior, popups y Bots,
+2026-12-17»).

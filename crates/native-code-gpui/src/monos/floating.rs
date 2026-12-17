@@ -2,22 +2,25 @@
 //! apps without activating Native Code, and its rail moves between Monos without
 //! touching the workspace window's selection.
 use super::*;
-#[cfg(any(target_os = "macos", test))]
 use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, point, size};
-/// A 384pt conversation plus the 56pt Mono rail beside it.
-#[cfg(any(target_os = "macos", test))]
-const WIDTH: f32 = 440.;
-#[cfg(any(target_os = "macos", test))]
-const HEIGHT: f32 = 560.;
-#[cfg(any(target_os = "macos", test))]
+/// A 464pt conversation plus the 56pt Mono rail beside it.
+const WIDTH: f32 = 520.;
+const HEIGHT: f32 = 640.;
 const MARGIN: f32 = 12.;
-struct Floating {
+pub(super) struct Floating {
     owner: Entity<Monos>,
     selected: String,
     /// Hidden panels are kept for reuse; only a shown one owns its chat.
     shown: bool,
     /// The Mono whose composer last received focus here.
     focused: Option<String>,
+    /// Focus the composer on the first render after a user-initiated open.
+    /// Automatic opens (a dock send) must not steal focus.
+    focus_on_open: bool,
+    window_configured: bool,
+    activation: Option<Subscription>,
+    /// Repaint the header while the selected chat streams or changes state.
+    chat_observation: Option<(String, Subscription)>,
     _observe: Subscription,
 }
 fn hide(window: &mut Window) {
@@ -28,9 +31,9 @@ fn hide(window: &mut Window) {
 }
 /// Blank chrome moves the panel, as `data-tauri-drag-region` does.
 fn drag(window: &mut Window) {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "windows"))]
     window.start_window_move();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     let _ = window;
 }
 /// A header button: 28pt, and it never starts a window move.
@@ -63,6 +66,16 @@ fn status_fill(state: &str, color: u32) -> gpui::Hsla {
     }
 }
 impl Floating {
+    #[cfg(test)]
+    pub(super) fn focus_on_open(&self) -> bool {
+        self.focus_on_open
+    }
+
+    #[cfg(test)]
+    pub(super) fn focused(&self) -> Option<&str> {
+        self.focused.as_deref()
+    }
+
     fn select(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = id.clone();
         self.focused = None;
@@ -72,6 +85,13 @@ impl Floating {
             cx.notify();
         });
         self.focus_chat(window, cx);
+        if window.is_window_active() {
+            let owner = self.owner.clone();
+            let id = self.selected.clone();
+            cx.defer_in(window, move |_, _, cx| {
+                owner.update(cx, |owner, cx| owner.mark_seen(&id, cx));
+            });
+        }
         cx.notify();
     }
     fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -81,13 +101,14 @@ impl Floating {
         if let Some(chat) = self.owner.read(cx).chats.get(&self.selected) {
             window.focus(&chat.read(cx).input.focus_handle(cx), cx);
             self.focused = Some(self.selected.clone());
+            self.focus_on_open = false;
         }
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = false;
         self.focused = None;
         hide(window);
-        self.owner.update(cx, |_, cx| cx.notify());
+        self.owner.update(cx, |owner, cx| owner.changed(cx));
     }
     fn rail(&self, roster: Vec<Mono>, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = self.owner.read(cx);
@@ -230,51 +251,63 @@ impl Floating {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap_2()
-            .px_3()
-            .py_3()
+            .gap_1()
+            .pl_3()
+            .pr_2()
+            .py_2()
             .border_b_1()
             .border_color(content(0.08))
-            .on_mouse_down(MouseButton::Left, |_, window, _| drag(window))
-            .child(avatar::avatar(
-                &mono.mascot,
-                mono.color,
-                state,
-                28.,
-                state == "idle",
-            ))
             .child(
+                // Only the title strip drags: the action buttons stay clickable
+                // on Windows, where drag is a window-control hit test.
                 div()
                     .flex_1()
                     .min_w_0()
-                    .min_h(px(28.))
+                    .h(px(36.))
                     .flex()
-                    .flex_col()
-                    .justify_center()
+                    .items_center()
+                    .gap_2()
+                    .window_control_area(gpui::WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |_, window, _| drag(window))
+                    .child(avatar::avatar(
+                        &mono.mascot,
+                        mono.color,
+                        state,
+                        28.,
+                        state == "idle",
+                    ))
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(13.))
-                            .line_height(px(16.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(mono.label()),
-                    )
-                    .child(
-                        div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .line_height(px(14.))
-                            .text_color(content(0.45))
+                            .flex_col()
+                            .justify_center()
                             .child(
                                 div()
-                                    .size(px(8.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(status_fill(state, mono.color)),
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(16.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(mono.label()),
                             )
-                            .child(status_label(state)),
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .text_size(px(11.))
+                                    .line_height(px(14.))
+                                    .text_color(content(0.45))
+                                    .child(
+                                        div()
+                                            .size(px(8.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(status_fill(state, mono.color)),
+                                    )
+                                    .child(status_label(state)),
+                            ),
                     ),
             )
             .when(busy, |d| {
@@ -306,7 +339,7 @@ impl Floating {
                 ),
             )
             .child(
-                header_button("floating-close", "Hide chat", "close")
+                header_button("floating-close", "Close chat", "close")
                     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             )
     }
@@ -318,6 +351,31 @@ impl Floating {
 }
 impl gpui::Render for Floating {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.window_configured {
+            self.window_configured = true;
+            crate::window_style::borderless_popup(window);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let _ = this.update_in(cx, |_, window, _| {
+                    crate::window_style::borderless_popup(window);
+                });
+            })
+            .detach();
+        }
+        if self.activation.is_none() {
+            self.activation = Some(cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    let owner = this.owner.clone();
+                    let id = this.selected.clone();
+                    cx.defer_in(window, move |_, _, cx| {
+                        owner.update(cx, |owner, cx| owner.mark_seen(&id, cx));
+                    });
+                }
+                cx.notify();
+            }));
+        }
         let shell = self.owner.read(cx).owner.clone();
         // Defer until this root releases its render lease; the shell snapshots
         // all floating selections together with its own visible panes.
@@ -325,10 +383,27 @@ impl gpui::Render for Floating {
         app.defer(move |cx| {
             let _ = shell.update(cx, |shell, cx| shell.keep_visible_idle_agents(cx));
         });
-        if self.focused.as_deref() != Some(&self.selected)
-            && self.owner.read(cx).chats.contains_key(&self.selected)
+        let selected_chat = self.owner.read(cx).chats.get(&self.selected).cloned();
+        if self.chat_observation.as_ref().map(|(id, _)| id) != Some(&self.selected) {
+            self.chat_observation = selected_chat.clone().map(|chat| {
+                (
+                    self.selected.clone(),
+                    cx.observe(&chat, |_, _, cx| cx.notify()),
+                )
+            });
+        }
+        if self.focus_on_open
+            && self.focused.as_deref() != Some(&self.selected)
+            && selected_chat.is_some()
         {
             cx.defer_in(window, |this, window, cx| this.focus_chat(window, cx));
+        }
+        if window.is_window_active() && selected_chat.is_some() {
+            let owner = self.owner.clone();
+            let id = self.selected.clone();
+            cx.defer_in(window, move |_, _, cx| {
+                owner.update(cx, |owner, cx| owner.mark_seen(&id, cx));
+            });
         }
         let owner = self.owner.read(cx);
         let chat = owner.chats.get(&self.selected).cloned();
@@ -343,6 +418,10 @@ impl gpui::Render for Floating {
         div()
             .id("floating-mono")
             .size_full()
+            .rounded(px(14.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(content(if light { 0.14 } else { 0.12 }))
             .bg(shell_fill())
             .text_color(content(1.))
             .font_family(crate::fonts::UI)
@@ -429,6 +508,15 @@ impl Monos {
         }
         ids
     }
+    /// Whether a shown floating chat for this Mono is the active window.
+    pub(super) fn floating_active(&self, id: &str, cx: &mut App) -> bool {
+        self.floating.iter().any(|window| {
+            window.downcast::<Floating>().is_some_and(|w| {
+                w.read(cx).is_ok_and(|v| v.shown && v.selected == id)
+                    && w.is_active(cx) == Some(true)
+            })
+        })
+    }
     /// A shown floating panel owns this Mono's chat. A conversation measures
     /// one viewport, so drawing it in two windows at once makes both relayout
     /// against each other every frame.
@@ -488,7 +576,9 @@ impl Monos {
                 });
             }
         }
-        cx.notify();
+        self.floating
+            .retain(|window| window.read::<Floating, _, _>(&*cx, |_, _| ()).is_ok());
+        self.changed(cx);
     }
     /// Tauri's floating `create`: add a Mono without opening it in the
     /// workspace, so the panel that asked can show it.
@@ -503,14 +593,39 @@ impl Monos {
         self.changed(cx);
         id
     }
-    #[cfg(any(target_os = "macos", test))]
-    pub(super) fn open_floating(&mut self, id: String, cx: &mut Context<Self>) {
+    /// Marks a Mono's loaded replies as seen, clearing its dock unread count.
+    pub(super) fn mark_seen(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.get(id).cloned() else {
+            return;
+        };
+        let count = chat.read(cx).mono_rows(cx).len();
+        let Some(mono) = self.roster.get_mut(id) else {
+            return;
+        };
+        // History still loading looks like zero rows; don't clear the mark.
+        if count == 0 && mono.seen_rows > 0 {
+            return;
+        }
+        if mono.seen_rows != count {
+            mono.seen_rows = count;
+            self.save(cx);
+            self.changed(cx);
+        }
+    }
+    /// Opens (or raises) a Mono's floating chat. `focus` is true for an
+    /// explicit user action and false when the dock opens it automatically
+    /// after sending, so it never steals focus from the current app.
+    pub(crate) fn open_floating(&mut self, id: String, focus: bool, cx: &mut Context<Self>) {
         if self.roster.get(&id).is_none() {
             return;
         }
         self.ensure_chat(&id, cx);
+        // A panel closed on Windows is destroyed; drop its stale handle.
+        self.floating
+            .retain(|window| window.read::<Floating, _, _>(&*cx, |_, _| ()).is_ok());
         // Bring back the panel already on this Mono, else reuse a hidden one.
         let mut hidden = None;
+        let mut same = None;
         let mut shown = 0;
         for existing in &self.floating {
             let Some(existing) = existing.downcast::<Floating>() else {
@@ -521,31 +636,53 @@ impl Monos {
             };
             if view.shown {
                 shown += 1;
-            }
-            if view.selected == id {
-                hidden = Some(existing);
-                break;
-            }
-            if !view.shown && hidden.is_none() {
+                if view.selected == id {
+                    same = Some(existing);
+                    break;
+                }
+            } else if hidden.is_none() {
                 hidden = Some(existing);
             }
         }
+        if let Some(existing) = same {
+            if focus {
+                let app: &mut App = cx;
+                app.defer(move |cx| {
+                    let _ = existing.update(cx, |view, window, cx| {
+                        view.focus_on_open = true;
+                        view.focused = None;
+                        window.activate_window();
+                        cx.notify();
+                    });
+                });
+                self.mark_seen(&id, cx);
+            }
+            cx.notify();
+            return;
+        }
         if let Some(existing) = hidden {
+            let target = id.clone();
             let app: &mut App = cx;
             app.defer(move |cx| {
                 let _ = existing.update(cx, |view, window, cx| {
                     view.shown = true;
-                    if view.selected != id {
-                        view.select(id, window, cx);
-                    }
+                    view.focus_on_open = focus;
                     view.focused = None;
-                    view.focus_chat(window, cx);
-                    // Key without activating: a panel never raises the app.
-                    window.activate_window();
+                    if view.selected != target {
+                        view.selected = target.clone();
+                        view.owner
+                            .update(cx, |owner, cx| owner.ensure_chat(&target, cx));
+                    }
+                    if focus {
+                        window.activate_window();
+                    }
                     cx.notify();
                 });
             });
-            cx.notify();
+            if focus {
+                self.mark_seen(&id, cx);
+            }
+            self.changed(cx);
             return;
         }
         let owner = cx.entity();
@@ -568,12 +705,15 @@ impl Monos {
         };
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(370.), px(420.))),
+            window_min_size: Some(size(px(400.), px(480.))),
             titlebar: None,
             kind: WindowKind::PopUp,
+            focus,
+            is_resizable: true,
+            is_movable: true,
             is_minimizable: false,
             display_id: display.map(|d| d.id()),
-            window_background: crate::theme::window_backdrop(!is_light()),
+            window_background: gpui::WindowBackgroundAppearance::Transparent,
             app_id: Some("ai.esagra.nativecode.chat".into()),
             ..Default::default()
         };
@@ -594,16 +734,25 @@ impl Monos {
                         selected: id,
                         shown: true,
                         focused: None,
+                        focus_on_open: focus,
+                        window_configured: false,
+                        activation: None,
+                        chat_observation: None,
                         _observe: observation,
                     }
                 })
             });
             owner.update(cx, |owner, cx| {
                 match result {
-                    Ok(handle) => owner.floating.push(handle.into()),
+                    Ok(handle) => {
+                        if focus {
+                            let _ = handle.update(cx, |_, window, _| window.activate_window());
+                        }
+                        owner.floating.push(handle.into());
+                    }
                     Err(e) => owner.error = Some(e.to_string()),
                 }
-                cx.notify();
+                owner.changed(cx);
             });
         });
     }

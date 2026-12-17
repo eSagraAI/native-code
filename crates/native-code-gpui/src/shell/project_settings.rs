@@ -301,6 +301,7 @@ impl Shell {
         } else {
             None
         };
+        let in_popup = self.thread_popup_shows(id, cx);
         div()
             .flex_1()
             .min_h_0()
@@ -313,7 +314,10 @@ impl Shell {
                 div()
                     .relative()
                     .size_full()
-                    .child(chat.cached(StyleRefinement::default().size_full())),
+                    .when(in_popup, |d| d.child(self.thread_popup_placeholder(id, cx)))
+                    .when(!in_popup, |d| {
+                        d.child(chat.cached(StyleRefinement::default().size_full()))
+                    }),
             )
             .children(linked.map(|notice| {
                 div()

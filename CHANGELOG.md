@@ -9,6 +9,25 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Dock sin marco, popup de hilo y conversación de Bots**: se elimina el marco
+  negro de la ventana transparente del dock (en Windows las ventanas `PopUp`
+  usan `WS_POPUP` sin marco no cliente y DWM no dibuja borde ni redondeo; la
+  tarjeta ajusta la ventana a su contenido). Cada hilo activo o recién terminado
+  gana una acción de **popup/desacoplar** que abre una ventana flotante única
+  por hilo —redimensionable, movible y sin robar foco al abrirse
+  automáticamente— con la conversación real (streaming, estado, stop, abrir en
+  el workspace y cerrar/volver al dock); el workspace muestra un placeholder
+  mientras el popup posee la conversación. El composer del dock estrena
+  tipografía/placeholder (`Ask <Bot>…`), estados de foco/hover, botón de envío
+  con estado vacío/activo, fila `TO` con avatar/estado/no leídos y **Open chat**.
+  Hablar con un Bot desde el dock abre su ventana flotante sin foco y muestra
+  historial, streaming, estado y composer; los no leídos se limpian al verla.
+  Los hilos y los Bots se contabilizan por separado (`1 Bot working` ya no es
+  `1 thread working`) y las sesiones propias de un Bot quedan excluidas de
+  `live_agents`. Capturas en `docs/screenshots/dock-dark.png`,
+  `dock-light.png`, `dock-pill-dark.png`, `dock-composer-dark.png`,
+  `thread-popup-dark.png`, `bot-chat-dark.png` y `bot-chat-light.png`; guía en
+  [`docs/DOCK_TRAY.md`](docs/DOCK_TRAY.md).
 - **Dock superior flotante y bandeja del sistema**: el dock es ahora una
   ventana propia `WindowKind::PopUp` siempre encima y fuera de la ventana de la
   app (`ai.esagra.nativecode.dock`, fondo transparente y arrastrable desde la

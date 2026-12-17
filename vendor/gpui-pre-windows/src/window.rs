@@ -490,7 +490,16 @@ impl WindowsWindow {
         );
 
         let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
+            // A top-level window created with style 0 is treated by Windows as
+            // an overlapped window: it gets a caption and a non-client frame,
+            // which DWM paints as a black band around transparent popups. Use
+            // WS_POPUP (plus WS_THICKFRAME when resizable) so the client area
+            // fills the window.
+            let mut dwstyle = WS_POPUP;
+            if params.is_resizable {
+                dwstyle |= WS_THICKFRAME;
+            }
+            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, dwstyle)
         } else {
             let mut dwstyle = WS_SYSMENU;
 

@@ -59,6 +59,15 @@ impl Shell {
             .order
             .iter()
             .filter_map(|id| {
+                // A Bot's own chat belongs to its Bot state, never to the
+                // working-threads list.
+                if self
+                    .monos
+                    .as_ref()
+                    .is_some_and(|m| m.read(cx).is_mono_session(*id))
+                {
+                    return None;
+                }
                 let view = self.sessions.get(id)?.read(cx);
                 let done = !view.busy && self.unseen_finished.contains(id);
                 if view.summary.archived || !(view.responding() || done) {

@@ -59,6 +59,77 @@ fn bot_word(state: &str) -> &'static str {
     }
 }
 
+fn bot_state_color(state: &str, color: u32) -> Hsla {
+    match state {
+        "waiting" | "blocked" => accent_color(),
+        "thinking" | "working" | "done" => rgb(color).into(),
+        _ => content(0.3),
+    }
+}
+
+/// The header line: threads and Bots are counted separately, so a working Bot
+/// never reads as a working thread.
+fn dock_headline(
+    threads_working: usize,
+    bots_busy: usize,
+    bots_unread: usize,
+    bots_total: usize,
+) -> String {
+    let thread = |n: usize| format!("{n} thread{}", if n == 1 { "" } else { "s" });
+    let bot = |n: usize| format!("{n} Bot{}", if n == 1 { "" } else { "s" });
+    match (threads_working, bots_busy, bots_unread) {
+        (0, 0, 0) if bots_total == 0 => "Nothing running".into(),
+        (0, 0, 0) => "Bots ready".into(),
+        (0, 0, n) => format!("{n} new Bot repl{}", if n == 1 { "y" } else { "ies" }),
+        (t, 0, _) => format!("{} working", thread(t)),
+        (0, b, _) => format!("{} working", bot(b)),
+        (t, b, _) => format!("{} · {} working", thread(t), bot(b)),
+    }
+}
+
+/// The pill's bold label: what is happening right now.
+fn dock_pill_title(threads_working: usize, bots_busy: usize, bots_unread: usize) -> String {
+    match (threads_working, bots_busy, bots_unread) {
+        (t, _, _) if t > 0 => format!("{t} working"),
+        (0, b, _) if b > 0 => {
+            if b == 1 {
+                "Bot working".into()
+            } else {
+                format!("{b} Bots working")
+            }
+        }
+        (0, 0, u) if u > 0 => "Bot replied".into(),
+        _ => "Bots".into(),
+    }
+}
+
+/// The pill's quiet detail line: the work in progress and the Bot count.
+fn dock_pill_detail(threads_working: usize, bots_busy: usize, bots_total: usize) -> String {
+    let mut parts = Vec::new();
+    if threads_working > 0 && bots_busy > 0 {
+        parts.push(format!(
+            "{bots_busy} Bot{} working",
+            if bots_busy == 1 { "" } else { "s" }
+        ));
+    } else if threads_working > 0 {
+        parts.push(format!(
+            "{threads_working} thread{}",
+            if threads_working == 1 { "" } else { "s" }
+        ));
+    }
+    if bots_total > 0 {
+        parts.push(format!(
+            "{bots_total} bot{}",
+            if bots_total == 1 { "" } else { "s" }
+        ));
+    }
+    if parts.is_empty() {
+        "Nothing running".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 /// The floating dock window's root view. It holds the quick composer and the
 /// spinner marks; the live state is read from the Shell every frame.
 struct DockDecor {
@@ -66,10 +137,23 @@ struct DockDecor {
     marks: HashMap<i64, AnyElement>,
 }
 
+/// What the open card draws, bundled so its renderer keeps a readable
+/// argument list.
+struct DockCardView<'a> {
+    threads: &'a [LiveAgent],
+    bots: &'a [DockBot],
+    threads_working: usize,
+    bots_busy: usize,
+    bots_unread: usize,
+    composer_focused: bool,
+    width: f32,
+}
+
 pub(crate) struct TopDockView {
     owner: WeakEntity<Shell>,
     dock_input: Option<Entity<input::Input>>,
     dock_subscriptions: Vec<Subscription>,
+    dock_focus: Vec<Subscription>,
     dock_bot: Option<String>,
     dock_tick: Option<Task<()>>,
     dock_next_change: u64,
@@ -91,6 +175,7 @@ impl TopDockView {
             owner,
             dock_input: None,
             dock_subscriptions: Vec::new(),
+            dock_focus: Vec::new(),
             dock_bot: None,
             dock_tick: None,
             dock_next_change: 1_000,
@@ -143,14 +228,31 @@ impl TopDockView {
     /// Wraps the dock in the window-level hover target. The same root is the
     /// invisible hot zone when the dock is hidden, so the window can stay alive
     /// and wake on pointer entry without stealing focus.
-    fn dock_root(&mut self, child: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    fn dock_root(
+        &mut self,
+        child: Option<AnyElement>,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let root = div()
-            .id("top-dock-root")
-            .debug_selector(|| "top-dock-root".into())
             .size_full()
             .flex()
             .justify_center()
             .items_start()
+            .on_children_prepainted(move |bounds, window, _| {
+                // The card sizes to its content; the window follows it so no
+                // transparent dead band is left around or below the island.
+                let Some(bounds) = bounds.first() else {
+                    return;
+                };
+                let want = f32::from(bounds.size.height).round();
+                let have = f32::from(window.viewport_size().height).round();
+                if want > 0. && (want - have).abs() >= 1. {
+                    window.resize(size(px(width), px(want)));
+                }
+            })
+            .id("top-dock-root")
+            .debug_selector(|| "top-dock-root".into())
             .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                 this.set_hovered(*hovered, window, cx)
             }));
@@ -200,62 +302,103 @@ impl TopDockView {
         }));
     }
 
+    /// The dock's single-line composer field and its subscriptions, created
+    /// once the first Bot exists.
+    fn ensure_dock_input(&mut self, cx: &mut Context<Self>) {
+        if self.dock_input.is_some() {
+            return;
+        }
+        let input = cx.new(|cx| {
+            let mut input = input::Input::field("Message a Bot", "Ask a Bot…", content(0.42), cx);
+            input.set_font_size(13.5);
+            input.set_line_height(20.);
+            input
+        });
+        let submitted = cx.subscribe(&input, |this, _, _: &input::Submitted, cx| {
+            this.dock_submit(cx)
+        });
+        let changed = cx.subscribe(&input, |_, _, _: &input::Changed, cx| cx.notify());
+        self.dock_input = Some(input);
+        self.dock_subscriptions = vec![submitted, changed];
+    }
+
     /// The collapsed island: brand, live counts, Bot faces and a way back in.
     fn dock_pill(
         &mut self,
-        working: usize,
+        threads_working: usize,
+        bots_busy: usize,
+        bots_unread: usize,
         bots: &[DockBot],
         width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owner = self.owner.clone();
+        let live = threads_working > 0 || bots_busy > 0 || bots_unread > 0;
         let avatars: Vec<AnyElement> = bots
             .iter()
             .take(3)
             .map(|bot| {
                 div()
+                    .relative()
                     .size(px(26.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(content(0.12))
-                    .bg(content(0.06))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::monos::avatar::avatar(
-                        &bot.mascot,
-                        bot.color,
-                        bot.state,
-                        18.,
-                        false,
-                    ))
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(content(0.12))
+                            .bg(content(0.06))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::monos::avatar::avatar(
+                                &bot.mascot,
+                                bot.color,
+                                bot.state,
+                                18.,
+                                false,
+                            )),
+                    )
+                    .when(bot.unread > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(-1.))
+                                .right(px(-1.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(accent_color())
+                                .border_1()
+                                .border_color(content(0.8)),
+                        )
+                    })
                     .into_any()
             })
             .collect();
         let mut row = div().flex().items_center().gap_3().h(px(46.)).px_3();
         row = row
-            .child(self.dock_brand(working > 0))
+            .child(self.dock_brand(live))
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(content(0.95))
-                            .child(if working > 0 {
-                                format!("{working} working")
-                            } else {
-                                "Bots".to_string()
-                            }),
+                            .child(dock_pill_title(threads_working, bots_busy, bots_unread)),
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(11.5))
                             .text_color(content(0.45))
-                            .child(dock_summary(working, bots.len())),
+                            .child(dock_pill_detail(threads_working, bots_busy, bots.len())),
                     ),
             )
             .child(div().flex_1())
@@ -294,13 +437,19 @@ impl TopDockView {
     /// The open card: what is running, the Bots, and the quick message.
     fn dock_card(
         &mut self,
-        threads: &[LiveAgent],
-        bots: &[DockBot],
-        working: usize,
-        width: f32,
+        view: DockCardView<'_>,
         decor: &mut DockDecor,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let DockCardView {
+            threads,
+            bots,
+            threads_working,
+            bots_busy,
+            bots_unread,
+            composer_focused,
+            width,
+        } = view;
         let now = native_code_core::time::now_ms();
         let rows: Vec<AnyElement> = threads
             .iter()
@@ -309,50 +458,62 @@ impl TopDockView {
             .collect();
         let extra = threads.len().saturating_sub(DOCK_THREADS);
         let owner = self.owner.clone();
+        let active = threads_working > 0 || bots_busy > 0;
         let header =
             div()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2()
                 .h(px(48.))
-                .px_4()
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.start_window_move();
-                })
-                .child(self.dock_brand(working > 0))
+                .pl_4()
+                .pr_3()
                 .child(
+                    // The title strip drags the dock; the buttons stay clickable.
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .min_w_0()
                         .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .window_control_area(WindowControlArea::Drag)
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.start_window_move();
+                        })
+                        .child(self.dock_brand(active || bots_unread > 0))
                         .child(
                             div()
-                                .text_size(px(9.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(content(0.35))
-                                .child("NATIVE CODE"),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(content(0.95))
-                                .child(if working > 0 {
-                                    format!(
-                                        "{working} thread{} working",
-                                        if working == 1 { "" } else { "s" }
-                                    )
-                                } else {
-                                    "Bots ready".to_string()
-                                }),
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(content(0.35))
+                                        .child("NATIVE CODE"),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(content(0.95))
+                                        .child(dock_headline(
+                                            threads_working,
+                                            bots_busy,
+                                            bots_unread,
+                                            bots.len(),
+                                        )),
+                                ),
                         ),
                 )
-                .when(working > 0, |d| {
+                .when(active, |d| {
                     d.child(
                         div()
+                            .flex_shrink_0()
                             .h(px(24.))
                             .px_2()
                             .rounded_full()
@@ -377,9 +538,32 @@ impl TopDockView {
                             ),
                     )
                 })
+                .when(bots_unread > 0, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .h(px(24.))
+                            .px_2()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(accent_color().opacity(0.4))
+                            .bg(accent_color().opacity(0.16))
+                            .flex()
+                            .items_center()
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(accent_color())
+                            .child(if bots_unread > 9 {
+                                "9+ new".to_string()
+                            } else {
+                                format!("{bots_unread} new")
+                            }),
+                    )
+                })
                 .child(
                     div()
                         .id("top-dock-collapse")
+                        .flex_shrink_0()
                         .debug_selector(|| "top-dock-collapse".into())
                         .role(Role::Button)
                         .aria_label("Collapse the top dock")
@@ -448,7 +632,7 @@ impl TopDockView {
                         .child("BOTS"),
                 )
                 .child(self.dock_bot_rail(bots, cx))
-                .child(self.dock_composer(bots, cx));
+                .child(self.dock_composer(bots, composer_focused, cx));
         }
         card.into_any()
     }
@@ -477,6 +661,7 @@ impl TopDockView {
         let owner_row = self.owner.clone();
         let owner_open = self.owner.clone();
         let owner_stop = self.owner.clone();
+        let owner_popup = self.owner.clone();
         let status_color: Hsla = if thread.needs_approval {
             rgb(AMBER).into()
         } else if thread.done {
@@ -501,7 +686,6 @@ impl TopDockView {
             .role(Role::Button)
             .aria_label(label)
             .cursor_pointer()
-            .group(SharedString::from(format!("top-dock-row-{id}")))
             .flex()
             .items_center()
             .gap_2()
@@ -573,10 +757,6 @@ impl TopDockView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .opacity(0.)
-                    .group_hover(SharedString::from(format!("top-dock-row-{id}")), |s| {
-                        s.opacity(1.)
-                    })
                     .when(!thread.done, |d| {
                         d.child(
                             div()
@@ -604,6 +784,29 @@ impl TopDockView {
                     })
                     .child(
                         div()
+                            .id(("top-dock-popup", id as usize))
+                            .debug_selector(move || format!("top-dock-popup-{id}"))
+                            .role(Role::Button)
+                            .aria_label(format!("Open {} in a floating window", thread.title))
+                            .cursor_pointer()
+                            .size(px(24.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(content(0.05))
+                            .hover(|s| s.bg(accent_color().opacity(0.18)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let _ = owner_popup
+                                    .update(cx, |shell, cx| shell.dock_open_thread_popup(id, cx));
+                                let _ = this;
+                                cx.notify();
+                            }))
+                            .child(icon("maximize-2", 12.).text_color(content(0.65))),
+                    )
+                    .child(
+                        div()
                             .id(("top-dock-open", id as usize))
                             .debug_selector(move || format!("top-dock-open-{id}"))
                             .role(Role::Button)
@@ -629,7 +832,7 @@ impl TopDockView {
             .into_any()
     }
 
-    /// The Bot dock: round avatars with a live dot, like an app dock.
+    /// The Bot dock: round avatars with a live dot and unread badge.
     fn dock_bot_rail(&mut self, bots: &[DockBot], cx: &mut Context<Self>) -> AnyElement {
         let target = self.dock_target(bots);
         let chips: Vec<AnyElement> = bots
@@ -637,10 +840,17 @@ impl TopDockView {
             .map(|bot| {
                 let active = target.as_deref() == Some(bot.id.as_str());
                 let id = bot.id.clone();
-                let state_color: Hsla = if bot.unread > 0 || bot_busy(bot.state) {
-                    rgb(bot.color).into()
+                let state_color = bot_state_color(bot.state, bot.color);
+                let unread = bot.unread;
+                let label = if unread == 0 {
+                    format!("Message {}, {}", bot.label, bot_word(bot.state))
                 } else {
-                    content(0.3)
+                    format!(
+                        "Message {}, {}, {unread} new {}",
+                        bot.label,
+                        bot_word(bot.state),
+                        if unread == 1 { "reply" } else { "replies" }
+                    )
                 };
                 div()
                     .id(SharedString::from(format!("top-dock-bot-{}", bot.id)))
@@ -649,7 +859,7 @@ impl TopDockView {
                         move || format!("top-dock-bot-{id}")
                     })
                     .role(Role::Button)
-                    .aria_label(format!("Message {}, {}", bot.label, bot_word(bot.state)))
+                    .aria_label(label)
                     .aria_selected(active)
                     .cursor_pointer()
                     .flex()
@@ -662,23 +872,23 @@ impl TopDockView {
                     .child(
                         div()
                             .relative()
-                            .size(px(36.))
+                            .size(px(38.))
                             .rounded_full()
                             .border_1()
                             .border_color(if active {
-                                accent_color().opacity(0.7)
+                                accent_color().opacity(0.75)
                             } else {
                                 content(0.1)
                             })
                             .when(active, |d| {
                                 d.bg(accent_color().opacity(0.12)).shadow(vec![
-                                    BoxShadow::new(px(0.), px(0.), accent_color().opacity(0.35))
-                                        .blur_radius(px(14.)),
+                                    BoxShadow::new(px(0.), px(0.), accent_color().opacity(0.38))
+                                        .blur_radius(px(16.)),
                                 ])
                             })
                             .when(!active, |d| {
                                 d.bg(content(0.04))
-                                    .hover(|s| s.bg(content(0.09)).border_color(content(0.2)))
+                                    .hover(|s| s.bg(content(0.09)).border_color(content(0.22)))
                             })
                             .flex()
                             .items_center()
@@ -687,7 +897,7 @@ impl TopDockView {
                                 &bot.mascot,
                                 bot.color,
                                 bot.state,
-                                24.,
+                                26.,
                                 false,
                             ))
                             .child(
@@ -700,19 +910,45 @@ impl TopDockView {
                                     .bg(state_color)
                                     .border_2()
                                     .border_color(content(0.75)),
-                            ),
+                            )
+                            .when(unread > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-3.))
+                                        .right(px(-4.))
+                                        .h(px(16.))
+                                        .min_w(px(16.))
+                                        .px(px(4.))
+                                        .rounded_full()
+                                        .bg(accent_color())
+                                        .border_1()
+                                        .border_color(content(0.8))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(9.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(gpui::white())
+                                        .child(if unread > 9 {
+                                            "9+".to_string()
+                                        } else {
+                                            unread.to_string()
+                                        }),
+                                )
+                            }),
                     )
                     .child(
                         div()
-                            .max_w(px(72.))
+                            .max_w(px(76.))
                             .truncate()
-                            .text_size(px(10.))
+                            .text_size(px(10.5))
                             .font_weight(if active {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(if active { content(0.95) } else { content(0.5) })
+                            .text_color(if active { content(0.95) } else { content(0.55) })
                             .child(bot.label.clone()),
                     )
                     .into_any()
@@ -730,67 +966,215 @@ impl TopDockView {
             .into_any()
     }
 
-    /// The quick message: one line, sent to the Bot the chips point at.
-    fn dock_composer(&mut self, bots: &[DockBot], cx: &mut Context<Self>) -> AnyElement {
+    /// The quick message: a Bot target row with state/unread and "Open chat",
+    /// then a clean field with a clear send button.
+    fn dock_composer(
+        &mut self,
+        bots: &[DockBot],
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.ensure_dock_input(cx);
         let target = self.dock_target(bots);
-        let label = target
+        let Some(bot) = target
             .as_ref()
             .and_then(|id| bots.iter().find(|b| &b.id == id))
-            .map(|bot| bot.label.clone())
-            .unwrap_or_else(|| "a Bot".into());
-        if self.dock_input.is_none() {
-            let input = cx.new(|cx| {
-                let mut input =
-                    input::Input::field("Message a Bot", "Message a Bot…", content(0.35), cx);
-                input.set_font_size(13.);
-                input
-            });
-            let subscription = cx.subscribe(&input, |this, _, _: &input::Submitted, cx| {
-                this.dock_submit(cx)
-            });
-            self.dock_input = Some(input);
-            self.dock_subscriptions = vec![subscription];
-        }
+        else {
+            return div().into_any_element();
+        };
+        let label = bot.label.clone();
+        let bot_id = bot.id.clone();
+        let state = bot.state;
+        let color = bot.color;
+        let unread = bot.unread;
         let input = self.dock_input.clone().expect("the dock's composer");
         input.update(cx, |input, cx| {
-            input.set_placeholder(format!("Message {label}…"), cx);
+            input.set_placeholder(format!("Ask {label}…"), cx);
         });
+        let has_text = !input.read(cx).content.trim().is_empty();
+        let state_color = bot_state_color(state, color);
+        let owner_chat = self.owner.clone();
+        let open_chat = div()
+            .id("top-dock-open-chat")
+            .debug_selector(|| "top-dock-open-chat".into())
+            .role(Role::Button)
+            .aria_label(format!("Open {label} chat"))
+            .cursor_pointer()
+            .flex_shrink_0()
+            .h(px(22.))
+            .px_2()
+            .rounded(px(7.))
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.04))
+            .flex()
+            .items_center()
+            .gap_1()
+            .hover(|s| {
+                s.bg(accent_color().opacity(0.16))
+                    .border_color(accent_color().opacity(0.4))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let _ = owner_chat.update(cx, |shell, cx| shell.dock_open_bot_chat(&bot_id, cx));
+                let _ = this;
+                cx.notify();
+            }))
+            .child(icon("message-square", 11.).text_color(content(0.65)))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(0.78))
+                    .child("Open chat"),
+            );
+        let target_row = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(22.))
+            .px_1()
+            .child(
+                div()
+                    .text_size(px(9.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(0.35))
+                    .child("TO"),
+            )
+            .child(
+                div()
+                    .size(px(18.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(state_color.opacity(0.5))
+                    .bg(content(0.05))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::monos::avatar::avatar(
+                        &bot.mascot,
+                        color,
+                        state,
+                        13.,
+                        false,
+                    )),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(0.92))
+                    .child(label.clone()),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.5))
+                    .text_color(state_color)
+                    .child(bot_word(state)),
+            )
+            .when(unread > 0, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(18.))
+                        .px_1p5()
+                        .rounded_full()
+                        .bg(accent_color().opacity(0.16))
+                        .border_1()
+                        .border_color(accent_color().opacity(0.3))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent_color())
+                                .child(if unread > 9 {
+                                    "9+ new".to_string()
+                                } else {
+                                    format!("{unread} new")
+                                }),
+                        ),
+                )
+            })
+            .child(div().flex_1())
+            .child(open_chat);
         let send = div()
             .id("top-dock-send")
             .debug_selector(|| "top-dock-send".into())
             .role(Role::Button)
             .aria_label(format!("Send to {label}"))
             .cursor_pointer()
-            .size(px(28.))
-            .rounded(px(8.))
+            .flex_shrink_0()
+            .size(px(30.))
+            .rounded(px(9.))
             .flex()
             .items_center()
             .justify_center()
-            .bg(accent_color())
-            .hover(|s| s.opacity(0.9))
+            .when(has_text, |d| {
+                d.bg(accent_color())
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(2.), accent_color().opacity(0.35))
+                            .blur_radius(px(10.)),
+                    ])
+                    .hover(|s| s.opacity(0.9))
+            })
+            .when(!has_text, |d| {
+                d.bg(content(0.06)).border_1().border_color(content(0.06))
+            })
             .on_click(cx.listener(|this, _, _, cx| this.dock_submit(cx)))
-            .child(icon("arrow-up", 14.).text_color(gpui::white()));
+            .child(icon("arrow-up", 15.).text_color(if has_text {
+                gpui::white()
+            } else {
+                content(0.3)
+            }));
         div()
             .id("top-dock-composer")
             .debug_selector(|| "top-dock-composer".into())
             .mx_3()
             .mb_1()
             .flex()
-            .items_center()
-            .gap_2()
-            .h(px(46.))
-            .px_2()
+            .flex_col()
+            .gap_1()
+            .p(px(6.))
             .rounded(px(14.))
             .border_1()
-            .border_color(accent_color().opacity(0.3))
-            .bg(content(0.04))
+            .border_color(if focused {
+                accent_color().opacity(0.5)
+            } else {
+                accent_color().opacity(0.16)
+            })
+            .bg(content(0.045))
             .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), accent_color().opacity(0.16)).blur_radius(px(22.)),
+                BoxShadow::new(
+                    px(0.),
+                    px(if focused { 2. } else { 1. }),
+                    accent_color().opacity(if focused { 0.18 } else { 0.08 }),
+                )
+                .blur_radius(px(if focused { 26. } else { 16. })),
             ])
-            .hover(|s| s.border_color(accent_color().opacity(0.55)))
-            .child(icon("message-square", 15.).text_color(content(0.4)))
-            .child(div().flex_1().min_w_0().child(input))
-            .child(send)
+            .hover(|s| s.border_color(accent_color().opacity(0.32)))
+            .child(target_row)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(36.))
+                    .px_1()
+                    .child(icon("message-square", 14.).text_color(if focused {
+                        accent_color().opacity(0.85)
+                    } else {
+                        content(0.35)
+                    }))
+                    .child(div().flex_1().min_w_0().child(input))
+                    .child(send),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -890,7 +1274,7 @@ impl Render for TopDockView {
         let Some(owner) = self.owner.upgrade() else {
             return div().into_any_element();
         };
-        let (threads, bots, prefs, active, mono_active, mut decor) = {
+        let (threads, bots, prefs, mut decor) = {
             let shell = owner.read(cx);
             let threads = shell.live_agents(cx);
             let bots = if shell.workspace.preferences.monos {
@@ -917,8 +1301,6 @@ impl Render for TopDockView {
                 threads,
                 bots,
                 shell.workspace.preferences.clone(),
-                shell.workspace.active,
-                shell.mono_active(cx),
                 DockDecor { labels, marks },
             )
         };
@@ -927,43 +1309,41 @@ impl Render for TopDockView {
         }
         if !self.window_configured {
             self.window_configured = true;
-            #[cfg(windows)]
-            {
-                hide_dock_window_border(window);
-                // DWM applies the popup outline asynchronously after the
-                // first present; hide it once more after the frame settles.
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(150))
-                        .await;
-                    let _ = this.update_in(cx, |_, window, _| {
-                        hide_dock_window_border(window);
-                    });
-                })
-                .detach();
-            }
+            crate::window_style::borderless_popup(window);
+            // DWM applies the popup outline asynchronously after the first
+            // present; clear it once more after the frame settles.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let _ = this.update_in(cx, |_, window, _| {
+                    crate::window_style::borderless_popup(window);
+                });
+            })
+            .detach();
         }
         if !self.window_observed {
             self.window_observed = true;
             self.window_observations
                 .push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
         }
-        let working = threads.iter().filter(|t| !t.done).count()
-            + bots.iter().filter(|b| bot_busy(b.state)).count();
+        let threads_working = threads.iter().filter(|t| !t.done).count();
+        let bots_busy = bots.iter().filter(|b| bot_busy(b.state)).count();
+        let bots_unread: usize = bots.iter().map(|b| b.unread).sum();
+        let active_work = threads_working + bots_busy;
         self.tick_dock(&threads, cx);
-        if !bots.is_empty() && self.dock_input.is_none() {
-            let input = cx.new(|cx| {
-                let mut input =
-                    input::Input::field("Message a Bot", "Message a Bot…", content(0.35), cx);
-                input.set_font_size(13.);
-                input
-            });
-            let subscription = cx.subscribe(&input, |this, _, _: &input::Submitted, cx| {
-                this.dock_submit(cx)
-            });
-            self.dock_input = Some(input);
-            self.dock_subscriptions = vec![subscription];
+        if !bots.is_empty() {
+            self.ensure_dock_input(cx);
+            if self.dock_focus.is_empty() {
+                let input = self.dock_input.clone().expect("the dock's composer");
+                let focus = input.read(cx).focus_handle(cx);
+                self.dock_focus = vec![
+                    cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
+                    cx.on_blur(&focus, window, |_, _, cx| cx.notify()),
+                ];
+            }
         }
+        let composer_focused = self.composer_focused(window, cx);
         let display = cx.primary_display();
         let area_width = display
             .as_ref()
@@ -971,10 +1351,10 @@ impl Render for TopDockView {
             .unwrap_or(px(DOCK_MAX_WIDTH));
         let width = f32::from((area_width - px(DOCK_GAP * 2.)).max(px(300.))).min(DOCK_MAX_WIDTH);
         let visible = dock_content_visible(
-            working,
+            active_work,
             prefs.top_dock_autohide,
             self.hovered,
-            window.is_window_active() && self.composer_focused(window, cx),
+            window.is_window_active() && composer_focused,
         );
         if !visible {
             let desired = size(px(width), px(DOCK_HOT_ZONE_HEIGHT));
@@ -982,7 +1362,7 @@ impl Render for TopDockView {
                 window.resize(desired);
                 self.last_size = Some(desired);
             }
-            return self.dock_root(None, cx);
+            return self.dock_root(None, width, cx);
         }
         let rows = threads.len().min(DOCK_THREADS);
         let extra = threads.len().saturating_sub(DOCK_THREADS);
@@ -990,19 +1370,19 @@ impl Render for TopDockView {
             46.
         } else {
             let bot_rows = bots.len().div_ceil(5).max(1) as f32;
-            let mut h = 8. + 48. + 6.;
+            let mut h = 8. + 48.;
             h += if rows == 0 {
-                28.
+                22.
             } else {
-                rows as f32 * 44. + rows.saturating_sub(1) as f32 * 6. + 6.
+                rows as f32 * 42. + rows.saturating_sub(1) as f32 * 4. + 4.
             };
             if extra > 0 {
-                h += 20.;
+                h += 17.;
             }
             if !bots.is_empty() {
-                h += 16. + 8. + bot_rows * 58. + 52.;
+                h += 22. + bot_rows * 61. + 78.;
             }
-            h += 4.;
+            h += 8.;
             h
         };
         let desired = size(px(width), px(height));
@@ -1011,12 +1391,30 @@ impl Render for TopDockView {
             self.last_size = Some(desired);
         }
         let card = if prefs.top_dock_collapsed {
-            self.dock_pill(working, &bots, DOCK_PILL_WIDTH.min(width), cx)
+            self.dock_pill(
+                threads_working,
+                bots_busy,
+                bots_unread,
+                &bots,
+                DOCK_PILL_WIDTH.min(width),
+                cx,
+            )
         } else {
-            self.dock_card(&threads, &bots, working, width, &mut decor, cx)
+            self.dock_card(
+                DockCardView {
+                    threads: &threads,
+                    bots: &bots,
+                    threads_working,
+                    bots_busy,
+                    bots_unread,
+                    composer_focused,
+                    width,
+                },
+                &mut decor,
+                cx,
+            )
         };
-        let _ = (active, mono_active);
-        self.dock_root(Some(card), cx)
+        self.dock_root(Some(card), width, cx)
     }
 }
 
@@ -1025,10 +1423,22 @@ impl Shell {
     /// working states can be captured without a live provider.
     #[cfg(debug_assertions)]
     pub(crate) fn seed_dock_fixture(&mut self, cx: &mut Context<Self>) {
-        let busy: Vec<i64> = self.order.iter().copied().take(2).collect();
+        let mut busy: Vec<i64> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.session_summaries
+                    .get(id)
+                    .is_some_and(|s| s.title.starts_with("Dock "))
+            })
+            .collect();
+        if busy.is_empty() {
+            busy = self.order.iter().copied().take(2).collect();
+        }
         for id in busy {
-            if let Some(view) = self.sessions.get(&id) {
-                view.update(cx, |view, cx| {
+            if self.ensure_session(id, cx).is_some() {
+                self.sessions[&id].update(cx, |view, cx| {
                     view.busy = true;
                     cx.notify();
                 });
@@ -1038,6 +1448,7 @@ impl Shell {
             monos.update(cx, |monos, cx| monos.seed_fixture(cx));
         }
         self.workspace.preferences.top_dock_autohide = false;
+        self.workspace.preferences.top_dock_collapsed = false;
         cx.notify();
     }
 
@@ -1192,6 +1603,14 @@ impl Shell {
         monos.update(cx, |monos, cx| monos.dock_send(target, text, cx))
     }
 
+    /// Open (or raise) a Bot's floating conversation from the dock.
+    pub(super) fn dock_open_bot_chat(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(monos) = self.monos.clone() else {
+            return;
+        };
+        monos.update(cx, |monos, cx| monos.open_floating(id.to_owned(), true, cx));
+    }
+
     /// Collapse or open the dock, and remember it.
     pub(super) fn dock_set_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         if self.workspace.preferences.top_dock_collapsed != collapsed {
@@ -1263,36 +1682,6 @@ impl Shell {
     }
 }
 
-/// Windows 11 outlines overlapped windows with a DWM border; the dock is a
-/// transparent popup, so that outline would frame the empty hot zone and the
-/// centered pill. Ask DWM not to draw it.
-#[cfg(windows)]
-fn hide_dock_window_border(window: &Window) -> bool {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DwmSetWindowAttribute,
-    };
-
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return false;
-    };
-    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-        return false;
-    };
-    let hwnd = HWND(raw.hwnd.get() as *mut core::ffi::c_void);
-    let color = DWMWA_COLOR_NONE;
-    unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            &color as *const _ as *const _,
-            std::mem::size_of_val(&color) as u32,
-        )
-        .is_ok()
-    }
-}
-
 /// Whether the dock should show its card/pill instead of the invisible hot
 /// zone. While work is running or auto-hide is off it stays on screen; when
 /// idle it wakes for pointer hover or while its composer is focused.
@@ -1303,21 +1692,6 @@ fn dock_content_visible(
     composer_focused: bool,
 ) -> bool {
     !autohide || working > 0 || hovered || composer_focused
-}
-
-/// "2 working · 3 bots", the one line the pill and the header share.
-fn dock_summary(working: usize, bots: usize) -> String {
-    let mut parts = Vec::new();
-    if working > 0 {
-        parts.push(format!("{working} working",));
-    }
-    if bots > 0 {
-        parts.push(format!("{bots} bot{}", if bots == 1 { "" } else { "s" }));
-    }
-    if parts.is_empty() {
-        return "Nothing running".into();
-    }
-    parts.join(" · ")
 }
 
 /// The dock's plate: a frosted card with the popovers' shadow, radius and
@@ -1399,10 +1773,36 @@ mod tests {
 
     #[test]
     fn the_summary_names_what_is_running() {
-        assert_eq!(dock_summary(0, 0), "Nothing running");
-        assert_eq!(dock_summary(2, 3), "2 working · 3 bots");
-        assert_eq!(dock_summary(1, 0), "1 working");
-        assert_eq!(dock_summary(0, 1), "1 bot");
+        assert_eq!(dock_headline(0, 0, 0, 0), "Nothing running");
+        assert_eq!(dock_headline(2, 0, 0, 3), "2 threads working");
+        assert_eq!(dock_headline(0, 1, 0, 3), "1 Bot working");
+        assert_eq!(dock_headline(0, 2, 0, 3), "2 Bots working");
+        assert_eq!(dock_headline(1, 1, 0, 3), "1 thread · 1 Bot working");
+        assert_eq!(dock_headline(0, 0, 0, 3), "Bots ready");
+        assert_eq!(dock_headline(0, 0, 1, 3), "1 new Bot reply");
+        assert_eq!(dock_headline(0, 0, 2, 3), "2 new Bot replies");
+
+        assert_eq!(dock_pill_title(0, 0, 0), "Bots");
+        assert_eq!(dock_pill_title(2, 0, 0), "2 working");
+        assert_eq!(dock_pill_title(0, 1, 0), "Bot working");
+        assert_eq!(dock_pill_title(0, 2, 0), "2 Bots working");
+        assert_eq!(dock_pill_title(0, 0, 1), "Bot replied");
+
+        assert_eq!(dock_pill_detail(0, 0, 0), "Nothing running");
+        assert_eq!(dock_pill_detail(0, 0, 3), "3 bots");
+        assert_eq!(dock_pill_detail(2, 0, 3), "2 threads · 3 bots");
+        assert_eq!(dock_pill_detail(2, 1, 3), "1 Bot working · 3 bots");
+        assert_eq!(dock_pill_detail(0, 1, 3), "3 bots");
+    }
+
+    #[test]
+    fn a_working_bot_is_never_reported_as_a_working_thread() {
+        let headline = dock_headline(0, 1, 0, 3);
+        assert_eq!(headline, "1 Bot working");
+        assert!(!headline.contains("thread"));
+        let pill = dock_pill_title(0, 1, 0);
+        assert_eq!(pill, "Bot working");
+        assert!(!pill.contains("working thread"));
     }
 
     #[test]
@@ -1420,5 +1820,66 @@ mod tests {
         assert!(dock_content_visible(0, true, false, true));
         assert!(dock_content_visible(1, true, false, false));
         assert!(dock_content_visible(0, false, false, false));
+    }
+
+    #[gpui::test]
+    fn a_bots_chat_is_not_a_thread_and_keeps_its_own_unread(cx: &mut gpui::TestAppContext) {
+        use crate::shell::tests::window;
+        let (window, first, _) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&first].update(cx, |view, cx| {
+                    view.busy = true;
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.live_agents(cx).len(), 1);
+            })
+            .unwrap();
+        // Register a Bot whose chat is that session and load it through Monos.
+        let mono_id = window
+            .update(cx, |shell, _, cx| {
+                let session = shell.sessions[&first].read(cx).summary.id;
+                let id = shell.mono_manager().update(cx, |monos, _| {
+                    let id = monos.roster.create(Vec::new()).id.clone();
+                    let mono = monos.roster.get_mut(&id).unwrap();
+                    mono.name = "Atlas".into();
+                    mono.session_id = Some(session);
+                    monos.roster.hidden_sessions.push(session);
+                    id
+                });
+                let _ = shell
+                    .mono_manager()
+                    .update(cx, |monos, cx| monos.pane_chat(&id, cx));
+                id
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                // The Bot's own chat belongs to its Bot state, not the thread
+                // list, so the dock never reports it as a working thread.
+                assert!(shell.live_agents(cx).is_empty());
+                let chat = shell
+                    .mono_manager()
+                    .read(cx)
+                    .open_chat(&mono_id)
+                    .expect("the Bot chat loaded");
+                chat.update(cx, |view, cx| {
+                    view.busy = true;
+                    cx.notify();
+                });
+                let bots = shell.dock_bots(cx);
+                assert_eq!(bots.len(), 1);
+                assert_eq!(bots[0].label, "Atlas");
+                assert_eq!(bots[0].state, "working");
+                assert_eq!(bots[0].unread, 1, "the assistant row stays unread");
+                assert_eq!(dock_headline(0, 1, 0, 1), "1 Bot working");
+            })
+            .unwrap();
     }
 }

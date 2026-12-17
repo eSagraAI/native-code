@@ -237,7 +237,7 @@ impl Monos {
                     } else if this.roster.get(id).is_some() {
                         // Only the floating chat opens; the workspace keeps
                         // whichever Mono or session it was showing.
-                        this.open_floating(id.into(), cx);
+                        this.open_floating(id.into(), true, cx);
                     }
                 });
             });
@@ -255,10 +255,90 @@ impl Monos {
     /// Screenshots' fixture: Bots that only exist in a throwaway dev database.
     #[cfg(debug_assertions)]
     pub(crate) fn seed_fixture(&mut self, cx: &mut Context<Self>) {
+        let mut first = None;
         for name in ["Atlas", "Marea", "Nube"] {
+            if let Some(existing) = self.roster.monos.iter().find(|m| m.name == name) {
+                if name == "Atlas" {
+                    first = Some(existing.id.clone());
+                }
+                continue;
+            }
             let id = self.roster.create(Vec::new()).id.clone();
             if let Some(mono) = self.roster.get_mut(&id) {
                 mono.name = name.to_owned();
+            }
+            if name == "Atlas" {
+                first = Some(id);
+            }
+        }
+        if let Some(id) = first {
+            if self.roster.get(&id).and_then(|m| m.session_id).is_none() {
+                let home = std::env::var("HOME")
+                    .or_else(|_| std::env::var("USERPROFILE"))
+                    .unwrap_or_else(|_| ".".into());
+                let created = locked(&self.store).and_then(|mut db| {
+                    let mut summary = db.create("codex", &home)?;
+                    summary.title = "Atlas".into();
+                    db.title(summary.id, &summary.title)?;
+                    let mut transcript = native_code_core::transcript::Transcript::default();
+                    let prompt = transcript.begin("user");
+                    transcript
+                        .append("Resume el estado del dock y dime qué falta para cerrar la sesión.");
+                    transcript.begin("assistant");
+                    transcript.append(
+                        "Estoy revisando los hilos activos y la conversación del Bot. En cuanto termine el turno te dejo el resumen con los cambios y las capturas.",
+                    );
+                    if let Some(row) = transcript.rows.get_mut(prompt) {
+                        row.sent_at =
+                            Some(native_code_core::time::now_ms().saturating_sub(18_000));
+                    }
+                    db.write_rows(summary.id, 0, &transcript.rows)?;
+                    Ok::<_, String>(summary.id)
+                });
+                if let Ok(session) = created {
+                    if let Some(mono) = self.roster.get_mut(&id) {
+                        mono.session_id = Some(session);
+                        // The assistant reply stays unread until its chat opens.
+                        mono.seen_rows = 1;
+                    }
+                    if !self.roster.hidden_sessions.contains(&session) {
+                        self.roster.hidden_sessions.push(session);
+                    }
+                }
+            }
+            self.ensure_chat(&id, cx);
+            if self.roster.get(&id).is_some_and(|m| m.session_id.is_some()) {
+                if let Some(mono) = self.roster.get_mut(&id) {
+                    // Keep the fixture's assistant reply unread across runs.
+                    mono.seen_rows = 1;
+                }
+                // Show the Bot mid-reply so the dock's Bot state and the
+                // floating chat's stop controls are visible without a provider.
+                let target = id.clone();
+                cx.spawn(async move |this, cx| {
+                    for _ in 0..40 {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                        let ready = this
+                            .update(cx, |this, cx| {
+                                let Some(chat) = this.chats.get(&target).cloned() else {
+                                    return false;
+                                };
+                                chat.update(cx, |chat, cx| {
+                                    chat.busy = true;
+                                    cx.notify();
+                                });
+                                this.changed(cx);
+                                true
+                            })
+                            .unwrap_or(true);
+                        if ready {
+                            break;
+                        }
+                    }
+                })
+                .detach();
             }
         }
         self.save(cx);
@@ -662,14 +742,17 @@ impl Monos {
         Ok(())
     }
     /// Sends a message to a Bot from a surface outside its chat: the top dock's
-    /// quick composer. Opens the Bot's thread the first time.
+    /// quick composer. Opens the Bot's thread the first time and reveals its
+    /// floating conversation without taking focus from the dock composer.
     pub(crate) fn dock_send(
         &mut self,
         id: &str,
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.mobile_send(id, text, Vec::new(), cx)
+        self.mobile_send(id, text, Vec::new(), cx)?;
+        self.open_floating(id.to_owned(), false, cx);
+        Ok(())
     }
     pub(crate) fn account_changed(
         &mut self,
@@ -1119,9 +1202,8 @@ impl Monos {
         if let Some(completion) = completion {
             cx.emit(completion);
         }
-        if self.active.as_deref() == Some(id)
-            && let Some(mono) = self.roster.get_mut(id)
-        {
+        let viewing = self.active.as_deref() == Some(id) || self.floating_active(id, cx);
+        if viewing && let Some(mono) = self.roster.get_mut(id) {
             mono.seen_rows = row_count;
         }
         if finished {

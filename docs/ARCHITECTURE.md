@@ -321,10 +321,41 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   fondo transparente) abierta/cerrada desde `Shell::sync_top_dock` según
   preferencias y trabajo activo. `TopDockView` lee los mismos `live_agents` y
   Bots que el sidebar, mantiene su propio composer/estado y envía acciones al
-  Shell (`dock_open_thread`, `dock_stop_thread`, `dock_send_bot`,
-  `dock_set_collapsed`). Las preferencias `top_dock`, `top_dock_autohide`,
-  `top_dock_collapsed` y `tray_finish_notifications` viven en
-  `settings/preferences.rs` y se editan en Settings → General.
+  Shell (`dock_open_thread`, `dock_open_thread_popup`, `dock_stop_thread`,
+  `dock_send_bot`, `dock_open_bot_chat`, `dock_set_collapsed`). El header y la
+  píldora separan hilos en marcha de Bots (`dock_headline`,
+  `dock_pill_title/detail`); `Shell::live_agents` excluye las sesiones propias
+  de un Bot (`Monos::is_mono_session`) para que un Bot nunca se cuente como
+  hilo. La tarjeta mide su contenido con `on_children_prepainted` y ajusta la
+  ventana; en Windows el fork `gpui-pre-windows` crea los `PopUp` con
+  `WS_POPUP` (y `WS_THICKFRAME` si son redimensionables) y
+  `window_style::borderless_popup` apaga borde/redondeo/render no cliente de
+  DWM, eliminando el marco negro de la ventana transparente. Las preferencias
+  `top_dock`, `top_dock_autohide`, `top_dock_collapsed` y
+  `tray_finish_notifications` viven en `settings/preferences.rs` y se editan en
+  Settings → General.
+- **Popup de hilo** (`crates/native-code-gpui/src/shell/thread_popup.rs`):
+  `Shell::thread_popups` mantiene una ventana flotante por sesión (reutiliza y
+  enfoca la existente; `on_window_closed` limpia la entrada). `ThreadPopupView`
+  renderiza la misma entidad `Conversation` del Shell —transcript, streaming,
+  aprobaciones y composer— mientras el workspace muestra un placeholder con
+  «Show here» para no dibujar la conversación en dos ventanas. Es
+  redimensionable, movible desde la cabecera y ofrece stop, abrir en workspace y
+  cerrar; `open_thread_popup(id, false, cx)` permite aperturas automáticas sin
+  robar foco.
+- **Chat flotante de Bot** (`crates/native-code-gpui/src/monos/floating.rs`):
+  `Monos::open_floating(id, focus, cx)` abre o reutiliza la ventana del Bot
+  (rail, estado, stop, abrir en Native Code y la misma `Conversation`). El
+  composer del dock (`Monos::dock_send`) encola el mensaje y abre la ventana
+  automáticamente sin foco; **Open chat** la abre/enfoca; `Monos::mark_seen`
+  limpia los no leídos cuando la ventana está activa. La ventana es
+  redimensionable/movible y usa el mismo tratamiento DWM sin marco.
+- **Atribución y no leídos**: `DockBot` expone `state` (`bot_state()` de la
+  conversación, promocionado a `working` si una sesión lanzada por el Bot sigue
+  viva) y `unread` (filas `assistant` posteriores a `seen_rows`). El dock pinta
+  badge en el avatar, estado/no leídos en la fila `TO` y `n new` en cabecera y
+  píldora; la conversación del Bot se renderiza en su ventana flotante y nunca
+  se contabiliza como hilo.
 - **Bandeja** (`crates/native-code-gpui/src/tray.rs` y
   `shell/tray_icon.rs`): ventana oculta Win32 `NativeCode::Tray` con
   `Shell_NotifyIconW`, menú contextual, clic izquierdo para alternar

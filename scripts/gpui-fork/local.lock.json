@@ -9,7 +9,7 @@
     "scripts/gpui-fork/patches/gpui-pre-apple.patch": "5ec39cb65568bd9370591b74afb00d4eb71bbac1007722566be6c71bb1fac450",
     "scripts/gpui-fork/patches/gpui-pre-linux.patch": "8e35e418c712b607745dcacbf0bbf6fcfb55164897b491da5705e9fc89d5e193",
     "scripts/gpui-fork/patches/gpui-pre-macos.patch": "4e91f4a4630157207ec75659464c55c25ca440348b598f1fdb7f1bf86e90d4eb",
-    "scripts/gpui-fork/patches/gpui-pre-windows.patch": "419332fdc9cb0fb8177b78117eb86e0dc126afc77a3514dda75ee03d255df4ce"
+    "scripts/gpui-fork/patches/gpui-pre-windows.patch": "33949114669058cc446cf7181ee79070b8ac74bdfaf54e332801cd3581c9db05"
   },
   "vendor": {
     "vendor/gpui-pre/Cargo.toml": "9e28275ad8d6f6155729901569adba88fca89f291ba95f898494fbceded7ecd5",
@@ -204,7 +204,7 @@
     "vendor/gpui-pre-windows/src/system_settings.rs": "a9d22571c2405f610d44b85d86fbcf0356f7cc6aeeffad269a534b42eeffbdd9",
     "vendor/gpui-pre-windows/src/util.rs": "e9bdd79c80149f7d60d2a35f4e86398343762a6c2549fd67de1de4de9ab65147",
     "vendor/gpui-pre-windows/src/vsync.rs": "01dd8a23fdf57877b34ca674e7d17b2a98bf2e578d2250b9c04efd23f3163cde",
-    "vendor/gpui-pre-windows/src/window.rs": "e0813871c6eb06180b702e3345e00331c3f4a7f062089b599f19580cf30b4cbb",
+    "vendor/gpui-pre-windows/src/window.rs": "71c872c3cf79b3665b282581cafa55411329b50eaba973aa97586f205b49b7dd",
     "vendor/gpui-pre-windows/src/wrapper.rs": "a17bfb94697904d650a0db4007880262256d06bf96cb00af387e73fde7536c8b"
   }
 }

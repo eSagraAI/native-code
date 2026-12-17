@@ -47,6 +47,7 @@ mod sidebar_list;
 mod sidebar_peek;
 mod terminal_dock;
 mod terminal_panes;
+mod thread_popup;
 mod top_dock;
 mod tray_icon;
 use terminal_panes::terminal_drag_ghost;
@@ -695,6 +696,11 @@ pub(crate) struct Shell {
     dock_window: Option<gpui::WindowHandle<top_dock::TopDockView>>,
     /// Prevents opening two dock windows while a deferred open is in flight.
     dock_opening: bool,
+    /// Floating per-thread conversation windows opened from the dock, one per
+    /// session. Closing a window removes its entry.
+    thread_popups: HashMap<i64, gpui::WindowHandle<thread_popup::ThreadPopupView>>,
+    /// Threads whose deferred popup window open is in flight.
+    thread_popups_opening: HashSet<i64>,
     /// The workspace window, for the tray's show and hide.
     window_handle: Option<gpui::AnyWindowHandle>,
     /// Whether that window is on screen, so a finished turn only announces
@@ -1131,6 +1137,8 @@ impl Shell {
             live_agents_expanded: false,
             dock_window: None,
             dock_opening: false,
+            thread_popups: HashMap::new(),
+            thread_popups_opening: HashSet::new(),
             window_handle: None,
             window_visible: true,
             #[cfg(windows)]
@@ -1296,6 +1304,24 @@ impl Shell {
         this.load_todo_count(cx);
         this.load_artifact_count(cx);
         this.observe_picker_preferences(cx);
+        let shell = cx.weak_entity();
+        this.observations.push(cx.on_window_closed(move |cx, id| {
+            // Closing a window can fire while its owner is being updated
+            // (the popup's own close button); clean up on the next turn.
+            let shell = shell.clone();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    let before = shell.thread_popups.len();
+                    shell
+                        .thread_popups
+                        .retain(|_, handle| handle.window_id() != id);
+                    if shell.thread_popups.len() != before {
+                        shell.invalidate_chrome(cx);
+                        cx.notify();
+                    }
+                });
+            });
+        }));
         let mono_owner = cx.weak_entity();
         let mono_active =
             this.workspace
@@ -1582,7 +1608,8 @@ impl Shell {
         };
         let session = view.read(cx);
         let busy = session.responding();
-        let focused = !self.app_view_open() && self.workspace.active == Some(id);
+        let focused = !self.app_view_open()
+            && (self.workspace.active == Some(id) || self.thread_popups.contains_key(&id));
         if busy {
             self.busy_sessions.insert(id);
             self.unseen_finished.remove(&id);

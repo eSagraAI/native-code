@@ -7,6 +7,33 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-17**.
 
+## Resultados de Dock superior, popups y Bots (2026-12-17)
+
+Pasada sobre `feat/dock-polish-popups` (marco negro, popup de hilo, composer y
+conversación de Bots):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Fork GPUI | `node scripts/gpui-fork/check.mjs` | **OK** — 8 fuentes y 194 archivos de vendor coinciden con `local.lock.json` (parche nuevo de `window.rs` para `WindowKind::PopUp`). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests dirigidos | `cargo test ... --profile native-dev -- top_dock`, `thread_popup`, `dock_bot_unread`, `floating_chat_opens`, `tray::tests` | **OK** — `top_dock` 5/5, `thread_popup` 3/3, `dock_bot_unread` 1/1, `floating_chat_opens` 1/1, `tray` 2/2. |
+| Build | `cargo build ... -p native-code-gpui --bin native-code --profile native-dev` | **OK**. |
+| Marco negro (antes) | build `f47c257` + `EnumWindows` + `PrintWindow` | **Reproducido** — la ventana del dock tenía `style=0x14C00000` (`WS_CAPTION`), rect exterior 656×258 y cliente 640×250: el marco no cliente de 8 px se pintaba negro alrededor de la tarjeta. Causa: `WindowKind::PopUp` se creaba con estilo `0` en `gpui-pre-windows`, que Windows interpreta como ventana solapada. |
+| Marco negro (después) | instancia aislada `NATIVE_CODE_DATA_DIR=<tmp> --dev-data --dock-fixture` + `EnumWindows`/`GetClientRect` + captura de escritorio sobre fondo claro | **OK** — dock `rect=640,8,1280,330` (640×322), `style=0x94000000` (`WS_POPUP|WS_VISIBLE|WS_CLIPSIBLINGS`, sin `WS_CAPTION`), cliente 640×322 == ventana; esquinas redondeadas y alrededores transparentes sobre fondo `#dbe4ee`, sin banda ni marco negro. La tarjeta mide su contenido con `on_children_prepainted` y la ventana lo sigue (322 px reales). |
+| Píldora | clic en colapsar + captura de escritorio | **OK** — ventana 640×46 con píldora de 420×46 centrada, fondo transparente sin marco; texto «2 working · 1 Bot working · 3 bots» sin truncar. |
+| Composer | foco + texto `Hola equipo` + captura | **OK** — borde/glow de foco, placeholder `Ask Atlas…`, fila `TO` con avatar/estado/`1 new` y **Open chat**, botón de envío en acento al haber texto. |
+| Popup de hilo | clic en `maximize-2` de una fila + `EnumWindows` + `MoveWindow` + captura | **OK** — ventana única 614×687 (`style=0x94040000`, `WS_POPUP|WS_THICKFRAME`), cliente 600×680; movida/redimensionada a `480,400,780,640` y capturada con la conversación real (transcript, estado `Working · 3m 36s`, stop, abrir en workspace, cerrar y composer). El botón de abrir en workspace cerró el popup y trajo la ventana principal; el de cerrar eliminó la ventana y la entrada (cubierto también por `thread_popup` tests). |
+| Conversación de Bot | **Open chat** en el dock + `EnumWindows` + `MoveWindow` + captura | **OK** — ventana 534×647 (`style=0x94040000`) con rail de Bots, cabecera `Atlas · Working`, mensajes usuario/asistente, estado y composer/stop; movida/redimensionada a `1340,200,560,700`. El badge `1` del dock desapareció tras abrirla (`mark_seen`); un segundo clic en **Open chat** no duplicó la ventana. |
+| Tema claro | preferencia `theme=light` en la BD aislada + captura | **OK** — dock 640×322 y chat de Bot en claro, con contraste y transparencia correctos sobre fondo oscuro `#202632`. |
+| Zona oculta / auto-hide | instancia aislada sin fixture + `EnumWindows` | **OK** — dock en reposo 640×12 (`WS_POPUP`, `640,8,1280,20`) como zona invisible; la transición hover/idle está cubierta por `an_idle_autohidden_dock_wakes_on_hover_or_focus` (no se movió el puntero real para no interrumpir el escritorio del usuario). |
+| Capturas | `docs/screenshots/dock-dark.png`, `dock-light.png`, `dock-pill-dark.png`, `dock-composer-dark.png`, `thread-popup-dark.png`, `bot-chat-dark.png`, `bot-chat-light.png` | **OK** — capturas reales de escritorio con instancia aislada; fondo claro/oscuro para demostrar la transparencia. |
+
+Notas de la pasada: las capturas se tomaron con una ventana de fondo lisa y la
+instancia aislada; no se enviaron mensajes reales a proveedores (el fixture
+`--dock-fixture` siembra dos hilos en marcha, tres Bots y la conversación de
+Atlas con respuesta sin leer). No se ejecutó la suite completa.
+
 ## Resultados de Dock superior y bandeja (2026-12-17)
 
 Pasada sobre `feat/top-dock-tray` (dock como ventana flotante independiente y
