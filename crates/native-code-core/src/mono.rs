@@ -4,6 +4,7 @@ pub mod api;
 pub mod bridge;
 pub mod cards;
 mod desktop;
+pub mod diary;
 pub mod files;
 pub mod habits;
 pub mod heartbeat;
@@ -30,6 +31,10 @@ pub const COLORS_MONO: [u32; 9] = [
 ];
 pub const DEFAULT_SOUL: &str =
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n";
+/// How many active sub-agents a Bot may run at once unless configured otherwise.
+pub const DEFAULT_MAX_ACTIVE_SESSIONS: u32 = 6;
+/// Upper bound accepted for a Bot's concurrent sub-agents.
+pub const MAX_ACTIVE_SESSIONS: u32 = 20;
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
@@ -46,6 +51,13 @@ pub struct Mono {
     pub mascot: String,
     pub color: u32,
     pub projects: Vec<String>,
+    /// Archived Bots keep their files, memory and history but stop running
+    /// heartbeats, habits and conversations until restored.
+    #[serde(default)]
+    pub archived: bool,
+    /// Concurrent background sub-agents this Bot may have running at once.
+    #[serde(default = "default_max_active_sessions")]
+    pub max_active_sessions: u32,
     pub show_started_sessions_in_sidebar: bool,
     pub use_sidebar_folders: bool,
     pub background: Option<Background>,
@@ -127,6 +139,8 @@ impl Default for Mono {
             mascot: MASCOTS[0].into(),
             color: COLORS_MONO[0],
             projects: Vec::new(),
+            archived: false,
+            max_active_sessions: DEFAULT_MAX_ACTIVE_SESSIONS,
             show_started_sessions_in_sidebar: false,
             use_sidebar_folders: false,
             background: None,
@@ -143,6 +157,9 @@ impl Default for Mono {
             capabilities: Default::default(),
         }
     }
+}
+fn default_max_active_sessions() -> u32 {
+    DEFAULT_MAX_ACTIVE_SESSIONS
 }
 impl Mono {
     pub fn label(&self) -> String {
@@ -209,6 +226,9 @@ impl Mono {
             .into();
         if self.color > 0xffffff {
             self.color = COLORS_MONO[0];
+        }
+        if !(1..=MAX_ACTIVE_SESSIONS).contains(&self.max_active_sessions) {
+            self.max_active_sessions = DEFAULT_MAX_ACTIVE_SESSIONS;
         }
         let mut seen = HashSet::new();
         self.projects
@@ -407,13 +427,13 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.* and folders.* with project set to an assigned path.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, archive, restore): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots.\n\n\
 ## Background sessions\n\
-Start one directly, without reading help first: the app tool with action sessions.start, or `{cli} sessions.start --json '{{\"project\":\"<assigned path>\",\"title\":\"<short title>\",\"prompt\":\"<complete instructions>\",\"notifyOnComplete\":true}}'`. Only prompt is required, plus project when you have several; the session inherits your harness and model. Choose another model only when it is clearly better for the work, and avoid overlapping edits. Once a launch is accepted, tell the user and end your turn; never poll delegated work. You will receive one completion report after every session in that turn's group stops: inspect and integrate the results, then reply with a brief summary, not the whole transcript. sessions.send supports notifyOnComplete:true. While sessions run, answer other messages and start other work if asked; the user can open the sessions you started from your details panel.\n\n\
+Start one directly, without reading help first: the app tool with action sessions.start, or `{cli} sessions.start --json '{{\"project\":\"<assigned path>\",\"title\":\"<short title>\",\"prompt\":\"<complete instructions>\",\"notifyOnComplete\":true}}'`. Only prompt is required, plus project when you have several; the session inherits your harness and model. Choose another model only when it is clearly better for the work, avoid overlapping edits, and stay within your concurrent sub-agent limit. Prefer sessions.send to continue an existing session instead of starting duplicates. Once a launch is accepted, tell the user and end your turn; never poll delegated work. You will receive one completion report after every session in that turn's group stops: inspect and integrate the results, then reply with a brief summary, not the whole transcript. sessions.send supports notifyOnComplete:true. While sessions run, answer other messages and start other work if asked; the user can open the sessions you started from your details panel.\n\n\
 ## Soul, memory and habits\n\
-Your soul holds the user's standing instructions; they rank below the user's current request. Change it only when asked, through soul.read and soul.update with expectedHash; never edit its file directly. Keep useful facts through memory.add/replace/remove, saved after you have written your reply rather than before or in the middle of it; use memory.search before answering about earlier facts, and never save credentials. Topic notes are read with memory.read. Habits are scheduled work in separate sessions: suggest them when useful, but add one with habits.add only after agreement, state whether its instructions allow changes, and have quiet runs return NOTHING_TO_REPORT.\n\n\
+Your soul holds the user's standing instructions; they rank below the user's current request. Change it only when asked, through soul.read and soul.update with expectedHash; never edit its file directly. Keep useful facts through memory.add/replace/remove, saved after you have written your reply rather than before or in the middle of it; use memory.search before answering about earlier facts, and never save credentials. Topic notes are read with memory.read. Record one-line continuity notes with diary.add (decisions, work completed, open loops) and read them with diary.read; recent entries travel in your context across provider rotations. Habits are scheduled work in separate sessions: suggest them when useful, but add one with habits.add only after agreement, state whether its instructions allow changes, and have quiet runs return NOTHING_TO_REPORT.\n\n\
 ## Output\n\
-Save substantial written reports with artifacts.write, kind document, title, summary and complete Markdown body. Show charts, dashboards and other visuals with the native visual tools (visual_show) in your reply, never as HTML; they also appear in your Documents. Cards appear in the chat and overview. Use todos.* (todos.list, todos.read, todos.create, todos.update, todos.complete, todos.delete) for the user's actionable To-dos: create one when the user asks to track or remember work, update status/priority as things change, and mark To-dos done when finished; the To-dos board refreshes live. Documents and visual deliverables belong to artifacts.write and visual_show, never To-dos. notes.* stays as legacy compatibility for old Notes; do not use it for new work. For acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji; questions and requests still get a written answer.",
+Save substantial written reports with artifacts.write, kind document, title, summary and complete Markdown body. Show charts, dashboards and other visuals with the native visual tools (visual_show) in your reply, never as HTML; they also appear in your Documents. Cards appear in the chat and overview. Use cards.list to review cards you posted and cards.dismiss to retire stale choices or suggestions. Use todos.* (todos.list, todos.read, todos.create, todos.update, todos.complete, todos.delete) for the user's actionable To-dos: create one when the user asks to track or remember work, update status/priority as things change, and mark To-dos done when finished; the To-dos board refreshes live. Documents and visual deliverables belong to artifacts.write and visual_show, never To-dos. notes.* stays as legacy compatibility for old Notes; do not use it for new work. For acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji; questions and requests still get a written answer.",
         mono.label(),
     )
 }
@@ -456,8 +476,14 @@ pub fn context(
     } else {
         format!("{}\n\n", instructions(mono, executable))
     };
+    let diary = diary::context_for_dir(Path::new(&files.dir));
+    let diary = if diary.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n<diary>\n{diary}\n</diary>")
+    };
     format!(
-        "<native_code_context>\nNative Code adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>\n</native_code_context>",
+        "<native_code_context>\nNative Code adds this context, not the user. Act on it without quoting or describing it.\n\n{rules}<soul>\n{}\n</soul>\n\n<memory>\n{}\nTopic notes: {}\n</memory>{diary}\n</native_code_context>",
         files.soul.as_deref().unwrap_or_default(),
         memory::within_budget(&files.memory),
         files.topics.join(", ")

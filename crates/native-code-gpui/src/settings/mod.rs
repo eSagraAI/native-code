@@ -111,6 +111,9 @@ pub(crate) struct MonoSetting {
     pub projects: Vec<String>,
     pub show: bool,
     pub folders: bool,
+    pub archived: bool,
+    pub heartbeat_minutes: u32,
+    pub max_active_sessions: u32,
     pub overrides: native_code_core::capabilities::CapabilityOverrides,
     pub effective: native_code_core::capabilities::EffectiveCapabilities,
 }
@@ -138,6 +141,7 @@ pub(crate) enum SettingsEvent {
     },
     ResetMono(String),
     MonoSidebar(String, bool, bool),
+    MonoArchive(String, bool),
     /// Read mobile access again: the router and pairing change on their own.
     MobileRefresh,
     MobileConfigure {

@@ -1,27 +1,47 @@
 use serde_json::Value;
 /// Reject misspelled fields and ambiguous types before any app mutation.
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
-    let fields=match action{
-        "models.list"|"soul.read"|"habits.list"=>"",
-        "sessions.list"|"folders.list"|"worktrees.list"=>"project",
-        "sessions.read"=>"sessionId project before limit maxChars charOffset",
-        "sessions.start"=>"prompt project harness model modelSettings effort runtimeMode title draft reveal workspaceMode worktreeBase worktreeCwd placement besideSessionId notifyOnComplete",
-        "sessions.send"=>"sessionId prompt project notifyOnComplete",
-        "sessions.draft"=>"sessionId prompt project",
-        "sessions.stop"|"sessions.archive"|"sessions.delete"=>"sessionId project",
-        "worktrees.create"=>"branch base existing project",
-        "folders.move"=>"sessionId folderId newFolderName project",
-        "notes.list"=>"limit offset","notes.read"=>"id","notes.write"=>"id title body tags",
-        "todos.list"=>"status project limit offset","todos.read"=>"id",
-        "todos.create"=>"title body status priority project tags",
-        "todos.update"=>"id title body status priority project tags",
-        "todos.complete"=>"id done","todos.delete"=>"id",
-        "artifacts.list"=>"kind limit offset","artifacts.read"=>"id","artifacts.write"=>"id kind title body summary",
-        "soul.update"=>"text expectedHash","memory.read"=>"topic","memory.search"=>"query since",
-        "memory.add"=>"fact topic until","memory.replace"=>"find fact topic until","memory.remove"=>"find topic",
-        "habits.add"=>"name instructions schedule","habits.update"=>"id name instructions schedule enabled","habits.run"|"habits.remove"=>"id",
-        "chat.card"=>"type repo number note sessionId options name instructions schedule",
-        _=>return Err("Unknown app action. Run app help".into()),
+    let fields = match action {
+        "models.list" | "soul.read" | "habits.list" => "",
+        "sessions.list" | "folders.list" | "worktrees.list" => "project",
+        "sessions.read" => "sessionId project before limit maxChars charOffset",
+        "sessions.start" => "prompt project harness model modelSettings effort runtimeMode title draft reveal workspaceMode worktreeBase worktreeCwd placement besideSessionId notifyOnComplete",
+        "sessions.send" => "sessionId prompt project notifyOnComplete",
+        "sessions.draft" => "sessionId prompt project",
+        "sessions.stop" | "sessions.archive" | "sessions.delete" => "sessionId project",
+        "worktrees.create" => "branch base existing project",
+        "folders.move" => "sessionId folderId newFolderName project",
+        "notes.list" => "limit offset",
+        "notes.read" => "id",
+        "notes.write" => "id title body tags",
+        "todos.list" => "status project limit offset",
+        "todos.read" => "id",
+        "todos.create" => "title body status priority project tags",
+        "todos.update" => "id title body status priority project tags",
+        "todos.complete" => "id done",
+        "todos.delete" => "id",
+        "artifacts.list" => "kind limit offset",
+        "artifacts.read" => "id",
+        "artifacts.write" => "id kind title body summary",
+        "soul.update" => "text expectedHash",
+        "memory.read" => "topic",
+        "memory.search" => "query since",
+        "memory.add" => "fact topic until",
+        "memory.replace" => "find fact topic until",
+        "memory.remove" => "find topic",
+        "habits.add" => "name instructions schedule",
+        "habits.update" => "id name instructions schedule enabled",
+        "habits.run" | "habits.remove" => "id",
+        "chat.card" => "type repo number note sessionId options name instructions schedule",
+        "cards.list" => "limit",
+        "cards.dismiss" => "id",
+        "diary.read" => "limit",
+        "diary.add" => "text",
+        "monos.list" => "includeArchived",
+        "monos.read" | "monos.archive" | "monos.restore" => "id",
+        "monos.create" => "name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
+        "monos.update" => "id name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
+        _ => return Err("Unknown app action. Run app help".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
         if !fields.split_whitespace().any(|f| f == key) {
@@ -34,13 +54,25 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "existing",
             "enabled",
             "done",
+            "includeArchived",
+            "showStartedSessionsInSidebar",
+            "useSidebarFolders",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
         {
             return Err(format!("{key} must be true or false"));
         }
-        if ["limit", "offset", "maxChars", "charOffset", "number"].contains(&key.as_str())
+        if [
+            "limit",
+            "offset",
+            "maxChars",
+            "charOffset",
+            "number",
+            "heartbeatMinutes",
+            "maxActiveSessions",
+        ]
+        .contains(&key.as_str())
             && value.as_u64().is_none()
         {
             return Err(format!("{key} must be a non-negative integer"));
@@ -54,6 +86,12 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err(format!("{key} must be an ID"));
         }
+        if (action.starts_with("monos.") || action == "cards.dismiss")
+            && key == "id"
+            && value.as_str().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(format!("{key} must be a Bot or card ID string"));
+        }
         if ![
             "draft",
             "reveal",
@@ -61,12 +99,17 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "existing",
             "enabled",
             "done",
+            "includeArchived",
+            "showStartedSessionsInSidebar",
+            "useSidebarFolders",
             "before",
             "limit",
             "offset",
             "maxChars",
             "charOffset",
             "number",
+            "heartbeatMinutes",
+            "maxActiveSessions",
             "id",
             "sessionId",
             "besideSessionId",
@@ -74,12 +117,84 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "schedule",
             "tags",
             "options",
+            "projects",
+            "subsessions",
         ]
         .contains(&key.as_str())
             && !value.is_string()
         {
             return Err(format!("{key} must be text"));
         }
+        if key == "projects"
+            && value.as_array().is_none_or(|paths| {
+                paths.len() > 20
+                    || paths.iter().any(|path| {
+                        path.as_str()
+                            .is_none_or(|p| p.trim().is_empty() || p.len() > 4096)
+                    })
+            })
+        {
+            return Err("projects must be an array of up to 20 project paths".into());
+        }
+        if key == "subsessions"
+            && !value.is_null()
+            && value.as_object().is_none_or(|object| {
+                object
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "harness" | "model" | "effort"))
+                    || object.values().any(|v| {
+                        !v.is_null()
+                            && v.as_str()
+                                .is_none_or(|s| s.trim().is_empty() || s.len() > 256)
+                    })
+            })
+        {
+            return Err(
+                "subsessions must be null or an object with harness, model and effort".into(),
+            );
+        }
+    }
+    if let Some(name) = input.get("name") {
+        if name.as_str().is_none_or(|s| s.chars().count() > 40) {
+            return Err("name must be at most 40 characters".into());
+        }
+    }
+    if let Some(mascot) = input.get("mascot") {
+        if mascot.as_str().is_none_or(|s| s.is_empty() || s.len() > 64) {
+            return Err("mascot must name a known avatar".into());
+        }
+    }
+    if let Some(color) = input.get("color") {
+        let valid = color.as_str().is_some_and(|text| {
+            let hex = text.trim().strip_prefix('#').unwrap_or(text);
+            hex.len() == 6
+                && hex.chars().all(|c| c.is_ascii_hexdigit())
+                && u32::from_str_radix(hex, 16).is_ok_and(|c| c <= 0xffffff)
+        });
+        if !valid {
+            return Err("color must be a hex color like #4f8ef7".into());
+        }
+    }
+    if let Some(minutes) = input.get("heartbeatMinutes").and_then(Value::as_u64) {
+        if minutes > 1440 || minutes != 0 && minutes < 5 {
+            return Err("heartbeatMinutes must be 0 (off) or from 5 to 1440".into());
+        }
+    }
+    if let Some(max) = input.get("maxActiveSessions").and_then(Value::as_u64) {
+        if !(1..=crate::mono::MAX_ACTIVE_SESSIONS as u64).contains(&max) {
+            return Err(format!(
+                "maxActiveSessions must be from 1 to {}",
+                crate::mono::MAX_ACTIVE_SESSIONS
+            ));
+        }
+    }
+    if action == "diary.add"
+        && input
+            .get("text")
+            .and_then(Value::as_str)
+            .is_none_or(|text| text.trim().is_empty() || text.chars().count() > 1000)
+    {
+        return Err("text must contain 1–1000 characters".into());
     }
     if input.get("modelSettings").is_some_and(|value| {
         value
@@ -101,7 +216,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }
     if input
         .get("workspaceMode")
-        .is_some_and(|v| !matches!(v.as_str(), Some("current" | "checkout" | "worktree")))
+        .is_some_and(|v| !matches!(v.as_str(), Some("current" | "worktree")))
     {
         return Err("workspaceMode must be current or worktree".into());
     }
@@ -162,5 +277,50 @@ mod tests {
             &json!({"prompt":"x","project":"/code","draft":true})
         )
         .is_ok());
+        assert!(validate(
+            "sessions.start",
+            &json!({"prompt":"x","workspaceMode":"checkout"})
+        )
+        .is_err());
+        assert!(validate(
+            "sessions.start",
+            &json!({"prompt":"x","workspaceMode":"worktree"})
+        )
+        .is_ok());
+    }
+    #[test]
+    fn validates_bot_management_cards_and_diary() {
+        assert!(validate(
+            "monos.create",
+            &json!({
+                "name": "Atlas",
+                "color": "#4f8ef7",
+                "projects": ["/repo"],
+                "heartbeatMinutes": 30,
+                "maxActiveSessions": 4,
+                "subsessions": {"harness": "codex", "model": "gpt-6.1-sol", "effort": "low"}
+            })
+        )
+        .is_ok());
+        assert!(validate("monos.create", &json!({"color": "blue"})).is_err());
+        assert!(validate("monos.create", &json!({"projects": "not-an-array"})).is_err());
+        assert!(validate("monos.create", &json!({"maxActiveSessions": 0})).is_err());
+        assert!(validate("monos.create", &json!({"maxActiveSessions": 21})).is_err());
+        assert!(validate("monos.create", &json!({"heartbeatMinutes": 2})).is_err());
+        assert!(validate("monos.create", &json!({"name": "x".repeat(41)})).is_err());
+        assert!(validate(
+            "monos.create",
+            &json!({"subsessions": {"harness": "codex", "other": "x"}})
+        )
+        .is_err());
+        assert!(validate("monos.archive", &json!({"id": 12})).is_err());
+        assert!(validate("monos.update", &json!({"id": "m1", "archived": true})).is_err());
+        assert!(validate("monos.list", &json!({"includeArchived": "yes"})).is_err());
+        assert!(validate("cards.list", &json!({})).is_ok());
+        assert!(validate("cards.dismiss", &json!({"id": "card-1"})).is_ok());
+        assert!(validate("cards.dismiss", &json!({"id": 12})).is_err());
+        assert!(validate("diary.add", &json!({"text": "Reviewed PR"})).is_ok());
+        assert!(validate("diary.add", &json!({"text": "   "})).is_err());
+        assert!(validate("diary.read", &json!({"limit": 10})).is_ok());
     }
 }

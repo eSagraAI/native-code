@@ -535,7 +535,8 @@ impl Monos {
             }
         }));
         if this.prefs.monos
-            && let Some(id) = active.filter(|id| this.roster.get(id).is_some())
+            && let Some(id) =
+                active.filter(|id| this.roster.get(id).is_some_and(|mono| !mono.archived))
         {
             this.active = Some(id.clone());
             this.ensure_chat(&id, cx);
@@ -1230,7 +1231,7 @@ impl Monos {
         self.changed(cx);
     }
     pub(crate) fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.prefs.monos || self.roster.get(id).is_none() {
+        if !self.prefs.monos || self.roster.get(id).is_none_or(|mono| mono.archived) {
             return;
         }
         self.make_active(id, cx);
@@ -1383,7 +1384,7 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|m| project.as_ref().is_none_or(|p| m.works_on(p)))
+            .filter(|m| !m.archived && project.as_ref().is_none_or(|p| m.works_on(p)))
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();

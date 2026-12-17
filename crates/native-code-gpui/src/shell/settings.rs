@@ -166,6 +166,9 @@ impl Shell {
                                 .collect(),
                             show: mono.show_started_sessions_in_sidebar,
                             folders: mono.use_sidebar_folders,
+                            archived: mono.archived,
+                            heartbeat_minutes: mono.heartbeat_minutes,
+                            max_active_sessions: mono.max_active_sessions,
                             overrides,
                             effective,
                         }
@@ -330,6 +333,12 @@ impl Shell {
                 SettingsEvent::MonoSidebar(id, show, folders) => {
                     if let Some(m) = this.monos.clone() {
                         m.update(cx, |m, cx| m.sidebar_preferences(id, *show, *folders, cx));
+                    }
+                    this.sync_settings(cx);
+                }
+                SettingsEvent::MonoArchive(id, archived) => {
+                    if let Some(m) = this.monos.clone() {
+                        m.update(cx, |m, cx| m.archive_mono(id, *archived, cx));
                     }
                     this.sync_settings(cx);
                 }

@@ -281,6 +281,41 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   separan explícitamente ambos dominios: `todos.*` para trabajo accionable,
   Artifacts/`visual_show` para entregables y `notes.*` solo como legado.
 
+## Bots (Monos)
+
+- `crates/native-code-core/src/mono.rs` define `Mono` (identidad, proyectos,
+  `archived`, `maxActiveSessions`, `subsessions`, `capabilities`, launches y
+  outbox), el `Roster` persistido en el ajuste `mono-roster`, el prompt
+  permanente (`instructions`) y el contexto por turno (`context`: alma,
+  memoria con presupuesto, temas y diario). Los archivos por Bot viven en
+  `<datos>/monos/<id>/` (`SOUL.md`, `MEMORY.md`, `DIARY.md`, `habits.json`,
+  `heartbeat.json`, `memory/*.md`) con escritura atómica y hash-check;
+  `mono/diary.rs` mantiene el diario acotado y redactado, `mono/memory.rs`
+  redacta secretos y archiva lo obsoleto, `mono/habits.rs` programa y reclama
+  hábitos y `mono/heartbeat.rs` decide chequeos de inactividad con backoff.
+- `crates/native-code-core/src/mono/api.rs` valida todas las acciones antes de
+  mutar y `mono/bridge.rs` expone la tool MCP `app` / CLI `native-code app`
+  (`models.list`, `sessions.*`, `worktrees.*`, `folders.*`, `todos.*`,
+  `notes.*`, `artifacts.*`, `soul.*`, `memory.*`, `diary.*`, `habits.*`,
+  `chat.card`, `cards.*`, `monos.*`). El puente del Bot
+  (`crates/native-code-gpui/src/monos/host.rs`) revalida la capability de
+  sesión, el alcance de proyectos, los límites de sub-agentes concurrentes y
+  la idempotencia por `requestId` con recibos persistidos.
+- `crates/native-code-gpui/src/monos/` contiene el runtime de UI: rail, chat
+  del Bot, overview/dashboard, paneles de sesiones/documentos/hábitos,
+  tarjetas (`cards.rs`), scheduler de hábitos y heartbeats
+  (`scheduler.rs`, hasta tres runs en paralelo, uno por Bot, sin reclamar
+  runs cuando la cuota del proveedor está agotada), notificaciones, gestión
+  de archivos (alma, memoria, reset, borrado, archivo/restauración) y la
+  sincronización móvil. `shell/monos.rs` conecta el manager con el shell
+  (sesiones ocultas, grupos, lanzamientos de la app) y `settings/pages/monos.rs`
+  expone bots activos y archivados.
+- La orquestación de sub-agentes agrupa `Launch`s por turno de origen y emite
+  un único informe combinado cuando terminan todas las sesiones del grupo;
+  `monos.archive`/`monos.restore` detienen y reanudan actividad sin perder
+  archivos ni historial. Detalle operativo y catálogo de acciones en
+  [`MONOS.md`](MONOS.md).
+
 ## Persistencia y datos
 
 - SQLite con `rusqlite` (bundled). El esquema compartido está en

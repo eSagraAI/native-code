@@ -33,9 +33,9 @@ fn memory_supersedes_uniquely_redacts_and_archives_before_prompt_budget() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let id = "memory-test";
-    let secret = "sk-1234567890abcdefghijklmnop";
+    let secret = ["sk", "1234567890abcdefghijklmnop"].join("-");
     let entry = memory::entry(&format!("Use Rust. token={secret}"), "2026-10-19", None).unwrap();
-    assert!(!entry.contains(secret));
+    assert!(!entry.contains(&secret));
     let first = memory::add("# User notes\n", &entry);
     assert_eq!(memory::add(&first, &entry), first);
     let new = memory::entry("Use GPUI", "2026-10-19", None).unwrap();
@@ -184,6 +184,9 @@ fn context_shows_how_to_delegate_without_running_help() {
     assert!(rules.contains(start));
     assert!(rules.contains("## Be quick"));
     assert!(rules.contains("- /repo"));
+    assert!(rules.contains("diary.add"));
+    assert!(rules.contains("cards.list"));
+    assert!(rules.contains("monos.*"));
     // Without system instructions, the rules ride along in the message.
     let inline = context(&mono, &files, executable, false);
     assert!(inline.contains(&rules));
@@ -254,4 +257,85 @@ fn subsessions_normalize_away_when_everything_is_inherited() {
         ..Default::default()
     };
     assert_eq!(orphan.normalized(), None);
+}
+
+#[test]
+fn diary_travels_in_context_and_archive_and_limits_survive_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("native.sqlite")).unwrap();
+    let mut roster = Roster::default();
+    let id = roster.create(vec!["/repo".into()]).id.clone();
+    {
+        let mono = roster.get_mut(&id).unwrap();
+        mono.name = "Atlas".into();
+        mono.max_active_sessions = 3;
+        mono.archived = true;
+    }
+    roster.save(&db).unwrap();
+    let loaded = Roster::load(&db).unwrap();
+    let mono = loaded.get(&id).unwrap();
+    assert!(mono.archived);
+    assert_eq!(mono.max_active_sessions, 3);
+    // Older rosters without the fields take the defaults.
+    db.save_setting(
+        "mono-roster",
+        &format!(r#"{{"monos":[{{"id":"{id}","projects":["/repo"]}}]}}"#),
+    )
+    .unwrap();
+    let legacy = Roster::load(&db).unwrap();
+    assert!(!legacy.get(&id).unwrap().archived);
+    assert_eq!(
+        legacy.get(&id).unwrap().max_active_sessions,
+        DEFAULT_MAX_ACTIVE_SESSIONS
+    );
+
+    let root = temp.path().join("monos");
+    let mono = legacy.get(&id).unwrap();
+    let loaded_files = load_files(&root, mono).unwrap();
+    assert!(loaded_files.soul.is_some());
+    diary::append(&root, &id, "Reviewed the release PR and queued a fix").unwrap();
+    let files = load_files(&root, mono).unwrap();
+    let rendered = context(mono, &files, std::path::Path::new("/bin/native-code"), true);
+    assert!(rendered.contains("<diary>"));
+    assert!(rendered.contains("Reviewed the release PR and queued a fix"));
+    // No diary file keeps the context compact.
+    let other = Mono {
+        id: "no-diary".into(),
+        projects: vec!["/repo".into()],
+        ..Default::default()
+    };
+    let other_files = files::AgentFiles {
+        id: other.id.clone(),
+        dir: temp.path().to_string_lossy().into_owned(),
+        soul: None,
+        soul_hash: String::new(),
+        memory: String::new(),
+        memory_hash: String::new(),
+        memory_path: String::new(),
+        topics: Vec::new(),
+    };
+    let plain = context(
+        &other,
+        &other_files,
+        std::path::Path::new("/bin/native-code"),
+        true,
+    );
+    assert!(!plain.contains("<diary>"));
+}
+
+#[test]
+fn oversized_memory_context_keeps_the_newest_lines() {
+    let mut text = String::new();
+    for n in 0..(memory::MAX_LINES + 20) {
+        text.push_str(&format!("- 2026-12-17 · fact {n}\n"));
+    }
+    let fitted = memory::within_budget(&text);
+    assert!(fitted.lines().count() <= memory::MAX_LINES);
+    assert!(fitted.contains(&format!("fact {}", memory::MAX_LINES + 19)));
+    assert!(!fitted.contains("fact 0\n"));
+    // Small memories are returned unchanged.
+    assert_eq!(
+        memory::within_budget("- 2026-12-17 · one\n"),
+        "- 2026-12-17 · one\n"
+    );
 }

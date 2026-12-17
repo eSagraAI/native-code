@@ -9,6 +9,25 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Bots (Monos): gestión completa, diario, tarjetas, límites y orquestación
+  programada en paralelo**: `Mono` gana estado `archived` y límite
+  `maxActiveSessions` (1–20, por defecto 6); archivar/restaurar detiene turno,
+  runs y sub-agentes sin perder archivos, memoria ni historial y se gestiona
+  desde el menú del Bot, Settings → Bots → **Archived bots** y `monos.*`.
+  La CLI/app de los Bots suma `monos.list/read/create/update/archive/restore`
+  (proyectos limitados a los del Bot llamante, id de creación derivado del
+  `requestId`, sin autoarchivado ni borrado), `diary.read/add` (nuevo
+  `DIARY.md` fechado, redactado y acotado; sus últimas entradas viajan en el
+  contexto del turno entre rotaciones de proveedor) y `cards.list/dismiss`
+  (catálogo de tarjetas del chat y retirada sin borrar historial; las tarjetas
+  descartadas dejan de renderizarse). El ajuste General del Bot estrena
+  sección **Tools** con overrides por Bot de Browser/Computer Use/Sandboxes y
+  selector de sub-agentes concurrentes. El scheduler de hábitos/heartbeats
+  pasa de un único run global a hasta 3 Bots en paralelo (uno por Bot), omite
+  Bots archivados y no reclama runs mientras la cuota del proveedor esté
+  agotada; `sessions.start` rechaza con error accionable al superar el límite
+  de sub-agentes y `habits.run` sobre un run en curso devuelve
+  `alreadyRunning` sin duplicar. Guía completa en [`docs/MONOS.md`](docs/MONOS.md).
 - **Sandbox Providers: sandboxes en la nube desde el agente**: Native Code se
   conecta directamente a **Instabox** (`api.instabox.sh`, API real asíncrona
   con `Idempotency-Key`, polling de operaciones, templates y snapshots) —clave
@@ -236,6 +255,14 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Bots (Monos): alcance de sesiones y safety de prompts**: `sessions.read`,
+  `sessions.send/draft/stop/archive/delete` y `folders.move` infieren el
+  proyecto desde la sesión cuando el Bot tiene varios proyectos (antes
+  exigían `project` aunque la sesión lo identificara); `sessions.send` y
+  `sessions.draft` rechazan prompts que intenten activar `/operator` en otra
+  sesión, igual que `sessions.start`; `workspaceMode` rechaza `checkout` y
+  solo admite `current`/`worktree`; la memoria sobredimensionada en contexto
+  conserva las líneas más recientes en lugar de las más antiguas.
 - **Instabox contra su API real y snapshots propios**: crear, parar y borrar
   envían una `Idempotency-Key` nueva por acción (1–200 ASCII imprimibles) y
   tratan la respuesta `202` como una operación asíncrona, sondeando

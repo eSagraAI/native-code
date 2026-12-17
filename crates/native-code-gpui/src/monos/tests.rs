@@ -3021,3 +3021,365 @@ fn completion_report_flags_a_child_stopped_before_a_restart(cx: &mut TestAppCont
         );
     });
 }
+
+#[gpui::test]
+fn monos_actions_manage_bots_within_project_scope_and_archive(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let listed = call(&s, "list", "monos.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["monos"][0]["id"], s.id);
+    let outside = call(
+        &s,
+        "outside-bot",
+        "monos.create",
+        json!({"name": "Out", "projects": ["/not-assigned"]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(outside.unwrap_err().contains("outside this Bot"));
+    let input = json!({
+        "name": "Helper",
+        "mascot": "ghost",
+        "color": "#4f8ef7",
+        "heartbeatMinutes": 0,
+        "maxActiveSessions": 3,
+        "projects": [s.project]
+    });
+    let first = call(&s, "create-helper", "monos.create", input.clone(), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    let helper = first["id"].as_str().unwrap().to_owned();
+    assert_eq!(first["name"], "Helper");
+    assert_eq!(first["mascot"], "ghost");
+    assert_eq!(first["archived"], false);
+    assert_eq!(first["heartbeatMinutes"], 0);
+    assert_eq!(first["maxActiveSessions"], 3);
+    let retry = call(&s, "create-helper", "monos.create", input, cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry["id"], helper, "a retried create returns the same Bot");
+    assert_eq!(
+        s.manager.read_with(cx, |m, _| m.roster.monos.len()),
+        2,
+        "retrying a create does not duplicate the Bot"
+    );
+    let inherited = call(
+        &s,
+        "create-second",
+        "monos.create",
+        json!({"name": "Second"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(inherited["projects"], json!([s.project]));
+    assert_eq!(inherited["heartbeatMinutes"], 30);
+    assert_eq!(inherited["maxActiveSessions"], 6);
+
+    let updated = call(
+        &s,
+        "update-helper",
+        "monos.update",
+        json!({
+            "id": helper,
+            "name": "Helper 2",
+            "maxActiveSessions": 2,
+            "heartbeatMinutes": 15,
+            "useSidebarFolders": true
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(updated["name"], "Helper 2");
+    assert_eq!(updated["maxActiveSessions"], 2);
+    assert_eq!(updated["heartbeatMinutes"], 15);
+    assert_eq!(updated["useSidebarFolders"], true);
+    let escalation = call(
+        &s,
+        "escalate-helper",
+        "monos.update",
+        json!({"id": helper, "projects": ["/elsewhere"]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(escalation.unwrap_err().contains("outside this Bot"));
+
+    let self_archive = call(&s, "archive-self", "monos.archive", json!({"id": s.id}), cx)
+        .try_recv()
+        .unwrap();
+    assert!(self_archive.unwrap_err().contains("cannot archive itself"));
+
+    let archived = call(
+        &s,
+        "archive-helper",
+        "monos.archive",
+        json!({"id": helper}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(archived["archived"], true);
+    let listed = call(&s, "list-active", "monos.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert!(
+        listed["monos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["id"] != helper)
+    );
+    let all = call(
+        &s,
+        "list-all",
+        "monos.list",
+        json!({"includeArchived": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert!(
+        all["monos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == helper && m["archived"] == true)
+    );
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    let saved_helper = saved.get(&helper).unwrap();
+    assert!(saved_helper.archived);
+    assert_eq!(saved_helper.max_active_sessions, 2);
+    assert_eq!(saved_helper.heartbeat_minutes, 15);
+
+    // An archived Bot cannot open its chat or use its app capability.
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| m.open(&helper, window, cx));
+        })
+        .unwrap();
+    assert_ne!(
+        s.manager.read_with(cx, |m, _| m.active.clone()),
+        Some(helper.clone())
+    );
+
+    let restored = call(
+        &s,
+        "restore-helper",
+        "monos.restore",
+        json!({"id": helper}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(restored["archived"], false);
+    let archived_again = call(
+        &s,
+        "archive-helper-2",
+        "monos.archive",
+        json!({"id": helper}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(archived_again["archived"], true);
+}
+
+#[gpui::test]
+fn cards_diary_and_multi_project_session_tools(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.run_until_parked();
+    let card = json!({"id": "card-choice-1", "type": "choices", "options": ["Yes", "No"]});
+    cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            let chat = m.chats[&s.id].clone();
+            chat.update(cx, |v, cx| {
+                v.mono_post("mono-card", card.to_string(), cx).unwrap()
+            });
+        });
+    });
+    let listed = call(&s, "cards-1", "cards.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    let cards = listed["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["id"], "card-choice-1");
+    assert_eq!(cards[0]["answered"], false);
+    let dismissed = call(
+        &s,
+        "dismiss-1",
+        "cards.dismiss",
+        json!({"id": "card-choice-1"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(dismissed["dismissed"], true);
+    let listed = call(&s, "cards-2", "cards.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert!(listed["cards"].as_array().unwrap().is_empty());
+    // Dismissing is idempotent even after the card is hidden.
+    let again = call(
+        &s,
+        "dismiss-2",
+        "cards.dismiss",
+        json!({"id": "card-choice-1"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(again["dismissed"], true);
+
+    let leaked = ["sk", "1234567890abcdefghijklmnop"].join("-");
+    let added = call(
+        &s,
+        "diary-1",
+        "diary.add",
+        json!({"text": format!("Checked the build and queued review token={leaked}")}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert!(
+        added["entry"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Checked the build")
+    );
+    assert!(!added["entry"]["text"].as_str().unwrap().contains(&leaked));
+    let read = call(&s, "diary-2", "diary.read", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(read["entries"].as_array().unwrap().len(), 1);
+    cx.update(|cx| {
+        s.manager.update(cx, |m, _| {
+            let mono = m.roster.get(&s.id).unwrap().clone();
+            let files = mono::load_files(&m.root, &mono).unwrap();
+            let context = mono::context(
+                &mono,
+                &files,
+                std::path::Path::new("/bin/native-code"),
+                true,
+            );
+            assert!(context.contains("<diary>"));
+            assert!(context.contains("Checked the build"));
+        });
+    });
+
+    let start = call(
+        &s,
+        "draft",
+        "sessions.start",
+        json!({"project": s.project, "prompt": "Review the project", "draft": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let child = start["sessionId"].as_i64().unwrap();
+    // A Bot with several projects can address a session without repeating
+    // its project path, while listing still asks which project to list.
+    cx.update(|cx| {
+        s.manager.update(cx, |m, _| {
+            m.roster
+                .get_mut(&s.id)
+                .unwrap()
+                .projects
+                .push("/another-project".into());
+        });
+    });
+    let page = call(
+        &s,
+        "read-child",
+        "sessions.read",
+        json!({"sessionId": child}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(page["sessionId"], child);
+    let list_without_project = call(&s, "list-sessions", "sessions.list", json!({}), cx)
+        .try_recv()
+        .unwrap();
+    assert!(list_without_project.is_err());
+
+    // A Mono cannot smuggle /operator into another session through send/draft.
+    let rejected = call(
+        &s,
+        "operator-send",
+        "sessions.send",
+        json!({"sessionId": child, "prompt": "/operator take over"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(rejected.unwrap_err().contains("operator"));
+}
+
+#[gpui::test]
+fn sessions_start_enforces_concurrent_sub_agent_limit(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| {
+        s.manager.update(cx, |m, _| {
+            m.roster.get_mut(&s.id).unwrap().max_active_sessions = 1;
+        });
+    });
+    let start = call(
+        &s,
+        "draft",
+        "sessions.start",
+        json!({"project": s.project, "prompt": "Review the project", "draft": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let child = start["sessionId"].as_i64().unwrap();
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                let owner = m.owner.upgrade().unwrap();
+                let view = owner.read(cx).mono_session_entity(child).unwrap();
+                view.update(cx, |v, _| v.busy = true);
+            });
+        })
+        .unwrap();
+    let refused = call(
+        &s,
+        "second",
+        "sessions.start",
+        json!({"project": s.project, "prompt": "Another task", "draft": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    let error = refused.unwrap_err();
+    assert!(
+        error.contains("1 active sub-agents (limit 1)") && error.contains("sessions.stop"),
+        "{error}"
+    );
+}

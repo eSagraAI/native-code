@@ -4,6 +4,8 @@ use native_code_core::mono::habits::{Run, Schedule};
 use native_code_core::mono::heartbeat;
 use native_code_core::time::now_ms;
 
+/// How many Bots may run a habit or heartbeat at the same time.
+const MAX_PARALLEL_RUNS: usize = 3;
 enum Claimed {
     Habit(Box<Habit>),
     Heartbeat(String),
@@ -1332,8 +1334,16 @@ impl Monos {
         self.roster
             .monos
             .iter()
+            .filter(|m| !m.archived)
             .filter(|m| m.heartbeat_minutes > 0 && m.session_id.is_some() && m.outbox.is_empty())
+            .filter(|m| !self.running.values().any(|run| run.mono == m.id))
             .filter(|m| !self.chats.get(&m.id).is_some_and(|v| v.read(cx).busy))
+            .filter(|m| {
+                !self
+                    .chats
+                    .get(&m.id)
+                    .is_some_and(|v| v.read(cx).settings.usage_limit.is_some())
+            })
             .filter(|m| !self.inflight.contains_key(&m.id))
             .map(|m| HeartbeatCandidate {
                 mono: m.clone(),
@@ -1416,16 +1426,39 @@ impl Monos {
             self.habit_changed(id, cx);
         }
         self.check_completions(cx);
-        if self.scheduling || self.active_run.is_some() {
+        // Scheduled runs are independent per Bot: several Bots may check in or
+        // run habits at once, while each Bot keeps at most one active run so
+        // its own heartbeat and habits never overlap.
+        let slots = MAX_PARALLEL_RUNS.saturating_sub(self.running.len());
+        if self.scheduling || slots == 0 {
             return;
         }
         self.scheduling = true;
         let root = self.root.clone();
-        let ids: Vec<_> = self.roster.monos.iter().map(|m| m.id.clone()).collect();
+        let busy: HashSet<String> = self.running.values().map(|run| run.mono.clone()).collect();
+        let limited: HashSet<String> = self
+            .chats
+            .iter()
+            .filter(|(_, view)| view.read(cx).settings.usage_limit.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let ids: Vec<String> = self
+            .roster
+            .monos
+            .iter()
+            .filter(|m| !m.archived)
+            .filter(|m| !busy.contains(&m.id))
+            .filter(|m| !limited.contains(&m.id))
+            .map(|m| m.id.clone())
+            .collect();
+        let all_ids: Vec<String> = self.roster.monos.iter().map(|m| m.id.clone()).collect();
         let beats = self.heartbeat_candidates(cx);
         let store = self.store.clone();
         let work = cx.background_executor().spawn(async move {
-            for id in ids {
+            let mut claims: Vec<(String, Claimed)> = Vec::new();
+            let eligible: HashSet<String> = ids.iter().cloned().collect();
+            for id in all_ids {
+                let allowed = eligible.contains(&id) && claims.len() < slots;
                 let claimed = habits::update(&root, &id, |all| {
                     // A process restart cannot resume an old provider turn.
                     // Record the interruption instead of leaving it claimed forever.
@@ -1446,6 +1479,9 @@ impl Monos {
                             h.next_run_at = h.schedule.next(now)?;
                         }
                     }
+                    if !allowed {
+                        return Ok(None);
+                    }
                     if let Some(h) = all.iter_mut().find(|h| h.due(now)) {
                         h.running_since = Some(now);
                         let manual = std::mem::take(&mut h.run_requested);
@@ -1457,24 +1493,35 @@ impl Monos {
                     Ok(None)
                 })?;
                 if let Some(h) = claimed {
-                    return Ok::<_, String>(Some((id, Claimed::Habit(Box::new(h)))));
+                    claims.push((id, Claimed::Habit(Box::new(h))));
                 }
             }
             for beat in beats {
+                if claims.len() >= slots {
+                    break;
+                }
+                if claims.iter().any(|(id, _)| id == &beat.mono.id) {
+                    continue;
+                }
                 if let Some(text) = prepare_heartbeat(&store, &root, &beat, now, fetch_inbox)? {
-                    return Ok(Some((beat.mono.id.clone(), Claimed::Heartbeat(text))));
+                    claims.push((beat.mono.id.clone(), Claimed::Heartbeat(text)));
                 }
             }
-            Ok(None)
+            Ok::<_, String>(claims)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.scheduling = false;
                 match result {
-                    Ok(Some((id, Claimed::Habit(habit)))) => this.start_habit(&id, *habit, cx),
-                    Ok(Some((id, Claimed::Heartbeat(text)))) => this.start_heartbeat(&id, text, cx),
-                    Ok(None) => (),
+                    Ok(claims) => {
+                        for (id, claimed) in claims {
+                            match claimed {
+                                Claimed::Habit(habit) => this.start_habit(&id, *habit, cx),
+                                Claimed::Heartbeat(text) => this.start_heartbeat(&id, text, cx),
+                            }
+                        }
+                    }
                     Err(e) => {
                         this.error = Some(e);
                         cx.notify();
@@ -1560,7 +1607,7 @@ impl Monos {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Err(e) => {
-                        this.active_run = None;
+                        this.active_run = this.running.keys().next().copied();
                         this.error = Some(e);
                     }
                     Ok((summary, mono, mut settings)) => {
@@ -1667,7 +1714,7 @@ impl Monos {
             return;
         }
         let run = self.running.remove(&session).unwrap();
-        self.active_run = None;
+        self.active_run = self.running.keys().next().copied();
         let completion = {
             let view = run.view.read(cx);
             NotificationFinished {

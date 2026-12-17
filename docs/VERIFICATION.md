@@ -7,6 +7,25 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-17**.
 
+## Revisión de Bots (Monos) (2026-12-17)
+
+Pasada sobre el sistema de orquestación, herramientas y UI de los Bots. No se
+ejecutó la suite completa `npm run check`; se corrieron checks dirigidos y el
+binario se compiló en `native-dev`.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests core de Bots | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev --lib mono -- --test-threads=1` | **OK** — 52/52 (incluye diario, archivo/restore, límites, memoria reciente y contexto). |
+| Tests core de app access | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev --lib app_access -- --test-threads=1` | **OK** — 16/16. |
+| Tests GPUI de Bots | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev --bin native-code monos::tests:: -- --test-threads=1` | **OK** — 52/52, incluidos los tres tests nuevos de `monos.*`/diario/tarjetas, límite de sub-agentes y alcance multi-proyecto. |
+| Test UI de Settings | `cargo test ... --bin native-code settings::layout_tests::mono_mascot_is_beside_name_and_sidebar_switch_stays_visible` y `settings::layout_tests::archived_bots_list_in_their_own_settings_group_with_restore` | **OK** — 1/1 y 1/1. |
+| Build | `cargo build --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev` | **OK**. |
+| UI real (oscuro/claro) | Instancia aislada con `NATIVE_CODE_DATA_DIR` temporal y `--dev-data`; bot creado desde **New bot**, menú contextual del Bot | **OK** — el menú muestra **Archive bot** en oscuro y claro; al pulsarlo el Bot sale del rail y su pestaña deja de estar activa. Capturas reales en [`screenshots/mono-options-dark.png`](screenshots/mono-options-dark.png) y [`screenshots/mono-options-light.png`](screenshots/mono-options-light.png). |
+| Límite de UI | Scroll del modal de ajustes del Bot | **No ejecutado en desktop** — el driver en modo background-only no entrega rueda sobre `Zed::Window`; la sección **Tools** y el selector de sub-agentes se verificaron por accesibilidad (AX) y por tests GPUI. |
+| Limpieza | Procesos de la instancia aislada terminados por PID propio y directorio temporal borrado | **OK** — no se tocó el proceso `native-code.exe` del usuario (PID <eliminado>). |
+
 ## Resultados de Cloud Sandboxes / Instabox (2026-12-17)
 
 Pasada sobre `mc/native-4245140731174142-1797497990926` (desde `main`

@@ -486,6 +486,7 @@ impl Shell {
                     .roster
                     .monos
                     .iter()
+                    .filter(|mono| !mono.archived)
                     .map(|mono| {
                         let live = manager.open_chat(&mono.id).map(|chat| {
                             let chat = chat.read(cx);

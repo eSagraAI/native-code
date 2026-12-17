@@ -281,4 +281,117 @@ impl Monos {
         }
         self.save(cx);
     }
+    /// Archives or restores a Bot. Archiving stops its open turn, scheduled
+    /// runs and delegated sub-agents; files, memory, history and projects stay.
+    pub(crate) fn archive_mono(&mut self, id: &str, archived: bool, cx: &mut Context<Self>) {
+        let Some(mono) = self.roster.get(id).cloned() else {
+            return;
+        };
+        if mono.archived == archived {
+            return;
+        }
+        if let Some(mono) = self.roster.get_mut(id) {
+            mono.archived = archived;
+        }
+        if archived {
+            if let Some(view) = self.chats.remove(id) {
+                view.update(cx, |v, cx| v.mono_stop(cx));
+            }
+            let sessions: Vec<i64> = self
+                .running
+                .iter()
+                .filter(|(_, run)| run.mono == id)
+                .map(|(&session, _)| session)
+                .collect();
+            for run in self.running.values().filter(|run| run.mono == id) {
+                run.view.update(cx, |v, cx| v.mono_stop(cx));
+            }
+            for session in &sessions {
+                self.running.remove(session);
+            }
+            if self.active_run.is_some_and(|run| sessions.contains(&run)) {
+                self.active_run = None;
+            }
+            if let Some(owner) = self.owner.upgrade() {
+                for launch in &mono.launches {
+                    if let Some(view) = owner.read(cx).mono_session_entity(launch.session_id) {
+                        view.update(cx, |v, cx| v.stop_if_busy(cx));
+                    }
+                }
+            }
+            if let Some(mono) = self.roster.get_mut(id) {
+                for launch in &mut mono.launches {
+                    launch.dismissed = true;
+                }
+            }
+            if self.active.as_deref() == Some(id) {
+                self.save_open_file(cx);
+                self.pause_changes(cx);
+                self.remember_panel_view();
+                self.details.update(cx, |details, cx| details.reset(cx));
+                self.active = None;
+                self.settings = None;
+                self.menu = None;
+                self.picker = None;
+            }
+            // Close any workspace tab for the archived Bot so it cannot be
+            // reopened as an inert pane.
+            if let Some(handle) = self.parent_window {
+                let owner = self.owner.clone();
+                let target = id.to_string();
+                let app: &mut App = cx;
+                app.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ =
+                            owner.update(cx, |shell, cx| shell.close_mono_tab(&target, window, cx));
+                    });
+                });
+            }
+            let root = self.root.clone();
+            let target = id.to_string();
+            let work = cx.background_executor().spawn(async move {
+                habits::update(&root, &target, |all| {
+                    let now = native_code_core::time::now_ms();
+                    for habit in all.iter_mut() {
+                        if let Some(start) = habit.running_since.take() {
+                            habit.finish(habits::Run {
+                                at: start,
+                                duration_ms: now.saturating_sub(start),
+                                outcome: "interrupted".into(),
+                                report: None,
+                                error: Some("The Bot was archived before this run finished".into()),
+                            })?;
+                        }
+                    }
+                    Ok(())
+                })
+            });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Err(error) = result {
+                        this.error = Some(error);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            // Restoring does not count as inactivity: seed the heartbeat cursor
+            // so a long archive does not fire a check the moment it returns.
+            let root = self.root.clone();
+            let target = id.to_string();
+            let now = native_code_core::time::now_ms();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ = native_code_core::mono::heartbeat::update(&root, &target, |state| {
+                        state.last_run_at = now;
+                        state.quiet_streak = 0;
+                    });
+                })
+                .detach();
+        }
+        self.save(cx);
+        self.changed(cx);
+    }
 }

@@ -152,6 +152,9 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
                 projects: vec!["native-code".into(), "mono-web".into()],
                 show: false,
                 folders: false,
+                archived: false,
+                heartbeat_minutes: 30,
+                max_active_sessions: 6,
                 overrides: Default::default(),
                 effective: native_code_core::capabilities::resolve(
                     native_code_core::capabilities::GlobalCapabilities::default(),
@@ -231,5 +234,60 @@ fn sandbox_page_lists_every_provider_with_its_connection_form(cx: &mut TestAppCo
         visual
             .debug_bounds("settings-sandbox-instabox-data")
             .is_none()
+    );
+}
+
+#[gpui::test]
+fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppContext) {
+    let window = window(Section::Monos, cx);
+    let effective = native_code_core::capabilities::resolve(
+        native_code_core::capabilities::GlobalCapabilities::default(),
+        Default::default(),
+        None,
+    );
+    window
+        .update(cx, |view, _, cx| {
+            view.ctx.monos = vec![
+                MonoSetting {
+                    id: "active-mono".into(),
+                    name: "Atlas".into(),
+                    mascot: "ghost".into(),
+                    color: 0x4f8ef7,
+                    projects: vec!["repo".into()],
+                    show: false,
+                    folders: false,
+                    archived: false,
+                    heartbeat_minutes: 30,
+                    max_active_sessions: 6,
+                    overrides: Default::default(),
+                    effective,
+                },
+                MonoSetting {
+                    id: "archived-mono".into(),
+                    name: "Old Atlas".into(),
+                    mascot: "rocket".into(),
+                    color: 0xee99bb,
+                    projects: vec![],
+                    show: false,
+                    folders: false,
+                    archived: true,
+                    heartbeat_minutes: 0,
+                    max_active_sessions: 4,
+                    overrides: Default::default(),
+                    effective,
+                },
+            ];
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-mono-archive").is_some());
+    assert!(visual.debug_bounds("settings-mono-restore").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-mono-sidebar-switch")
+            .is_some(),
+        "the active Bot keeps its sidebar switch"
     );
 }

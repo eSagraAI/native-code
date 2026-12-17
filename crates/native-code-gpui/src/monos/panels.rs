@@ -2083,7 +2083,11 @@ impl Monos {
                 .when(!sub.efforts.is_empty(),|d|d.child(setting("Effort",None,
                     plain(SharedString::from("mono-subsession-effort"),sub.effort_label.clone()).child(self.subsession_effort_anchor.probe())
                         .on_click(cx.listener(|this,_,w,cx|this.open_subsession_effort_picker(w,cx))).into_any_element())
-                    .border_t_1().border_color(content(0.04)))))
+                    .border_t_1().border_color(content(0.04))))
+                .child(setting("Concurrent sub-agents",Some("How many background sessions it may have running at once. New starts are refused with an actionable error until one finishes."),self.active_limit_choices(mono,cx))
+                    .border_t_1().border_color(content(0.04))))
+            .child(heading("Tools",Some("What this Bot can use in its turns. Inherit follows your global setting; Bot overrides apply to every session it starts.")))
+            .child(card().child(self.mono_tool_controls(mono,cx)))
             .child(heading("Heartbeat",Some("When it has been quiet for a while, it looks over its recent work, sessions you left, your notes and inbox, and suggests what to do next. It never acts without asking.")))
             .child(card()
                 .child(switch_setting("Check in on its own","Quiet check-ins leave nothing behind; you only hear from it when it has an idea.",false,
@@ -2094,6 +2098,128 @@ impl Monos {
             .child(card().child(setting("Reset conversation",Some("Clear all messages and start fresh. Its soul, memory and habits stay."),
                 div().id("mono-reset").role(Role::Button).aria_label("Reset").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.04)).text_color(rgb(0xff6467)).hover(|s|s.bg(rgb(0xfb2c36).opacity(0.1))).child("Reset")
                     .on_click(cx.listener(move |this,_,w,cx|this.reset_conversation(&reset,w,cx))).into_any_element())))
+            .into_any_element()
+    }
+    fn active_limit_choices(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+        let mut choices = vec![2u32, 4, 6, 10];
+        if !choices.contains(&mono.max_active_sessions) {
+            choices.push(mono.max_active_sessions);
+            choices.sort_unstable();
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .justify_end()
+            .gap_1()
+            .children(choices.into_iter().map(|limit| {
+                let selected = mono.max_active_sessions == limit;
+                div()
+                    .id(("mono-active-limit", limit as usize))
+                    .debug_selector(move || format!("mono-active-limit-{limit}"))
+                    .role(Role::Button)
+                    .aria_label(format!("Up to {limit} concurrent sub-agents"))
+                    .aria_selected(selected)
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .text_size(px(12.))
+                    .border_1()
+                    .border_color(content(if selected { 0.2 } else { 0.06 }))
+                    .when(selected, |d| d.bg(content(0.08)).text_color(content(1.)))
+                    .when(!selected, |d| d.text_color(content(0.55)))
+                    .hover(|s| s.bg(content(0.05)))
+                    .child(limit.to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(id) = this.active.clone()
+                            && let Some(m) = this.roster.get_mut(&id)
+                        {
+                            m.max_active_sessions = limit;
+                            this.save(cx);
+                            cx.notify();
+                        }
+                    }))
+            }))
+            .into_any_element()
+    }
+    fn mono_tool_controls(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+        let effective = locked(&self.store)
+            .map(|store| store.resolve_bot_capabilities(mono))
+            .unwrap_or_else(|_| {
+                native_code_core::capabilities::resolve(
+                    native_code_core::capabilities::global(),
+                    Default::default(),
+                    Some(mono.capabilities),
+                )
+            });
+        div()
+            .children(
+                native_code_core::capabilities::Capability::ALL.map(|capability| {
+                    let current = mono.capabilities.get(capability);
+                    let state = if effective.get(capability) {
+                        "On"
+                    } else {
+                        "Off"
+                    };
+                    let description = format!(
+                        "Currently {state}, from your {} setting.",
+                        effective.source(capability).label()
+                    );
+                    let mono_id = mono.id.clone();
+                    setting(
+                        capability.label(),
+                        Some(description.as_str()),
+                        div()
+                            .flex()
+                            .gap_1()
+                            .children(native_code_core::capabilities::CapabilityOverride::ALL.map(
+                                |value| {
+                                    let selected = current == value;
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "mono-tool-{}-{}",
+                                            capability.id(),
+                                            value.id()
+                                        )))
+                                        .debug_selector({
+                                            let capability = capability.id();
+                                            let id = value.id();
+                                            move || format!("mono-tool-{capability}-{id}")
+                                        })
+                                        .role(Role::Button)
+                                        .aria_label(format!(
+                                            "{}: {}",
+                                            capability.label(),
+                                            value.label()
+                                        ))
+                                        .aria_selected(selected)
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_md()
+                                        .text_size(px(12.))
+                                        .border_1()
+                                        .border_color(content(if selected { 0.2 } else { 0.06 }))
+                                        .when(selected, |d| {
+                                            d.bg(content(0.08)).text_color(content(1.))
+                                        })
+                                        .when(!selected, |d| d.text_color(content(0.55)))
+                                        .hover(|s| s.bg(content(0.05)))
+                                        .child(value.label())
+                                        .on_click(cx.listener({
+                                            let mono_id = mono_id.clone();
+                                            move |this, _, _, cx| {
+                                                this.set_mono_capability(
+                                                    &mono_id, capability, value, cx,
+                                                );
+                                            }
+                                        }))
+                                },
+                            ))
+                            .into_any_element(),
+                    )
+                    .border_t_1()
+                    .border_color(content(0.04))
+                }),
+            )
             .into_any_element()
     }
     fn heartbeat_intervals(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
@@ -2187,6 +2313,7 @@ impl Monos {
         let Some(mono) = self.roster.get(id).cloned() else {
             return;
         };
+        let archived = mono.archived;
         let editor = cx.new(|cx| LookEditor::new(mono, cx));
         let focus = editor.read(cx).name.focus_handle(cx);
         let changed = cx.subscribe(&editor, |this, _, event: &LookChanged, cx| {
@@ -2211,6 +2338,11 @@ impl Monos {
                     MenuAction::new("background", "Background image")
                         .icon("image-add")
                         .into(),
+                    MenuItem::from(if archived {
+                        MenuAction::new("restore", "Restore bot").icon("rotate-ccw")
+                    } else {
+                        MenuAction::new("archive", "Archive bot").icon("archive")
+                    }),
                     MenuAction::new("delete", "Delete bot…")
                         .icon("trash")
                         .danger()
@@ -2228,6 +2360,8 @@ impl Monos {
             if let MenuEvent::Picked(action, _) = event {
                 match action.as_ref() {
                     "background" => this.open_background(&target, w, cx),
+                    "archive" => this.archive_mono(&target, true, cx),
+                    "restore" => this.archive_mono(&target, false, cx),
                     "delete" => this.delete_mono(&target, w, cx),
                     _ => {}
                 }

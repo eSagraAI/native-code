@@ -251,6 +251,9 @@ fn compact(items: &mut [Value]) {
 /// checked once one is sent, or a document. Other cards stay on the desktop.
 fn mono_card(rows: &[Row], at: usize, end: usize) -> Option<Value> {
     let value: Value = serde_json::from_str(&joined(&rows[at..end])).ok()?;
+    if value["dismissed"] == true {
+        return None;
+    }
     match value["type"].as_str()? {
         "choices" => {
             let options: Vec<&str> = value["options"]

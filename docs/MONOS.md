@@ -1,0 +1,196 @@
+# Bots (Monos)
+
+Un **Bot** (en el código, `Mono`) es un agente persistente con identidad propia
+—avatar, color, nombre y proyectos asignados— con el que el usuario habla como
+en una aplicación de mensajería. Vive en el sidebar, en pestañas, en ventanas
+flotantes y en el dock; puede delegar trabajo en sesiones en segundo plano,
+programar hábitos, revisar su entorno con *heartbeats* y mantener memoria y
+diario entre turnos.
+
+## Identidad y archivos
+
+El roster (`mono-roster` en ajustes del store) guarda identidad, proyectos,
+outbox, launches monitorizados y overrides de capacidades. Los documentos
+viven fuera de los repositorios, en `<datos>/monos/<id>/`:
+
+| Archivo | Uso |
+| --- | --- |
+| `SOUL.md` | Instrucciones permanentes del usuario; lo edita el usuario o el Bot con `soul.update` y `expectedHash`. |
+| `MEMORY.md` | Hechos fechados; se carga en cada turno con presupuesto (200 líneas / 24 KiB, conservando lo más reciente) y secretos redactados. Al desbordarse, `memory::fit` archiva lo antiguo/superado en `memory/archive.md`. |
+| `DIARY.md` | Diario de continuidad: notas cortas fechadas (`## YYYY-MM-DD`, `- HH:MM · texto`). Las últimas ~2000 letras viajan en el contexto del turno, incluso tras rotar la sesión del proveedor. |
+| `habits.json` | Hábitos programados, historial de las últimas 20 ejecuciones, estado de ejecución y error. |
+| `heartbeat.json` | Cursor del último heartbeat, propuestas recientes y racha silenciosa para el backoff. |
+| `memory/<tema>.md` | Notas temáticas bajo demanda (`memory.read`/`memory.add` con `topic`); `memory/archive.md` es el archivo. |
+
+Campos relevantes de `Mono`:
+
+- `archived`: un Bot archivado conserva archivos, memoria, historial y
+  proyectos, pero no aparece en el rail, no se puede abrir ni ejecutar, y no
+  programa hábitos ni heartbeats. Se detienen su turno abierto, sus runs
+  programados y sus sub-agentes.
+- `maxActiveSessions` (1–20, por defecto 6): máximo de sub-agentes en segundo
+  plano que puede tener corriendo a la vez. `sessions.start` responde con un
+  error accionable al alcanzarlo.
+- `subsessions`: harness/modelo/effort que heredan las sesiones que arranca
+  cuando no elige otros.
+- `capabilities`: overrides de Browser, Computer Use y Cloud Sandboxes
+  (`inherit`/`on`/`off`). La resolución efectiva es hilo → Bot → global.
+
+## Ciclo de vida
+
+- **Crear**: botón `+` del rail (`New bot`), `monos.create` desde la CLI/app de
+  un Bot, o `mono.create` desde la app móvil. `monos.create` deriva el id del
+  `sessionId` llamante y del `requestId`, de modo que un reintento devuelve el
+  mismo Bot en lugar de duplicarlo.
+- **Editar**: menú de opciones del Bot (nombre, avatar, color, fondo), ajustes
+  del Bot (General: modelo, permisos, proyectos, sesiones que inicia, límite
+  de sub-agentes, Tools, heartbeat, conversación) y `monos.update`.
+- **Archivar / restaurar**: menú de opciones, Settings → Bots → Archived bots
+  o `monos.archive` / `monos.restore`. Al restaurar se siembra el cursor de
+  heartbeat para que una ausencia larga no dispare un chequeo inmediato.
+- **Eliminar**: solo desde la UI o móvil, con confirmación. `monos.*` expone
+  archivar/restaurar, no borrar; un Bot tampoco puede archivarse a sí mismo.
+- **Reset de conversación**: limpia mensajes y outbox; conserva alma, memoria,
+  diario y hábitos.
+
+## Prompt y contexto entre turnos
+
+- Las reglas permanentes (`mono::instructions`) se envían como system prompt
+  en Claude/Codex (Codex las recibe al crear el hilo y, si cambian, también en
+  el mensaje al reanudar). El resto de proveedores las reciben en el mensaje
+  junto con `<native_code_context>`: alma, memoria presupuestada, temas y
+  diario.
+- La hora local viaja fuera del contexto hasheado (`<local_time>`), así que el
+  reloj no provoca reenvíos del bloque de reglas.
+- Al rotar el contexto del proveedor se inyecta un `rotation_brief` acotado con
+  los últimos intercambios y el diario conserva la continuidad de trabajo.
+
+## Herramientas (app tool / CLI)
+
+Los Bots acceden a Native Code por el MCP `native_code_app` (una sola tool
+`app`) o por `native-code app ACTION --json '{...}'`, con una capability
+efímera ligada a su sesión. Todas las llamadas se revalidan contra el Bot y
+sus proyectos asignados; las mutaciones son idempotentes por `requestId` con
+recibo persistente.
+
+Acciones disponibles:
+
+- `models.list`
+- `sessions.list {project?}` / `sessions.read {sessionId, project?, before?, limit?, maxChars?, charOffset?}`
+- `sessions.start {prompt, project?, harness?, model?, modelSettings?, effort?, runtimeMode?, title?, draft?, reveal?, workspaceMode?, worktreeBase?, worktreeCwd?, placement?, besideSessionId?, notifyOnComplete?}`
+- `sessions.send` / `sessions.draft` `{sessionId, prompt, project?, notifyOnComplete?}`
+- `sessions.stop` / `sessions.archive` / `sessions.delete` `{sessionId, project?}`
+- `worktrees.list` / `worktrees.create`, `folders.list` / `folders.move`
+- `todos.*` (tablero de trabajo accionable), `notes.*` (compatibilidad)
+- `artifacts.list/read/write` (documentos y visuales)
+- `soul.read/update`, `memory.read/search/add/replace/remove`
+- `diary.read {limit?}` / `diary.add {text}` (continuidad diaria, secretos redactados)
+- `habits.list/add/update/run/remove`
+- `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
+- `monos.list {includeArchived?}`, `monos.read {id}`, `monos.create`, `monos.update`, `monos.archive`, `monos.restore`
+
+Notas de seguridad y alcance:
+
+- `workspaceMode` acepta solo `current` o `worktree`; `besideSessionId` exige
+  `placement` `right`/`down`; `notifyOnComplete` no se admite en un borrador.
+- `sessions.send`/`sessions.draft` rechazan prompts que intenten activar
+  `/operator` en otra sesión.
+- Las acciones sobre sesiones pueden inferir el proyecto desde `sessionId`
+  cuando el Bot tiene varios proyectos; `sessions.list` y `sessions.start`
+  siguen pidiendo `project` para elegir el destino.
+- `monos.create`/`monos.update` solo pueden asignar proyectos que ya tenga el
+  Bot llamante (si se omite `projects`, hereda los suyos). No se puede archivar
+  al Bot llamante; `monos.archive`/`monos.restore` lo gestiona el usuario o
+  otro Bot.
+- Un Bot archivado no puede usar su capability de app.
+
+## Orquestación multi-hilo y notificaciones
+
+- `sessions.start` crea una sesión real con el prompt preparado y un `Launch`
+  que registra `origin_turn = (sesión_origen << 32) | turno`. Por defecto los
+  lanzamientos no roban foco ni abren pestaña; `placement` `right`/`down` abre
+  una división explícita.
+- Con `notifyOnComplete` (por defecto `true` en lanzamientos no borrador), al
+  detenerse todas las sesiones del mismo grupo de origen se genera un único
+  informe combinado (`response::completion_report`), que se encola en el chat
+  del Bot como mensaje interno. Si el Bot está ocupado, el informe espera en
+  el outbox hasta que termine su turno.
+- `check_completions` espera a que las sesiones no estén ocupadas y descarta
+  el informe si una sesión arrancó un turno nuevo mientras se leía, para
+  reconstruirlo con los datos definitivos.
+- `sessions.send` con `notifyOnComplete:true` re-arma el seguimiento de una
+  sesión existente sin crear otra (útil para continuar trabajo).
+- Tarjetas de sesión lanzada (`mono-launch-card-*`) y tarjetas `session` en el
+  chat reflejan estado vivo (Working / Needs input / Draft / Failed / Stopped /
+  Done / Unavailable) y se refrescan sin abrir el proveedor.
+- El límite de sub-agentes (`maxActiveSessions`) evita bucles de delegación y
+  costes descontrolados; el error indica cuántos hay activos, el límite y que
+  se puede esperar o usar `sessions.stop`.
+
+## Hábitos y heartbeats
+
+- Los hábitos (`hourly`, `daily`, `weekdays`, `weekly`) se reclaman en worker
+  con escritura hash-check; una ejecución que queda a medias por cierre se
+  registra como `interrupted`. Si la app estuvo cerrada más de `GRACE_MS` (2 h)
+  se reprograma en vez de ejecutarse tarde. Los runs manuales de un hábito
+  pausado funcionan y no reprograman la siguiente hora; pedir `Run` sobre un
+  hábito ya en curso devuelve `alreadyRunning`.
+- Cada Bot tiene como máximo un run programado activo a la vez, pero varios
+  Bots pueden ejecutar hábitos/heartbeats en paralelo (`MAX_PARALLEL_RUNS = 3`).
+  Si el chat del Bot tiene `usage_limit` activo (cuota del proveedor agotada),
+  no se reclaman nuevos runs para ese Bot; se reanudan cuando la cuota vuelve.
+- Un run de hábito usa los permisos del Bot (`FullAccess` salvo si se eligió
+  otro); un heartbeat conserva los permisos seleccionados y usa un modelo
+  barato del catálogo cuando hay uno disponible, con backoff exponencial tras
+  tres chequeos silenciosos (hasta 4 h).
+- Los heartbeats que no tienen nada que reportar ni tarjetas se descartan sin
+  dejar sesión ni historial; los que proponen algo responden con un mensaje
+  breve y, como mucho, tarjetas de opciones.
+
+## Tarjetas
+
+`chat.card` valida campos y solo admite `pr`, `session`, `choices` y `habit`
+(con `note` opcional). Las tarjetas se guardan como filas `mono-card` en el
+transcript y aparecen en el chat y en la app móvil. `cards.list` devuelve el
+catálogo actual (más reciente primero, con `answered` en `choices` y `started`
+en `habit`); `cards.dismiss` marca la tarjeta como retirada y el chat deja de
+mostrarla sin borrar la fila histórica.
+
+## Límites y costes
+
+- La cuota del proveedor (`usage_limit`) bloquea turnos y programación; al
+  reanudar la conversación se reintenta el outbox y se desbloquean los runs.
+- Los heartbeats silenciosos no gastan modelo cuando el digest está vacío y no
+  hay instrucciones permanentes; si lo gastan, usan el modelo más ligero
+  disponible y aumentan el intervalo.
+- Un Bot archivado no consume nada.
+- Las mutaciones de la app son idempotentes por `requestId`; los reintentos con
+  el mismo `requestId` e input devuelven el resultado guardado en disco.
+- Los secretos en memoria y diario se redactan antes de persistirse.
+
+## Comandos de ejemplo
+
+```bash
+native-code app monos.list --json '{}'
+native-code app monos.create --json '{"name":"Revisor","projects":["/ruta/al/repo"],"heartbeatMinutes":0,"maxActiveSessions":3}'
+native-code app monos.update --json '{"id":"<bot-id>","maxActiveSessions":2}'
+native-code app monos.archive --json '{"id":"<bot-id>"}'
+native-code app monos.restore --json '{"id":"<bot-id>"}'
+native-code app diary.add --json '{"text":"Revisado el PR #42; queda un test pendiente."}'
+native-code app diary.read --json '{"limit":10}'
+native-code app cards.list --json '{}'
+native-code app cards.dismiss --json '{"id":"<card-id>"}'
+native-code app sessions.start --json '{"project":"/ruta/al/repo","title":"Revisar PR","prompt":"Revisa el PR #42 y resume hallazgos","notifyOnComplete":true}'
+```
+
+## Límites conocidos
+
+- `monos.*` vive detrás de la capability de app de un Bot; no existe un
+  subcomando `native-code monos` que opere sobre el roster de una app abierta
+  sin esa capability. La gestión directa del usuario está en la UI, Settings y
+  la app móvil.
+- El contador de no leídos del rail se calcula cuando el chat del Bot está
+  cargado; los informes pendientes de un Bot nunca abierto se publican al
+  abrirlo.
+- Archivar no borra el historial ni las sesiones que el Bot creó; solo detiene
+  su actividad.

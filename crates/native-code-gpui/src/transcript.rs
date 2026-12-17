@@ -3600,7 +3600,9 @@ impl TranscriptView {
                     });
                 }
             } else if matches!(role.as_str(), "mono-card" | "mono-note") {
-                if let Ok(value) = serde_json::from_str(&text) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+                    && value["dismissed"] != true
+                {
                     self.rows.push(UiRow {
                         key: (0, 0),
                         body: Body::MonoCard(value),

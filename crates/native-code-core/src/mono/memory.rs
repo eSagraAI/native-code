@@ -62,16 +62,29 @@ pub fn topic(value: &str) -> Result<String, String> {
     }
     Ok(name.into())
 }
+/// Fits a legacy or hand-edited memory into the prompt budget by keeping the
+/// newest lines: recent facts matter more than the oldest history, which the
+/// archive already preserves.
 pub fn within_budget(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= MAX_LINES && text.len() <= MAX_BYTES {
+        return text.to_string();
+    }
+    let mut kept: Vec<&str> = Vec::new();
     let mut bytes = 0;
-    text.lines()
-        .take(MAX_LINES)
-        .take_while(|line| {
-            bytes += line.len() + 1;
-            bytes <= MAX_BYTES
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    for line in lines.iter().rev() {
+        if kept.len() >= MAX_LINES {
+            break;
+        }
+        let next = line.len() + usize::from(!kept.is_empty());
+        if bytes + next > MAX_BYTES {
+            break;
+        }
+        bytes += next;
+        kept.push(line);
+    }
+    kept.reverse();
+    kept.join("\n")
 }
 fn dated(line: &str) -> bool {
     let line = line
