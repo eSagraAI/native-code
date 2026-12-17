@@ -218,6 +218,27 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Foco, auto-hide y bandeja del dock superior**: en Windows, redimensionar
+  una ventana GPUI (`WindowsWindow::resize`) usa ahora
+  `SWP_NOACTIVATE | SWP_NOZORDER`, así que expandir/encoger el dock por hover,
+  stream o re-medición de contenido ya no roba el foco ni lo reordena por
+  encima de la app activa; `activate()` pide el foreground sin corromper el
+  estado activo y solo usa el fallback de Alt si `SetForegroundWindow` falla.
+  `WM_MOUSELEAVE` emite `MouseExited` con la posición fuera de la ventana y
+  GPUI actualiza `mouse_position`, de modo que `on_hover(false)` llega de
+  verdad: el dock idle se revela al entrar en la zona de 12 px (invisible, sin
+  marco ni píxeles), permanece durante una gracia de 350 ms al salir, cancela
+  el ocultado si el puntero vuelve y se oculta sin parpadear. El dock es
+  `WS_EX_NOACTIVATE`: hacer clic en la píldora, filas de hilo, stop o
+  colapsar/expandir no lo enfoca; solo el composer y la selección de Bot lo
+  activan explícitamente, y al ocultarse estando activo devuelve el foco al
+  workspace. La bandeja toma el foreground con `AttachThreadInput`, ignora el
+  menú duplicado de `WM_RBUTTONUP`/`WM_CONTEXTMENU`, restaura la ventana previa
+  al cerrarse (sin dejar el foco en la ventana oculta) y evita el doble toggle
+  del doble clic; el popup de hilo ya no duplica la petición de activación.
+  Capturas nuevas en `docs/screenshots/dock-idle-hover-dark.png` y
+  `docs/screenshots/dock-focus-dark.png`; detalle en
+  [`docs/DOCK_TRAY.md`](docs/DOCK_TRAY.md).
 - `browser_click`, `browser_press_key` y `browser_type` con `submit` esperan
   ahora a que arranque la navegación (con un margen breve de gracia) antes de
   devolver la URL; así Enter/clics que navegan ya no devuelven la página

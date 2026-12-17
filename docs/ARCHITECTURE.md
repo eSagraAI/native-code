@@ -330,7 +330,16 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   ventana; en Windows el fork `gpui-pre-windows` crea los `PopUp` con
   `WS_POPUP` (y `WS_THICKFRAME` si son redimensionables) y
   `window_style::borderless_popup` apaga borde/redondeo/render no cliente de
-  DWM, eliminando el marco negro de la ventana transparente. Las preferencias
+  DWM, eliminando el marco negro de la ventana transparente. El dock es
+  `WS_EX_NOACTIVATE` (`window_style::non_activating_popup` + `MA_NOACTIVATE` en
+  el fork para `WM_MOUSEACTIVATE`): hover, resize, stream, clic en filas,
+  píldora o colapsar/expandir no cambian el foco; solo el composer y los
+  avatares de Bot lo activan explícitamente. `Window::resize` del fork usa
+  `SWP_NOACTIVATE | SWP_NOZORDER`, `WM_MOUSELEAVE` emite `MouseExited` con la
+  posición fuera de la ventana (y GPUI actualiza `mouse_position`) para que
+  `on_hover(false)` funcione en Windows, y el auto-hide idle alterna entre la
+  zona invisible de 12 px y la tarjeta/píldora con una gracia cancelable de
+  350 ms. Las preferencias
   `top_dock`, `top_dock_autohide`, `top_dock_collapsed` y
   `tray_finish_notifications` viven en `settings/preferences.rs` y se editan en
   Settings → General.
@@ -359,10 +368,13 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
 - **Bandeja** (`crates/native-code-gpui/src/tray.rs` y
   `shell/tray_icon.rs`): ventana oculta Win32 `NativeCode::Tray` con
   `Shell_NotifyIconW`, menú contextual, clic izquierdo para alternar
-  visible/oculta, restauración del foco y avisos `NIF_INFO`. Cerrar la ventana
-  con `close_to_tray` la oculta (`ShowWindowAsync(SW_HIDE)`) sin terminar
-  procesos; `tray::set_shown` sincroniza el estado del menú aunque no haya
-  render del Shell. Ver [`DOCK_TRAY.md`](DOCK_TRAY.md).
+  visible/oculta, restauración del foco y avisos `NIF_INFO`. El menú toma el
+  foreground con `SetForegroundWindow` (y `AttachThreadInput` si otra app lo
+  tenía), ignora el duplicado `WM_RBUTTONUP`/`WM_CONTEXTMENU`, restaura la
+  ventana previa al cerrarse y el doble clic no alterna dos veces. Cerrar la
+  ventana con `close_to_tray` la oculta (`ShowWindowAsync(SW_HIDE)`) sin
+  terminar procesos; `tray::set_shown` sincroniza el estado del menú aunque no
+  haya render del Shell. Ver [`DOCK_TRAY.md`](DOCK_TRAY.md).
 
 ## Deuda técnica conocida (ver ROADMAP)
 

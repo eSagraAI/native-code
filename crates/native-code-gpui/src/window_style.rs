@@ -45,7 +45,42 @@ pub(crate) fn borderless_popup(window: &gpui::Window) -> bool {
     }
 }
 
+/// A frameless popup that never becomes foreground just because the pointer
+/// clicked it. The dock uses this: hovering, resizing, clicking a thread row
+/// or collapsing it must leave keyboard focus where it was, while its composer
+/// calls `activate_window` explicitly when the user goes to type.
+#[cfg(windows)]
+pub(crate) fn non_activating_popup(window: &gpui::Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE,
+    };
+
+    let bordered = borderless_popup(window);
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return bordered;
+    };
+    let RawWindowHandle::Win32(raw) = handle.as_raw() else {
+        return bordered;
+    };
+    let hwnd = HWND(raw.hwnd.get() as *mut core::ffi::c_void);
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let no_activate = WS_EX_NOACTIVATE.0 as isize;
+        if style & no_activate == 0 {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | no_activate);
+        }
+    }
+    bordered
+}
+
 #[cfg(not(windows))]
 pub(crate) fn borderless_popup(_window: &gpui::Window) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub(crate) fn non_activating_popup(_window: &gpui::Window) -> bool {
     false
 }

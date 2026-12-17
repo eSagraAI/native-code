@@ -55,6 +55,7 @@ materializador además aplica dos políticas que no son parches de texto:
 | `src/scene.rs` | `backdrop_blur_marker`/`backdrop_blur_sigma` | Marcador compartido por renderers para popovers con blur de fondo. |
 | `src/svg_renderer.rs` | `parse_svg_without_images` (sin resolver file/URL/data, incluido SVG anidado); elimina 4 tests upstream que necesitan fuentes no incluidas | Parseo seguro de SVG generado/Mermaid y tests portables sin fixtures de fuentes. |
 | `src/gpui.rs`, `src/frame_stats.rs` | Módulo `pub mod frame_stats` y contadores opt-in de frames/vistas | Diagnóstico de repintados y rendimiento; inactivo por defecto salvo `enable()`. |
+| `src/window.rs` (`dispatch_event`) | `PlatformInput::MouseExited` actualiza `mouse_position` con la posición de salida | Evita que el hit-test y la reconciliación de hover del siguiente frame vuelvan a marcar como hovered el elemento que el puntero acaba de abandonar (auto-hide del dock en Windows). |
 | `src/text_system/line_layout.rs` | `frame_stats::count/add` en shaping | Métricas del coste de layout. |
 | `src/view.rs` | Nombres de tipo de vista siempre disponibles para `frame_stats`; contadores de vistas renderizadas/reutilizadas | Diagnóstico de reutilización de vistas. |
 
@@ -91,6 +92,8 @@ materializador además aplica dos políticas que no son parches de texto:
 | `Cargo.toml`, `Cargo.toml.orig` | Quita `zed-scap`/`scap`, metadata `cargo-shear` y dependencia opcional | Seguridad/licencia. |
 | `build.rs` | Registra los shaders `backdrop_blur` y `backdrop_composite` | Compila los HLSL nuevos para los popovers translúcidos. |
 | `src/directx_renderer.rs` | `BackdropBlur`, `BackdropScratch`, `blur_backdrop`, `draw_quads_over_backdrops`, texturas perezosas con caducidad | Paridad con el backdrop blur de Metal; mantiene el render target y las texturas bajo control. |
+| `src/events.rs` | `WM_MOUSEACTIVATE` devuelve `MA_NOACTIVATE` para ventanas con `WS_EX_NOACTIVATE`; `WM_MOUSELEAVE` emite `PlatformInput::MouseExited` con la posición real del cursor fuera de la ventana | Permite overlays que no roban foco al hacer clic (dock) y que `on_hover(false)` funcione al salir del dock en Windows. |
+| `src/window.rs` | `WindowKind::PopUp` usa `WS_POPUP` (y `WS_THICKFRAME` si redimensionable); `resize` usa `SWP_NOACTIVATE` y `SWP_NOZORDER`; `activate()` pide el foreground sin `SetActiveWindow` previo y solo usa el fallback de Alt si falla | Elimina el marco negro de los popups transparentes y evita que redimensionar el dock/streams robe foco o reordene la ventana. |
 | `src/platform.rs` | `ExplorerApartment`/`ExplorerItem`, `open_target_in_explorer` con COM en hilo de trabajo, normalización de rutas Git y tres pruebas | `Reveal` en Explorer desde workers seguros, con manejo correcto de apartamentos COM. |
 | `src/shaders.hlsl` | `BackdropParams`, `backdrop_blur_*` y `backdrop_composite_*` | Shaders HLSL del blur/composición con bordes redondeados. |
 

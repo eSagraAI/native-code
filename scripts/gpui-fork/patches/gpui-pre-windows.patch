@@ -9,7 +9,7 @@ diff --git a/Cargo.toml b/Cargo.toml
 @@ -26,9 +27,6 @@
  repository = "https://github.com/zed-industries/zed"
  resolver = "2"
- 
+
 -[package.metadata.cargo-shear]
 -ignored = ["scap"]
 -
@@ -17,7 +17,7 @@ diff --git a/Cargo.toml b/Cargo.toml
  zed-crate = "gpui_windows"
  zed-version = "0.1.0"
 @@ -36,10 +34,7 @@
- 
+
  [features]
  default = ["gpui/default"]
 +screen-capture = ["gpui/screen-capture"]
@@ -26,12 +26,12 @@ diff --git a/Cargo.toml b/Cargo.toml
 -    "scap",
 -]
  test-support = ["gpui/test-support"]
- 
+
  [lib]
 @@ -123,12 +118,6 @@
  [target.'cfg(target_os = "windows")'.dependencies.raw-window-handle]
  version = "0.6"
- 
+
 -[target.'cfg(target_os = "windows")'.dependencies.scap]
 -version = "0.0.8-zed"
 -optional = true
@@ -52,7 +52,7 @@ diff --git a/Cargo.toml.orig b/Cargo.toml.orig
 @@ -7,9 +8,6 @@
  description = "Zed's `gpui_windows` crate (gpui-pre snapshot of zed@93d7456)"
  repository = "https://github.com/zed-industries/zed"
- 
+
 -[package.metadata.cargo-shear]
 -ignored = ["scap"]
 -
@@ -65,7 +65,7 @@ diff --git a/Cargo.toml.orig b/Cargo.toml.orig
  test-support = ["gpui/test-support"]
 +screen-capture = ["gpui/screen-capture"]
 -screen-capture = ["gpui/screen-capture", "scap"]
- 
+
  [dependencies]
  gpui = { workspace = true }
 @@ -77,7 +75,6 @@
@@ -73,7 +73,7 @@ diff --git a/Cargo.toml.orig b/Cargo.toml.orig
  windows-numerics = "0.3"
  windows-registry = { workspace = true }
 -scap = { workspace = true, optional = true }
- 
+
  [target.'cfg(target_os = "windows")'.build-dependencies]
  windows-registry = { workspace = true }
 diff --git a/build.rs b/build.rs
@@ -87,7 +87,7 @@ diff --git a/build.rs b/build.rs
 +            "backdrop_blur",
 +            "backdrop_composite",
          ];
- 
+
          let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);
 diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
 --- a/src/directx_renderer.rs
@@ -98,7 +98,7 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
      sync::{Arc, OnceLock},
 +    time::{Duration, Instant},
  };
- 
+
  use anyhow::{Context, Result};
 @@ -28,6 +29,11 @@
  // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
@@ -109,7 +109,7 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
 +const BACKDROP_MAX_SIGMA: f32 = 96.;
 +/// Backdrop scratch textures unused this long are released.
 +const BACKDROP_SCRATCH_IDLE: Duration = Duration::from_secs(10);
- 
+
  pub(crate) struct FontInfo {
      pub gamma_ratios: [f32; 4],
 @@ -45,6 +51,8 @@
@@ -118,13 +118,13 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
      font_info: &'static FontInfo,
 +    /// Monocode: frosted popovers, created the first time a quad asks.
 +    backdrop: Option<BackdropBlur>,
- 
+
      width: u32,
      height: u32,
 @@ -100,6 +108,33 @@
      sampler: Option<ID3D11SamplerState>,
  }
- 
+
 +/// Monocode: the shaders and scratch textures behind
 +/// [`DirectXRenderer::blur_backdrop`]. Device-local, so a lost device drops it.
 +struct BackdropBlur {
@@ -153,7 +153,7 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
 +}
 +
  struct Annotation<'a>(&'a ID3DUserDefinedAnnotation);
- 
+
  impl<'a> Annotation<'a> {
 @@ -191,6 +226,7 @@
              pipelines,
@@ -165,12 +165,12 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
              skip_draws: false,
 @@ -283,6 +319,7 @@
              }
- 
+
              self.direct_composition.take();
 +            self.backdrop.take();
              self.devices.take();
          }
- 
+
 @@ -356,6 +393,11 @@
              _ => [0.0f32; 4],
          })?;
@@ -180,7 +180,7 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
 +        {
 +            backdrop.scratch = None;
 +        }
- 
+
          let annotation = self
              .devices
 @@ -368,7 +410,7 @@
@@ -195,7 +195,7 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
 @@ -612,6 +654,172 @@
          )
      }
- 
+
 +    /// Monocode: a quad marked with [`backdrop_blur_marker`] first frosts
 +    /// what is already drawn behind it, so the batch splits around each one.
 +    fn draw_quads_over_backdrops(
@@ -368,7 +368,7 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
 @@ -1011,6 +1219,113 @@
      }
  }
- 
+
 +impl BackdropBlur {
 +    fn new(device: &ID3D11Device) -> Result<Self> {
 +        let shader = |module, target| -> Result<_> {
@@ -480,9 +480,9 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
      pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
          let comp_device = get_comp_device(dxgi_device)?;
 @@ -1085,6 +1400,25 @@
- 
+
  const _: () = assert!(std::mem::size_of::<BatchParams>() == 16);
- 
+
 +/// `BackdropParams` in shaders.hlsl: five 16-byte registers.
 +#[derive(Clone, Copy, Debug, Default)]
 +#[repr(C)]
@@ -512,7 +512,7 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
 +        BackdropBlur,
 +        BackdropComposite,
      }
- 
+
      #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 @@ -1794,6 +2130,14 @@
                      ShaderTarget::Vertex => EMOJI_RASTERIZATION_VERTEX_BYTES,
@@ -538,13 +538,78 @@ diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
              }
          }
      }
+diff --git a/src/events.rs b/src/events.rs
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -92,8 +92,16 @@
+             // The GPUI event is dispatched in between, so a click handler runs while `active_window` is still
+             // whichever window was active before the click. If that handler consumes the
+             // press, `DefWindowProc` never sees it, so the window is never activated at all.
++            // So, let's eagerly activate the window — unless the window carries
++            // WS_EX_NOACTIVATE (overlays and huds that only activate on demand).
++            WM_MOUSEACTIVATE => {
++                let ex_style = unsafe { GetWindowLongPtrW(handle, GWL_EXSTYLE) } as u32;
++                if ex_style & WS_EX_NOACTIVATE.0 != 0 {
++                    Some(MA_NOACTIVATE as isize)
++                } else {
++                    Some(MA_ACTIVATE as isize)
++                }
++            }
+-            // So, let's eagerly activate the window.
+-            WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
+             WM_ACTIVATE => self.handle_activate_msg(wparam),
+             WM_CREATE => self.handle_create_msg(handle),
+             WM_MOVE => self.handle_move_msg(handle, lparam),
+@@ -110,7 +118,7 @@
+             WM_CLOSE => self.handle_close_msg(),
+             WM_DESTROY => self.handle_destroy_msg(handle),
+             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
++            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
+-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
+             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
+             // Treat double click as a second single click, since we track the double clicks ourselves.
+             // If you don't interact with any elements, this will fall through to the windows default
+@@ -383,11 +391,32 @@
+         if handled { Some(0) } else { Some(1) }
+     }
+
++    fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
+-    fn handle_mouse_leave_msg(&self) -> Option<isize> {
+         self.state.hovered.set(false);
+         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
+         // the flag for tight `is_cursor_visible()` semantics.
+         self.state.cursor_visible.store(true, Ordering::Relaxed);
++
++        // Tell GPUI the pointer left, like the macOS and Linux backends do.
++        // Without this, `on_hover` listeners never see `false` on Windows
++        // because no further `WM_MOUSEMOVE` arrives once the cursor exits the
++        // window.
++        if let Some(mut func) = self.state.callbacks.input.take() {
++            let scale_factor = self.state.scale_factor.get();
++            let mut cursor = POINT::default();
++            unsafe {
++                GetCursorPos(&mut cursor).log_err();
++                ScreenToClient(handle, &mut cursor).ok().log_err();
++            }
++            let input = PlatformInput::MouseExited(MouseExitEvent {
++                position: logical_point(cursor.x as f32, cursor.y as f32, scale_factor),
++                pressed_button: None,
++                modifiers: current_modifiers(),
++            });
++            func(input);
++            self.state.callbacks.input.set(Some(func));
++        }
++
+         if let Some(mut callback) = self.state.callbacks.hovered_status_change.take() {
+             callback(false);
+             self.state
 diff --git a/src/platform.rs b/src/platform.rs
 --- a/src/platform.rs
 +++ b/src/platform.rs
 @@ -1487,41 +1487,69 @@
      }
  }
- 
+
 +// Reveal runs on a thread-pool worker. COM initialization on the UI thread
 +// does not initialize that worker, and must be balanced on the same thread.
 +struct ExplorerApartment(bool);
@@ -574,7 +639,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 -fn open_target_in_explorer(target: &Path) -> Result<()> {
 -    let dir = target.parent().context("No parent folder found")?;
 -    let desktop = unsafe { SHGetDesktopFolder()? };
- 
+
 +impl ExplorerItem {
 +    fn parse(target: &Path) -> Result<Self> {
 +        // Git returns forward slashes, which the Shell namespace parser does
@@ -600,7 +665,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 -        )?;
      }
 +}
- 
+
 +impl Drop for ExplorerItem {
 +    fn drop(&mut self) {
 +        unsafe { CoTaskMemFree(Some(self.0.cast())) };
@@ -616,7 +681,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 -        )?;
      }
 +}
- 
+
 +fn open_target_in_explorer(target: &Path) -> Result<()> {
 +    let _apartment = ExplorerApartment::new()?;
 +    let item = ExplorerItem::parse(target)?;
@@ -640,7 +705,7 @@ diff --git a/src/platform.rs b/src/platform.rs
          }
 @@ -1881,6 +1909,113 @@
      use super::{encode_restart_arguments, username_and_password};
- 
+
      #[test]
 +    fn explorer_parses_git_paths_on_a_background_thread() {
 +        std::thread::spawn(|| {
@@ -856,11 +921,10 @@ diff --git a/src/shaders.hlsl b/src/shaders.hlsl
 diff --git a/src/window.rs b/src/window.rs
 --- a/src/window.rs
 +++ b/src/window.rs
-@@ -490,6 +490,15 @@
+@@ -490,7 +490,16 @@
          );
 
          let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
--            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
 +            // A top-level window created with style 0 is treated by Windows as
 +            // an overlapped window: it gets a caption and a non-client frame,
 +            // which DWM paints as a black band around transparent popups. Use
@@ -871,5 +935,112 @@ diff --git a/src/window.rs b/src/window.rs
 +                dwstyle |= WS_THICKFRAME;
 +            }
 +            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, dwstyle)
+-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
          } else {
              let mut dwstyle = WS_SYSMENU;
+
+@@ -661,6 +670,11 @@
+             .executor
+             .spawn(async move {
+                 unsafe {
++                    // Resizing is a layout change, never a reason to raise or
++                    // activate the window: without NOACTIVATE/NOZORDER every
++                    // dock hover, stream update or content re-measure would
++                    // steal keyboard focus from whichever window the user is
++                    // working in.
+                     SetWindowPos(
+                         hwnd,
+                         None,
+@@ -668,7 +682,7 @@
+                         bounds.origin.y.0,
+                         rect.right - rect.left,
+                         rect.bottom - rect.top,
++                        SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
+-                        SWP_NOMOVE,
+                     )
+                     .context("unable to set window content size")
+                     .log_err();
+@@ -826,42 +840,51 @@
+                         ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
+                     }
+
++                    // Ask for the foreground first. It succeeds when this
++                    // process already owns it or handled the user's click.
++                    // Do not call `SetActiveWindow` first: it flips our
++                    // thread's active window (and GPUI's `active` state) even
++                    // when the real foreground stays in another process.
++                    if GetForegroundWindow() != hwnd {
++                        let _ = SetForegroundWindow(hwnd);
++                    }
+-                    SetActiveWindow(hwnd).ok();
+-                    SetFocus(Some(hwnd)).ok();
+-                }
+
++                    if GetForegroundWindow() != hwnd {
++                        // premium ragebait by windows, this is needed because the window
++                        // must have received an input event to be able to set itself to foreground
++                        // so let's just simulate user input as that seems to be the most reliable way
++                        // some more info: https://gist.github.com/Aetopia/1581b40f00cc0cadc93a0e8ccb65dc8c
++                        // bonus: this bug also doesn't manifest if you have vs attached to the process
++                        let inputs = [
++                            INPUT {
++                                r#type: INPUT_KEYBOARD,
++                                Anonymous: INPUT_0 {
++                                    ki: KEYBDINPUT {
++                                        wVk: VK_MENU,
++                                        dwFlags: KEYBD_EVENT_FLAGS(0),
++                                        ..Default::default()
++                                    },
++                                },
+-                // premium ragebait by windows, this is needed because the window
+-                // must have received an input event to be able to set itself to foreground
+-                // so let's just simulate user input as that seems to be the most reliable way
+-                // some more info: https://gist.github.com/Aetopia/1581b40f00cc0cadc93a0e8ccb65dc8c
+-                // bonus: this bug also doesn't manifest if you have vs attached to the process
+-                let inputs = [
+-                    INPUT {
+-                        r#type: INPUT_KEYBOARD,
+-                        Anonymous: INPUT_0 {
+-                            ki: KEYBDINPUT {
+-                                wVk: VK_MENU,
+-                                dwFlags: KEYBD_EVENT_FLAGS(0),
+-                                ..Default::default()
+                             },
++                            INPUT {
++                                r#type: INPUT_KEYBOARD,
++                                Anonymous: INPUT_0 {
++                                    ki: KEYBDINPUT {
++                                        wVk: VK_MENU,
++                                        dwFlags: KEYEVENTF_KEYUP,
++                                        ..Default::default()
++                                    },
++                                },
+-                        },
+-                    },
+-                    INPUT {
+-                        r#type: INPUT_KEYBOARD,
+-                        Anonymous: INPUT_0 {
+-                            ki: KEYBDINPUT {
+-                                wVk: VK_MENU,
+-                                dwFlags: KEYEVENTF_KEYUP,
+-                                ..Default::default()
+                             },
++                        ];
++                        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
++                        let _ = SetForegroundWindow(hwnd);
++                    }
+-                        },
+-                    },
+-                ];
+-                unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+
++                    if GetForegroundWindow() == hwnd {
++                        SetFocus(Some(hwnd)).ok();
++                    }
++                }
+-                // todo(windows)
+-                // crate `windows 0.56` reports true as Err
+-                unsafe { SetForegroundWindow(hwnd).as_bool() };
+             })
+             .detach();
+     }

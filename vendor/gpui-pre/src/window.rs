@@ -5730,6 +5730,11 @@ impl Window {
                 PlatformInput::MousePressure(mouse_pressure)
             }
             PlatformInput::MouseExited(mouse_exited) => {
+                // The pointer is no longer inside the window. Keep its
+                // position so the next frame's hit test (and the paint-time
+                // hover reconciliation) does not re-hover the element the
+                // pointer just left.
+                self.mouse_position = mouse_exited.position;
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
             }

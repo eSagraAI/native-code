@@ -89,6 +89,16 @@ La acción de popup de una fila abre `ThreadPopupView`
 - `WindowOptions`: `WindowKind::PopUp` (Win32 `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`),
   `focus: false` (se muestra con `SW_SHOWNOACTIVATE`), `is_movable: true`,
   `window_background: Transparent`, `app_id: ai.esagra.nativecode.dock`.
+- **No roba foco**: además `window_style::non_activating_popup` añade
+  `WS_EX_NOACTIVATE` y el fork `gpui-pre-windows` responde `MA_NOACTIVATE` a
+  `WM_MOUSEACTIVATE` en ventanas con ese estilo. Hover, resize, stream,
+  re-medición del contenido, clic en filas, stop, píldora o colapsar/expandir
+  dejan el foco donde estaba; solo el composer (clic o Enter/avatares de Bot)
+  llama a `activate_window` y enfoca el campo. Al ocultarse estando activa (por
+  ejemplo tras colapsar con el composer enfocado) devuelve el foco al workspace
+  si está visible. En el fork, `Window::resize` usa
+  `SWP_NOACTIVATE | SWP_NOZORDER` y `activate()` no llama a `SetActiveWindow`
+  antes de pedir el foreground.
 - **Sin marco negro en Windows**: el fork `gpui-pre-windows` creaba las ventanas
   `PopUp` con estilo `0`; Windows lo interpreta como ventana solapada con
   `WS_CAPTION` y marco no cliente, que DWM pintaba negro alrededor del dock
@@ -106,20 +116,32 @@ La acción de popup de una fila abre `ThreadPopupView`
   macOS/Linux).
 - `Shell::sync_top_dock` mantiene la ventana viva siempre que `top_dock` esté
   activo (y la elimina al desactivar la preferencia). Con `top_dock_autohide`,
-  en reposo la ventana se encoge a una zona invisible en el borde superior
-  central; al entrar el puntero se expande al dock real (tarjeta o píldora) y,
-  al salir, vuelve a ocultarse tras 350 ms si no hay trabajo ni el composer
-  tiene el foco.
+  en reposo la ventana se encoge a una zona invisible de 12 px en el borde
+  superior central, sin pintar nada ni marco; al entrar el puntero se expande
+  al dock real (tarjeta o píldora) y, al salir, se mantiene durante una gracia
+  de 350 ms (cancelable si el puntero vuelve) antes de ocultarse, siempre que
+  no haya trabajo ni el composer esté enfocado y activo. Con trabajo activo
+  permanece visible; al cambiar `top_dock`/`top_dock_autohide` en Settings la
+  ventana se sincroniza en el momento. `WM_MOUSELEAVE` en Windows emite
+  `MouseExited` (con posición fuera de la ventana) para que `on_hover(false)`
+  llegue también al salir por el borde.
 
 ## Bandeja de Windows
 
 - Icono propio en el área de notificación (`NativeCode::Tray`) con
   `Shell_NotifyIconW`; tooltip con hilos/Bots activos.
 - Menú contextual: hilos activos (abrir), Bots (abrir su chat), mostrar/ocultar
-  Native Code y salir de verdad.
-- Clic izquierdo: alterna mostrar/ocultar la ventana principal. Al ocultar se
-  conservan hilos, terminales y procesos hijo; un aviso `NIF_INFO` explica que
-  la app sigue viva.
+  Native Code y salir de verdad. Antes de abrirlo se toma el foreground (con
+  `AttachThreadInput` si otra app lo tenía) para que el menú se muestre y se
+  cierre al hacer clic fuera; al cerrarse se restaura la ventana que tenía el
+  foco (nunca se deja el foreground en la ventana oculta de la bandeja). Un
+  guard evita abrir dos menús cuando Windows envía `WM_RBUTTONUP` y
+  `WM_CONTEXTMENU` por el mismo clic.
+- Clic izquierdo: alterna mostrar/ocultar la ventana principal y, al mostrar,
+  la trae al foreground con su foco de teclado. Al ocultar se conservan hilos,
+  terminales y procesos hijo; un aviso `NIF_INFO` explica que la app sigue
+  viva. El `WM_LBUTTONUP` que sigue a `WM_LBUTTONDBLCLK` se ignora para que un
+  doble clic no alterne dos veces.
 - Al cerrar la ventana con **Close to tray** activo se llama a
   `ShowWindowAsync(SW_HIDE)` y `tray::set_shown(false)` para que el siguiente
   clic del icono restaure (no vuelva a ocultar) la ventana.
@@ -163,10 +185,14 @@ Settings → General:
   flotante de conversación de Bot, `open_floating(id, focus)`, `mark_seen`,
   envío desde el dock y fixture de Bot.
 - `crates/native-code-gpui/src/window_style.rs` — atributos DWM para popups sin
-  borde en Windows.
-- `vendor/gpui-pre-windows/src/window.rs` (parche
-  `scripts/gpui-fork/patches/gpui-pre-windows.patch`) — `WindowKind::PopUp` con
-  `WS_POPUP` en Windows.
+  borde (`borderless_popup`) y `WS_EX_NOACTIVATE` para el dock
+  (`non_activating_popup`).
+- `vendor/gpui-pre/src/window.rs` y `vendor/gpui-pre-windows/src/{window,events}.rs`
+  (parches `scripts/gpui-fork/patches/gpui-pre*.patch`) — `WindowKind::PopUp`
+  con `WS_POPUP`, `resize` con `SWP_NOACTIVATE`/`SWP_NOZORDER`, `activate()`
+  sin `SetActiveWindow` previo, `WM_MOUSEACTIVATE`→`MA_NOACTIVATE` con
+  `WS_EX_NOACTIVATE`, `WM_MOUSELEAVE`→`MouseExited` y actualización de
+  `mouse_position` al salir.
 - `crates/native-code-gpui/src/tray.rs` y `shell/tray_icon.rs` — icono/menú
   Win32 y comandos.
 - `crates/native-code-gpui/src/settings/preferences.rs` y
@@ -184,8 +210,12 @@ Settings → General:
   redimensionado, con conversación, estado y composer.
 - `docs/screenshots/bot-chat-dark.png` y `docs/screenshots/bot-chat-light.png`
   — conversación de Bot en ventana flotante, con estado y stop.
+- `docs/screenshots/dock-idle-hover-dark.png` — dock idle revelado por hover
+  sobre fondo claro sólido (sin marco negro ni banda).
+- `docs/screenshots/dock-focus-dark.png` — dock expandido con hilos y Bots
+  sobre fondo claro sólido tras la corrección de foco.
 
 ## Verificación
 
-Ver [`VERIFICATION.md`](VERIFICATION.md) (sección «Dock superior, popups y Bots,
-2026-12-17»).
+Ver [`VERIFICATION.md`](VERIFICATION.md) (sección «Foco, auto-hide y bandeja del
+dock superior, 2026-12-17»).

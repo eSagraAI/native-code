@@ -7,6 +7,51 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-17**.
 
+## Resultados de foco, auto-hide y bandeja del dock (2026-12-17)
+
+Pasada sobre `feat/dock-focus-idle` (desde `dev`/`main` `c3dbc58`, tras PR #35):
+pérdida de foco, auto-hide idle real, marco negro y bandeja. Verificación real
+en Windows 11 x64 con instancias aisladas (`NATIVE_CODE_DATA_DIR=<tmp>
+--dev-data --dock-fixture` o datos fixture sin el flag para auto-hide con Bots),
+`EnumWindows`/`GetWindowLongPtr`/`GetWindowRect`/`GetForegroundWindow`,
+capturas de escritorio sobre un fondo sólido `#dbe4ee` y clics/teclado reales.
+No se enviaron mensajes reales a proveedores ni se tocaron datos del usuario.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias; también `rustfmt --edition 2024 --check` sobre los archivos tocados del fork. |
+| Fork GPUI | `node scripts/gpui-fork/check.mjs` y `node scripts/gpui-fork/sync.mjs verify` | **OK** — 8 fuentes y 194 archivos coinciden con `local.lock.json`; upstream 0.3.9 + 5 parches reproducen `vendor/` (parches nuevos de `gpui-pre/src/window.rs` y `gpui-pre-windows/src/{window,events}.rs`). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests dirigidos | `cargo test --locked ... -p native-code-gpui --profile native-dev -- <filtro> --test-threads=1` | **OK** — `top_dock` 5/5, `thread_popup` 3/3, `dock_bot_unread` 1/1, `floating_chat_opens` 1/1, `tray::tests` 2/2. |
+| Build y check rápido | `cargo build --locked ... --bin native-code --profile native-dev` y `npm run check:fast` | **OK** — binario actualizado; higiene/scripts 14 correctos, 2 omitidos (macOS), 0 fallos. |
+| Reproducción del fallo (antes) | build de `main` (`c3dbc58`) aislado + `GetWindowLongPtr`/`GetForegroundWindow` + hover real | **Reproducido** — el dock (`640×12`, `style=0x94000000`, `exstyle=0x00200088`, sin `WS_EX_NOACTIVATE`) era la ventana foreground al arrancar; al entrar el cursor en la zona de 12 px crecía a `640×90` y robaba el foreground a la ventana principal. Causa: `WindowsWindow::resize` llamaba a `SetWindowPos(..., SWP_NOMOVE)` sin `SWP_NOACTIVATE`/`SWP_NOZORDER`, y `WM_MOUSELEAVE` no emitía `MouseExited` (el `on_hover(false)` nunca llegaba). |
+| Arranque tras el arreglo | instancia idle aislada + `EnumWindows`/`GetWindowLongPtr`/`GetForegroundWindow` | **OK** — dock `rect=640,8,1280,20` (640×12, cliente=ventana), `style=0x94000000` (`WS_POPUP`, sin `WS_CAPTION`), `exstyle=0x08200088` (`WS_EX_NOACTIVATE`, `WS_EX_TOPMOST`, `WS_EX_TOOLWINDOW`, `WS_EX_NOREDIRECTIONBITMAP`); `GetForegroundWindow` = ventana principal. |
+| Zona oculta sin píxeles ni marco | captura de escritorio sobre fondo `#dbe4ee` + dock elevado temporalmente para la captura | **OK** — los 7680 píxeles del rect `640,8..1280,20` son exactamente `(219,228,238)` (1 color); no se pinta nada ni hay banda/recuadro. |
+| Auto-hide con reloj | script de un proceso con `SetCursorPos` + muestreo de `GetWindowRect` cada ~50 ms | **OK** — idle 12 px → hover 640×256 en ≤6 ms, estable 950 ms con foreground en la app principal; al salir permanece 640×256 durante ~350–370 ms y baja una sola vez a 640×12 (sin alturas intermedias ni parpadeo). Reentrada a los ~120 ms cancela el ocultado: sigue en 640×256 durante 660 ms y, al salir de nuevo, oculta a los ~350–370 ms. `GetForegroundWindow` permanece en la app principal todo el ciclo. |
+| Clics no-composer no roban foco | fixture expandido (`640×322`) + clics reales en colapsar (1254,40) y píldora (960,30) | **OK** — colapsar deja la píldora `640×46` y el foreground sigue en la ventana principal; clic en la píldora vuelve a `640×322` y el foreground sigue en la principal. |
+| Composer enfoca y escribe | clic real en el composer del dock + `SendKeys("Hola equipo")` + captura | **OK** — `GetForegroundWindow` pasa a la ventana del dock; el texto aparece en el campo, con borde/glow de foco y botón de envío activo. |
+| Auto-hide con composer enfocado y cambio a la app | instancia idle con Bots y `top_dock_autohide=true` + hover → clic composer → teclado → cursor fuera → clic en la app | **OK** — con el composer enfocado el dock sigue en `640×256` aunque el cursor esté fuera (0,9 s). Al hacer clic en la app principal: foreground = principal, dock pasa a `640×12` y sigue en `640×12`/foreground principal 1,5 s después (sin bucle de reactivación). |
+| Colapsar con composer enfocado | hover `640×256` → clic composer (foreground dock) → clic colapsar → cursor fuera 1,3 s | **OK** — píldora `640×46` durante hover; al salir, dock `640×12` y `GetForegroundWindow` vuelve a la ventana principal (el foco no se queda en la ventana oculta). Expandir la píldora después deja el foreground en la principal. |
+| Settings sincroniza la ventana | Settings → General, toggle «Hide the dock when idle» con clics reales | **OK** — idle: OFF revela el dock `640×256`, ON lo oculta a `640×12`; con trabajo activo (fixture) y autohide activado en Settings, el dock permanece en `640×322` con el cursor lejos 1,5 s y el foreground en la principal. |
+| Popup de hilo | fixture + clic en `maximize-2` + captura + clics de foco + cerrar | **OK** — ventana única `614×687` (cliente 600×680), `style=0x94040000` (`WS_POPUP`, `WS_THICKFRAME`), foreground = popup; sin banda negra (esquinas sobre fondo claro); clic en principal → foreground principal; clic en composer del popup → foreground popup; cerrar → ventana eliminada y foreground en la principal. |
+| Chat flotante de Bot | clic en **Open chat** + `EnumWindows` + clics de foco | **OK** — ventana `534×647` (cliente 520×640) a la derecha, foreground = chat; clic en principal → foreground principal; clic en composer del chat → foreground chat; clic en principal → foreground principal. |
+| Bandeja: clic izquierdo | `WM_TRAY` + `WM_LBUTTONUP` dos veces, incluida la restauración con otra app en foreground | **OK** — primer clic oculta la principal (el foreground pasa a otra ventana visible, no al dock ni a la bandeja oculta); segundo clic la muestra y `GetForegroundWindow` = ventana principal incluso si otra app tenía el foreground (`tray::show` llama a `ShowWindow`, toma el foreground con `AttachThreadInput` y activa la ventana). |
+| Bandeja: menú y restauración de foco | `WM_TRAY` + `WM_RBUTTONUP`, `SendKeys("{ESC}")` | **OK** — menú `#32768` visible con la ventana oculta de bandeja como owner foreground durante el menú; tras ESC el foreground vuelve a la ventana que lo tenía (principal), nunca queda en `NativeCode::Tray`. |
+| Bandeja: menú con otra app en foreground | formulario de fondo (otra app) en foreground + `WM_RBUTTONUP` + ESC | **OK** — el menú abre igualmente (`AttachThreadInput` + `SetForegroundWindow`); tras ESC el foreground vuelve a la otra app. |
+| Bandeja: sin menú duplicado | `WM_RBUTTONUP` + `WM_CONTEXTMENU` seguidos + ESC | **OK** — 1 menú mientras está abierto; 0 menús 0,9 s después de ESC. |
+| Bandeja: mostrar desde el menú | principal oculta, otra app en foreground, menú + `Up`/`Up`/`Enter` sobre «Show Native Code» | **OK** — la principal pasa a visible y a foreground con foco de teclado; menú cerrado. |
+| Bandeja: salir desde el menú | menú + `Up`/`Enter` sobre «Quit Native Code» | **OK** — el proceso termina y no quedan ventanas ni icono de prueba. |
+| Capturas nuevas | `docs/screenshots/dock-idle-hover-dark.png` (640×256) y `docs/screenshots/dock-focus-dark.png` (640×322) | **OK** — capturas reales sobre fondo claro sólido; dock idle revelado por hover y dock expandido con hilos/Bots, sin marco negro. |
+| Limpieza | proceso de prueba terminado, ventana de fondo cerrada, cursor restaurado | **OK** — sin instancias de prueba abiertas; solo quedan las instancias preexistentes ajenas a esta pasada (no se tocaron). |
+
+Notas de la pasada: el escritorio compartido tenía otra instancia de otro
+worktree con su propio dock topmost en la misma zona superior central; para las
+capturas de píxeles se usó una ventana de fondo sólida y se elevó temporalmente
+el dock de la instancia aislada solo durante la captura (sin activarlo). No se
+ejecutó la suite completa `npm run check` (~15–19 min) ni el build release; se
+cubrieron formato, fork GPUI, Clippy estricto, tests dirigidos, build
+`native-dev`, `check:fast` y la verificación real arriba.
+
 ## Resultados de Dock superior, popups y Bots (2026-12-17)
 
 Pasada sobre `feat/dock-polish-popups` (marco negro, popup de hilo, composer y

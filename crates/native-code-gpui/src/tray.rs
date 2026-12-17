@@ -76,21 +76,24 @@ mod platform {
     use super::{Command, Model, store_model};
     use gpui::Window;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::AttachThreadInput;
     use windows::Win32::UI::Shell::{
         NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
         NOTIFYICONDATAW, Shell_NotifyIconW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-        GDI_IMAGE_TYPE, GetCursorPos, IMAGE_FLAGS, IsWindowVisible, LoadImageW, MF_SEPARATOR,
-        MF_STRING, PostMessageW, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOW,
-        SetForegroundWindow, ShowWindow, ShowWindowAsync, TPM_NONOTIFY, TPM_RETURNCMD,
-        TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-        WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW,
+        GDI_IMAGE_TYPE, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IMAGE_FLAGS,
+        IsWindow, IsWindowVisible, LoadImageW, MF_SEPARATOR, MF_STRING, PostMessageW,
+        RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        ShowWindowAsync, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP,
+        WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+        WS_EX_TOOLWINDOW,
     };
     use windows::core::PCWSTR;
 
@@ -116,6 +119,15 @@ mod platform {
     thread_local! {
         /// The installed icon, reached from the window procedure.
         static ICON: RefCell<Option<Installed>> = const { RefCell::new(None) };
+        /// The menu is modal and its loop keeps dispatching callback messages;
+        /// guard against opening a second copy from `WM_RBUTTONUP` followed by
+        /// `WM_CONTEXTMENU` (or the reverse) for the same right click.
+        static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+        static MENU_CLOSED_AT: RefCell<Option<Instant>> = const { RefCell::new(None) };
+        /// Explorer reports a double click with `WM_LBUTTONDBLCLK` and then a
+        /// trailing button-up; swallow that one so a double click does not
+        /// toggle the window twice.
+        static SWALLOW_UP_AT: Cell<Option<Instant>> = const { Cell::new(None) };
     }
 
     /// The class registers once per process; a second window reuses it.
@@ -157,12 +169,15 @@ mod platform {
     }
 
     /// Brings a hidden window back and focuses it. GPUI's own `activate` never
-    /// shows a window, so the visibility change comes first.
+    /// shows a window, so the visibility change comes first. The click comes
+    /// from Explorer, so another window may still own the foreground: attach
+    /// briefly to its input thread before asking Windows to switch.
     pub(crate) fn show(window: &mut Window) {
         if let Some(hwnd) = hwnd_of(window) {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
+            let _ = take_foreground(hwnd);
             window.activate_window();
         }
     }
@@ -214,12 +229,25 @@ mod platform {
             match lparam.0 as u32 {
                 // A left click restores the window or sends it back; the menu
                 // opens on the right button, as the notification area expects.
-                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
-                    send(if super::model().shown {
-                        Command::Hide
-                    } else {
-                        Command::Show
+                WM_LBUTTONUP => {
+                    let swallow = SWALLOW_UP_AT.with(|slot| {
+                        let recent = slot
+                            .get()
+                            .is_some_and(|at| at.elapsed() < Duration::from_millis(600));
+                        slot.set(None);
+                        recent
                     });
+                    if !swallow {
+                        send(if super::model().shown {
+                            Command::Hide
+                        } else {
+                            Command::Show
+                        });
+                    }
+                    LRESULT(0)
+                }
+                WM_LBUTTONDBLCLK => {
+                    SWALLOW_UP_AT.with(|slot| slot.set(Some(Instant::now())));
                     LRESULT(0)
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
@@ -275,11 +303,62 @@ mod platform {
     }
 
     /// The context menu, rebuilt from the last model the shell published.
+    /// Windows sends both `WM_RBUTTONUP` and `WM_CONTEXTMENU` for some right
+    /// clicks; only one menu may open per click.
     fn menu(hwnd: HWND) {
+        let skip = MENU_OPEN.with(Cell::get)
+            || MENU_CLOSED_AT.with(|slot| {
+                slot.borrow()
+                    .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+            });
+        if skip {
+            return;
+        }
+        MENU_OPEN.with(|open| open.set(true));
+        let command = menu_inner(hwnd);
+        MENU_OPEN.with(|open| open.set(false));
+        MENU_CLOSED_AT.with(|slot| *slot.borrow_mut() = Some(Instant::now()));
+        if command != 0 {
+            dispatch(command);
+        }
+    }
+
+    /// Brings `hwnd` to the foreground even when another process owns the
+    /// foreground window. Windows only grants `SetForegroundWindow` to the
+    /// foreground process or the receiver of the last input event; the tray
+    /// callback arrives from Explorer, so briefly attach to the foreground
+    /// thread's input queue while asking.
+    fn take_foreground(hwnd: HWND) -> bool {
+        unsafe {
+            if GetForegroundWindow() == hwnd {
+                return true;
+            }
+            let foreground = GetForegroundWindow();
+            let foreground_thread = if foreground.0.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(foreground, None)
+            };
+            let own_thread = GetWindowThreadProcessId(hwnd, None);
+            let attached = foreground_thread != 0
+                && foreground_thread != own_thread
+                && AttachThreadInput(own_thread, foreground_thread, true).as_bool();
+            let _ = SetForegroundWindow(hwnd);
+            if attached {
+                let _ = AttachThreadInput(own_thread, foreground_thread, false);
+            }
+            GetForegroundWindow() == hwnd
+        }
+    }
+
+    /// Builds and runs the popup menu; returns the chosen command id (0 when
+    /// dismissed). The tray owner is a hidden message window, so whichever
+    /// window was foreground before the menu gets it back when the menu ends.
+    fn menu_inner(hwnd: HWND) -> usize {
         let model = super::model();
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
-                return;
+                return 0;
             };
             if model.threads.is_empty() {
                 let title = wide("No threads running", 32);
@@ -318,7 +397,8 @@ mod platform {
             let _ = GetCursorPos(&mut point);
             // Without the foreground window the menu would not close when the
             // user clicks elsewhere.
-            let _ = SetForegroundWindow(hwnd);
+            let previous = GetForegroundWindow();
+            let _ = take_foreground(hwnd);
             let command = TrackPopupMenuEx(
                 menu,
                 (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY).0,
@@ -330,9 +410,17 @@ mod platform {
             .0 as usize;
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
-            if command != 0 {
-                dispatch(command);
+            // Never leave keyboard focus on the hidden tray window: return it
+            // to the window the user was on before opening the menu. A chosen
+            // command that opens one of our windows activates it on its own.
+            if previous != hwnd
+                && !previous.0.is_null()
+                && IsWindow(Some(previous)).as_bool()
+                && IsWindowVisible(previous).as_bool()
+            {
+                let _ = SetForegroundWindow(previous);
             }
+            command
         }
     }
 

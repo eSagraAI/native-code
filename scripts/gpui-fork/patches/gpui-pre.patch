@@ -21,11 +21,11 @@ diff --git a/Cargo.toml b/Cargo.toml
  windows-manifest = ["dep:embed-resource"]
 +x11 = []
 -x11 = ["scap?/x11"]
- 
+
  [lib]
  name = "gpui"
  path = "src/gpui.rs"
- 
+
 -[[example]]
 -name = "a11y"
 -path = "examples/a11y.rs"
@@ -208,7 +208,7 @@ diff --git a/Cargo.toml b/Cargo.toml
 @@ -562,12 +387,6 @@
  [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies.libc]
  version = "0.2"
- 
+
 -[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))'.dependencies.scap]
 -version = "0.0.8-zed"
 -optional = true
@@ -247,14 +247,14 @@ diff --git a/Cargo.toml.orig b/Cargo.toml.orig
  stacker = ["dep:stacksafe"]
 @@ -141,7 +143,6 @@
  objc2-metal = { version = "0.3", optional = true }
- 
+
  [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))'.dependencies]
 -scap = { workspace = true, optional = true }
- 
+
  [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
  libc = { workspace = true }
 @@ -155,99 +156,3 @@
- 
+
  [lints]
  workspace = true
 -
@@ -357,9 +357,9 @@ diff --git a/README.md b/README.md
 --- a/README.md
 +++ b/README.md
 @@ -44,8 +44,11 @@
- 
+
  ### Additional Topics
- 
+
 +- [Ownership and data flow](src/_ownership_and_data_flow.rs)
 +- [Accessibility](src/_accessibility.rs)
 +
@@ -367,16 +367,16 @@ diff --git a/README.md b/README.md
 +available in the [upstream Zed snapshot](https://github.com/zed-industries/zed/tree/93d745668805029476e6d7fbb19652116fed51de/crates/gpui/examples).
 -- [Ownership and data flow](_ownership_and_data_flow)
 -- [Accessibility](_accessibility)
- 
+
  ### Dependencies
- 
+
 diff --git a/build.rs b/build.rs
 --- a/build.rs
 +++ b/build.rs
 @@ -1,5 +1,11 @@
 +// Modified by Monocode to disable screen capture. See NOTICE.
  #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
- 
+
 +#[cfg(feature = "screen-capture")]
 +compile_error!(
 +    "Screen capture is disabled in Native Code: zed-scap is excluded pending license review."
@@ -403,7 +403,7 @@ diff --git a/src/app.rs b/src/app.rs
 @@ -1309,6 +1309,17 @@
          self.pending_effects.push_back(Effect::RefreshWindows);
      }
- 
+
 +    /// Empty every window's sprite atlas and redraw them all, so glyphs, icons
 +    /// and images come back only for what is on screen. Atlases otherwise keep
 +    /// everything ever drawn. A window mid-update is skipped, so call this
@@ -421,7 +421,7 @@ diff --git a/src/app.rs b/src/app.rs
 @@ -3012,6 +3023,16 @@
          self.loading_assets.remove(&asset_id);
      }
- 
+
 +    /// Remove an asset from the cache and return its result if it had loaded.
 +    pub fn take_asset<A: Asset>(&mut self, source: &A::Source) -> Option<A::Output> {
 +        let asset_id = (TypeId::of::<A>(), hash(source));
@@ -436,7 +436,7 @@ diff --git a/src/app.rs b/src/app.rs
      /// without fetching it.
      #[cfg(any(test, feature = "test-support"))]
 @@ -3050,6 +3071,16 @@
- 
+
      /// Tell GPUI that an entity has changed and observers of it should be notified.
      pub fn notify(&mut self, entity_id: EntityId) {
 +        self.notify_windows(entity_id, true);
@@ -464,14 +464,14 @@ diff --git a/src/app.rs b/src/app.rs
 -                invalidator.invalidate_view(entity_id, self);
              }
          }
- 
+
 diff --git a/src/app/context.rs b/src/app/context.rs
 --- a/src/app/context.rs
 +++ b/src/app/context.rs
 @@ -222,6 +222,12 @@
          self.app.notify(self.entity_state.entity_id);
      }
- 
+
 +    /// Like [`Self::notify`], for a change that keeps every element's size,
 +    /// such as an animation step. See [`Window::view_layout_dirty`].
 +    pub fn notify_paint(&mut self) {
@@ -486,7 +486,7 @@ diff --git a/src/elements/div.rs b/src/elements/div.rs
 +++ b/src/elements/div.rs
 @@ -2205,6 +2205,28 @@
  }
- 
+
  impl Interactivity {
 +    /// Controls whose accessible role says they are clicked show the pointing
 +    /// hand unless the element picks its own cursor.
@@ -530,7 +530,7 @@ diff --git a/src/elements/img.rs b/src/elements/img.rs
 @@ -584,6 +584,21 @@
          }
      }
- 
+
 +    /// Remove this image source from the asset system and free the GPU sprites
 +    /// its decoded image left in every window. [`Self::remove_asset`] alone
 +    /// keeps those sprites until the window closes.
@@ -559,7 +559,7 @@ diff --git a/src/elements/list.rs b/src/elements/list.rs
 +use std::{cell::RefCell, ops::Range, rc::Rc, time::Instant};
 -use std::{cell::RefCell, ops::Range, rc::Rc};
  use sum_tree::{Bias, Dimensions, SumTree};
- 
+
  type RenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
 @@ -73,8 +73,22 @@
      measuring_behavior: ListMeasuringBehavior,
@@ -567,7 +567,7 @@ diff --git a/src/elements/list.rs b/src/elements/list.rs
      follow_state: FollowState,
 +    wheel_glide: Option<WheelGlide>,
  }
- 
+
 +/// A mouse wheel moves in notches, each a jump of several lines. Rather
 +/// than teleporting, the list glides through a notch's distance, and further
 +/// notches add to the distance still to go. Trackpads report exact pixels
@@ -652,7 +652,7 @@ diff --git a/src/elements/list.rs b/src/elements/list.rs
 @@ -1621,6 +1665,44 @@
      }
  }
- 
+
 +/// Advances a wheel glide by one display frame.
 +fn wheel_glide_frame(state: ListState, scroll_top: ListOffset, window: &mut Window) {
 +    window.on_next_frame(move |window, cx| {
@@ -693,7 +693,7 @@ diff --git a/src/elements/list.rs b/src/elements/list.rs
 +
  impl IntoElement for List {
      type Element = Self;
- 
+
 diff --git a/src/frame_stats.rs b/src/frame_stats.rs
 new file mode 100644
 --- /dev/null
@@ -880,7 +880,7 @@ diff --git a/src/interactive.rs b/src/interactive.rs
 +++ b/src/interactive.rs
 @@ -800,6 +800,69 @@
  }
- 
+
  impl PlatformInput {
 +    /// Maps platform window coordinates into a window zoomed by `zoom`.
 +    pub(crate) fn unzoomed(self, zoom: f32) -> Self {
@@ -954,7 +954,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 @@ -1749,6 +1749,10 @@
      ) -> Result<Option<AtlasTile>>;
      fn remove(&self, key: &AtlasKey);
- 
+
 +    /// Drop every tile and texture. Frames painted afterwards upload only
 +    /// what they draw again.
 +    fn clear(&self) {}
@@ -965,7 +965,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 @@ -1785,6 +1789,16 @@
          self.tiles_by_key.contains_key(key)
      }
- 
+
 +    /// Every cached key and its tile.
 +    pub fn tiles(&self) -> impl Iterator<Item = (&AtlasKey, &AtlasTile)> {
 +        self.tiles_by_key.iter()
@@ -982,7 +982,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 @@ -1879,6 +1893,10 @@
          self.0.lock().remove(key);
      }
- 
+
 +    fn clear(&self) {
 +        self.0.lock().clear(|_| {});
 +    }
@@ -991,7 +991,7 @@ diff --git a/src/platform.rs b/src/platform.rs
      fn contains(&self, key: &AtlasKey) -> bool {
          self.0.lock().contains(key)
 @@ -2077,7 +2095,12 @@
- 
+
      pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
          self.cx
 +            .update(|window, cx| {
@@ -1016,7 +1016,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 -            self.handler.bounds_for_range(range, window, cx)
          })
      }
- 
+
 @@ -2145,7 +2171,10 @@
      #[allow(unused)]
      pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
@@ -1032,7 +1032,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 @@ -3433,6 +3462,7 @@
      }
  }
- 
+
 +// Modified by Monocode to retain the image fixture outside the omitted examples.
  #[cfg(test)]
  mod image_tests {
@@ -1044,7 +1044,7 @@ diff --git a/src/platform.rs b/src/platform.rs
 +            include_bytes!("../tests/assets/exif-orientation-rotate-180.jpg").to_vec(),
 -            include_bytes!("../examples/image/exif-orientation-rotate-180.jpg").to_vec(),
          );
- 
+
          let render_image = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
 diff --git a/src/scene.rs b/src/scene.rs
 --- a/src/scene.rs
@@ -1052,7 +1052,7 @@ diff --git a/src/scene.rs b/src/scene.rs
 @@ -549,6 +549,37 @@
      }
  }
- 
+
 +// Modified by Monocode: frosted popovers. A quad marked with this border
 +// colour (and no border width) asks the renderer to blur the backdrop beneath
 +// it first. Shared so every renderer that frosts agrees on the marker.
@@ -1093,7 +1093,7 @@ diff --git a/src/svg_renderer.rs b/src/svg_renderer.rs
 @@ -191,6 +191,29 @@
          usvg::Tree::from_data(bytes, &self.usvg_options).map(ParsedSvg)
      }
- 
+
 +    /// Parses generated, untrusted SVG without resolving any image references.
 +    /// Both file/URL and data-image resolvers are disabled, including nested SVG.
 +    /// Font selection still uses this renderer's installed and bundled fonts.
@@ -1123,13 +1123,13 @@ diff --git a/src/svg_renderer.rs b/src/svg_renderer.rs
 @@ -353,15 +376,11 @@
      }
  }
- 
+
 +// Modified by Monocode to omit upstream tests requiring unbundled font fixtures.
  #[cfg(test)]
  mod tests {
      use super::*;
 -    use usvg::fontdb::{Database, Family, Query};
- 
+
 -    const IBM_PLEX_REGULAR: &[u8] =
 -        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
 -    const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
@@ -1140,7 +1140,7 @@ diff --git a/src/svg_renderer.rs b/src/svg_renderer.rs
 @@ -390,39 +409,7 @@
          Ok(())
      }
- 
+
 -    fn db_with_bundled_fonts() -> Database {
 -        let mut db = Database::new();
 -        db.load_font_data(IBM_PLEX_REGULAR.to_vec());
@@ -1352,7 +1352,7 @@ diff --git a/src/window.rs b/src/window.rs
                  frame_dirty: FrameDirtyAccumulator::default(),
 @@ -176,9 +180,23 @@
      }
- 
+
      pub fn invalidate_view(&self, entity: EntityId, cx: &mut App) -> bool {
 +        self.invalidate(entity, true, cx)
 +    }
@@ -1377,7 +1377,7 @@ diff --git a/src/window.rs b/src/window.rs
 @@ -276,6 +294,14 @@
          self.inner.borrow_mut().dirty_views = views;
      }
- 
+
 +    pub fn take_layout_views(&self) -> FxHashSet<EntityId> {
 +        mem::take(&mut self.inner.borrow_mut().layout_views)
 +    }
@@ -1456,7 +1456,7 @@ diff --git a/src/window.rs b/src/window.rs
              appearance_observers: SubscriberSet::new(),
 @@ -2249,6 +2285,26 @@
  }
- 
+
  impl Window {
 +    fn mark_view_layout_dirty(&mut self, view_id: EntityId) {
 +        for view_id in self
@@ -1492,33 +1492,33 @@ diff --git a/src/window.rs b/src/window.rs
 -        self.scale_factor = self.platform_window.scale_factor();
 -        self.viewport_size = self.platform_window.content_size();
 -        self.mouse_position = self.platform_window.mouse_position();
- 
+
          self.refresh();
- 
+
 @@ -2890,7 +2947,8 @@
- 
+
      /// Set the content size of the window.
      pub fn resize(&mut self, size: Size<Pixels>) {
 +        self.platform_window
 +            .resize(size.map(|v| v * self.content_zoom));
 -        self.platform_window.resize(size);
      }
- 
+
      /// Returns whether or not the window is currently fullscreen
 @@ -2996,7 +3054,8 @@
- 
+
      /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
      pub fn show_window_menu(&self, position: Point<Pixels>) {
 +        self.platform_window
 +            .show_window_menu(position.map(|v| v * self.content_zoom))
 -        self.platform_window.show_window_menu(position)
      }
- 
+
      /// Handle window movement for Linux and macOS.
 @@ -3099,6 +3158,24 @@
          self.refresh();
      }
- 
+
 +    /// The interface zoom set by [`Window::set_content_zoom`].
 +    pub fn content_zoom(&self) -> f32 {
 +        self.content_zoom
@@ -1561,12 +1561,12 @@ diff --git a/src/window.rs b/src/window.rs
          self.dirty_views.clear();
 +        self.layout_dirty_views.clear();
          self.next_frame.window_active = self.active.get();
- 
+
          // Register requested input handler with the platform window.
 @@ -3573,6 +3658,11 @@
              self.debug_frame_overlay.record_frame(draw_duration);
          }
- 
+
 +        if let Some(start) = frame_stats_start {
 +            let (layout, refresh) = frame_stats_kind;
 +            crate::frame_stats::end_frame(start.elapsed(), layout, refresh);
@@ -1585,5 +1585,17 @@ diff --git a/src/window.rs b/src/window.rs
 +        }
 +        self.invalidator.replace_layout_views(views);
      }
- 
+
      #[profiling::function]
+@@ -5635,6 +5730,11 @@
+                 PlatformInput::MousePressure(mouse_pressure)
+             }
+             PlatformInput::MouseExited(mouse_exited) => {
++                // The pointer is no longer inside the window. Keep its
++                // position so the next frame's hit test (and the paint-time
++                // hover reconciliation) does not re-hover the element the
++                // pointer just left.
++                self.mouse_position = mouse_exited.position;
+                 self.modifiers = mouse_exited.modifiers;
+                 PlatformInput::MouseExited(mouse_exited)
+             }

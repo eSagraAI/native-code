@@ -388,10 +388,12 @@ impl Shell {
                 .unwrap_or(false)
             {
                 if focus {
-                    let _ = handle.update(cx, |view, window, cx| {
+                    // The next render activates the window once and focuses
+                    // its composer; activating here too queued two foreground
+                    // requests per click.
+                    let _ = handle.update(cx, |view, _, cx| {
                         view.focus_on_open = true;
                         view.focused = false;
-                        window.activate_window();
                         cx.notify();
                     });
                 }

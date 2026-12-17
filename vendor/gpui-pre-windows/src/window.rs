@@ -670,6 +670,11 @@ impl PlatformWindow for WindowsWindow {
             .executor
             .spawn(async move {
                 unsafe {
+                    // Resizing is a layout change, never a reason to raise or
+                    // activate the window: without NOACTIVATE/NOZORDER every
+                    // dock hover, stream update or content re-measure would
+                    // steal keyboard focus from whichever window the user is
+                    // working in.
                     SetWindowPos(
                         hwnd,
                         None,
@@ -677,7 +682,7 @@ impl PlatformWindow for WindowsWindow {
                         bounds.origin.y.0,
                         rect.right - rect.left,
                         rect.bottom - rect.top,
-                        SWP_NOMOVE,
+                        SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
                     )
                     .context("unable to set window content size")
                     .log_err();
@@ -835,42 +840,51 @@ impl PlatformWindow for WindowsWindow {
                         ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
                     }
 
-                    SetActiveWindow(hwnd).ok();
-                    SetFocus(Some(hwnd)).ok();
+                    // Ask for the foreground first. It succeeds when this
+                    // process already owns it or handled the user's click.
+                    // Do not call `SetActiveWindow` first: it flips our
+                    // thread's active window (and GPUI's `active` state) even
+                    // when the real foreground stays in another process.
+                    if GetForegroundWindow() != hwnd {
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+
+                    if GetForegroundWindow() != hwnd {
+                        // premium ragebait by windows, this is needed because the window
+                        // must have received an input event to be able to set itself to foreground
+                        // so let's just simulate user input as that seems to be the most reliable way
+                        // some more info: https://gist.github.com/Aetopia/1581b40f00cc0cadc93a0e8ccb65dc8c
+                        // bonus: this bug also doesn't manifest if you have vs attached to the process
+                        let inputs = [
+                            INPUT {
+                                r#type: INPUT_KEYBOARD,
+                                Anonymous: INPUT_0 {
+                                    ki: KEYBDINPUT {
+                                        wVk: VK_MENU,
+                                        dwFlags: KEYBD_EVENT_FLAGS(0),
+                                        ..Default::default()
+                                    },
+                                },
+                            },
+                            INPUT {
+                                r#type: INPUT_KEYBOARD,
+                                Anonymous: INPUT_0 {
+                                    ki: KEYBDINPUT {
+                                        wVk: VK_MENU,
+                                        dwFlags: KEYEVENTF_KEYUP,
+                                        ..Default::default()
+                                    },
+                                },
+                            },
+                        ];
+                        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+
+                    if GetForegroundWindow() == hwnd {
+                        SetFocus(Some(hwnd)).ok();
+                    }
                 }
-
-                // premium ragebait by windows, this is needed because the window
-                // must have received an input event to be able to set itself to foreground
-                // so let's just simulate user input as that seems to be the most reliable way
-                // some more info: https://gist.github.com/Aetopia/1581b40f00cc0cadc93a0e8ccb65dc8c
-                // bonus: this bug also doesn't manifest if you have vs attached to the process
-                let inputs = [
-                    INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VK_MENU,
-                                dwFlags: KEYBD_EVENT_FLAGS(0),
-                                ..Default::default()
-                            },
-                        },
-                    },
-                    INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VK_MENU,
-                                dwFlags: KEYEVENTF_KEYUP,
-                                ..Default::default()
-                            },
-                        },
-                    },
-                ];
-                unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-
-                // todo(windows)
-                // crate `windows 0.56` reports true as Err
-                unsafe { SetForegroundWindow(hwnd).as_bool() };
             })
             .detach();
     }

@@ -159,6 +159,10 @@ pub(crate) struct TopDockView {
     dock_next_change: u64,
     last_size: Option<Size<Pixels>>,
     hovered: bool,
+    /// The pointer revealed the dock and its hide delay has not elapsed yet.
+    /// Keeps the card on screen during the short grace period after leaving
+    /// so moving across its edge does not make it flicker.
+    linger: bool,
     hide_task: Option<Task<()>>,
     window_observed: bool,
     window_configured: bool,
@@ -181,6 +185,7 @@ impl TopDockView {
             dock_next_change: 1_000,
             last_size: None,
             hovered: false,
+            linger: false,
             hide_task: None,
             window_observed: false,
             window_configured: false,
@@ -197,14 +202,17 @@ impl TopDockView {
 
     /// Pointer entered or left the dock window. Leaving an idle dock starts the
     /// short grace period before it shrinks back to the invisible hot zone.
-    fn set_hovered(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if self.hovered == hovered {
             return;
         }
         self.hovered = hovered;
         if hovered {
+            self.linger = true;
             self.hide_task = None;
-        } else if !(window.is_window_active() && self.composer_focused(window, cx)) {
+        } else {
+            // Keep the card up while the grace period runs. The timer clears
+            // the linger flag; hover re-entry cancels it before it fires.
             self.schedule_hide(cx);
         }
         cx.notify();
@@ -215,11 +223,11 @@ impl TopDockView {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(DOCK_HIDE_DELAY_MS))
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.hovered || (window.is_window_active() && this.composer_focused(window, cx))
-                {
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.hovered {
                     return;
                 }
+                this.linger = false;
                 cx.notify();
             });
         }));
@@ -253,9 +261,7 @@ impl TopDockView {
             })
             .id("top-dock-root")
             .debug_selector(|| "top-dock-root".into())
-            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                this.set_hovered(*hovered, window, cx)
-            }));
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.set_hovered(*hovered, cx)));
         match child {
             Some(child) => root.child(child).into_any_element(),
             None => root.into_any_element(),
@@ -578,8 +584,12 @@ impl TopDockView {
                         .border_1()
                         .border_color(content(0.06))
                         .hover(|s| s.bg(content(0.11)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            // The composer unmounts with the card; drop its
+                            // focus so the pill does not keep the dock active
+                            // with a hidden focus target.
+                            window.blur(cx);
                             let _ =
                                 owner.update(cx, |shell, cx| shell.dock_set_collapsed(true, cx));
                             let _ = this;
@@ -1309,7 +1319,7 @@ impl Render for TopDockView {
         }
         if !self.window_configured {
             self.window_configured = true;
-            crate::window_style::borderless_popup(window);
+            crate::window_style::non_activating_popup(window);
             // DWM applies the popup outline asynchronously after the first
             // present; clear it once more after the frame settles.
             cx.spawn(async move |this, cx| {
@@ -1317,7 +1327,7 @@ impl Render for TopDockView {
                     .timer(std::time::Duration::from_millis(150))
                     .await;
                 let _ = this.update_in(cx, |_, window, _| {
-                    crate::window_style::borderless_popup(window);
+                    crate::window_style::non_activating_popup(window);
                 });
             })
             .detach();
@@ -1343,7 +1353,11 @@ impl Render for TopDockView {
                 ];
             }
         }
-        let composer_focused = self.composer_focused(window, cx);
+        // The composer only exists in the expanded card with at least one Bot;
+        // a stale FocusHandle after collapsing or removing Bots must not keep
+        // the dock awake or active.
+        let composer_focused =
+            !prefs.top_dock_collapsed && !bots.is_empty() && self.composer_focused(window, cx);
         let display = cx.primary_display();
         let area_width = display
             .as_ref()
@@ -1353,10 +1367,30 @@ impl Render for TopDockView {
         let visible = dock_content_visible(
             active_work,
             prefs.top_dock_autohide,
-            self.hovered,
+            self.hovered || self.linger,
             window.is_window_active() && composer_focused,
         );
         if !visible {
+            // Hiding an active dock (for example after clicking collapse while
+            // its composer had focus) must not leave the invisible hot zone
+            // owning keyboard focus: hand it back to the workspace if it is
+            // on screen.
+            if window.is_window_active()
+                && !composer_focused
+                && let Some(main) = self
+                    .owner
+                    .upgrade()
+                    .and_then(|owner| owner.read(cx).window_handle)
+            {
+                let app: &mut App = cx;
+                app.defer(move |cx| {
+                    let _ = main.update(cx, |_, window, _| {
+                        if window.is_visible() {
+                            window.activate_window();
+                        }
+                    });
+                });
+            }
             let desired = size(px(width), px(DOCK_HOT_ZONE_HEIGHT));
             if self.last_size != Some(desired) {
                 window.resize(desired);
@@ -1532,7 +1566,10 @@ impl Shell {
         let app: &mut App = cx;
         app.defer(move |cx| {
             let owner_for_view = owner.clone();
-            let result = cx.open_window(options, |_, cx| {
+            let result = cx.open_window(options, |window, cx| {
+                // Mark the window non-activating before its first frame so a
+                // click on the dock cannot steal focus from the workspace.
+                crate::window_style::non_activating_popup(window);
                 cx.new(|cx| TopDockView::new(owner_for_view, cx))
             });
             let _ = owner.update(cx, |shell, cx| {
