@@ -261,22 +261,25 @@ mod tests {
         let dir = root();
         let mut config = Config::default();
         config.set(
-            ProviderId::E2b,
+            ProviderId::Instabox,
             ProviderConfig {
-                api_key: "e2b_1234567890abcdef".into(),
-                region: "e2b.app".into(),
-                ..ProviderConfig::with_key("e2b_1234567890abcdef")
+                api_key: "ibk_1234567890abcdef".into(),
+                region: "eu".into(),
+                ..ProviderConfig::with_key("ibk_1234567890abcdef")
             },
         );
         config.save(dir.path()).unwrap();
         let loaded = Config::load(dir.path()).unwrap();
-        let saved = loaded.get(ProviderId::E2b).unwrap();
-        assert_eq!(saved.api_key, "e2b_1234567890abcdef");
-        assert_eq!(saved.endpoint(ProviderId::E2b), "https://api.e2b.app");
+        let saved = loaded.get(ProviderId::Instabox).unwrap();
+        assert_eq!(saved.api_key, "ibk_1234567890abcdef");
+        assert_eq!(
+            saved.endpoint(ProviderId::Instabox),
+            "https://api.instabox.sh/v1"
+        );
         let view = loaded
             .views()
             .into_iter()
-            .find(|view| view.id == ProviderId::E2b)
+            .find(|view| view.id == ProviderId::Instabox)
             .unwrap();
         assert!(view.has_key);
         assert_eq!(view.key_tail.as_deref(), Some("cdef"));
@@ -291,18 +294,18 @@ mod tests {
         let dir = root();
         let mut config = Config::default();
         config.set(
-            ProviderId::Daytona,
+            ProviderId::Instabox,
             ProviderConfig {
-                base_url: "https://daytona.internal/api/".into(),
+                base_url: "https://instabox.internal/api/".into(),
                 ..ProviderConfig::with_key("key")
             },
         );
         assert_eq!(
             config
-                .get(ProviderId::Daytona)
+                .get(ProviderId::Instabox)
                 .unwrap()
-                .endpoint(ProviderId::Daytona),
-            "https://daytona.internal/api"
+                .endpoint(ProviderId::Instabox),
+            "https://instabox.internal/api"
         );
         config.save(dir.path()).unwrap();
         std::fs::write(Config::path(dir.path()), "{not json").unwrap();
@@ -315,13 +318,25 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_connection_leaves_the_rest() {
+    fn removing_a_connection_clears_it() {
         let mut config = Config::default();
-        config.set(ProviderId::Boat, ProviderConfig::with_key("boat_key"));
-        config.set(ProviderId::Runloop, ProviderConfig::with_key("rl_key"));
-        assert!(config.remove(ProviderId::Boat));
-        assert!(!config.remove(ProviderId::Boat));
-        assert!(config.connected(ProviderId::Runloop).is_some());
-        assert!(config.connected(ProviderId::Boat).is_none());
+        config.set(ProviderId::Instabox, ProviderConfig::with_key("ibk_key"));
+        assert!(config.remove(ProviderId::Instabox));
+        assert!(!config.remove(ProviderId::Instabox));
+        assert!(config.connected(ProviderId::Instabox).is_none());
+    }
+
+    #[test]
+    fn legacy_provider_entries_are_ignored_but_preserved() {
+        let dir = root();
+        std::fs::write(
+            Config::path(dir.path()),
+            r#"{"version":1,"providers":{"boat":{"api_key":"old"},"instabox":{"api_key":"ibk_live"}}}"#,
+        )
+        .unwrap();
+        let config = Config::load(dir.path()).unwrap();
+        assert_eq!(config.views().len(), 1);
+        assert_eq!(config.views()[0].id, ProviderId::Instabox);
+        assert!(config.connected(ProviderId::Instabox).is_some());
     }
 }

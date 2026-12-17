@@ -2,7 +2,7 @@
 //! point per operation. Every method is blocking; the shell and the Settings
 //! page call it from their background executors.
 use super::{
-    adapters::{self, Ctx, Tokens},
+    adapters::{self, Ctx},
     config::{Config, ProviderConfig},
     http::Http,
     types::{CreateOptions, ExecOutput, ProviderId, ProviderView, Sandbox, SandboxError},
@@ -44,7 +44,6 @@ pub struct ConnectInput {
 pub struct SandboxService {
     root: PathBuf,
     http: Http,
-    tokens: Tokens,
     config: RwLock<Config>,
     /// A load or save problem worth showing, kept until the next change.
     notice: RwLock<Option<String>>,
@@ -61,7 +60,6 @@ impl SandboxService {
         Ok(Self {
             root,
             http: Http::new(),
-            tokens: Tokens::default(),
             config: RwLock::new(config),
             notice: RwLock::new(notice),
         })
@@ -193,7 +191,6 @@ impl SandboxService {
             provider,
             http: &self.http,
             config: &config,
-            tokens: &self.tokens,
         };
         run(&ctx).map_err(|error| error.scrub(&config.api_key))
     }
@@ -328,7 +325,7 @@ mod tests {
         let (dir, service) = service();
         let error = service
             .save(
-                ProviderId::Boat,
+                ProviderId::Instabox,
                 &ConnectInput {
                     api_key: String::new(),
                     ..Default::default()
@@ -339,23 +336,23 @@ mod tests {
 
         let view = service
             .save(
-                ProviderId::Boat,
+                ProviderId::Instabox,
                 &ConnectInput {
-                    api_key: "boat_abcdef123456".into(),
-                    base_url: " https://boat.dev/api/v1 ".into(),
+                    api_key: "ibk_abcdef123456".into(),
+                    base_url: " https://api.instabox.sh/v1 ".into(),
                     data_url: String::new(),
                     region: String::new(),
-                    template: "base".into(),
+                    template: "ci".into(),
                     enabled: true,
                 },
             )
             .unwrap();
         assert!(view.has_key);
         assert_eq!(view.key_tail.as_deref(), Some("3456"));
-        assert_eq!(view.base_url, "https://boat.dev/api/v1");
+        assert_eq!(view.base_url, "https://api.instabox.sh/v1");
         let reloaded = SandboxService::start(dir.path().to_path_buf()).unwrap();
-        assert_eq!(reloaded.view(ProviderId::Boat).template, "base");
-        assert!(reloaded.connected(ProviderId::Boat).is_ok());
+        assert_eq!(reloaded.view(ProviderId::Instabox).template, "ci");
+        assert!(reloaded.connected(ProviderId::Instabox).is_ok());
     }
 
     #[test]
@@ -363,9 +360,9 @@ mod tests {
         let (_dir, service) = service();
         service
             .save(
-                ProviderId::E2b,
+                ProviderId::Instabox,
                 &ConnectInput {
-                    api_key: "e2b_key_1234".into(),
+                    api_key: "ibk_key_1234".into(),
                     enabled: true,
                     ..Default::default()
                 },
@@ -373,20 +370,20 @@ mod tests {
             .unwrap();
         let view = service
             .save(
-                ProviderId::E2b,
+                ProviderId::Instabox,
                 &ConnectInput {
                     api_key: String::new(),
-                    base_url: "https://proxy.internal/e2b".into(),
+                    base_url: "https://proxy.internal/instabox".into(),
                     enabled: true,
                     ..Default::default()
                 },
             )
             .unwrap();
         assert!(view.has_key);
-        assert_eq!(view.base_url, "https://proxy.internal/e2b");
+        assert_eq!(view.base_url, "https://proxy.internal/instabox");
         let error = service
             .save(
-                ProviderId::E2b,
+                ProviderId::Instabox,
                 &ConnectInput {
                     base_url: "ftp://nope".into(),
                     enabled: true,
@@ -400,7 +397,7 @@ mod tests {
     #[test]
     fn operations_on_a_disconnected_provider_say_how_to_connect() {
         let (_dir, service) = service();
-        let error = service.list(ProviderId::Daytona).unwrap_err();
+        let error = service.list(ProviderId::Instabox).unwrap_err();
         assert!(error.to_string().contains("not connected"));
         assert!(error.to_string().contains("Settings -> Sandbox Providers"));
     }
@@ -410,18 +407,18 @@ mod tests {
         let (_dir, service) = service();
         service
             .save(
-                ProviderId::Runloop,
+                ProviderId::Instabox,
                 &ConnectInput {
-                    api_key: "rl_12345678".into(),
+                    api_key: "ibk_12345678".into(),
                     enabled: true,
                     ..Default::default()
                 },
             )
             .unwrap();
         assert_eq!(service.list_all().len(), 1);
-        service.disconnect(ProviderId::Runloop).unwrap();
+        service.disconnect(ProviderId::Instabox).unwrap();
         assert!(service.list_all().is_empty());
-        assert!(!service.view(ProviderId::Runloop).has_key);
+        assert!(!service.view(ProviderId::Instabox).has_key);
     }
 
     #[test]
@@ -429,21 +426,21 @@ mod tests {
         let (_dir, service) = service();
         service
             .save(
-                ProviderId::Agent37,
+                ProviderId::Instabox,
                 &ConnectInput {
-                    api_key: "sk_live_test".into(),
+                    api_key: "ibk_test".into(),
                     enabled: true,
                     ..Default::default()
                 },
             )
             .unwrap();
         assert!(service
-            .exec(ProviderId::Agent37, "abc", "  ", None)
+            .exec(ProviderId::Instabox, "abc", "  ", None)
             .is_err());
-        assert!(service.read_file(ProviderId::Agent37, "abc", "").is_err());
+        assert!(service.read_file(ProviderId::Instabox, "abc", "").is_err());
         assert!(service
             .write_file(
-                ProviderId::Agent37,
+                ProviderId::Instabox,
                 "abc",
                 "/tmp/x",
                 &[0u8; 9 * 1024 * 1024]

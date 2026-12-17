@@ -8,16 +8,11 @@
 //! agents create, run commands in, move files through, and stop sandboxes with
 //! compact, redacted output.
 //!
-//! Supported providers, and the base URL each adapter uses by default:
+//! Supported provider, and the base URL its adapter uses by default:
 //!
 //! | Provider | API | Auth |
 //! | --- | --- | --- |
-//! | Boat | `https://boat.dev/api/v1` | `Authorization: Bearer` |
 //! | Instabox | `https://api.instabox.sh/v1` | `X-API-Key` |
-//! | Agent37 | `https://api.agent37.com/v1` + `https://sandbox.agent37.app` | `Bearer` and `X-Agent37-Key` |
-//! | E2B | `https://api.e2b.app` + `https://sandbox.e2b.app` | `X-API-Key`, then envd `X-Access-Token` |
-//! | Daytona | `https://app.daytona.io/api` | `Authorization: Bearer` |
-//! | Runloop | `https://api.runloop.ai` | `Authorization: Bearer` |
 mod adapters;
 mod config;
 mod http;

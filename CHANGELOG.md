@@ -10,13 +10,14 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 ### Añadido
 
 - **Sandbox Providers: sandboxes en la nube desde el agente**: Native Code se
-  conecta directamente a seis proveedores (Boat, Instabox, Agent37, E2B,
-  Daytona y Runloop) con sus APIs HTTPS documentadas —clave por proveedor,
-  validación de conexión, lista de sandboxes, crear/parar/borrar, ejecutar
-  comandos y leer/escribir ficheros—. Settings estrena **Sandbox Providers**
-  con monograma y estado por proveedor, formulario de conexión (API key, base
-  URL, sandbox host, template y región/dominio), validación, lista de máquinas
-  con acciones y estados vacío/cargando/error en claro y oscuro. Los turnos
+  conecta directamente a **Instabox** (`api.instabox.sh`, API real asíncrona
+  con `Idempotency-Key`, polling de operaciones, templates y snapshots) —clave
+  por proveedor, validación de conexión, lista de sandboxes, crear/parar/borrar,
+  ejecutar comandos y leer/escribir ficheros—. El registro queda extensible para
+  añadir otros proveedores cuando se validen contra su API real. Settings
+  estrena **Sandbox Providers** con monograma y estado por proveedor, formulario
+  de conexión (API key, base URL, template y región), validación, lista de
+  máquinas con acciones y estados vacío/cargando/error en claro y oscuro. Los turnos
   reciben las tools `sandbox_*` por MCP (`native_code_sandbox`) y CLI
   (`native-code sandbox …`), con salidas compactas, errores accionables, claves
   redactadas y borrado marcado como destructivo; el composer añade un selector

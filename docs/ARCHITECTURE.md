@@ -173,8 +173,8 @@
   proveedores, estados normalizados, errores accionables), `config.rs`
   (`providers.json` atómico con `0600` en Unix), `http.rs` (cliente `ureq`
   compartido, cuerpos acotados y redacción), `service.rs` (servicio global con
-  una operación por método) y `adapters/` (un adaptador por proveedor: Boat,
-  Instabox, Agent37, E2B, Daytona y Runloop). Cada adaptador traduce sus rutas,
+  una operación por método) y `adapters/` (un adaptador por proveedor; hoy solo
+  Instabox, validado contra su API real). Cada adaptador traduce sus rutas,
   estados y cuerpos documentados al modelo común.
 - `crates/native-code-core/src/sandbox_bridge.rs` expone por turno el servidor
   MCP stdio `sandbox-mcp` y el CLI `native-code sandbox …`, con el mismo patrón

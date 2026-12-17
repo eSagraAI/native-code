@@ -6,54 +6,16 @@ use super::{
     http::Http,
     types::{CreateOptions, ExecOutput, ProviderId, Sandbox, SandboxError},
 };
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::time::Duration;
 
-mod agent37;
-mod boat;
-mod daytona;
-mod e2b;
 mod instabox;
-mod runloop;
 pub(super) mod util;
-
-/// Access tokens issued per sandbox (E2B hands one out with every sandbox and
-/// it is not the project key). Kept in memory only.
-#[derive(Default)]
-pub struct Tokens {
-    entries: Mutex<HashMap<String, String>>,
-}
-
-impl Tokens {
-    fn slot(provider: ProviderId, sandbox: &str) -> String {
-        format!("{}:{sandbox}", provider.id())
-    }
-
-    pub fn get(&self, provider: ProviderId, sandbox: &str) -> Option<String> {
-        self.entries
-            .lock()
-            .ok()
-            .and_then(|entries| entries.get(&Self::slot(provider, sandbox)).cloned())
-    }
-
-    pub fn set(&self, provider: ProviderId, sandbox: &str, token: &str) {
-        if let Ok(mut entries) = self.entries.lock() {
-            entries.insert(Self::slot(provider, sandbox), token.to_owned());
-        }
-    }
-
-    pub fn forget(&self, provider: ProviderId, sandbox: &str) {
-        if let Ok(mut entries) = self.entries.lock() {
-            entries.remove(&Self::slot(provider, sandbox));
-        }
-    }
-}
 
 /// Everything an adapter needs for one call.
 pub struct Ctx<'a> {
     pub provider: ProviderId,
     pub http: &'a Http,
     pub config: &'a ProviderConfig,
-    pub tokens: &'a Tokens,
 }
 
 impl Ctx<'_> {
@@ -72,13 +34,6 @@ impl Ctx<'_> {
             .template
             .clone()
             .or_else(|| Some(self.config.template.clone()).filter(|value| !value.trim().is_empty()))
-    }
-
-    pub fn region(&self, options: &CreateOptions) -> Option<String> {
-        options
-            .region
-            .clone()
-            .or_else(|| Some(self.config.region.clone()).filter(|value| !value.trim().is_empty()))
     }
 
     pub fn exec_timeout(&self, seconds: Option<u64>) -> Duration {
@@ -130,17 +85,6 @@ pub trait Adapter: Sync {
 
 pub fn adapter(provider: ProviderId) -> &'static dyn Adapter {
     match provider {
-        ProviderId::Boat => &boat::Boat,
         ProviderId::Instabox => &instabox::Instabox,
-        ProviderId::Agent37 => &agent37::Agent37,
-        ProviderId::E2b => &e2b::E2b,
-        ProviderId::Daytona => &daytona::Daytona,
-        ProviderId::Runloop => &runloop::Runloop,
     }
-}
-
-/// The "this provider cannot do that" error, with the reason and the docs.
-pub(super) fn unsupported(provider: ProviderId, capability: &str, reason: &str) -> SandboxError {
-    SandboxError::new(provider, format!("{capability} is not available here"))
-        .hint(format!("{reason} See {}.", provider.docs_url()))
 }

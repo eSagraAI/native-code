@@ -51,9 +51,32 @@ reabrió la UI para capturas nuevas; la visibilidad del selector Environment se
 cubrió con el test dirigido de GPUI. No se creó más de un sandbox y el creado
 quedó borrado.
 
-## Resultados de Sandbox Providers (2026-12-17)
+## Retirada de proveedores no validados (2026-12-17)
 
-Pasada sobre `mc/native-5322987193978130-1797489652540` (desde `main`
+Tras el smoke real de Instabox se retiraron **Boat, Agent37, E2B, Daytona y
+Runloop**: no hay cuentas con las que probar sus APIs reales y sus adaptadores
+eran deuda sin validar. `ProviderId::ALL` queda en Instabox; esos proveedores ya
+no aparecen en Settings ni en las tools. Las entradas antiguas de otros
+proveedores en `providers.json` se ignoran y se conservan sin tocar.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all` | **OK**. |
+| Clippy estricto | `cargo clippy --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests de sandbox (núcleo) | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib sandbox -- --test-threads=1` | **OK** — 37/37 (solo Instabox; se eliminaron los mocks de los cinco proveedores retirados y se añadió `legacy_provider_entries_are_ignored_but_preserved`). |
+| Tests de sandbox (UI) | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- sandbox --test-threads=1` | **OK** — 7/7, incluidos los tests del selector Environment y la página con el formulario de Instabox. |
+| Check rápido | `npm run check:fast` | **OK** — 14 pasados, 2 omitidos (macOS), 0 fallos. |
+| Docs | `docs/SANDBOXES.md`, `ARCHITECTURE.md` y `CHANGELOG.md` | Actualizados a Instabox como único proveedor soportado y con cómo añadir futuros proveedores validados. |
+
+No se ejecutó la suite completa `npm run check` ni el build release. La UI no
+se volvió a capturar (la página queda con una sola tarjeta de proveedor); el
+binomio página/selector se cubrió con tests dirigidos de GPUI.
+
+## Resultados de Sandbox Providers (2026-12-17) — pasada histórica
+
+Pasada anterior a la retirada de los cinco proveedores no validados. Se conserva
+como registro histórico. Pasada sobre `mc/native-5322987193978130-1797489652540`
+(desde `main`
 `7bd2029`): núcleo `sandbox/`, puente MCP/CLI, capacidad por hilo/Bot y página
 **Settings → Sandbox Providers**. Sin credenciales de proveedor en la máquina,
 no se contactó ninguna API real ni se gastó cuota: los adaptadores se prueban

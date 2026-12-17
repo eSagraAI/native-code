@@ -51,16 +51,13 @@ impl Field {
         }
     }
 
-    fn label(self, provider: ProviderId) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Key => "API key",
             Self::Base => "Base URL",
             Self::Data => "Sandbox host",
             Self::Template => "Default template",
-            Self::Region => match provider {
-                ProviderId::E2b => "Sandbox domain",
-                _ => "Region",
-            },
+            Self::Region => "Region",
         }
     }
 }
@@ -824,7 +821,7 @@ impl SettingsView {
                 children.push(self.row(
                     None,
                     first_row,
-                    field.label(provider),
+                    field.label(),
                     hint,
                     vec![input.into_any_element()],
                 ));
@@ -1042,7 +1039,7 @@ mod tests {
             }
         }
         assert_eq!(keys.len(), ProviderId::ALL.len() * 5);
-        assert_eq!(ProviderId::from_id("boat"), Some(ProviderId::Boat));
+        assert_eq!(ProviderId::from_id("instabox"), Some(ProviderId::Instabox));
         assert_eq!(ProviderId::from_id("nope"), None);
     }
 
@@ -1053,8 +1050,8 @@ mod tests {
             "typed".to_owned().pipe_non_empty(|| "saved".into()),
             "typed"
         );
-        assert_eq!(Field::Key.label(ProviderId::Boat), "API key");
-        assert_eq!(Field::Region.label(ProviderId::E2b), "Sandbox domain");
+        assert_eq!(Field::Key.label(), "API key");
+        assert_eq!(Field::Region.label(), "Region");
     }
 
     #[test]

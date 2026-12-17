@@ -25,7 +25,7 @@ Settings -> Sandbox Providers. Nothing here needs a local runtime: the tools
 call the provider's own HTTPS API with the stored key.
 
 ## Providers
-boat, instabox, agent37, e2b, daytona, runloop.
+instabox.
 
 `sandbox_providers` says which are connected, their base URL and default
 template. A tool that names a provider the user has not connected fails with an
@@ -84,7 +84,7 @@ fn provider_property() -> Value {
     json!({
         "type": "string",
         "enum": ProviderId::ALL.iter().map(|provider| provider.id()).collect::<Vec<_>>(),
-        "description": "The sandbox provider: boat, instabox, agent37, e2b, daytona or runloop"
+        "description": "The sandbox provider: instabox"
     })
 }
 
@@ -290,7 +290,7 @@ mod tests {
         assert!(providers["inputSchema"]["properties"]["provider"]["enum"]
             .as_array()
             .unwrap()
-            .contains(&json!("boat")));
+            .contains(&json!("instabox")));
     }
 
     #[test]

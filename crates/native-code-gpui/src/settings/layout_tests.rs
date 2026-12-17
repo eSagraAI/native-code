@@ -218,25 +218,18 @@ fn sandbox_page_lists_every_provider_with_its_connection_form(cx: &mut TestAppCo
             .is_some()
     );
     for selector in [
-        "settings-sandbox-boat-key",
-        "settings-sandbox-boat-base",
         "settings-sandbox-instabox-key",
         "settings-sandbox-instabox-base",
-        "settings-sandbox-agent37-key",
-        "settings-sandbox-agent37-base",
-        "settings-sandbox-e2b-key",
-        "settings-sandbox-e2b-base",
-        "settings-sandbox-daytona-key",
-        "settings-sandbox-daytona-base",
-        "settings-sandbox-runloop-key",
-        "settings-sandbox-runloop-base",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
             "{selector} should be rendered for a provider that is not connected"
         );
     }
-    // The optional hosts only exist where the provider documents one.
-    assert!(visual.debug_bounds("settings-sandbox-e2b-data").is_some());
-    assert!(visual.debug_bounds("settings-sandbox-boat-data").is_none());
+    // Instabox has no separate per-sandbox host field.
+    assert!(
+        visual
+            .debug_bounds("settings-sandbox-instabox-data")
+            .is_none()
+    );
 }

@@ -47,7 +47,7 @@ Usage:
 The sandbox_ prefix is optional on the CLI (list == sandbox_list).
 Tools: sandbox_docs, sandbox_providers, sandbox_list, sandbox_create, sandbox_status,
 sandbox_exec, sandbox_upload, sandbox_download, sandbox_url, sandbox_stop, sandbox_delete.
-Providers: boat, instabox, agent37, e2b, daytona, runloop. Keys live in
+Providers: instabox. Keys live in
 Settings -> Sandbox Providers inside the app; this CLI never prints them.
 Inside a turn it uses the app's loopback capability; from a terminal without
 NATIVE_CODE_SANDBOX_* it reads the local Settings connections directly.
@@ -735,14 +735,22 @@ mod tests {
                 Duration::from_secs(3),
             )
         };
-        call("sandbox_exec", json!({"provider": "boat", "command": "ls"})).unwrap();
         call(
             "sandbox_exec",
-            json!({"provider": "boat", "id": "b-7", "command": "ls"}),
+            json!({"provider": "instabox", "command": "ls"}),
         )
         .unwrap();
-        call("sandbox_create", json!({"provider": "boat"})).unwrap();
-        call("sandbox_status", json!({"provider": "boat", "id": null})).unwrap();
+        call(
+            "sandbox_exec",
+            json!({"provider": "instabox", "id": "b-7", "command": "ls"}),
+        )
+        .unwrap();
+        call("sandbox_create", json!({"provider": "instabox"})).unwrap();
+        call(
+            "sandbox_status",
+            json!({"provider": "instabox", "id": null}),
+        )
+        .unwrap();
         let seen = seen.lock().unwrap();
         assert_eq!(seen[0].1["id"], "b-42");
         assert_eq!(seen[1].1["id"], "b-7");
@@ -779,8 +787,8 @@ mod tests {
     #[test]
     fn mcp_lists_and_routes_every_tool_with_errors() {
         let handler = |tool: &str, args: Value| -> Result<String, String> {
-            if tool == "sandbox_create" && args["provider"] == "boat" {
-                return Err("Boat: not connected".into());
+            if tool == "sandbox_create" && args["provider"] == "instabox" {
+                return Err("Instabox: not connected".into());
             }
             Ok(format!("{tool} ok"))
         };
@@ -812,12 +820,15 @@ mod tests {
             .unwrap()
             .contains("sandbox_providers"));
         let bad = mcp_response(
-            json!({"id":5,"method":"tools/call","params":{"name":"sandbox_create","arguments":{"provider":"boat"}}}),
+            json!({"id":5,"method":"tools/call","params":{"name":"sandbox_create","arguments":{"provider":"instabox"}}}),
             &handler,
         )
         .unwrap();
         assert_eq!(bad["result"]["isError"], true);
-        assert_eq!(bad["result"]["content"][0]["text"], "Boat: not connected");
+        assert_eq!(
+            bad["result"]["content"][0]["text"],
+            "Instabox: not connected"
+        );
         let unknown = mcp_response(
             json!({"id":6,"method":"tools/call","params":{"name":"nope","arguments":{}}}),
             &handler,

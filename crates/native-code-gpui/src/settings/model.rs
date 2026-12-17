@@ -157,7 +157,7 @@ impl Section {
                 "account sign in login model harness claude codex gemini cli default hooks"
             }
             Section::Sandbox => {
-                "sandbox sandboxes boat instabox agent37 e2b daytona runloop cloud machine api key connect validate exec files"
+                "sandbox sandboxes instabox cloud machine api key connect validate exec files"
             }
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
@@ -505,7 +505,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "sandbox-providers",
         Section::Sandbox,
         "Sandbox providers",
-        "boat instabox agent37 e2b daytona runloop api key connect validate url template",
+        "instabox api key connect validate url template",
     ),
     (
         "agent-clis",
@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn sandbox_providers_are_searchable_by_name_key_and_tool() {
-        for query in ["sandbox", "boat", "e2b", "api key"] {
+        for query in ["sandbox", "instabox", "api key"] {
             assert!(
                 search(query, "Wayland")
                     .iter()

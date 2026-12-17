@@ -2,10 +2,7 @@
 //! replies, and errors that say what happened without echoing credentials.
 use super::types::{ProviderId, SandboxError};
 use serde_json::Value;
-use std::{
-    io::{Read, Write},
-    time::Duration,
-};
+use std::{io::Read, time::Duration};
 
 /// The largest reply the service reads from a provider. File reads use their
 /// own, smaller cap; anything past this is reported as truncated upstream.
@@ -67,95 +64,6 @@ impl Http {
             Body::Empty => request.call(),
         };
         match result {
-            Ok(response) => read(response, provider),
-            Err(ureq::Error::Status(status, response)) => {
-                let body = read_limited(response, MAX_ERROR_BODY);
-                Err(error_from_body(provider, status, &body))
-            }
-            Err(ureq::Error::Transport(error)) => {
-                let detail = error.message().unwrap_or("connection failed").to_owned();
-                Err(SandboxError::unreachable(
-                    provider,
-                    format!("cannot reach {}: {detail}", host_of(url)),
-                ))
-            }
-        }
-    }
-
-    /// Sends a request whose reply is streamed straight into theme-independent
-    /// bytes (a file download), capped at `limit` bytes.
-    pub fn download(
-        &self,
-        provider: ProviderId,
-        url: &str,
-        headers: &[(String, String)],
-        method: &str,
-        limit: usize,
-        timeout: Duration,
-    ) -> Result<(Vec<u8>, bool), SandboxError> {
-        let mut request = self.agent.request(method, url).timeout(timeout);
-        for (key, value) in headers {
-            request = request.set(key, value);
-        }
-        let result = match method {
-            "POST" => request.send_string("{}"),
-            _ => request.call(),
-        };
-        let response = match result {
-            Ok(response) => response,
-            Err(ureq::Error::Status(status, response)) => {
-                let body = read_limited(response, MAX_ERROR_BODY);
-                return Err(error_from_body(provider, status, &body));
-            }
-            Err(ureq::Error::Transport(error)) => {
-                let detail = error.message().unwrap_or("connection failed").to_owned();
-                return Err(SandboxError::unreachable(
-                    provider,
-                    format!("cannot reach {}: {detail}", host_of(url)),
-                ));
-            }
-        };
-        let mut bytes = Vec::new();
-        response
-            .into_reader()
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| {
-                SandboxError::new(provider, format!("cannot read the reply: {error}"))
-            })?;
-        let truncated = bytes.len() > limit;
-        bytes.truncate(limit);
-        Ok((bytes, truncated))
-    }
-
-    /// A multipart upload with one file part, as Daytona and E2B expect.
-    #[allow(clippy::too_many_arguments)]
-    pub fn upload(
-        &self,
-        provider: ProviderId,
-        url: &str,
-        headers: &[(String, String)],
-        field: &str,
-        filename: &str,
-        bytes: &[u8],
-        timeout: Duration,
-    ) -> Result<Vec<u8>, SandboxError> {
-        let boundary = format!("native-code-{:016x}", rand::random::<u64>());
-        let mut body = Vec::new();
-        let _ = write!(
-            body,
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-        );
-        body.extend_from_slice(bytes);
-        let _ = write!(body, "\r\n--{boundary}--\r\n");
-        let mut request = self.agent.request("POST", url).timeout(timeout).set(
-            "Content-Type",
-            &format!("multipart/form-data; boundary={boundary}"),
-        );
-        for (key, value) in headers {
-            request = request.set(key, value);
-        }
-        match request.send_bytes(&body) {
             Ok(response) => read(response, provider),
             Err(ureq::Error::Status(status, response)) => {
                 let body = read_limited(response, MAX_ERROR_BODY);
@@ -269,8 +177,8 @@ mod tests {
     #[test]
     fn host_is_reported_without_paths_or_query_secrets() {
         assert_eq!(
-            host_of("https://api.e2b.app/sandboxes?token=secret"),
-            "api.e2b.app"
+            host_of("https://api.instabox.sh/v1/machines?token=secret"),
+            "api.instabox.sh"
         );
         assert_eq!(host_of("http://127.0.0.1:8080"), "127.0.0.1:8080");
     }
@@ -278,7 +186,7 @@ mod tests {
     #[test]
     fn error_bodies_yield_codes_and_messages() {
         let error = error_from_body(
-            ProviderId::E2b,
+            ProviderId::Instabox,
             409,
             br#"{"code":"sandbox_not_running","message":"sandbox is paused"}"#,
         );
@@ -288,7 +196,7 @@ mod tests {
         assert!(error.to_string().contains("409"));
 
         let nested = error_from_body(
-            ProviderId::Agent37,
+            ProviderId::Instabox,
             400,
             br#"{"error":{"message":"invalid template"}}"#,
         );
@@ -303,7 +211,7 @@ mod tests {
         assert_eq!(envelope.hint.as_deref(), Some("use a plan template"));
         assert!(envelope.to_string().contains("plan cannot create it"));
 
-        let plain = error_from_body(ProviderId::Boat, 502, b"bad gateway");
+        let plain = error_from_body(ProviderId::Instabox, 502, b"bad gateway");
         assert!(plain.to_string().contains("bad gateway"));
     }
 }

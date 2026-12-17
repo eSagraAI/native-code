@@ -5066,20 +5066,25 @@ mod menu_tests {
                 assert_eq!(c.environment_items().len(), 4);
                 c.sandbox_loading = false;
                 c.sandbox_choices = Some(vec![
-                    Sandbox::new(ProviderId::Boat, "b-1", SandboxState::Running, "running")
-                        .named(Some("api-debug".into())),
+                    Sandbox::new(
+                        ProviderId::Instabox,
+                        "b-1",
+                        SandboxState::Running,
+                        "running",
+                    )
+                    .named(Some("api-debug".into())),
                 ]);
                 assert_eq!(c.environment_items().len(), 6);
-                c.menu_choice("environment:boat:b-1", cx);
+                c.menu_choice("environment:instabox:b-1", cx);
                 assert_eq!(
                     c.settings.sandbox,
-                    Some(Binding::new(ProviderId::Boat, "b-1"))
+                    Some(Binding::new(ProviderId::Instabox, "b-1"))
                 );
-                assert_eq!(c.environment_label(), "Boat · b-1");
+                assert_eq!(c.environment_label(), "Instabox · b-1");
                 c.menu_choice("environment:nope:1", cx);
                 assert_eq!(
                     c.settings.sandbox,
-                    Some(Binding::new(ProviderId::Boat, "b-1"))
+                    Some(Binding::new(ProviderId::Instabox, "b-1"))
                 );
                 c.menu_choice("environment:local", cx);
                 assert!(c.settings.sandbox.is_none());

@@ -8,43 +8,21 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderId {
-    Boat,
     Instabox,
-    Agent37,
-    E2b,
-    Daytona,
-    Runloop,
 }
 
 impl ProviderId {
-    pub const ALL: [Self; 6] = [
-        Self::Boat,
-        Self::Instabox,
-        Self::Agent37,
-        Self::E2b,
-        Self::Daytona,
-        Self::Runloop,
-    ];
+    pub const ALL: [Self; 1] = [Self::Instabox];
 
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Boat => "boat",
             Self::Instabox => "instabox",
-            Self::Agent37 => "agent37",
-            Self::E2b => "e2b",
-            Self::Daytona => "daytona",
-            Self::Runloop => "runloop",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Boat => "Boat",
             Self::Instabox => "Instabox",
-            Self::Agent37 => "Agent37",
-            Self::E2b => "E2B",
-            Self::Daytona => "Daytona",
-            Self::Runloop => "Runloop",
         }
     }
 
@@ -52,106 +30,64 @@ impl ProviderId {
     /// shipped with the app.
     pub const fn monogram(self) -> &'static str {
         match self {
-            Self::Boat => "B",
             Self::Instabox => "I",
-            Self::Agent37 => "A37",
-            Self::E2b => "E2B",
-            Self::Daytona => "D",
-            Self::Runloop => "R",
         }
     }
 
     /// The brand tint of the tile, in the app's own palette.
     pub const fn accent(self) -> u32 {
         match self {
-            Self::Boat => 0x3B82F6,
             Self::Instabox => 0xF97316,
-            Self::Agent37 => 0x8B5CF6,
-            Self::E2b => 0x14B8A6,
-            Self::Daytona => 0xEAB308,
-            Self::Runloop => 0x22C55E,
         }
     }
 
     pub const fn tagline(self) -> &'static str {
         match self {
-            Self::Boat => "Persistent cloud computers with a files, commands and ports API",
             Self::Instabox => "Sandboxes that keep their disk across stop, pause and start",
-            Self::Agent37 => "Instances for agent harnesses, with exec and preview URLs",
-            Self::E2b => "Firecracker microVMs with envd exec and file endpoints",
-            Self::Daytona => "Managed sandboxes with a toolbox API for exec and files",
-            Self::Runloop => "Devboxes with executions, file contents and snapshots",
         }
     }
 
     pub const fn docs_url(self) -> &'static str {
         match self {
-            Self::Boat => "https://docs.boat.dev/api/v1",
             Self::Instabox => "https://instabox.sh/docs/api-reference/machines/get-a-sandbox",
-            Self::Agent37 => "https://www.agent37.com/docs/agents-api/concepts",
-            Self::E2b => "https://docs.e2b.dev/api-reference/sandboxes/create-sandbox-v2",
-            Self::Daytona => "https://www.daytona.io/docs/en/api",
-            Self::Runloop => "https://docs.runloop.ai/api-reference",
         }
     }
 
     pub const fn default_base_url(self) -> &'static str {
         match self {
-            Self::Boat => "https://boat.dev/api/v1",
             Self::Instabox => "https://api.instabox.sh/v1",
-            Self::Agent37 => "https://api.agent37.com/v1",
-            Self::E2b => "https://api.e2b.app",
-            Self::Daytona => "https://app.daytona.io/api",
-            Self::Runloop => "https://api.runloop.ai",
         }
     }
 
-    /// The key's prefix, shown as a sanity check in the connect form.
     /// The host that serves per-sandbox work (commands, files), when it is not
-    /// the control plane. E2B calls it envd; Agent37 calls it the Sandbox API.
+    /// the control plane.
     pub const fn default_data_url(self) -> &'static str {
         match self {
-            Self::Agent37 => "https://sandbox.agent37.app/v1",
-            Self::E2b => "https://sandbox.e2b.app",
-            _ => "",
+            Self::Instabox => "",
         }
     }
 
     pub const fn data_hint(self) -> Option<&'static str> {
         match self {
-            Self::Agent37 => Some("Sandbox API host, sandbox.agent37.app by default"),
-            Self::E2b => Some("envd host, sandbox.e2b.app by default"),
-            _ => None,
+            Self::Instabox => None,
         }
     }
 
     pub const fn key_hint(self) -> &'static str {
         match self {
-            Self::Boat => "boat_… or bx_…",
             Self::Instabox => "ibk_…",
-            Self::Agent37 => "sk_live_…",
-            Self::E2b => "e2b_…",
-            Self::Daytona => "a Daytona API key",
-            Self::Runloop => "rl_…",
         }
     }
 
     pub const fn region_hint(self) -> Option<&'static str> {
         match self {
-            Self::Daytona => Some("Optional target region, for example us-east-1"),
-            Self::E2b => Some("Optional sandbox domain, for example e2b.app"),
-            _ => None,
+            Self::Instabox => None,
         }
     }
 
     pub const fn template_hint(self) -> Option<&'static str> {
         match self {
-            Self::Agent37 => Some("agent37-base"),
-            Self::E2b => Some("base"),
-            Self::Daytona => Some("daytona-default"),
             Self::Instabox => Some("A template id or a snapshot id (sn_… / im_…)"),
-            Self::Runloop => Some("a blueprint name or id"),
-            Self::Boat => Some("an environment name, base by default"),
         }
     }
 
@@ -249,7 +185,7 @@ impl Binding {
         }
     }
 
-    /// `boat:b-123`, the value the composer menu carries.
+    /// `instabox:b-123`, the value the composer menu carries.
     pub fn key(&self) -> String {
         format!("{}:{}", self.provider.id(), self.id)
     }
@@ -264,7 +200,7 @@ impl Binding {
         Some(Self::new(ProviderId::from_id(provider)?, id))
     }
 
-    /// `Boat · b-123…`, short enough for the composer pill.
+    /// `Instabox · b-123…`, short enough for the composer pill.
     pub fn label(&self) -> String {
         let mut short: String = self.id.chars().take(14).collect();
         if self.id.chars().count() > 14 {
@@ -341,7 +277,7 @@ impl Sandbox {
         self
     }
 
-    /// A short line for lists and tool output: `boat bx_123 running base`.
+    /// A short line for lists and tool output: `instabox bx_123 running base`.
     pub fn cursor(&self) -> String {
         let mut line = format!("{} {} {}", self.provider.id(), self.id, self.state.id());
         if let Some(template) = &self.template {
@@ -514,7 +450,9 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", provider.id()));
             assert_eq!(serde_json::from_str::<ProviderId>(&json).unwrap(), provider);
         }
-        assert_eq!(ProviderId::ALL.len(), 6);
+        assert_eq!(ProviderId::ALL.len(), 1);
+        assert_eq!(ProviderId::from_id("instabox"), Some(ProviderId::Instabox));
+        assert_eq!(ProviderId::from_id("boat"), None);
         assert_eq!(ProviderId::from_id("nope"), None);
     }
 
@@ -556,43 +494,47 @@ mod tests {
 
     #[test]
     fn errors_are_actionable_and_never_echo_the_key() {
-        let error = SandboxError::http(ProviderId::Boat, 401, "unauthorized key boat_secretvalue");
-        let error = error.scrub("boat_secretvalue");
+        let error = SandboxError::http(
+            ProviderId::Instabox,
+            401,
+            "unauthorized key ibk_secretvalue",
+        );
+        let error = error.scrub("ibk_secretvalue");
         let text = error.to_string();
-        assert!(text.contains("Boat"));
+        assert!(text.contains("Instabox"));
         assert!(text.contains("401"));
         assert!(text.contains("Settings -> Sandbox Providers"));
-        assert!(!text.contains("boat_secretvalue"));
+        assert!(!text.contains("ibk_secretvalue"));
         assert!(text.contains("[redacted]"));
-        let short = SandboxError::unreachable(ProviderId::E2b, "dns failed").to_string();
+        let short = SandboxError::unreachable(ProviderId::Instabox, "dns failed").to_string();
         assert!(short.contains("base URL"));
         assert!(!short.contains("[redacted]"));
     }
 
     #[test]
     fn bindings_round_trip_through_the_composer_key() {
-        let binding = Binding::new(ProviderId::Boat, "b-123");
-        assert_eq!(binding.key(), "boat:b-123");
-        assert_eq!(Binding::parse("boat:b-123"), Some(binding.clone()));
-        assert_eq!(binding.label(), "Boat · b-123");
-        assert!(Binding::parse("boat:").is_none());
+        let binding = Binding::new(ProviderId::Instabox, "b-123");
+        assert_eq!(binding.key(), "instabox:b-123");
+        assert_eq!(Binding::parse("instabox:b-123"), Some(binding.clone()));
+        assert_eq!(binding.label(), "Instabox · b-123");
+        assert!(Binding::parse("instabox:").is_none());
         assert!(Binding::parse("nope:1").is_none());
-        assert!(Binding::parse("boat").is_none());
-        let long = Binding::new(ProviderId::E2b, "i-0123456789abcdef");
-        assert!(long.label().starts_with("E2B · i-0123456789ab"));
+        assert!(Binding::parse("instabox").is_none());
+        let long = Binding::new(ProviderId::Instabox, "i-0123456789abcdef");
+        assert!(long.label().starts_with("Instabox · i-0123456789"));
         assert!(long.label().ends_with('…'));
     }
 
     #[test]
     fn sandbox_cursor_is_compact_and_optional_fields_are_skipped() {
         let sandbox = Sandbox::new(
-            ProviderId::Daytona,
+            ProviderId::Instabox,
             "sb-1",
             SandboxState::Running,
             "started",
         )
-        .from_template(Some("daytona-default"));
-        assert_eq!(sandbox.cursor(), "daytona sb-1 running daytona-default");
+        .from_template(Some("agent-browser"));
+        assert_eq!(sandbox.cursor(), "instabox sb-1 running agent-browser");
         let json = serde_json::to_string(&sandbox).unwrap();
         assert!(!json.contains("name"));
         assert!(!json.contains("url"));

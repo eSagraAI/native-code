@@ -333,11 +333,7 @@ fn delete(arguments: &Value, service: &SandboxService) -> Result<String, String>
         "provider": provider.id(),
         "id": id,
         "deleted": true,
-        "note": if provider == ProviderId::Runloop {
-            "Runloop ends a devbox by shutting it down."
-        } else {
-            "The sandbox and its disk were removed at the provider."
-        },
+        "note": "The sandbox and its disk were removed at the provider.",
     })))
 }
 
@@ -362,17 +358,19 @@ mod tests {
             .unwrap_err()
             .contains("JSON object"));
         let error = execute("sandbox_create", &json!({}), &service).unwrap_err();
-        assert!(error.contains("boat, instabox, agent37, e2b, daytona, runloop"));
+        assert!(error.contains("instabox"));
         let error = execute("sandbox_create", &json!({"provider": "nope"}), &service).unwrap_err();
         assert!(error.contains("Unknown provider"));
-        let error = execute("sandbox_status", &json!({"provider": "boat"}), &service).unwrap_err();
+        let error =
+            execute("sandbox_status", &json!({"provider": "instabox"}), &service).unwrap_err();
         assert!(error.contains("sandbox id"));
     }
 
     #[test]
     fn disconnected_providers_explain_how_to_connect() {
         let (_dir, service) = service();
-        let error = execute("sandbox_list", &json!({"provider": "boat"}), &service).unwrap_err();
+        let error =
+            execute("sandbox_list", &json!({"provider": "instabox"}), &service).unwrap_err();
         assert!(error.contains("not connected"));
         assert!(error.contains("Settings -> Sandbox Providers"));
     }
@@ -382,9 +380,9 @@ mod tests {
         let (_dir, service) = service();
         service
             .save(
-                ProviderId::Boat,
+                ProviderId::Instabox,
                 &ConnectInput {
-                    api_key: "boat_12345678".into(),
+                    api_key: "ibk_12345678".into(),
                     enabled: true,
                     ..Default::default()
                 },
@@ -392,8 +390,8 @@ mod tests {
             .unwrap();
         let reply = execute("sandbox_providers", &json!({}), &service).unwrap();
         assert!(reply.contains("\"connected\":true"));
-        assert!(!reply.contains("boat_12345678"));
-        assert!(reply.contains("docs.boat.dev"));
+        assert!(!reply.contains("ibk_12345678"));
+        assert!(reply.contains("instabox.sh/docs"));
         assert!(!reply.contains(' '));
     }
 
