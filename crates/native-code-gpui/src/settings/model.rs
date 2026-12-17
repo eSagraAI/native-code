@@ -13,6 +13,7 @@ pub(crate) enum Section {
     Chat,
     ComputerUse,
     Providers,
+    Sandbox,
     Mcp,
     Skills,
     Monos,
@@ -37,6 +38,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Chat,
             Section::ComputerUse,
             Section::Providers,
+            Section::Sandbox,
             Section::Mcp,
             Section::Skills,
             Section::Monos,
@@ -49,7 +51,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 13] = [
+    pub(crate) const ALL: [Section; 14] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -57,6 +59,7 @@ impl Section {
         Section::Chat,
         Section::ComputerUse,
         Section::Providers,
+        Section::Sandbox,
         Section::Mcp,
         Section::Skills,
         Section::Monos,
@@ -73,6 +76,7 @@ impl Section {
             Section::Chat => "chat",
             Section::ComputerUse => "computer-use",
             Section::Providers => "providers",
+            Section::Sandbox => "sandbox",
             Section::Mcp => "mcp",
             Section::Skills => "skills",
             Section::Monos => "monos",
@@ -90,6 +94,7 @@ impl Section {
             Section::Chat => "Chat",
             Section::ComputerUse => "Computer Use",
             Section::Providers => "Providers",
+            Section::Sandbox => "Sandbox Providers",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
             Section::Monos => "Bots",
@@ -118,6 +123,9 @@ impl Section {
             }
             Section::Providers => {
                 "Provider accounts, agent CLIs Native Code can drive, and the model new sessions start with."
+            }
+            Section::Sandbox => {
+                "Cloud sandboxes your agents can create, run commands in and move files through, with the keys kept on this machine."
             }
             Section::Mcp => "Find MCP servers across providers and manage their connections.",
             Section::Skills => {
@@ -148,6 +156,9 @@ impl Section {
             Section::Providers => {
                 "account sign in login model harness claude codex gemini cli default hooks"
             }
+            Section::Sandbox => {
+                "sandbox sandboxes boat instabox agent37 e2b daytona runloop cloud machine api key connect validate exec files"
+            }
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
             }
@@ -170,6 +181,7 @@ impl Section {
             Section::Chat => "message-square",
             Section::ComputerUse => "cursor-magic",
             Section::Providers => "bot",
+            Section::Sandbox => "cloud-upload",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
             Section::Monos => "bot",
@@ -484,6 +496,18 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "browser computer use capabilities per thread bot inherit on off",
     ),
     (
+        "sandbox-enabled",
+        Section::Sandbox,
+        "Cloud sandbox tools",
+        "sandbox providers enable disable agents tools cloud machines",
+    ),
+    (
+        "sandbox-providers",
+        Section::Sandbox,
+        "Sandbox providers",
+        "boat instabox agent37 e2b daytona runloop api key connect validate url template",
+    ),
+    (
         "agent-clis",
         Section::Providers,
         "Agent CLIs",
@@ -657,6 +681,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sandbox_providers_are_searchable_by_name_key_and_tool() {
+        for query in ["sandbox", "boat", "e2b", "api key"] {
+            assert!(
+                search(query, "Wayland")
+                    .iter()
+                    .any(|result| result.section == Section::Sandbox),
+                "{query} should reach the Sandbox Providers page"
+            );
+        }
+        assert_eq!(Section::Sandbox.id(), "sandbox");
+        assert_eq!(Section::Sandbox.label(), "Sandbox Providers");
+        assert!(Section::ALL.contains(&Section::Sandbox));
     }
 
     #[test]

@@ -7,6 +7,34 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-17**.
 
+## Resultados de Sandbox Providers (2026-12-17)
+
+Pasada sobre `mc/native-5322987193978130-1797489652540` (desde `main`
+`7bd2029`): núcleo `sandbox/`, puente MCP/CLI, capacidad por hilo/Bot y página
+**Settings → Sandbox Providers**. Sin credenciales de proveedor en la máquina,
+no se contactó ninguna API real ni se gastó cuota: los adaptadores se prueban
+contra un servidor HTTP local que reproduce las respuestas documentadas.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests de core | `cargo test -p native-code-core --lib -- --test-threads=4` | **OK** — 793 pasados, 0 fallos, 2 ignorados (129 s). Con el paralelismo por defecto y la máquina muy cargada falló un test sensible al tiempo por ejecución (`browser::…fixture_workflow` y `sandbox::…daytona_toolbox…`); ambos pasan en aislamiento y el subconjunto `sandbox` pasó 43/43 en tres ejecuciones seguidas. |
+| Tests de sandbox (núcleo) | `cargo test -p native-code-core --lib sandbox` | **OK** — 43/43: registro, configuración atómica `0600`, adaptadores de los seis proveedores, herramientas, `Binding` del hilo, `id` por defecto en el puente y mock HTTP (auth, cuerpos, 401 redactado, Connect de E2B, toolbox de Daytona, UUIDv7 y polling de Runloop). |
+| Tests de UI | `cargo test -p native-code-gpui --profile native-dev sandbox` | **OK** — 6/6: búsqueda de la sección, ciclo de vida (`watch_sandbox`/`leave_sandbox`), layout de la página con los seis proveedores y sus formularios, capacidad global y el selector Environment (visibilidad, menú, asociación y vuelta a Local). |
+| Build | `cargo build --bin native-code --profile native-dev` | **OK** — binario actualizado tras el último cambio de UI. |
+| Check rápido | `npm run check:fast` | **OK** — higiene/scripts: 14 pasados, 2 omitidos (macOS), 0 fallos. |
+| Instancia aislada + capturas | `NATIVE_CODE_DATA_DIR=<tmp> native-code --dev-data --cwd <repo>`, `Ctrl+,`, clic real en la fila **Sandbox Providers**, tema cambiado desde **Appearance** | **OK** — la página pinta cabecera única, estado vacío, los seis proveedores con monograma, badge «Not connected», formulario de conexión y botones **Docs**/**Connect**; sin botones vacíos ni cabeceras duplicadas. Capturas guardadas en `docs/screenshots/sandbox-dark.png` y `sandbox-light.png` (1280×900). |
+| Selector Environment (composer) | instancia aislada con `providers.json` apuntando a un mock local de Boat + clics reales en la pill y en el menú | **OK** — la pill aparece junto a Access con «Local»; el menú lista **Local default** (marcado), **Cloud sandboxes** y las dos máquinas del mock con su estado, más **Refresh sandboxes**; al elegir `Boat · api-debug` la pill pasa a `Boat · bx_api01` y la elección se guarda en los ajustes del hilo (`agent:{id}`); al reabrir la app la asociación sigue ahí. |
+| Capturas del selector | `docs/screenshots/sandbox-environment-dark.png` y `sandbox-environment-light.png` | **OK** — menú abierto en oscuro (Local default) y en claro (sandbox asociado, marcado a la derecha). |
+| Limpieza | proceso de captura terminado por PID, mock local y directorios temporales eliminados | **OK** — sin instancias de prueba abiertas; no se tocaron las instancias ajenas del escritorio. |
+
+Notas de la pasada: las capturas muestran el estado sin conexión (no había
+claves); la validación de conexión se comprobó en los tests contra el mock, no
+contra proveedores reales. Los errores de red y de autenticación se verificaron
+con respuestas simuladas 401/404/500. No se ejecutó la suite completa
+`npm run check` ni el build release.
+
 ## Resultados de foco, auto-hide y bandeja del dock (2026-12-17)
 
 Pasada sobre `feat/dock-focus-idle` (desde `dev`/`main` `c3dbc58`, tras PR #35):

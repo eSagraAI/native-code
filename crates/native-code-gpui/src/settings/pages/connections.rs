@@ -168,7 +168,7 @@ impl SettingsView {
                     _ => {}
                 },
             ));
-            self.fields.insert(key, input);
+            self.fields.insert(key.to_owned(), input);
         }
     }
 

@@ -641,6 +641,33 @@ fn run_turn_using(
             None
         };
         let _computer_bridge = &computer_bridge;
+        // Cloud sandboxes: providers are connected in Settings, so the bridge
+        // only needs the shared service and this turn's capability.
+        let sandbox_bridge = if !settings.text_only && !raw_native_command && capabilities.sandbox {
+            match native_code_core::sandbox_bridge::Server::start_with_default(
+                summary.id,
+                settings.sandbox.clone(),
+            ) {
+                Ok(bridge) => {
+                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                    settings.environment.extend(bridge.environment(&executable));
+                    if fallback_hint {
+                        prompt = format!(
+                            "{}\n\n{prompt}",
+                            native_code_core::sandbox_bridge::cli_hint(&executable)
+                        );
+                    }
+                    Some(bridge)
+                }
+                Err(error) => {
+                    log::warn!("Cloud sandboxes are unavailable for this turn: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let _sandbox_bridge = &sandbox_bridge;
         let request = Request {
             kind,
             binary,

@@ -516,6 +516,7 @@ impl Shell {
             native_code_core::capabilities::GlobalCapabilities {
                 browser: self.workspace.preferences.browser_enabled,
                 computer: self.workspace.preferences.computer_use_enabled,
+                sandbox: self.workspace.preferences.sandbox_enabled,
             },
         );
         native_code_core::computer::configure_global(native_code_core::computer::ComputerConfig {

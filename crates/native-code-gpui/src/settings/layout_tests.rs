@@ -200,3 +200,43 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
     assert_eq!(switch.size, size(px(36.), px(20.)));
     assert!(switch.right() <= px(700.));
 }
+
+#[gpui::test]
+fn sandbox_page_lists_every_provider_with_its_connection_form(cx: &mut TestAppContext) {
+    let window = window(Section::Sandbox, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-page-header").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-row-sandbox-enabled")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-sandbox-tools")
+            .is_some()
+    );
+    for selector in [
+        "settings-sandbox-boat-key",
+        "settings-sandbox-boat-base",
+        "settings-sandbox-instabox-key",
+        "settings-sandbox-instabox-base",
+        "settings-sandbox-agent37-key",
+        "settings-sandbox-agent37-base",
+        "settings-sandbox-e2b-key",
+        "settings-sandbox-e2b-base",
+        "settings-sandbox-daytona-key",
+        "settings-sandbox-daytona-base",
+        "settings-sandbox-runloop-key",
+        "settings-sandbox-runloop-base",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered for a provider that is not connected"
+        );
+    }
+    // The optional hosts only exist where the provider documents one.
+    assert!(visual.debug_bounds("settings-sandbox-e2b-data").is_some());
+    assert!(visual.debug_bounds("settings-sandbox-boat-data").is_none());
+}

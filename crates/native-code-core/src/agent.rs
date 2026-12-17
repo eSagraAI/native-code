@@ -121,6 +121,8 @@ pub struct Settings {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub access: AccessMode,
+    /// The cloud sandbox this thread's sandbox tools target by default.
+    pub sandbox: Option<crate::sandbox::Binding>,
     pub fast: bool,
     pub service_tier: Option<String>,
     pub thinking: Option<bool>,

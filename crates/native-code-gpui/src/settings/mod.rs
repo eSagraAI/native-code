@@ -272,7 +272,7 @@ pub(crate) struct SettingsView {
     selected_project: String,
     provider_scope: String,
     mcp_filter: String,
-    fields: HashMap<&'static str, Entity<Input>>,
+    fields: HashMap<String, Entity<Input>>,
     connections: pages::ConnectionsState,
     skill_preview: Option<std::path::PathBuf>,
     skill_preview_text: Option<Result<std::sync::Arc<skill_document::DocumentData>, String>>,
@@ -287,6 +287,7 @@ pub(crate) struct SettingsView {
     accent_anchor: AnchorSlot,
     mobile: pages::MobileState,
     computer: pages::ComputerState,
+    sandbox: pages::SandboxState,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -438,11 +439,13 @@ impl SettingsView {
             accent_anchor: AnchorSlot::default(),
             mobile: pages::MobileState::default(),
             computer: pages::ComputerState::default(),
+            sandbox: pages::SandboxState::default(),
             _subscriptions: subscriptions,
         };
         this.watch_mobile(cx);
         this.watch_connections(cx);
         this.watch_computer(cx);
+        this.watch_sandbox(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
@@ -511,10 +514,12 @@ impl SettingsView {
             self.management_generation += 1;
             self.leave_mobile(cx);
             self.leave_connections(cx);
+            self.leave_sandbox(cx);
             self.section = section;
             self.watch_mobile(cx);
             self.watch_connections(cx);
             self.watch_computer(cx);
+            self.watch_sandbox(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }

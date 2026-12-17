@@ -167,6 +167,40 @@
   esquema de tools, seguridad y verificación está en
   [`COMPUTER_USE.md`](COMPUTER_USE.md).
 
+## Sandboxes en la nube
+
+- `crates/native-code-core/src/sandbox/` es el motor: `types.rs` (registro de
+  proveedores, estados normalizados, errores accionables), `config.rs`
+  (`providers.json` atómico con `0600` en Unix), `http.rs` (cliente `ureq`
+  compartido, cuerpos acotados y redacción), `service.rs` (servicio global con
+  una operación por método) y `adapters/` (un adaptador por proveedor: Boat,
+  Instabox, Agent37, E2B, Daytona y Runloop). Cada adaptador traduce sus rutas,
+  estados y cuerpos documentados al modelo común.
+- `crates/native-code-core/src/sandbox_bridge.rs` expone por turno el servidor
+  MCP stdio `sandbox-mcp` y el CLI `native-code sandbox …`, con el mismo patrón
+  de capability efímera que el navegador: un socket loopback, token por sesión,
+  validación de tamaño y `sandbox_docs` como guía. El runtime arranca el bridge
+  solo si la capacidad `Sandbox` está activa y hay servicio global.
+- `crates/native-code-core/src/capabilities.rs` suma `Sandbox` al modelo único
+  (override por hilo → Bot → global, `sandbox_enabled=true` por defecto). Los
+  `provider.rs`/`acp.rs` inyectan el MCP o la referencia al CLI junto a las
+  instrucciones del sistema.
+- El composer gana un selector **Environment** (`ComposerMenu::Environment` en
+  `conversation.rs`) que asocia un sandbox al hilo. La elección es
+  `sandbox::Binding` dentro de `agent::Settings`, así que se guarda con
+  `configure_agent` y se restaura con el resto de ajustes del hilo sin tocar
+  `providers.json`. `SandboxService::list_all` alimenta el menú desde
+  `background_executor` con caché de 60 s; el runtime pasa el binding a
+  `sandbox_bridge::Server::start_with_default`, que rellena el `id` omitido en
+  las siete herramientas que actúan sobre un sandbox.
+- `crates/native-code-gpui/src/settings/pages/sandbox.rs` (Settings → Sandbox
+  Providers) dibuja la lista de proveedores con monograma y estado, el
+  formulario de conexión (clave, base URL, sandbox host, template, región),
+  validación, alta/baja de sandboxes, parada, borrado y copia de URL. Todo el
+  trabajo de red corre en `background_executor`; la página no guarda la clave
+  más allá del campo de entrada. El detalle de API, límites y seguridad está en
+  [`SANDBOXES.md`](SANDBOXES.md).
+
 ## Proveedores y transporte
 
 Los transportes viven en `crates/native-code-core/src/provider/` y reutilizan la

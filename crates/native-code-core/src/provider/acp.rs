@@ -115,6 +115,11 @@ impl Protocol {
             {
                 list.extend(computer.iter().cloned());
             }
+            if let Some(sandbox) =
+                crate::sandbox_bridge::acp_servers(&settings.environment).as_array()
+            {
+                list.extend(sandbox.iter().cloned());
+            }
         }
         if let (Some(list), Some(app)) = (
             servers.as_array_mut(),

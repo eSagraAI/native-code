@@ -220,10 +220,37 @@ fn main() {
         }
         return;
     }
+    if cli_args.first().is_some_and(|a| a == "sandbox-mcp") {
+        if let Err(error) = native_code_core::sandbox_bridge::mcp_stdio() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if cli_args.first().is_some_and(|a| a == "computer-mcp") {
         if let Err(error) = native_code_core::computer_bridge::mcp_stdio() {
             eprintln!("{error}");
             std::process::exit(1);
+        }
+        return;
+    }
+    if cli_args.first().is_some_and(|a| a == "sandbox") {
+        match native_code_core::sandbox_bridge::client(&cli_args[1..]) {
+            Ok(value) => {
+                if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
+                    println!("{text}");
+                } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
+                    println!("{help}");
+                } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
+                    println!("{guide}");
+                } else {
+                    println!("{value}");
+                }
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
         }
         return;
     }

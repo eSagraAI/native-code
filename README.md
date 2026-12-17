@@ -326,6 +326,7 @@ Las reglas completas, plantillas y convenciones están en
 | [`docs/TODOS.md`](docs/TODOS.md) | To-dos nativos: modelo, tablero, acciones `todos.*`, hilos vinculados, migración de Notes y capturas. |
 | [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | Artifacts nativos: tipos, publicación desde hilos, tarjetas, visor, versiones y límites. |
 | [`docs/BROWSER.md`](docs/BROWSER.md) | Navegador integrado, tools CDP, PiP, anotaciones y seguridad. |
+| [`docs/SANDBOXES.md`](docs/SANDBOXES.md) | Sandboxes en la nube: proveedores, conexión, tools, CLI/MCP y límites. |
 | [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) | Limitaciones conocidas de la base importada. |
 | [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Estado de las conexiones SSH/host y del enlace móvil; deuda y plan F4. |
 | [`docs/VISUALS.md`](docs/VISUALS.md) | API de visuales interactivos para agentes y límites del intérprete. |

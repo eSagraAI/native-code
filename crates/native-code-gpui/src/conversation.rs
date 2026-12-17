@@ -111,6 +111,8 @@ enum ComposerMenu {
     /// ModelPicker's recent models, on right-click or `App: Switch Model`.
     Recent,
     Access,
+    /// The cloud sandbox this thread's tools target, or Local default.
+    Environment,
     Account,
     Workspace,
     /// A Mono's model setting pill: 0 is effort, then each model control.
@@ -235,6 +237,17 @@ pub(crate) struct Conversation {
     workspace_anchor: AnchorSlot,
     git_action_anchor: AnchorSlot,
     capabilities_anchor: AnchorSlot,
+    environment_anchor: AnchorSlot,
+    /// The sandboxes the Environment menu offers, once loaded.
+    sandbox_choices: Option<Vec<native_code_core::sandbox::Sandbox>>,
+    sandbox_loading: bool,
+    sandbox_loaded_at: Option<std::time::Instant>,
+    /// Why the last sandbox listing failed, shown inside the Environment menu.
+    sandbox_error: Option<String>,
+    /// A provider is connected, so the Environment pill has something to show.
+    sandbox_offer: bool,
+    /// Cloud sandbox tools are on for this thread.
+    sandbox_capable: bool,
     /// Files this session's edit tools changed, across its whole history.
     session_edits: Vec<String>,
     /// Where `session_edits` stand in Git: uncommitted ones show the pill.
@@ -716,6 +729,13 @@ impl Conversation {
             workspace_anchor: AnchorSlot::default(),
             git_action_anchor: AnchorSlot::default(),
             capabilities_anchor: AnchorSlot::default(),
+            environment_anchor: AnchorSlot::default(),
+            sandbox_choices: None,
+            sandbox_loading: false,
+            sandbox_loaded_at: None,
+            sandbox_error: None,
+            sandbox_offer: false,
+            sandbox_capable: false,
             session_edits: Vec::new(),
             session_git: Default::default(),
             session_unpushed: false,
@@ -774,6 +794,11 @@ impl Conversation {
         let store = self.store.clone();
         let id = self.summary.id;
         let mono = self.settings.mono.is_some();
+        let bot_caps = self
+            .settings
+            .mono
+            .as_ref()
+            .map(|context| context.mono.capabilities);
         let work = cx.background_executor().spawn(async move {
             let settings = locked(&store).and_then(|s| s.agent_settings(id));
             (
@@ -797,12 +822,26 @@ impl Conversation {
                 locked(&store).and_then(|s| s.context_usage(id)),
                 locked(&store).and_then(|s| s.follow_ups(id)),
                 locked(&store).and_then(|s| s.history_before(id)),
+                native_code_core::sandbox::global()
+                    .map(|service| service.providers().iter().any(|provider| provider.has_key))
+                    .unwrap_or(false),
+                {
+                    use native_code_core::capabilities::{Capability, resolve};
+                    let thread = locked(&store)
+                        .and_then(|s| s.session_capabilities(id))
+                        .unwrap_or_default();
+                    resolve(native_code_core::capabilities::global(), thread, bot_caps)
+                        .get(Capability::Sandbox)
+                },
             )
         });
         cx.spawn(async move |this, cx| {
-            let (result, settings, context, follow_ups, before) = work.await;
+            let (result, settings, context, follow_ups, before, sandbox_offer, sandbox_capable) =
+                work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
+                this.sandbox_offer = sandbox_offer;
+                this.sandbox_capable = sandbox_capable;
                 this.context = context.ok().flatten();
                 match follow_ups {
                     Ok(state) => {
@@ -2124,6 +2163,7 @@ impl Conversation {
                         if let Err(error) = result {
                             self.status = error;
                         }
+                        self.refresh_sandbox_capable();
                         cx.emit(SessionChanged);
                         cx.notify();
                     }
@@ -2138,6 +2178,31 @@ impl Conversation {
                     }
                     _ => {}
                 }
+            }
+            return;
+        }
+        if let Some(choice) = id.strip_prefix("environment:") {
+            let mut changed = false;
+            match choice {
+                "local" => {
+                    changed = self.settings.sandbox.take().is_some();
+                }
+                "refresh" => {
+                    self.load_sandboxes(true, cx);
+                    return;
+                }
+                _ => {
+                    if let Some(binding) = native_code_core::sandbox::Binding::parse(choice)
+                        && self.settings.sandbox.as_ref() != Some(&binding)
+                    {
+                        self.settings.sandbox = Some(binding);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.save_settings(cx);
+                cx.notify();
             }
             return;
         }
@@ -2502,6 +2567,7 @@ impl Conversation {
             ComposerMenu::Workspace => &self.workspace_anchor,
             ComposerMenu::GitActions => &self.git_action_anchor,
             ComposerMenu::Capabilities => &self.capabilities_anchor,
+            ComposerMenu::Environment => &self.environment_anchor,
             ComposerMenu::Setting(ix) => self
                 .mono_ui
                 .setting_anchors
@@ -2534,6 +2600,9 @@ impl Conversation {
             .update(cx, |completion, cx| completion.dismiss(cx));
         self.git_picker = None;
         self.git_events = None;
+        if kind == ComposerMenu::Environment {
+            self.load_sandboxes(false, cx);
+        }
         let mut events = Vec::new();
         let (label, items, width, style) = self.menu_items(kind, &mut events, window, cx);
         // The recent models open on the current one.
@@ -2589,6 +2658,12 @@ impl Conversation {
     ) -> (&'static str, Vec<MenuItem>, f32, MenuStyle) {
         let provider = Kind::from_id(&self.summary.provider);
         match kind {
+            ComposerMenu::Environment => (
+                "Environment",
+                self.environment_items(),
+                280.,
+                MenuStyle::Composer,
+            ),
             ComposerMenu::Account => {
                 let items = crate::accounts::get(cx)
                     .map(|center| {
@@ -2790,6 +2865,156 @@ impl Conversation {
     /// Menu for Browser / Computer Use overrides: thread override, plus Bot
     /// default when this conversation belongs to a Bot. Effective values follow
     /// thread → Bot → global and are shown in each section header.
+    fn environment_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.environment_visible() {
+            return None;
+        }
+        let label = self.environment_label();
+        Some(
+            tool_pill("composer-environment", "Environment")
+                .debug_selector(|| "composer-environment".into())
+                .bg(gpui::transparent_black())
+                .px(px(8.))
+                .aria_label(format!("Environment, {label}"))
+                .aria_expanded(self.menu_is(ComposerMenu::Environment))
+                .child(self.environment_anchor.probe())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_menu(ComposerMenu::Environment, window, cx)
+                }))
+                .child(icon("cloud-upload", 14.).text_color(content(0.55)))
+                .child(pill_label(label))
+                .child(icon("chevron-down", 12.))
+                .into_any_element(),
+        )
+    }
+
+    /// Re-reads the thread's effective cloud sandbox capability after a change.
+    fn refresh_sandbox_capable(&mut self) {
+        use native_code_core::capabilities::{Capability, resolve};
+        let thread = crate::runtime::locked(&self.store)
+            .and_then(|store| store.session_capabilities(self.summary.id))
+            .unwrap_or_default();
+        let bot = self
+            .settings
+            .mono
+            .as_ref()
+            .map(|context| context.mono.capabilities);
+        self.sandbox_capable =
+            resolve(native_code_core::capabilities::global(), thread, bot).get(Capability::Sandbox);
+    }
+
+    /// Whether the composer shows the Environment pill: a bound sandbox can
+    /// always be unbound, otherwise cloud sandboxes must be on and connected.
+    fn environment_visible(&self) -> bool {
+        self.settings.sandbox.is_some() || (self.sandbox_capable && self.sandbox_offer)
+    }
+
+    fn environment_label(&self) -> String {
+        self.settings
+            .sandbox
+            .as_ref()
+            .map(native_code_core::sandbox::Binding::label)
+            .unwrap_or_else(|| "Local".into())
+    }
+
+    fn environment_items(&self) -> Vec<MenuItem> {
+        use native_code_core::sandbox::Binding;
+        let current = self.settings.sandbox.as_ref();
+        let mut items = vec![
+            MenuAction::new("environment:local", "Local default")
+                .checked(current.is_none())
+                .into(),
+        ];
+        if self.sandbox_loading {
+            items.push(MenuItem::Header("Looking for sandboxes…".into()));
+        } else if let Some(sandboxes) = self.sandbox_choices.as_deref() {
+            if sandboxes.is_empty() {
+                items.push(MenuItem::Header(
+                    "No sandboxes yet. Create one in Settings → Sandbox Providers.".into(),
+                ));
+            } else {
+                items.push(MenuItem::Separator);
+                items.push(MenuItem::Header("Cloud sandboxes".into()));
+                for sandbox in sandboxes {
+                    let binding = Binding::new(sandbox.provider, sandbox.id.clone());
+                    let mut name = sandbox.name.clone().unwrap_or_else(|| sandbox.id.clone());
+                    if name.chars().count() > 28 {
+                        name = name.chars().take(27).collect::<String>() + "…";
+                    }
+                    items.push(
+                        MenuAction::new(
+                            format!("environment:{}", binding.key()),
+                            format!("{} · {name}", sandbox.provider.label()),
+                        )
+                        .value(sandbox.state.label())
+                        .checked(current == Some(&binding))
+                        .into(),
+                    );
+                }
+            }
+        }
+        if let Some(error) = &self.sandbox_error {
+            items.push(MenuItem::Header(error.clone().into()));
+        }
+        items.push(MenuItem::Separator);
+        items.push(MenuAction::new("environment:refresh", "Refresh sandboxes").into());
+        items
+    }
+
+    /// Lists the connected providers' sandboxes off the UI thread. A short
+    /// cache keeps reopening the menu cheap; `force` is the Refresh row.
+    fn load_sandboxes(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.sandbox_loading {
+            return;
+        }
+        let fresh = self
+            .sandbox_loaded_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60));
+        if !force && fresh && self.sandbox_choices.is_some() {
+            return;
+        }
+        let Some(service) = native_code_core::sandbox::global() else {
+            return;
+        };
+        self.sandbox_offer = service.providers().iter().any(|provider| provider.has_key);
+        self.sandbox_loading = true;
+        cx.notify();
+        let work = cx.background_executor().spawn(async move {
+            let mut sandboxes = Vec::new();
+            let mut errors = Vec::new();
+            for (provider, result) in service.list_all() {
+                match result {
+                    Ok(mut list) => sandboxes.append(&mut list),
+                    Err(error) => errors.push(format!("{}: {error}", provider.label())),
+                }
+            }
+            (sandboxes, errors)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.sandbox_loading = false;
+                this.sandbox_loaded_at = Some(std::time::Instant::now());
+                this.sandbox_choices = Some(result.0);
+                this.sandbox_error = (!result.1.is_empty()).then(|| result.1.join(" · "));
+                this.sync_environment_menu(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Keeps an open Environment menu in step with a listing that just landed.
+    fn sync_environment_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.menu_is(ComposerMenu::Environment) {
+            return;
+        }
+        let items = self.environment_items();
+        if let Some(open) = &self.menu {
+            open.menu.update(cx, |menu, cx| menu.set_items(items, cx));
+        }
+    }
+
     fn capability_menu_items(&self) -> Vec<MenuItem> {
         use native_code_core::capabilities::{Capability, CapabilityOverride, resolve};
         let global = native_code_core::capabilities::global();
@@ -3267,6 +3492,7 @@ impl Conversation {
                                             .child(pill_label(self.settings.access.label()))
                                             .child(icon("chevron-down", 12.)),
                                     )
+                                    .children(self.environment_pill(cx))
                                     .child(
                                         tool_pill("composer-tools", "Tools")
                                             .debug_selector(|| "composer-tools".into())
@@ -4769,6 +4995,46 @@ mod menu_tests {
             .unwrap();
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("provider-status").is_some());
+    }
+
+    #[gpui::test]
+    fn the_environment_menu_binds_a_sandbox_to_the_thread(cx: &mut TestAppContext) {
+        use native_code_core::sandbox::{Binding, ProviderId, Sandbox, SandboxState};
+        let window = conversation(cx);
+        window
+            .update(cx, |c, _, cx| {
+                assert!(!c.environment_visible());
+                c.sandbox_capable = true;
+                assert!(!c.environment_visible(), "no provider is connected yet");
+                c.sandbox_offer = true;
+                assert!(c.environment_visible());
+                assert_eq!(c.environment_label(), "Local");
+                assert_eq!(c.environment_items().len(), 3);
+                c.sandbox_loading = true;
+                assert_eq!(c.environment_items().len(), 4);
+                c.sandbox_loading = false;
+                c.sandbox_choices = Some(vec![
+                    Sandbox::new(ProviderId::Boat, "b-1", SandboxState::Running, "running")
+                        .named(Some("api-debug".into())),
+                ]);
+                assert_eq!(c.environment_items().len(), 6);
+                c.menu_choice("environment:boat:b-1", cx);
+                assert_eq!(
+                    c.settings.sandbox,
+                    Some(Binding::new(ProviderId::Boat, "b-1"))
+                );
+                assert_eq!(c.environment_label(), "Boat · b-1");
+                c.menu_choice("environment:nope:1", cx);
+                assert_eq!(
+                    c.settings.sandbox,
+                    Some(Binding::new(ProviderId::Boat, "b-1"))
+                );
+                c.menu_choice("environment:local", cx);
+                assert!(c.settings.sandbox.is_none());
+                assert!(c.environment_visible(), "the offer survives unbinding");
+            })
+            .unwrap();
+        cx.run_until_parked();
     }
 
     #[gpui::test]

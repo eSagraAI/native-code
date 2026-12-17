@@ -937,6 +937,11 @@ impl Shell {
                 ))
                 .expect("start integrated browser service")
             });
+        // Sandbox provider connections live beside the app data; the service is
+        // shared by Settings and by every turn's capability bridge.
+        if let Err(error) = native_code_core::sandbox::init_global(remote_dir.join("sandbox")) {
+            log::warn!("Sandbox providers are unavailable: {error}");
+        }
         let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
             .unwrap_or_else(|_| {
                 Arc::new(

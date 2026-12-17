@@ -11,6 +11,7 @@ mod mcp;
 mod mobile;
 mod monos;
 mod providers;
+mod sandbox;
 mod skills;
 mod worktrees;
 
@@ -20,6 +21,7 @@ pub(crate) use computer::ComputerState;
 pub(super) use connections::ConnectionsState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
+pub(crate) use sandbox::SandboxState;
 
 use super::{Section, SettingsView};
 use gpui::{AnyElement, Context, Window};
@@ -40,6 +42,7 @@ impl SettingsView {
             Section::Chat => self.chat_page(cx),
             Section::ComputerUse => self.computer_page(cx),
             Section::Providers => self.providers_page(cx),
+            Section::Sandbox => self.sandbox_page(cx),
             Section::Mcp => self.mcp_page(cx),
             Section::Skills => self.skills_page(cx),
             Section::Monos => self.monos_page(cx),

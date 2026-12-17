@@ -11,15 +11,17 @@ use std::sync::{LazyLock, RwLock};
 pub enum Capability {
     Browser,
     Computer,
+    Sandbox,
 }
 
 impl Capability {
-    pub const ALL: [Self; 2] = [Self::Browser, Self::Computer];
+    pub const ALL: [Self; 3] = [Self::Browser, Self::Computer, Self::Sandbox];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Browser => "browser",
             Self::Computer => "computer",
+            Self::Sandbox => "sandbox",
         }
     }
 
@@ -27,6 +29,7 @@ impl Capability {
         match self {
             Self::Browser => "Browser",
             Self::Computer => "Computer Use",
+            Self::Sandbox => "Cloud Sandboxes",
         }
     }
 
@@ -34,6 +37,7 @@ impl Capability {
         match id {
             "browser" => Some(Self::Browser),
             "computer" => Some(Self::Computer),
+            "sandbox" => Some(Self::Sandbox),
             _ => None,
         }
     }
@@ -97,6 +101,8 @@ pub struct CapabilityOverrides {
     pub browser: CapabilityOverride,
     #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
     pub computer: CapabilityOverride,
+    #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
+    pub sandbox: CapabilityOverride,
 }
 
 impl CapabilityOverrides {
@@ -104,6 +110,7 @@ impl CapabilityOverrides {
         match capability {
             Capability::Browser => self.browser,
             Capability::Computer => self.computer,
+            Capability::Sandbox => self.sandbox,
         }
     }
 
@@ -111,6 +118,7 @@ impl CapabilityOverrides {
         match capability {
             Capability::Browser => self.browser = value,
             Capability::Computer => self.computer = value,
+            Capability::Sandbox => self.sandbox = value,
         }
     }
 
@@ -126,6 +134,7 @@ impl CapabilityOverrides {
 pub struct GlobalCapabilities {
     pub browser: bool,
     pub computer: bool,
+    pub sandbox: bool,
 }
 
 impl Default for GlobalCapabilities {
@@ -133,6 +142,7 @@ impl Default for GlobalCapabilities {
         Self {
             browser: true,
             computer: false,
+            sandbox: true,
         }
     }
 }
@@ -159,8 +169,10 @@ impl CapabilitySource {
 pub struct EffectiveCapabilities {
     pub browser: bool,
     pub computer: bool,
+    pub sandbox: bool,
     pub browser_source: CapabilitySource,
     pub computer_source: CapabilitySource,
+    pub sandbox_source: CapabilitySource,
 }
 
 impl EffectiveCapabilities {
@@ -168,6 +180,7 @@ impl EffectiveCapabilities {
         match capability {
             Capability::Browser => self.browser,
             Capability::Computer => self.computer,
+            Capability::Sandbox => self.sandbox,
         }
     }
 
@@ -175,6 +188,7 @@ impl EffectiveCapabilities {
         match capability {
             Capability::Browser => self.browser_source,
             Capability::Computer => self.computer_source,
+            Capability::Sandbox => self.sandbox_source,
         }
     }
 }
@@ -205,11 +219,14 @@ pub fn resolve(
     let (browser, browser_source) = resolve_one(Capability::Browser, global.browser, thread, bot);
     let (computer, computer_source) =
         resolve_one(Capability::Computer, global.computer, thread, bot);
+    let (sandbox, sandbox_source) = resolve_one(Capability::Sandbox, global.sandbox, thread, bot);
     EffectiveCapabilities {
         browser,
         computer,
+        sandbox,
         browser_source,
         computer_source,
+        sandbox_source,
     }
 }
 
@@ -290,32 +307,45 @@ mod tests {
         let global = GlobalCapabilities {
             browser: true,
             computer: false,
+            sandbox: true,
         };
         let inherit = CapabilityOverrides::default();
         let resolved = resolve(global, inherit, None);
         assert!(resolved.browser);
         assert!(!resolved.computer);
         assert_eq!(resolved.browser_source, CapabilitySource::Global);
+        assert!(resolved.sandbox);
+        assert_eq!(resolved.sandbox_source, CapabilitySource::Global);
 
         let bot = CapabilityOverrides {
             browser: CapabilityOverride::Off,
             computer: CapabilityOverride::On,
+            ..Default::default()
         };
         let resolved = resolve(global, inherit, Some(bot));
         assert!(!resolved.browser);
         assert!(resolved.computer);
         assert_eq!(resolved.browser_source, CapabilitySource::Bot);
         assert_eq!(resolved.computer_source, CapabilitySource::Bot);
+        assert!(resolved.sandbox);
 
         let thread = CapabilityOverrides {
             browser: CapabilityOverride::On,
             computer: CapabilityOverride::Off,
+            ..Default::default()
         };
         let resolved = resolve(global, thread, Some(bot));
         assert!(resolved.browser);
         assert!(!resolved.computer);
         assert_eq!(resolved.browser_source, CapabilitySource::Thread);
         assert_eq!(resolved.computer_source, CapabilitySource::Thread);
+        let mut caps = CapabilityOverrides::default();
+        caps.set(Capability::Sandbox, CapabilityOverride::Off);
+        let resolved = resolve(global, caps, None);
+        assert!(!resolved.sandbox);
+        assert_eq!(resolved.sandbox_source, CapabilitySource::Thread);
+        assert_eq!(Capability::from_id("sandbox"), Some(Capability::Sandbox));
+        assert_eq!(Capability::ALL.len(), 3);
     }
 
     #[test]

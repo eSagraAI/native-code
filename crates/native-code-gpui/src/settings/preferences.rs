@@ -27,6 +27,8 @@ pub(crate) struct Preferences {
     pub browser_enabled: bool,
     /// Native Windows Computer Use (Cua Driver) enabled by default.
     pub computer_use_enabled: bool,
+    /// Cloud sandbox providers exposed to agents by default.
+    pub sandbox_enabled: bool,
     /// Cua Driver permission mode: "standard" or "bounded".
     pub computer_permission_mode: String,
     /// Non-intrusive background-only mode: no focus steal, real pointer or
@@ -152,6 +154,7 @@ impl Default for Preferences {
             working_agents: true,
             browser_enabled: true,
             computer_use_enabled: false,
+            sandbox_enabled: true,
             computer_permission_mode: "standard".into(),
             computer_background_only: true,
             computer_use_preview: true,

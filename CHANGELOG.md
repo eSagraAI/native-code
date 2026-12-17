@@ -9,6 +9,23 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Sandbox Providers: sandboxes en la nube desde el agente**: Native Code se
+  conecta directamente a seis proveedores (Boat, Instabox, Agent37, E2B,
+  Daytona y Runloop) con sus APIs HTTPS documentadas —clave por proveedor,
+  validación de conexión, lista de sandboxes, crear/parar/borrar, ejecutar
+  comandos y leer/escribir ficheros—. Settings estrena **Sandbox Providers**
+  con monograma y estado por proveedor, formulario de conexión (API key, base
+  URL, sandbox host, template y región/dominio), validación, lista de máquinas
+  con acciones y estados vacío/cargando/error en claro y oscuro. Los turnos
+  reciben las tools `sandbox_*` por MCP (`native_code_sandbox`) y CLI
+  (`native-code sandbox …`), con salidas compactas, errores accionables, claves
+  redactadas y borrado marcado como destructivo; el composer añade un selector
+  **Environment** que asocia un sandbox al hilo (Local default o una máquina
+  concreta) y hace opcional su `id` en las herramientas; la capacidad **Cloud
+  sandboxes** se puede desactivar por hilo o Bot como Browser y Computer Use.
+  Conexiones en `<datos>/sandbox/providers.json` (`0600` en Unix); guía completa
+  en [`docs/SANDBOXES.md`](docs/SANDBOXES.md) y capturas en
+  `docs/screenshots/sandbox-dark.png` y `sandbox-light.png`.
 - **Dock sin marco, popup de hilo y conversación de Bots**: se elimina el marco
   negro de la ventana transparente del dock (en Windows las ventanas `PopUp`
   usan `WS_POPUP` sin marco no cliente y DWM no dibuja borde ni redondeo; la
