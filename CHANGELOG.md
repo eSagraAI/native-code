@@ -235,6 +235,24 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Instabox contra su API real y snapshots propios**: crear, parar y borrar
+  envían una `Idempotency-Key` nueva por acción (1–200 ASCII imprimibles) y
+  tratan la respuesta `202` como una operación asíncrona, sondeando
+  `GET /v1/operations/{id}?wait=25s` hasta `succeeded`/`failed` antes de
+  devolver el sandbox correcto (o el error de la operación); el borrado envía
+  `X-Confirm-Delete` con el id. El listado sigue `nextCursor` y el adaptador
+  interpreta los códigos de error anidados (`error.code`/`error.hint`). Un id
+  de snapshot (`sn_…`/`im_…`) guardado como template en Settings se envía como
+  `snapshotId` en lugar de `templateId`, así que los snapshots propios del
+  usuario crean sandboxes; si una plantilla se rechaza, **Validate** y crear
+  muestran un error accionable con las plantillas creables obtenidas de
+  `GET /v1/templates` y el enlace a **Settings → Sandbox Providers**. El
+  selector **Environment** del composer refleja al instante proveedores
+  conectados o desconectados en Settings, y `native-code sandbox …` funciona
+  también desde una terminal sin capability de turno leyendo las conexiones
+  locales (`<datos>/sandbox/providers.json`). Verificado con un smoke test real
+  en Instabox (sandbox creado desde el snapshot propio, exec, upload/download,
+  status, stop y delete; sandbox eliminado al terminar).
 - **Foco, auto-hide y bandeja del dock superior**: en Windows, redimensionar
   una ventana GPUI (`WindowsWindow::resize`) usa ahora
   `SWP_NOACTIVATE | SWP_NOZORDER`, así que expandir/encoger el dock por hover,

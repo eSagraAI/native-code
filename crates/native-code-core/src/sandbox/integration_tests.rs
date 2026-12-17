@@ -37,32 +37,77 @@ struct Mock {
     stop: Arc<AtomicBool>,
 }
 
+/// A route whose replies change on each call (a running operation that later
+/// succeeds, or a paginated list).
+struct Sequence {
+    method: &'static str,
+    path: String,
+    status: u16,
+    content_type: &'static str,
+    bodies: Mutex<Vec<&'static str>>,
+}
+
+impl Sequence {
+    fn new(method: &'static str, path: &str, bodies: &[&'static str]) -> Self {
+        Self {
+            method,
+            path: path.into(),
+            status: 200,
+            content_type: "application/json",
+            bodies: Mutex::new(bodies.to_vec()),
+        }
+    }
+
+    fn next(&self) -> Option<(u16, &'static str, &'static str)> {
+        let mut bodies = self.bodies.lock().unwrap();
+        if bodies.is_empty() {
+            return None;
+        }
+        let body = if bodies.len() > 1 {
+            bodies.remove(0)
+        } else {
+            bodies[0]
+        };
+        Some((self.status, self.content_type, body))
+    }
+}
+
 impl Mock {
     fn start(routes: Vec<Route>) -> Self {
+        Self::start_with_sequences(routes, Vec::new())
+    }
+
+    fn start_with_sequences(routes: Vec<Route>, sequences: Vec<Sequence>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        Self::serve(listener, address, routes)
+        Self::serve(listener, address, routes, sequences)
     }
 
     /// Binds a previously chosen address, for replies that must name the
     /// server's own URL.
     fn at(address: SocketAddr, routes: Vec<Route>) -> Self {
         let listener = TcpListener::bind(address).unwrap();
-        Self::serve(listener, address, routes)
+        Self::serve(listener, address, routes, Vec::new())
     }
 
-    fn serve(listener: TcpListener, address: SocketAddr, routes: Vec<Route>) -> Self {
+    fn serve(
+        listener: TcpListener,
+        address: SocketAddr,
+        routes: Vec<Route>,
+        sequences: Vec<Sequence>,
+    ) -> Self {
         listener.set_nonblocking(true).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let log = requests.clone();
         let owner = stop.clone();
         let routes = Arc::new(routes);
+        let sequences = Arc::new(sequences);
         thread::spawn(move || {
             while !owner.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        let _ = serve(stream, &routes, &log);
+                        let _ = serve(stream, &routes, &sequences, &log);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -112,6 +157,7 @@ impl Drop for Mock {
 fn serve(
     stream: TcpStream,
     routes: &[Route],
+    sequences: &[Sequence],
     log: &Arc<Mutex<Vec<Recorded>>>,
 ) -> Result<(), std::io::Error> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -153,17 +199,18 @@ fn serve(
         headers,
         body: body.clone(),
     });
+    let sequenced = sequences
+        .iter()
+        .find(|sequence| sequence.method == method && sequence.path == path)
+        .and_then(Sequence::next);
     let route = routes
         .iter()
         .find(|route| route.method == method && route.path == path);
     let mut stream = stream;
-    let (status, content_type, body) = match route {
-        Some(route) => (route.status, route.content_type, route.body.clone()),
-        None => (
-            404,
-            "application/json",
-            r#"{"message":"no route"}"#.to_owned(),
-        ),
+    let (status, content_type, body) = match (sequenced, route) {
+        (Some(reply), _) => reply,
+        (None, Some(route)) => (route.status, route.content_type, route.body.as_str()),
+        (None, None) => (404, "application/json", r#"{"message":"no route"}"#),
     };
     let head = format!(
         "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -199,12 +246,16 @@ fn status_route(
     }
 }
 
+fn accepted(method: &'static str, path: impl Into<String>, body: impl Into<String>) -> Route {
+    status_route(method, path, 202, body)
+}
+
 fn connect(service: &SandboxService, provider: ProviderId, base: &Mock, data: &Mock) {
     service
         .save(
             provider,
             &ConnectInput {
-                api_key: "test_key_123456".into(),
+                api_key: "example_test_key_123456".into(),
                 base_url: base.url(""),
                 data_url: data.url(""),
                 region: String::new(),
@@ -271,7 +322,7 @@ fn boat_speaks_its_documented_api() {
         .save(
             ProviderId::Boat,
             &ConnectInput {
-                api_key: "test_key_123456".into(),
+                api_key: "example_test_key_123456".into(),
                 base_url: mock.url("/api/v1"),
                 enabled: true,
                 ..ConnectInput::default()
@@ -335,7 +386,7 @@ fn boat_speaks_its_documented_api() {
     assert_eq!(body["timeoutSeconds"], 30);
     assert_eq!(
         commands.headers.get("authorization").map(String::as_str),
-        Some("Bearer test_key_123456")
+        Some("Bearer example_test_key_123456")
     );
     let written = mock.request("PUT", "/api/v1/sandboxes/bx_23456789/files");
     let body: serde_json::Value = serde_json::from_slice(&written.body).unwrap();
@@ -354,38 +405,263 @@ fn boat_speaks_its_documented_api() {
 
 #[test]
 fn instabox_speaks_its_documented_api() {
+    const MACHINE_RUNNING: &str = r#"{"id":"mach_1","name":"Build","state":"running","createdAt":"2026-05-31T12:00:00Z","spec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"template":{"id":"agent-browser","version":"1","digest":"sha256:x"}}"#;
+    let mock = Mock::start_with_sequences(
+        vec![
+            route("GET", "/v1/machines/mach_1", MACHINE_RUNNING),
+            accepted(
+                "POST",
+                "/v1/machines",
+                r#"{"id":"op_create","machineId":"mach_1","type":"create","state":"queued","error":null}"#,
+            ),
+            route(
+                "POST",
+                "/v1/machines/mach_1/exec",
+                r#"{"exitCode":0,"stdout":"ok\n","stderr":"","timedOut":false,"truncated":false}"#,
+            ),
+            route("GET", "/v1/machines/mach_1/files/content", "binary"),
+            route(
+                "PUT",
+                "/v1/machines/mach_1/files",
+                r#"{"path":"/tmp/a","size":5,"sha256":"abc","mode":"0644","created":true}"#,
+            ),
+            route(
+                "GET",
+                "/v1/machines/mach_1/ports",
+                r#"{"enabled":true,"ports":[{"port":3000,"url":"https://mach-3000.instabox.sh","access":"public"}]}"#,
+            ),
+            accepted(
+                "POST",
+                "/v1/machines/mach_1/stop",
+                r#"{"id":"op_stop","machineId":"mach_1","type":"stop","state":"queued","error":null}"#,
+            ),
+            accepted(
+                "DELETE",
+                "/v1/machines/mach_1",
+                r#"{"id":"op_delete","machineId":"mach_1","type":"delete","state":"queued","error":null}"#,
+            ),
+        ],
+        vec![
+            Sequence::new(
+                "GET",
+                "/v1/machines",
+                &[
+                    r#"{"machines":[{"id":"mach_1","name":"Build","state":"running","createdAt":"2026-05-31T12:00:00Z","spec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"template":{"id":"agent-browser","version":"1","digest":"sha256:x"}}],"nextCursor":"cursor-2"}"#,
+                    r#"{"machines":[{"id":"mach_2","name":"Other","state":"stopped","spec":{"vcpus":2,"memMiB":4096,"persistentDiskGiB":20},"template":{"id":"ci","version":"1","digest":"sha256:y"}}],"nextCursor":null}"#,
+                ],
+            ),
+            Sequence::new(
+                "GET",
+                "/v1/operations/op_create",
+                &[
+                    r#"{"id":"op_create","machineId":"mach_1","type":"create","state":"running","error":null}"#,
+                    r#"{"id":"op_create","machineId":"mach_1","type":"create","state":"succeeded","error":null}"#,
+                ],
+            ),
+            Sequence::new(
+                "GET",
+                "/v1/operations/op_stop",
+                &[
+                    r#"{"id":"op_stop","machineId":"mach_1","type":"stop","state":"running","error":null}"#,
+                    r#"{"id":"op_stop","machineId":"mach_1","type":"stop","state":"succeeded","error":null,"machine":{"id":"mach_1","name":"Build","state":"stopped","createdAt":"2026-05-31T12:00:00Z","spec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"template":{"id":"agent-browser","version":"1","digest":"sha256:x"}}}"#,
+                ],
+            ),
+            Sequence::new(
+                "GET",
+                "/v1/operations/op_delete",
+                &[
+                    r#"{"id":"op_delete","machineId":"mach_1","type":"delete","state":"succeeded","error":null}"#,
+                ],
+            ),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+    service
+        .save(
+            ProviderId::Instabox,
+            &ConnectInput {
+                api_key: "ibk_example_123".into(),
+                base_url: mock.url("/v1"),
+                template: "agent-browser".into(),
+                enabled: true,
+                ..ConnectInput::default()
+            },
+        )
+        .unwrap();
+
+    let list = service.list(ProviderId::Instabox).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].size.as_deref(), Some("4 vCPU · 8 GiB"));
+    assert_eq!(list[0].state, SandboxState::Running);
+    assert_eq!(list[0].template.as_deref(), Some("agent-browser"));
+    assert_eq!(list[1].id, "mach_2");
+    assert_eq!(list[1].state, SandboxState::Stopped);
+    assert_eq!(list[1].size.as_deref(), Some("2 vCPU · 4 GiB"));
+
+    let created = service
+        .create(
+            ProviderId::Instabox,
+            &CreateOptions {
+                template: None,
+                name: Some("Build".into()),
+                timeout_seconds: None,
+                region: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(created.id, "mach_1");
+    assert_eq!(created.state, SandboxState::Running);
+    assert_eq!(created.name.as_deref(), Some("Build"));
+    assert_eq!(created.template.as_deref(), Some("agent-browser"));
+    assert_eq!(
+        service.get(ProviderId::Instabox, "mach_1").unwrap().state,
+        SandboxState::Running
+    );
+    let output = service
+        .exec(ProviderId::Instabox, "mach_1", "ls", Some(30))
+        .unwrap();
+    assert_eq!(output.stdout, "ok\n");
+    assert_eq!(output.exit_code, Some(0));
+    assert_eq!(
+        service
+            .read_file(ProviderId::Instabox, "mach_1", "/tmp/a")
+            .unwrap(),
+        b"binary"
+    );
+    assert_eq!(
+        service
+            .write_file(ProviderId::Instabox, "mach_1", "/tmp/a", b"bytes")
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        service
+            .url(ProviderId::Instabox, "mach_1", Some(3000))
+            .unwrap(),
+        "https://mach-3000.instabox.sh"
+    );
+    assert_eq!(
+        service.stop(ProviderId::Instabox, "mach_1").unwrap().state,
+        SandboxState::Stopped
+    );
+    service.delete(ProviderId::Instabox, "mach_1").unwrap();
+
+    let lists: Vec<_> = mock
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "GET" && request.path == "/v1/machines")
+        .collect();
+    assert_eq!(lists.len(), 2);
+    assert!(lists[0].query.contains("limit=100"));
+    assert!(lists[1].query.contains("cursor=cursor-2"));
+
+    let create = mock.request("POST", "/v1/machines");
+    let create_body: serde_json::Value = serde_json::from_slice(&create.body).unwrap();
+    assert_eq!(create_body["templateId"], "agent-browser");
+    assert_eq!(create_body["name"], "Build");
+    assert!(create_body.get("timeoutSeconds").is_none());
+    let create_key = create
+        .headers
+        .get("idempotency-key")
+        .cloned()
+        .expect("create sends Idempotency-Key");
+    assert!(!create_key.is_empty() && create_key.len() <= 200);
+    assert!(create_key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)));
+
+    let exec = mock.request("POST", "/v1/machines/mach_1/exec");
+    let exec_body: serde_json::Value = serde_json::from_slice(&exec.body).unwrap();
+    assert_eq!(exec_body["cmd"], "ls");
+    assert_eq!(exec_body["timeoutSeconds"], 30);
+    assert_eq!(
+        exec.headers.get("x-api-key").map(String::as_str),
+        Some("ibk_example_123")
+    );
+    assert!(!exec.headers.contains_key("idempotency-key"));
+
+    let write = mock.request("PUT", "/v1/machines/mach_1/files");
+    assert!(write.query.contains("path=/tmp/a"));
+    assert!(write.query.contains("parents=true"));
+    assert_eq!(
+        write.headers.get("content-type").map(String::as_str),
+        Some("application/octet-stream")
+    );
+    assert_eq!(write.body, b"bytes");
+
+    let stop = mock.request("POST", "/v1/machines/mach_1/stop");
+    let stop_key = stop
+        .headers
+        .get("idempotency-key")
+        .cloned()
+        .expect("stop sends Idempotency-Key");
+    let delete = mock.request("DELETE", "/v1/machines/mach_1");
+    let delete_key = delete
+        .headers
+        .get("idempotency-key")
+        .cloned()
+        .expect("delete sends Idempotency-Key");
+    assert_eq!(
+        delete.headers.get("x-confirm-delete").map(String::as_str),
+        Some("mach_1")
+    );
+    assert!(delete.query.contains("now=true"));
+    assert_ne!(create_key, stop_key);
+    assert_ne!(create_key, delete_key);
+    assert_ne!(stop_key, delete_key);
+
+    let polls: Vec<_> = mock
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "GET" && request.path.starts_with("/v1/operations/"))
+        .collect();
+    let create_polls: Vec<_> = polls
+        .iter()
+        .filter(|request| request.path == "/v1/operations/op_create")
+        .collect();
+    assert_eq!(create_polls.len(), 2);
+    assert!(create_polls
+        .iter()
+        .all(|request| request.query.contains("wait=25s")));
+    assert_eq!(
+        polls
+            .iter()
+            .filter(|request| request.path == "/v1/operations/op_stop")
+            .count(),
+        2
+    );
+    assert_eq!(
+        polls
+            .iter()
+            .filter(|request| request.path == "/v1/operations/op_delete")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn instabox_invalid_template_lists_creatable_templates() {
     let mock = Mock::start(vec![
         route(
             "GET",
             "/v1/machines",
-            r#"{"machines":[{"id":"mach_1","name":"Build","state":"running","createdAt":"2026-05-31T12:00:00Z","spec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"template":{"id":"base","version":"1","digest":"sha256:x"}}]}"#,
+            r#"{"machines":[],"nextCursor":null}"#,
         ),
-        route(
-            "POST",
-            "/v1/machines",
-            r#"{"id":"mach_1","name":"Build","state":"starting","spec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20}}"#,
-        ),
-        route(
-            "POST",
-            "/v1/machines/mach_1/exec",
-            r#"{"exitCode":0,"stdout":"ok\n","stderr":"","timedOut":false,"truncated":false}"#,
-        ),
-        route("GET", "/v1/machines/mach_1/files/content", "binary"),
-        route("PUT", "/v1/machines/mach_1/files", r#"{"path":"/tmp/a"}"#),
         route(
             "GET",
-            "/v1/machines/mach_1/ports",
-            r#"{"enabled":true,"ports":[{"port":3000,"url":"https://mach-3000.instabox.sh","access":"public"}]}"#,
+            "/v1/templates",
+            r#"{"templates":[
+                {"id":"agent-browser","version":"1","digest":"sha256:x","arch":"x86_64","defaultSpec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"creatable":true},
+                {"id":"android","version":"1","digest":"sha256:x","arch":"x86_64","defaultSpec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"creatable":true},
+                {"id":"ci","version":"1","digest":"sha256:x","arch":"x86_64","defaultSpec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"creatable":true},
+                {"id":"omarchy","version":"1","digest":"sha256:x","arch":"x86_64","defaultSpec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"creatable":true},
+                {"id":"hidden","version":"1","digest":"sha256:x","arch":"x86_64","defaultSpec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"hidden":true,"creatable":false}
+            ]}"#,
         ),
-        route(
+        status_route(
             "POST",
-            "/v1/machines/mach_1/stop",
-            r#"{"id":"mach_1","state":"stopping"}"#,
-        ),
-        route(
-            "DELETE",
-            "/v1/machines/mach_1",
-            r#"{"id":"mach_1","state":"deleted"}"#,
+            "/v1/machines",
+            400,
+            r#"{"error":{"code":"bad_request","message":"unknown template \"unknown-template\"; templates your plan can create from: agent-browser, android, ci, omarchy","retryable":false,"requestId":"req_1"}}"#,
         ),
     ]);
     let dir = tempfile::tempdir().unwrap();
@@ -394,60 +670,156 @@ fn instabox_speaks_its_documented_api() {
         .save(
             ProviderId::Instabox,
             &ConnectInput {
-                api_key: "ibk_test_123".into(),
+                api_key: "ibk_example_123".into(),
                 base_url: mock.url("/v1"),
+                template: "unknown-template".into(),
                 enabled: true,
                 ..ConnectInput::default()
             },
         )
         .unwrap();
 
-    let list = service.list(ProviderId::Instabox).unwrap();
-    assert_eq!(list[0].size.as_deref(), Some("4 vCPU · 8 GiB"));
-    assert_eq!(list[0].state, SandboxState::Running);
-    let created = service
-        .create(ProviderId::Instabox, &CreateOptions::default())
-        .unwrap();
-    assert_eq!(created.state, SandboxState::Creating);
-    let output = service
-        .exec(ProviderId::Instabox, "mach_1", "ls", None)
-        .unwrap();
-    assert_eq!(output.stdout, "ok\n");
-    assert_eq!(
-        service
-            .read_file(ProviderId::Instabox, "mach_1", "/tmp/a")
-            .unwrap(),
-        b"binary"
-    );
-    service
-        .write_file(ProviderId::Instabox, "mach_1", "/tmp/a", b"bytes")
-        .unwrap();
-    assert_eq!(
-        service
-            .url(ProviderId::Instabox, "mach_1", Some(3000))
-            .unwrap(),
-        "https://mach-3000.instabox.sh"
-    );
-    service.stop(ProviderId::Instabox, "mach_1").unwrap();
-    service.delete(ProviderId::Instabox, "mach_1").unwrap();
+    let validation = service.validate(ProviderId::Instabox).unwrap_err();
+    let text = validation.to_string();
+    assert!(text.contains("unknown-template"));
+    assert!(text.contains("agent-browser, android, ci, omarchy"));
+    assert!(text.contains("Settings -> Sandbox Providers"));
 
-    let exec = mock.request("POST", "/v1/machines/mach_1/exec");
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&exec.body).unwrap()["cmd"],
-        "ls"
+    let rejected = service
+        .create(ProviderId::Instabox, &CreateOptions::default())
+        .unwrap_err();
+    assert_eq!(rejected.code.as_deref(), Some("bad_request"));
+    let text = rejected.to_string();
+    assert!(text.contains("unknown template"));
+    assert!(!text.contains("hidden"));
+    assert!(text.contains("agent-browser, android, ci, omarchy"));
+    assert!(text.contains("Settings -> Sandbox Providers"));
+    let rejected_request = mock
+        .requests()
+        .into_iter()
+        .find(|request| request.method == "POST" && request.path == "/v1/machines")
+        .unwrap();
+    assert!(rejected_request.headers.contains_key("idempotency-key"));
+    let body: serde_json::Value = serde_json::from_slice(&rejected_request.body).unwrap();
+    assert_eq!(body["templateId"], "unknown-template");
+}
+
+#[test]
+fn instabox_snapshot_template_creates_from_snapshot() {
+    let mock = Mock::start(vec![
+        route(
+            "GET",
+            "/v1/machines",
+            r#"{"machines":[],"nextCursor":null}"#,
+        ),
+        status_route(
+            "POST",
+            "/v1/machines",
+            202,
+            r#"{"id":"op_snap","machineId":"mach_snap","type":"create","state":"queued","error":null}"#,
+        ),
+        route(
+            "GET",
+            "/v1/machines/mach_snap",
+            r#"{"id":"mach_snap","name":"native-code-smoke","state":"running","createdAt":"2026-12-17T10:00:00Z","spec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"template":{"id":"agent-browser","version":"1","digest":"sha256:x"},"snapshot":{"id":"sn_ejemplo0000000000000000"}}"#,
+        ),
+        route(
+            "GET",
+            "/v1/operations/op_snap",
+            r#"{"id":"op_snap","machineId":"mach_snap","type":"create","state":"succeeded","error":null}"#,
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+    service
+        .save(
+            ProviderId::Instabox,
+            &ConnectInput {
+                api_key: "ibk_example_123".into(),
+                base_url: mock.url("/v1"),
+                template: "sn_ejemplo0000000000000000".into(),
+                enabled: true,
+                ..ConnectInput::default()
+            },
+        )
+        .unwrap();
+    // A snapshot id is not checked against GET /v1/templates.
+    assert!(service
+        .validate(ProviderId::Instabox)
+        .unwrap()
+        .contains("key accepted"));
+    let created = service
+        .create(
+            ProviderId::Instabox,
+            &CreateOptions {
+                name: Some("native-code-smoke".into()),
+                ..CreateOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(created.id, "mach_snap");
+    assert_eq!(created.state, SandboxState::Running);
+    let request = mock.request("POST", "/v1/machines");
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(body["snapshotId"], "sn_ejemplo0000000000000000");
+    assert!(body.get("templateId").is_none());
+    assert!(request.headers.contains_key("idempotency-key"));
+}
+
+#[test]
+fn instabox_failed_operation_is_actionable() {
+    let mock = Mock::start_with_sequences(
+        vec![
+            route(
+                "GET",
+                "/v1/templates",
+                r#"{"templates":[{"id":"ci","version":"1","digest":"sha256:x","arch":"x86_64","defaultSpec":{"vcpus":4,"memMiB":8192,"persistentDiskGiB":20},"creatable":true}]}"#,
+            ),
+            accepted(
+                "POST",
+                "/v1/machines",
+                r#"{"id":"op_fail","machineId":"mach_fail","type":"create","state":"queued","error":null}"#,
+            ),
+        ],
+        vec![Sequence::new(
+            "GET",
+            "/v1/operations/op_fail",
+            &[
+                r#"{"id":"op_fail","machineId":"mach_fail","type":"create","state":"running","error":null}"#,
+                r#"{"id":"op_fail","machineId":"mach_fail","type":"create","state":"failed","error":{"code":"no_capacity","message":"no host has room","retryable":true,"hint":"try again in a minute"}}"#,
+            ],
+        )],
     );
-    assert_eq!(
-        exec.headers.get("x-api-key").map(String::as_str),
-        Some("ibk_test_123")
-    );
-    let write = mock.request("PUT", "/v1/machines/mach_1/files");
-    assert!(write.query.contains("path=/tmp/a"));
-    assert!(write.query.contains("parents=true"));
-    assert_eq!(write.body, b"bytes");
-    assert!(mock
-        .request("DELETE", "/v1/machines/mach_1")
-        .query
-        .contains("now=true"));
+    let dir = tempfile::tempdir().unwrap();
+    let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+    service
+        .save(
+            ProviderId::Instabox,
+            &ConnectInput {
+                api_key: "ibk_example_123".into(),
+                base_url: mock.url("/v1"),
+                template: "ci".into(),
+                enabled: true,
+                ..ConnectInput::default()
+            },
+        )
+        .unwrap();
+    let failed = service
+        .create(ProviderId::Instabox, &CreateOptions::default())
+        .unwrap_err();
+    assert_eq!(failed.code.as_deref(), Some("no_capacity"));
+    assert!(failed.message.contains("no host has room"));
+    assert!(failed.message.contains("op_fail"));
+    assert_eq!(failed.hint.as_deref(), Some("try again in a minute"));
+    let polls: Vec<_> = mock
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/operations/op_fail")
+        .collect();
+    assert_eq!(polls.len(), 2);
+    assert!(polls
+        .iter()
+        .all(|request| request.query.contains("wait=25s")));
 }
 
 #[test]
@@ -496,7 +868,7 @@ fn agent37_speaks_both_planes() {
         .save(
             ProviderId::Agent37,
             &ConnectInput {
-                api_key: "sk_live_test".into(),
+                api_key: "sk_example_agent37".into(),
                 base_url: mock.url("/v1"),
                 data_url: mock.url("/sandbox/v1"),
                 enabled: true,
@@ -553,7 +925,7 @@ fn agent37_speaks_both_planes() {
     let exec = mock.request("POST", "/sandbox/v1/instances/ab12cd34ef/exec");
     assert_eq!(
         exec.headers.get("x-agent37-key").map(String::as_str),
-        Some("sk_live_test")
+        Some("sk_example_agent37")
     );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&exec.body).unwrap()["command"],
@@ -567,7 +939,7 @@ fn agent37_speaks_both_planes() {
             .headers
             .get("authorization")
             .map(String::as_str),
-        Some("Bearer sk_live_test")
+        Some("Bearer sk_example_agent37")
     );
 }
 
@@ -634,7 +1006,7 @@ fn e2b_speaks_rest_and_connect_framed_envd() {
         .save(
             ProviderId::E2b,
             &ConnectInput {
-                api_key: "e2b_test".into(),
+                api_key: "e2b_example".into(),
                 base_url: mock.url("/api"),
                 data_url: mock.url("/envd"),
                 template: "base".into(),
@@ -748,7 +1120,7 @@ fn daytona_toolbox_parses_commands_and_files() {
         .save(
             ProviderId::Daytona,
             &ConnectInput {
-                api_key: "daytona_key".into(),
+                api_key: "daytona_example".into(),
                 base_url: mock.url("/api"),
                 enabled: true,
                 ..ConnectInput::default()
@@ -835,7 +1207,7 @@ fn runloop_polls_executions_and_reads_text_files() {
         .save(
             ProviderId::Runloop,
             &ConnectInput {
-                api_key: "rl_test".into(),
+                api_key: "rl_example".into(),
                 base_url: mock.url(""),
                 enabled: true,
                 ..ConnectInput::default()
@@ -883,7 +1255,7 @@ fn provider_errors_become_actionable_messages_without_the_key() {
         "GET",
         "/v1/machines",
         401,
-        r#"{"error":{"code":"invalid_key","message":"API key test_key_123456 is revoked"}}"#,
+        r#"{"error":{"code":"invalid_key","message":"API key example_test_key_123456 is revoked"}}"#,
     )]);
     let dir = tempfile::tempdir().unwrap();
     let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
@@ -891,7 +1263,7 @@ fn provider_errors_become_actionable_messages_without_the_key() {
         .save(
             ProviderId::Instabox,
             &ConnectInput {
-                api_key: "test_key_123456".into(),
+                api_key: "example_test_key_123456".into(),
                 base_url: mock.url("/v1"),
                 enabled: true,
                 ..ConnectInput::default()
@@ -899,9 +1271,10 @@ fn provider_errors_become_actionable_messages_without_the_key() {
         )
         .unwrap();
     let error = service.list(ProviderId::Instabox).unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("invalid_key"));
     let text = error.to_string();
     assert!(text.contains("401"));
     assert!(text.contains("Settings -> Sandbox Providers"));
-    assert!(!text.contains("test_key_123456"));
+    assert!(!text.contains("example_test_key_123456"));
     assert!(text.contains("[redacted]"));
 }

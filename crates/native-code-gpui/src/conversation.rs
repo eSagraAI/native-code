@@ -2903,10 +2903,25 @@ impl Conversation {
             resolve(native_code_core::capabilities::global(), thread, bot).get(Capability::Sandbox);
     }
 
+    fn sandbox_offer_from(providers: &[native_code_core::sandbox::ProviderView]) -> bool {
+        providers
+            .iter()
+            .any(|provider| provider.has_key && provider.enabled)
+    }
+
+    /// Whether any connected provider currently offers sandboxes. Reads the
+    /// shared service directly so connecting or disconnecting in Settings
+    /// shows or hides the Environment pill without reopening the thread.
+    fn connected_sandbox_offer() -> Option<bool> {
+        native_code_core::sandbox::global()
+            .map(|service| Self::sandbox_offer_from(&service.providers()))
+    }
+
     /// Whether the composer shows the Environment pill: a bound sandbox can
     /// always be unbound, otherwise cloud sandboxes must be on and connected.
     fn environment_visible(&self) -> bool {
-        self.settings.sandbox.is_some() || (self.sandbox_capable && self.sandbox_offer)
+        let offer = Self::connected_sandbox_offer().unwrap_or(self.sandbox_offer);
+        self.settings.sandbox.is_some() || (self.sandbox_capable && offer)
     }
 
     fn environment_label(&self) -> String {
@@ -2976,7 +2991,7 @@ impl Conversation {
         let Some(service) = native_code_core::sandbox::global() else {
             return;
         };
-        self.sandbox_offer = service.providers().iter().any(|provider| provider.has_key);
+        self.sandbox_offer = Self::sandbox_offer_from(&service.providers());
         self.sandbox_loading = true;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
@@ -4995,6 +5010,43 @@ mod menu_tests {
             .unwrap();
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("provider-status").is_some());
+    }
+
+    #[test]
+    fn sandbox_offer_follows_connected_and_enabled_providers() {
+        use native_code_core::sandbox::{ConnectInput, ProviderId, SandboxService};
+        let dir = std::env::temp_dir().join(format!(
+            "native-code-sandbox-offer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let service = SandboxService::start(dir.clone()).unwrap();
+        assert!(!Conversation::sandbox_offer_from(&service.providers()));
+        service
+            .save(
+                ProviderId::Instabox,
+                &ConnectInput {
+                    api_key: "ibk_example_123456".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(Conversation::sandbox_offer_from(&service.providers()));
+        service
+            .save(
+                ProviderId::Instabox,
+                &ConnectInput {
+                    enabled: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!Conversation::sandbox_offer_from(&service.providers()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[gpui::test]

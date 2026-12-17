@@ -7,6 +7,50 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-17**.
 
+## Resultados de Cloud Sandboxes / Instabox (2026-12-17)
+
+Pasada sobre `mc/native-4245140731174142-1797497990926` (desde `main`
+`a08d7dd`) con la API real de Instabox y la conexión ya guardada por el usuario
+en Settings (la API key no se leyó, mostró ni pidió; el smoke usó una copia
+temporal de `providers.json` y se borró al terminar). El template por defecto
+del usuario, `sn_ejemplo0000000000000000`, es un snapshot propio: el
+adaptador lo envía ahora como `snapshotId` en lugar de `templateId`.
+
+Causa raíz del fallo reportado: el adaptador hacía `POST /v1/machines` sin
+`Idempotency-Key` y esperaba una máquina síncrona, pero la API exige la cabecera
+en los POST/DELETE que mutan y responde `202` con una `Operation` asíncrona que
+hay que sondear en `GET /v1/operations/{id}?wait=25s`. Parar y borrar tenían el
+mismo problema (y el borrado exige además `X-Confirm-Delete`). Tampoco
+distinguía snapshots (`sn_…`/`im_…`) de plantillas, de modo que el snapshot del
+usuario se enviaba como `templateId` y la API respondía `unknown template`.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests de sandbox (núcleo) | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --lib sandbox -- --test-threads=1` | **OK** — 47/47. Incluye los nuevos mocks de Instabox: `Idempotency-Key` distinta por acción en crear/parar/borrar, `X-Confirm-Delete`, creación `202` con polling `op_create` (running→succeeded + `GET` de la máquina), fallo de operación `no_capacity`, paginación `nextCursor`, snapshot `sn_…` como `snapshotId` y error de plantilla con lista de `GET /v1/templates`. |
+| Tests de sandbox (UI) | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- sandbox --test-threads=1` | **OK** — 7/7, incluido `conversation::menu_tests::sandbox_offer_follows_connected_and_enabled_providers` (el selector Environment refleja proveedores conectados/desconectados sin reabrir el hilo) y el test de asociación de sandbox al hilo. |
+| Build | `cargo build --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev` | **OK** — binario `crates/native-code-gpui/target/native-dev/native-code.exe`. |
+| Smoke real: crear | CLI `sandbox create --json '{"provider":"instabox","name":"native-code-smoke"}'` (sin `template`: usa el snapshot guardado en Settings) | **OK** — salida exacta: `{"created":{"provider":"instabox","id":"m_ejemplo00000000000000000","state":"running","name":"native-code-smoke","template":"agent-browser","size":"4 vCPU · 8 GiB"}}`. Un único sandbox creado, desde el snapshot `sn_ejemplo0000000000000000` (el `template` devuelto por la API es la plantilla base del snapshot). |
+| Smoke real: listar | `sandbox list --json '{}'` | **OK** — `{"count":1,"sandboxes":[{"provider":"instabox","id":"m_ejemplo00000000000000000","state":"running","name":"native-code-smoke","template":"agent-browser","size":"4 vCPU · 8 GiB"}]}` (antes de crear: `count: 0`). |
+| Smoke real: estado | `sandbox status --json '{"provider":"instabox","id":"m_ejemplo00000000000000000"}'` | **OK** — `{"sandbox":{"provider":"instabox","id":"m_ejemplo00000000000000000","state":"running","name":"native-code-smoke","template":"agent-browser","size":"4 vCPU · 8 GiB"}}`. |
+| Smoke real: exec | `sandbox exec --json '{"provider":"instabox","id":"m_ejemplo00000000000000000","command":"echo native-code-smoke && uname -a"}'` | **OK** — `{"provider":"instabox","id":"m_ejemplo00000000000000000","exit":0,"stdout":"native-code-smoke\nLinux instabox-native-code-smoke 6.18.60-instabox #1 SMP PREEMPT_DYNAMIC 2026-10-30 00:00:00 UTC x86_64 GNU/Linux\n","stderr":"","truncated":false}`. |
+| Smoke real: subir | `sandbox upload --json '{"provider":"instabox","id":"m_ejemplo00000000000000000","path":"/data/home/native-code-smoke.txt","content":"hola desde Native Code\n"}'` | **OK** — `{"provider":"instabox","id":"m_ejemplo00000000000000000","path":"/data/home/native-code-smoke.txt","bytes":23}`. |
+| Smoke real: descargar | `sandbox download --json '{"provider":"instabox","id":"m_ejemplo00000000000000000","path":"/data/home/native-code-smoke.txt"}'` | **OK** — `{"provider":"instabox","id":"m_ejemplo00000000000000000","path":"/data/home/native-code-smoke.txt","bytes":23,"truncated":false,"content":"hola desde Native Code\n"}`. |
+| Smoke real: parar | `sandbox stop --json '{"provider":"instabox","id":"m_ejemplo00000000000000000"}'` y después `status` | **OK** — `{"stopped":{"provider":"instabox","id":"m_ejemplo00000000000000000","state":"stopped","name":"native-code-smoke","template":"agent-browser","size":"4 vCPU · 8 GiB"}}`; `status` confirma `"state":"stopped"`. |
+| Smoke real: borrar | `sandbox delete --json '{"provider":"instabox","id":"m_ejemplo00000000000000000"}'` y `list` posterior | **OK** — `{"provider":"instabox","id":"m_ejemplo00000000000000000","deleted":true,"note":"The sandbox and its disk were removed at the provider."}`; `list` devuelve `{"count":0,"sandboxes":[],"next":"No sandboxes yet: sandbox_create needs a connected provider."}`. |
+| Plantilla inválida | CLI `sandbox create --json '{"provider":"instabox","template":"unknown-template"}'` tras borrar el sandbox | **OK** — rechazado sin crear nada (`exit=1`): `Instabox (400): unknown template "unknown-template"; templates your plan can create from: agent-browser, android, ci, omarchy (GET /v1/templates lists every template this server offers) Creatable templates on this server: agent-browser, android, base, ci, dev, gpu, gpu-inference, gpu-metal, gpu-metal-inference, herdr, macos, mini, minimal, omarchy, orca, t3, universal, windows. Change Default template in Settings -> Sandbox Providers, or pass template.` El `list` posterior sigue en `count: 0`. |
+| CLI sin capability de turno | binario del worktree con `NATIVE_CODE_DATA_DIR=<tmp>` y `NATIVE_CODE_SANDBOX_*` sin definir | **OK** — `sandbox providers/list/create/status/exec/upload/download/stop/delete` funcionan desde terminal leyendo la copia temporal de `providers.json`; nunca se imprimió la API key. |
+| Limpieza | `sandbox delete` + `list` vacío + borrado de `$TEMP/nc-sandbox-smoke` y ficheros temporales de la API | **OK** — sin sandbox de prueba en Instabox y sin copias de `providers.json` en temporales; no se tocó el proceso `native-code.exe` del usuario (PID <eliminado>) ni se cerró ningún hilo. |
+
+Notas de la pasada: el smoke real corrió con el binario `native-dev` del
+worktree; el `list` vacío y el error de plantilla inválida se repitieron con el
+binario reconstruido tras el último cambio (redacción del hint y helper del
+selector Environment). No se ejecutó la suite completa `npm run check` ni se
+reabrió la UI para capturas nuevas; la visibilidad del selector Environment se
+cubrió con el test dirigido de GPUI. No se creó más de un sandbox y el creado
+quedó borrado.
+
 ## Resultados de Sandbox Providers (2026-12-17)
 
 Pasada sobre `mc/native-5322987193978130-1797489652540` (desde `main`

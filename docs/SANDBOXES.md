@@ -14,7 +14,7 @@ navegador integrado, Computer Use o los artifacts.
 | Proveedor | API (base por defecto) | Autenticación | Crear | Estado | Exec | Ficheros | Parar | Borrar | URL |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **Boat** | `https://boat.dev/api/v1` | `Authorization: Bearer` (`boat_…`/`bx_…`) | `POST /sandboxes` | `GET /sandboxes/{id}` | `POST /sandboxes/{id}/commands` | JSON `GET/PUT /sandboxes/{id}/files` | `POST /sandboxes/{id}/stop` | `DELETE` + `X-Ascii-Confirm-Delete` | `sandbox.url` o `GET /ports` |
-| **Instabox** | `https://api.instabox.sh/v1` | `X-API-Key` (`ibk_…`) | `POST /machines` | `GET /machines/{id}` | `POST /machines/{id}/exec` | raw `GET /files/content`, `PUT /files` | `POST /machines/{id}/stop` | `DELETE /machines/{id}?now=true` | `GET /machines/{id}/ports` |
+| **Instabox** | `https://api.instabox.sh/v1` | `X-API-Key` (`ibk_…`) | `POST /machines` (`Idempotency-Key`) + polling `/operations/{id}` | `GET /machines/{id}` (listado paginado) | `POST /machines/{id}/exec` | raw `GET /files/content`, `PUT /files` | `POST /machines/{id}/stop` (`Idempotency-Key`) + polling | `DELETE /machines/{id}?now=true` (`Idempotency-Key` + `X-Confirm-Delete`) + polling | `GET /machines/{id}/ports` |
 | **Agent37** | `https://api.agent37.com/v1` + `https://sandbox.agent37.app/v1` | `Bearer` (control) y `X-Agent37-Key` (sandbox) | `POST /instances` | `GET /instances/{id}` | `POST {sandbox}/instances/{id}/exec` | `GET/PUT https://{id}.agent37.app/v1/files/content` | `POST /instances/{id}/stop` | `DELETE /instances/{id}` | `https://{id}.agent37.app`, `https://{id}-{port}.agent37.app` |
 | **E2B** | `https://api.e2b.app` + `https://sandbox.e2b.app` | `X-API-Key` + `X-Access-Token` de envd | `POST /v2/sandboxes` | `GET /sandboxes/{id}` | `POST /process.Process/Start` (Connect) | `GET/POST /files` (multipart) | `POST /sandboxes/{id}/pause` | `DELETE /sandboxes/{id}` | `https://{port}-{id}.{domain}` |
 | **Daytona** | `https://app.daytona.io/api` | `Authorization: Bearer` | `POST /sandbox` | `GET /sandbox/{id}` | `POST {toolbox}/process/execute` | `GET {toolbox}/files/download`, `POST {toolbox}/files/upload-v2` | `POST /sandbox/{id}/stop` | `DELETE /sandbox/{id}` | `GET /sandbox/{id}/ports/{port}/preview-url` |
@@ -36,10 +36,24 @@ por JSON admite 5 MiB y rutas bajo `/home/user` o `/tmp`; para más tamaño hay
 `X-Ascii-Confirm-Delete` con el id exacto y es asíncrono (`202`).
 
 **Instabox** (`instabox.sh/docs`). El API llama «machine» al sandbox: mismos
-paths y campos (`machineId`, `machines:read`). `exec` acepta `cmd` (shell) o
-`argv`; devuelve `exitCode/stdout/stderr/timedOut/truncated`. Los ficheros se
-escriben con el cuerpo crudo (`PUT /files?path=…&parents=true`, hasta 5 GiB) y
-se leen con `GET /files/content?path=…`. Las URLs públicas existen solo tras
+paths y campos (`machineId`, `machines:read`). Los POST/DELETE que mutan
+(`POST /machines`, `POST /machines/{id}/stop` y `DELETE /machines/{id}`) exigen
+`Idempotency-Key` (1–200 caracteres ASCII imprimibles, nueva por acción) y
+responden `202` con una `Operation`; el adaptador sondea
+`GET /v1/operations/{id}?wait=25s` hasta `succeeded`/`failed` y devuelve la
+máquina de `operation.machine` o, si falta, `GET /machines/{machineId}`. El
+borrado envía además `X-Confirm-Delete` con el id. `exec` acepta `cmd` (shell)
+o `argv` y `timeoutSeconds` (1–600), y devuelve
+`exitCode/stdout/stderr/timedOut/truncated`; no lleva `Idempotency-Key` porque
+no es idempotente. Los ficheros se escriben con el cuerpo crudo
+(`PUT /files?path=…&parents=true`, hasta 5 GiB) y se leen con
+`GET /files/content?path=…`. El listado sigue `nextCursor`. El «template» de la
+UI acepta un id de plantilla (`agent-browser`, `ci`, … o `id@version`) o un id
+de snapshot (`sn_…` nuevo / `im_…` antiguo), que se envía como `snapshotId`.
+Si Instabox rechaza una plantilla, el error lista las plantillas creables que
+devuelve `GET /v1/templates` (sin asumir una lista fija) y dice cómo corregir
+**Settings → Sandbox Providers**; **Validate** hace la misma comprobación para
+el template guardado, salvo snapshots. Las URLs públicas existen solo tras
 publicar un puerto (`POST /ports`); `sandbox_url` las lee y explica cómo
 publicarlas. `stop`, `suspend`, `start` y `resume` son operaciones distintas.
 
@@ -83,7 +97,9 @@ herramienta lo dice y enlaza la documentación.
    URL**, el **Sandbox host** (solo E2B y Agent37), el **template** por defecto y
    la región/dominio.
 3. **Connect** guarda la conexión y **valida** contra el proveedor con una
-   llamada autenticada barata (listar). El resultado aparece en la página.
+   llamada autenticada barata (listar); en Instabox también comprueba que el
+   template guardado sea creable (los snapshots `sn_…`/`im_…` se aceptan como
+   tales). El resultado aparece en la página.
 4. **Validate** repite la comprobación; **Disconnect** borra la clave del disco.
 5. Con la conexión activa: **New sandbox**, **Refresh**, **Stop**, **Delete** y
    **Copy URL** por sandbox.
@@ -115,9 +131,12 @@ dónde trabajan las herramientas de sandbox de ese hilo:
 
 El selector solo aparece cuando la capacidad **Cloud sandboxes** está activa y
 hay algún proveedor conectado, o cuando el hilo ya tiene un sandbox asociado
-(para poder volver a Local). La lista se lee de los proveedores conectados en
-segundo plano y se cachea 60 s; **Refresh sandboxes** la vuelve a pedir. Si un
-proveedor falla, el menú muestra su error sin ocultar los demás.
+(para poder volver a Local). La visibilidad del selector consulta las
+conexiones activas en cada pintado, así que conectar o desconectar un proveedor
+en Settings se refleja al volver al hilo sin reabrirlo. La lista se lee de los
+proveedores conectados en segundo plano y se cachea 60 s; **Refresh sandboxes**
+la vuelve a pedir. Si un proveedor falla, el menú muestra su error sin ocultar
+los demás.
 
 El sandbox asociado vive en los ajustes del hilo (`agent:{id}`), no en la
 configuración del proveedor: sobrevive reinicios y no toca las claves. Si el
@@ -161,9 +180,12 @@ native-code sandbox upload  --json '{"provider":"boat","id":"…","path":"/home/
 native-code sandbox-mcp     # MCP stdio (lo lanza el proveedor)
 ```
 
-El binario del proveedor recibe `NATIVE_CODE_SANDBOX_ENDPOINT/TOKEN/SESSION/
-EXECUTABLE`, un token por turno sobre loopback que solo sirve para esa sesión.
-Nunca se imprimen esas variables ni las claves.
+Dentro de un turno, el binario del proveedor recibe
+`NATIVE_CODE_SANDBOX_ENDPOINT/TOKEN/SESSION/EXECUTABLE`, un token por turno
+sobre loopback que solo sirve para esa sesión. Si se ejecuta `native-code
+sandbox …` desde una terminal sin esas variables, el mismo binario abre las
+conexiones locales de Settings (`<datos>/sandbox/providers.json`) y ejecuta la
+herramienta directamente. Nunca se imprimen esas variables ni las claves.
 
 ## Seguridad
 
@@ -188,7 +210,11 @@ Nunca se imprimen esas variables ni las claves.
 - **Runloop**: no hay `delete` separado (se apaga el devbox); las lecturas de
   fichero son de texto y las escrituras binarias van por `exec`.
 - **Instabox**: publicar un puerto es una acción aparte; la herramienta solo lee
-  los puertos ya publicados.
+  los puertos ya publicados. Crear, parar y borrar son operaciones asíncronas:
+  el adaptador las sondea hasta 300 s (crear) o 180 s (parar/borrar); si expira
+  el plazo, el error pide consultar el estado antes de reintentar para no crear
+  un sandbox duplicado. `stop` sobre un sandbox pausado devuelve
+  `409 operation_conflict`; las operaciones no se reintentan solas.
 - **Boat**: el borrado es asíncrono; la UI lo confirma con el id exacto.
 - Ninguna operación se reintenta automáticamente: un `exec` puede haber
   ejecutado ya algo. La app devuelve el error y deja decidir.
@@ -219,7 +245,12 @@ HTTP local que implementa las respuestas documentadas de los seis proveedores
 (incluidos los marcos Connect de E2B y el toolbox de Daytona). No se contacta
 ningún proveedor ni se gasta cuota. Los tests cubren crear, listar, ejecutar,
 leer/escribir ficheros, URL, parar, borrar, cabeceras de autenticación, cuerpos
-de petición y errores 401 redactados.
+de petición y errores 401 redactados. Para Instabox reproducen el fallo real:
+`Idempotency-Key` distinta por acción en crear/parar/borrar, `X-Confirm-Delete`,
+creación asíncrona `202` con polling de `GET /v1/operations/{id}?wait=25s`
+(incluido el fallo de operación), paginación del listado, snapshots `sn_…`
+enviados como `snapshotId` y errores de template con la lista de plantillas
+creables de `GET /v1/templates`.
 
 Comandos:
 

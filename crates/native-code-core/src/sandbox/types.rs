@@ -149,7 +149,7 @@ impl ProviderId {
             Self::Agent37 => Some("agent37-base"),
             Self::E2b => Some("base"),
             Self::Daytona => Some("daytona-default"),
-            Self::Instabox => Some("the sandbox's template or image id"),
+            Self::Instabox => Some("A template id or a snapshot id (sn_… / im_…)"),
             Self::Runloop => Some("a blueprint name or id"),
             Self::Boat => Some("an environment name, base by default"),
         }

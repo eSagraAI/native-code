@@ -49,6 +49,8 @@ Tools: sandbox_docs, sandbox_providers, sandbox_list, sandbox_create, sandbox_st
 sandbox_exec, sandbox_upload, sandbox_download, sandbox_url, sandbox_stop, sandbox_delete.
 Providers: boat, instabox, agent37, e2b, daytona, runloop. Keys live in
 Settings -> Sandbox Providers inside the app; this CLI never prints them.
+Inside a turn it uses the app's loopback capability; from a terminal without
+NATIVE_CODE_SANDBOX_* it reads the local Settings connections directly.
 Run `native-code sandbox docs` for the full agent guide.
 "#;
 
@@ -377,14 +379,19 @@ fn call_with_environment(
     )
 }
 
-/// CLI entry point used by `native-code sandbox ...` in a provider shell.
-pub fn client(args: &[String]) -> Result<Value, String> {
+enum ClientInvocation {
+    Help,
+    Docs,
+    Tool { tool: String, input: Value },
+}
+
+fn parse_client(args: &[String]) -> Result<ClientInvocation, String> {
     let mut args = args.iter().map(String::as_str).peekable();
     let Some(first) = args.peek().copied() else {
-        return Ok(json!({"help": HELP}));
+        return Ok(ClientInvocation::Help);
     };
     if matches!(first, "help" | "--help" | "-h") {
-        return Ok(json!({"help": HELP}));
+        return Ok(ClientInvocation::Help);
     }
     let mut action = first;
     if action == "call" {
@@ -396,7 +403,7 @@ pub fn client(args: &[String]) -> Result<Value, String> {
         args.next();
     }
     if action == "docs" {
-        return Ok(json!({"guide": sandbox::documentation_text()}));
+        return Ok(ClientInvocation::Docs);
     }
     let tool = if action.starts_with("sandbox_") {
         action.to_owned()
@@ -443,8 +450,57 @@ pub fn client(args: &[String]) -> Result<Value, String> {
     if !input.is_object() {
         return Err("Sandbox tool input must be a JSON object".into());
     }
-    let text = call_with_environment(&tool, input, &current_environment())?;
-    Ok(json!({"tool": tool, "text": text}))
+    Ok(ClientInvocation::Tool { tool, input })
+}
+
+fn client_with_environment(
+    args: &[String],
+    environment: &HashMap<String, String>,
+) -> Result<Value, String> {
+    match parse_client(args)? {
+        ClientInvocation::Help => Ok(json!({"help": HELP})),
+        ClientInvocation::Docs => Ok(json!({"guide": sandbox::documentation_text()})),
+        ClientInvocation::Tool { tool, input } => {
+            let text = call_with_environment(&tool, input, environment)?;
+            Ok(json!({"tool": tool, "text": text}))
+        }
+    }
+}
+
+fn capability_started(environment: &HashMap<String, String>) -> bool {
+    ENV_KEYS.iter().any(|key| environment.contains_key(*key))
+}
+
+/// Opens the local Settings connections and runs the tool without a turn
+/// capability. Used by `native-code sandbox ...` from a terminal; a turn's
+/// capability environment still takes precedence.
+pub fn client_local(args: &[String], root: &std::path::Path) -> Result<Value, String> {
+    match parse_client(args)? {
+        ClientInvocation::Help => Ok(json!({"help": HELP})),
+        ClientInvocation::Docs => Ok(json!({"guide": sandbox::documentation_text()})),
+        ClientInvocation::Tool { tool, input } => {
+            let service = sandbox::SandboxService::start(root.to_path_buf())?;
+            let text = sandbox::execute_tool(&tool, &input, &service)?;
+            Ok(json!({"tool": tool, "text": text}))
+        }
+    }
+}
+
+/// CLI entry point used by `native-code sandbox ...`: forwards to the app's
+/// turn capability when one is in the environment, otherwise uses the local
+/// provider connections under `local_root`.
+pub fn client_auto(args: &[String], local_root: &std::path::Path) -> Result<Value, String> {
+    let environment = current_environment();
+    if capability_started(&environment) {
+        client_with_environment(args, &environment)
+    } else {
+        client_local(args, local_root)
+    }
+}
+
+/// CLI entry point that requires the turn capability (or docs/help).
+pub fn client(args: &[String]) -> Result<Value, String> {
+    client_with_environment(args, &current_environment())
 }
 
 /// Runs before GUI initialization. stdout carries MCP JSON-RPC frames only.
@@ -787,6 +843,32 @@ mod tests {
         assert!(text.contains("Settings -> Sandbox Providers"));
         assert!(!text.contains("NATIVE_CODE_SANDBOX_TOKEN"));
         let unknown = client(&["bogus".into()]).unwrap_err();
+        assert!(unknown.contains("sandbox docs"));
+    }
+
+    #[test]
+    fn local_cli_reads_providers_without_a_turn_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = sandbox::SandboxService::start(dir.path().to_path_buf()).unwrap();
+        service
+            .save(
+                sandbox::ProviderId::Instabox,
+                &sandbox::ConnectInput {
+                    api_key: "ibk_example_123456".into(),
+                    template: "ci".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let args = ["providers".to_owned(), "--json".to_owned(), "{}".to_owned()];
+        let reply = client_local(&args, dir.path()).unwrap();
+        let text = reply["text"].as_str().unwrap();
+        assert!(text.contains("\"provider\":\"instabox\""));
+        assert!(text.contains("\"connected\":true"));
+        assert!(text.contains("\"template\":\"ci\""));
+        assert!(!text.contains("ibk_example_123456"));
+        let unknown = client_local(&["bogus".into()], dir.path()).unwrap_err();
         assert!(unknown.contains("sandbox docs"));
     }
 }

@@ -166,6 +166,21 @@ fn data_dir() -> PathBuf {
         });
     base.join("Native Code Development")
 }
+/// The sandbox connections directory the app uses: `NATIVE_CODE_DATA_DIR`
+/// when isolated, the installed desktop data for release builds, or the
+/// development data directory otherwise.
+fn sandbox_data_root() -> PathBuf {
+    if let Some(path) = std::env::var_os("NATIVE_CODE_DATA_DIR") {
+        return PathBuf::from(path).join("sandbox");
+    }
+    if cfg!(debug_assertions) {
+        return data_dir().join("sandbox");
+    }
+    native_code_core::store::desktop_database()
+        .parent()
+        .map(|base| base.join("sandbox"))
+        .unwrap_or_else(|| data_dir().join("sandbox"))
+}
 // The packaged app runs this binary directly: a launcher that execs it changes the
 // process's pid version, and macOS then refuses its menu bar item. The bundle
 // records its data mode in Info.plist instead of passing a flag.
@@ -235,7 +250,7 @@ fn main() {
         return;
     }
     if cli_args.first().is_some_and(|a| a == "sandbox") {
-        match native_code_core::sandbox_bridge::client(&cli_args[1..]) {
+        match native_code_core::sandbox_bridge::client_auto(&cli_args[1..], &sandbox_data_root()) {
             Ok(value) => {
                 if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
                     println!("{text}");

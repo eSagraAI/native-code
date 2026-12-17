@@ -191,40 +191,69 @@ fn read_limited(response: ureq::Response, limit: usize) -> Vec<u8> {
     bytes
 }
 
-/// Reads `message`, `error`, `error.message`, `detail` or the raw text, and
-/// keeps the provider's error code when it has one.
+/// Reads `message`, `error`, `error.message`, `detail` or the raw text, keeps
+/// the provider's error code (top-level or nested under `error`) and prefers a
+/// provider-supplied `hint` over the generic one.
 fn error_from_body(provider: ProviderId, status: u16, body: &[u8]) -> SandboxError {
     let text = String::from_utf8_lossy(body);
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
-    let (message, code) = match parsed.as_ref() {
+    let (message, code, hint) = match parsed.as_ref() {
         Some(Value::Object(map)) => {
-            let code = ["code", "error_code", "errorCode", "error"]
-                .iter()
-                .find_map(|key| map.get(*key).and_then(Value::as_str))
+            let nested = map.get("error").filter(|error| error.is_object());
+            let code = map
+                .get("code")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    nested
+                        .and_then(|error| error.get("code"))
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| {
+                    ["error_code", "errorCode", "error"]
+                        .iter()
+                        .find_map(|key| map.get(*key).and_then(Value::as_str))
+                })
                 .map(str::to_owned)
                 .filter(|code| !code.is_empty() && code.len() <= 120);
             let message = ["message", "error_description", "detail"]
                 .iter()
                 .find_map(|key| map.get(*key).and_then(Value::as_str))
-                .map(str::to_owned)
                 .or_else(|| {
-                    map.get("error")
+                    nested
                         .and_then(|error| error.get("message"))
                         .and_then(Value::as_str)
-                        .map(str::to_owned)
                 })
+                .map(str::to_owned)
                 .or_else(|| code.clone())
                 .unwrap_or_else(|| text.trim().chars().take(300).collect());
-            (message, code)
+            let hint = map
+                .get("hint")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    nested
+                        .and_then(|error| error.get("hint"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::to_owned)
+                .filter(|hint| !hint.trim().is_empty() && hint.len() <= 500);
+            (message, code, hint)
         }
-        _ => (text.trim().chars().take(300).collect::<String>(), None),
+        _ => (
+            text.trim().chars().take(300).collect::<String>(),
+            None,
+            None,
+        ),
     };
     let message = if message.trim().is_empty() {
         format!("request failed with HTTP {status}")
     } else {
         message
     };
-    SandboxError::http(provider, status, message).code(code)
+    let error = SandboxError::http(provider, status, message).code(code);
+    match hint {
+        Some(hint) => error.hint(hint),
+        None => error,
+    }
 }
 
 /// The host of a URL, without its path or query, for error messages.
@@ -264,6 +293,15 @@ mod tests {
             br#"{"error":{"message":"invalid template"}}"#,
         );
         assert!(nested.to_string().contains("invalid template"));
+
+        let envelope = error_from_body(
+            ProviderId::Instabox,
+            403,
+            br#"{"error":{"code":"template_not_allowed","message":"plan cannot create it","hint":"use a plan template"}}"#,
+        );
+        assert_eq!(envelope.code.as_deref(), Some("template_not_allowed"));
+        assert_eq!(envelope.hint.as_deref(), Some("use a plan template"));
+        assert!(envelope.to_string().contains("plan cannot create it"));
 
         let plain = error_from_body(ProviderId::Boat, 502, b"bad gateway");
         assert!(plain.to_string().contains("bad gateway"));
