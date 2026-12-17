@@ -7,6 +7,7 @@ mod classic_sidebar;
 #[cfg(test)]
 mod classic_surface_tests;
 mod classic_surfaces;
+mod external_commands;
 mod file_panes;
 mod github_star;
 #[cfg(test)]
@@ -630,6 +631,7 @@ pub(crate) struct Shell {
     quick_open: Option<quick_open::Open>,
     image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
     app_bridge: Option<native_code_core::mono::bridge::Server>,
+    external_bridge: Option<native_code_core::external_bridge::Server>,
     mobile: mobile_host::Mobile,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
@@ -1092,6 +1094,7 @@ impl Shell {
             quick_open: None,
             image_lightbox: None,
             app_bridge: None,
+            external_bridge: None,
             mobile: mobile_host::Mobile::default(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
@@ -1404,6 +1407,7 @@ impl Shell {
         this.monos = Some(monos);
         this.bind_notices(cx);
         this.init_app_bridge(cx);
+        this.init_external_bridge(cx);
         this.init_tray(cx);
         for summary in summaries {
             if this
@@ -1553,6 +1557,7 @@ impl Shell {
                 this.sync_review_locks(cx);
                 this.refresh_session_mark(id, cx);
                 this.notification_session_changed(id, cx);
+                this.external_session_changed(id, cx);
                 this.update_usage_provider(cx);
                 this.update_chat_visibility(cx);
                 this.sync_right_panel(cx);

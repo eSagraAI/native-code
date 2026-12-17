@@ -7,6 +7,43 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-17**.
 
+## Servidor MCP externo (`native-code mcp serve`) (2026-12-17)
+
+Pasada sobre el servidor MCP externo para clientes de fuera (hilos y Bots). Se
+ejecutó la suite completa de core, la suite completa de GPUI, clippy estricto,
+fmt y un end-to-end real contra la app arrancada en datos aislados. Guía de uso
+en [`MCP.md`](MCP.md).
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --manifest-path crates/native-code-gpui/Cargo.toml --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Suite completa de core | `cargo test --locked -p native-code-core --profile native-dev` | **OK** — 805 passed, 0 failed, 2 ignored. Incluye los 11 tests nuevos de `external_bridge` (auth por token en tiempo constante, rechazo de peticiones sobredimensionadas, `validate`, mapeo tool→acción, máquina de estados de `events.wait`, grant con permisos de propietario y limpieza solo del grant propio, descubrimiento de grant y stack completo MCP→TCP→app) y los 3 de `mono::cards` (helpers compartidos `list_from_rows`/`dismiss_row`). Una pasada anterior mostró 2 fallos flaky de `sandbox::integration_tests::instabox_*` por puertos en paralelo; en repetición y en aislamiento pasan. |
+| Tests GPUI nuevos | `cargo test --locked -p native-code-gpui --profile native-dev external_commands` | **OK** — 6/6: listar proyectos/hilos, leer transcript, crear (borrador, reintento idempotente por `requestId`)/enviar (camino de aceptación con provider sintético `fixture`, sin I/O real de CLI)/parar/archivar/borrar un hilo, gestión de Bots dentro de proyectos conocidos (crear idempotente, actualizar, archivar/restaurar, `bots.send` encolado, rechazo de chats de Bot desde las tools de hilos) y errores accionables. |
+| Suite completa de GPUI | `cargo test --locked -p native-code-gpui --profile native-dev -- --test-threads=1` | **917 passed, 4 failed** — los 4 fallos (`fixtures::tests::todo_fixture_seeds_every_lane_and_links_a_thread`, `shell::layout::tests::project_tabs_abbreviate_then_become_icons_without_losing_header_controls`, `shell::settings::tests::settings_replace_native_rail_and_tabs_and_return_to_the_same_session`, `shell::terminal_dock::tests::the_new_layout_can_host_the_terminal_as_a_right_panel_tab`) **se reproducen idénticos en la base limpia** (verificado con `git stash` de todos los cambios de esta rama y re-ejecución): son preexistentes en esta máquina, no causados por este cambio. |
+| Build | `cargo build --locked --bin native-code --profile native-dev` | **OK** — `target/native-dev/native-code.exe`. |
+| E2E real con cliente MCP stdio | App real arrancada con `NATIVE_CODE_DATA_DIR` temporal + `--dev-data` (ventana real en el escritorio); cliente Node que habla JSON-RPC MCP por stdio contra `native-code mcp serve` | **OK — 26/26 checks PASS**: `initialize` (serverInfo `native_code`) → `tools/list` (20 tools) → `projects_list` → `threads_create` en borrador con `requestId` (reintento idempotente devuelve el mismo hilo) → `threads_list` (aparece con `hasDraft`) → `threads_read` → `threads_send` sobre sesión inexistente (error accionable) → `threads_stop` → `threads_archive` → visible con `includeArchived` → `bots_list`/`bots_create` (idempotente) /`bots_read`/`bots_update`/`bots_cards_list`/`bots_diary_read`/`bots_chat` → `bots_archive` (oculto por defecto, visible con `includeArchived`) → `bots_restore` → `worktrees_list` → `threads_delete` (desaparece). Sin tocar los datos del usuario: directorio de datos aislado borrado al terminar. |
+| Camino de error sin app abierta | `printf '{initialize}{tools/call threads_list}' \| NATIVE_CODE_DATA_DIR=<vacío> native-code.exe mcp serve` | **OK** — `initialize` responde y `tools/call` devuelve `isError` con «Native Code is not running (no external-access.json found). Open Native Code and try again. Looked in: …», listando las rutas buscadas. |
+| CLI | `native-code.exe mcp help` | **OK** — imprime el uso. |
+| Limpieza | Proceso de la app aislada terminado por su `processId` propio (nunca por nombre de proceso); directorios temporales borrados | **OK** — no se tocó ningún `native-code.exe` del usuario. |
+
+**Límites documentados (no simulados):**
+
+- `notifyOnComplete` de punta a punta con un turno real **no ejecutado**:
+  completarlo exigiría una llamada real al proveedor (gasto y efectos del
+  usuario). La máquina de estados de `events.wait` (armado busy/idle,
+  transición busy→idle, rearmado) está cubierta por tests core y el mapeo
+  `threads_create`→watcher por tests de `tool_action`; el cableado
+  app→waiter→notificación MCP queda pendiente de una pasada con proveedor real.
+- `bots_send` en el E2E **no ejecutado** por la misma razón (enviaría un turno
+  real del Bot); su camino está cubierto por el test GPUI con provider
+  sintético `fixture` y `usage_limit`.
+- Transporte **HTTP/SSE no implementado**: stdio es el transporte (requisito
+  imprescindible cumplido); HTTP queda como trabajo futuro si hace falta.
+- El grant file sobrevive a un cierre forzado del proceso (kill no ejecuta
+  `Drop`); es inofensivo: el siguiente arranque lo sobrescribe con un token
+  nuevo y el descubrimiento falla con error accionable mientras tanto.
+
 ## Renombrado Bots, prefijo `nc/` y rediseño de Settings (2026-12-17)
 
 Pasada sobre tres frentes: (1) terminar el renombrado visible «Monos» → «Bots»
@@ -22,7 +59,6 @@ identificadores internos (`monos.*`, `mono-roster`, `<datos>/monos/`).
 
 | Comprobación | Comando | Resultado |
 | --- | --- | --- |
-| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
 | Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
 | Tests core (git + monos) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev --lib -- git:: mono::` | **OK** — 53/53, incluidos los tests de `git::naming` con los casos nuevos `nc/` y los legados `mc-native-…`/`mc/…`. |
 | Tests GPUI (settings, worktree_naming, hub computer) | `cargo test … -p native-code-gpui --profile native-dev --bin native-code -- settings:: worktree_naming hub_tests::settings_computer` | **OK** — 34/34. Incluye `settings_replace_native_rail_and_tabs_and_return_to_the_same_session`, que fallaba **ya en HEAD** (la PR #38 añadió la sección Sandbox sin actualizar la lista de selectores del test); se reparó añadiendo `settings-nav-sandbox`. |

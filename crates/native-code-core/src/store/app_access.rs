@@ -29,10 +29,48 @@ impl Store {
         provider: &str,
         project: &str,
     ) -> Result<(Session, bool), String> {
-        let key = format!(
-            "operator-app-launch:{caller}:{}",
-            crate::mono::files::content_hash(request)
-        );
+        self.create_scoped_app_session(
+            &format!("operator-app-launch:{caller}"),
+            &format!(
+                "operator-{}",
+                crate::mono::files::content_hash(&format!("{caller}:{request}"))
+            ),
+            request,
+            fingerprint,
+            provider,
+            project,
+        )
+    }
+
+    /// The external MCP grant's launch reservation, namespaced apart from
+    /// Operator launches so both can reuse the same request IDs safely.
+    pub fn create_external_session(
+        &self,
+        request: &str,
+        fingerprint: &str,
+        provider: &str,
+        project: &str,
+    ) -> Result<(Session, bool), String> {
+        self.create_scoped_app_session(
+            "external-app-launch",
+            &format!("external-{}", crate::mono::files::content_hash(request)),
+            request,
+            fingerprint,
+            provider,
+            project,
+        )
+    }
+
+    fn create_scoped_app_session(
+        &self,
+        namespace: &str,
+        original: &str,
+        request: &str,
+        fingerprint: &str,
+        provider: &str,
+        project: &str,
+    ) -> Result<(Session, bool), String> {
+        let key = format!("{namespace}:{}", crate::mono::files::content_hash(request));
         let previous = self
             .setting(&key)?
             .map(|raw| serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string()))
@@ -53,11 +91,7 @@ impl Store {
         }
         if self.shared.is_some() {
             self.save_setting(&key, &json!({"fingerprint":fingerprint}).to_string())?;
-            let original = format!(
-                "operator-{}",
-                crate::mono::files::content_hash(&format!("{caller}:{request}"))
-            );
-            let result = self.shared_create_named(provider, project, &original)?;
+            let result = self.shared_create_named(provider, project, original)?;
             self.save_setting(
                 &key,
                 &json!({"fingerprint":fingerprint,"sessionId":result.0.id}).to_string(),

@@ -9,6 +9,25 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Servidor MCP externo para clientes de fuera (Claude Desktop, Cursor, T3
+  Code, otros agentes)**: nuevo entrada `native-code mcp serve` (JSON-RPC MCP
+  sobre stdio, sin GUI) que opera la **instancia en ejecución** de Native Code
+  —nunca una copia de los datos— a través de un grant server loopback con token
+  aleatorio por arranque escrito en `external-access.json` junto a la base de
+  datos (permisos de propietario; `NATIVE_CODE_DISABLE_EXTERNAL_ACCESS=1` lo
+  desactiva). Expone 20 tools bien descritas: hilos (`projects_list`,
+  `threads_list/read/create/send/stop/archive/delete`, `worktrees_list`, con
+  proyecto, título, prompt, harness/model/effort, modo `current|worktree`,
+  borradores y `notifyOnComplete` con notificación MCP al settle del turno) y
+  Bots (`bots_list/read/create/update/archive/restore/send/chat`,
+  `bots_cards_list/dismiss`, `bots_diary_read`). Reutiliza la capa de app
+  access existente (mismo protocolo de una línea JSON que `mono::bridge`,
+  helpers de `app_access`/`store`, dispatch de Operator y Monos) sin duplicar
+  lógica de negocio: las llamadas llegan como sesión 0, los recibos de
+  idempotencia por `requestId` son durables y los chats de Bot se gestionan solo
+  con las tools `bots_*`. Errores accionables si la app no está abierta, salidas
+  compactas y el token nunca se imprime. Guía de configuración de cliente
+  (`mcpServers` JSON) en [`docs/MCP.md`](docs/MCP.md).
 - **Bots (Monos): gestión completa, diario, tarjetas, límites y orquestación
   programada en paralelo**: `Mono` gana estado `archived` y límite
   `maxActiveSessions` (1–20, por defecto 6); archivar/restaurar detiene turno,

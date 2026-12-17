@@ -652,10 +652,10 @@ fn mutating(action: &str) -> bool {
             | "worktrees.list"
     )
 }
-fn worktree_json(tree: &native_code_core::git::Worktree) -> Value {
+pub(super) fn worktree_json(tree: &native_code_core::git::Worktree) -> Value {
     json!({"path":tree.path,"branch":tree.branch,"head":tree.head,"main":tree.main,"missing":tree.missing})
 }
-fn session_id(input: &Value, key: &str, store: &Database) -> Result<i64, String> {
+pub(super) fn session_id(input: &Value, key: &str, store: &Database) -> Result<i64, String> {
     match input.get(key) {
         Some(Value::String(id)) => locked(store)?.resolve_session_id(id),
         Some(value) => value.as_i64().ok_or_else(|| format!("Provide {key}")),

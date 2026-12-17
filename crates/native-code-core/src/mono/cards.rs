@@ -109,9 +109,88 @@ pub fn pull_request(cwd: &str, repo: Option<&str>, number: u64) -> Result<Value,
     }
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
+
+/// The outcome of retiring a card row from a Bot's chat transcript. A missing
+/// card is an error, so callers can word it for their context.
+pub enum CardDismiss {
+    AlreadyDismissed,
+    Dismissed { index: usize, value: Value },
+}
+
+/// Cards saved in a Bot's chat rows, newest first, without dismissed ones.
+/// `started` holds the IDs of habits already running, to annotate habit cards.
+pub fn list_from_rows(
+    rows: &[crate::transcript::Row],
+    started: &std::collections::HashSet<String>,
+    limit: usize,
+) -> Vec<Value> {
+    let mut cards: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.role == "mono-card")
+        .filter_map(|(index, row)| {
+            let mut value: Value = serde_json::from_str(&row.text).ok()?;
+            if value["dismissed"] == true {
+                return None;
+            }
+            let id = value["id"].as_str()?.to_owned();
+            match value["type"].as_str().unwrap_or_default() {
+                "choices" => {
+                    let answered = rows[index + 1..].iter().any(|r| {
+                        r.role == "user"
+                            && r.first
+                            && !r.text.starts_with("[Delegated work completed]")
+                            && !r.text.starts_with("[Scheduled habit")
+                            && !r.text.starts_with("[Heartbeat]")
+                    });
+                    value["answered"] = json!(answered);
+                }
+                "habit" => {
+                    value["started"] = json!(started.contains(&format!("card-{id}")));
+                }
+                _ => {}
+            }
+            Some(value)
+        })
+        .collect();
+    cards.reverse();
+    cards.truncate(limit);
+    cards
+}
+
+/// Finds a card row by ID and reports whether retiring it needs a write.
+pub fn dismiss_row(rows: &[crate::transcript::Row], card_id: &str) -> Result<CardDismiss, String> {
+    let index = rows
+        .iter()
+        .position(|row| {
+            row.role == "mono-card"
+                && serde_json::from_str::<Value>(&row.text)
+                    .ok()
+                    .and_then(|v| v["id"].as_str().map(str::to_owned))
+                    .as_deref()
+                    == Some(card_id)
+        })
+        .ok_or("Card not found in this Bot's chat")?;
+    let mut value: Value = serde_json::from_str(&rows[index].text).map_err(|e| e.to_string())?;
+    if value["dismissed"] == true {
+        return Ok(CardDismiss::AlreadyDismissed);
+    }
+    value["dismissed"] = json!(true);
+    Ok(CardDismiss::Dismissed { index, value })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(role: &str, text: &str) -> crate::transcript::Row {
+        crate::transcript::Row {
+            role: role.into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        }
+    }
+
     #[test]
     fn cards_validate_fields_and_do_not_accept_arbitrary_links_or_commands() {
         assert!(parse(&json!({"type":"pr","repo":"owner/repo;echo x","number":1})).is_err());
@@ -122,5 +201,56 @@ mod tests {
             12
         );
         assert!(parse(&json!({"type":"habit","name":"Report","instructions":"Report builds","schedule":{"kind":"daily","time":"09:00"}})).is_ok());
+    }
+
+    #[test]
+    fn list_from_rows_annotates_and_orders_cards() {
+        let rows = vec![
+            row(
+                "mono-card",
+                r#"{"id":"c1","type":"choices","options":["a"]}"#,
+            ),
+            row("user", "a"),
+            row("mono-card", r#"{"id":"c2","type":"habit","name":"Report"}"#),
+            row(
+                "mono-card",
+                r#"{"id":"c3","type":"session","sessionId":7,"dismissed":true}"#,
+            ),
+        ];
+        let started = std::collections::HashSet::from(["card-c2".to_owned()]);
+        let cards = list_from_rows(&rows, &started, 30);
+        assert_eq!(cards.len(), 2, "dismissed cards are hidden");
+        assert_eq!(cards[0]["id"], "c2", "newest first");
+        assert_eq!(cards[0]["started"], true);
+        assert_eq!(cards[1]["id"], "c1");
+        assert_eq!(cards[1]["answered"], true, "a later user reply answers it");
+        assert_eq!(list_from_rows(&rows, &started, 1).len(), 1);
+    }
+
+    #[test]
+    fn dismiss_row_marks_the_card_and_is_idempotent() {
+        let rows = vec![
+            row(
+                "mono-card",
+                r#"{"id":"c1","type":"choices","options":["a"]}"#,
+            ),
+            row("assistant", "pick one"),
+        ];
+        match dismiss_row(&rows, "c1").unwrap() {
+            CardDismiss::Dismissed { index, value } => {
+                assert_eq!(index, 0);
+                assert_eq!(value["dismissed"], true);
+            }
+            _ => panic!("expected a dismissal"),
+        }
+        assert!(dismiss_row(&rows, "nope").is_err());
+        let dismissed = vec![row(
+            "mono-card",
+            r#"{"id":"c1","type":"choices","options":["a"],"dismissed":true}"#,
+        )];
+        assert!(matches!(
+            dismiss_row(&dismissed, "c1").unwrap(),
+            CardDismiss::AlreadyDismissed
+        ));
     }
 }

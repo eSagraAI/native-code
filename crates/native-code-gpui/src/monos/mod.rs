@@ -6,6 +6,7 @@ pub(crate) mod cards;
 mod changes;
 mod color_picker;
 mod dashboard;
+mod external;
 mod files;
 mod filters;
 mod floating;

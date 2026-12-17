@@ -228,6 +228,13 @@ fn main() {
         }
         return;
     }
+    if cli_args.first().is_some_and(|a| a == "mcp") {
+        if let Err(error) = native_code_core::external_bridge::mcp_main(&cli_args[1..]) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if cli_args.first().is_some_and(|a| a == "browser-mcp") {
         if let Err(error) = native_code_core::browser_bridge::mcp_stdio() {
             eprintln!("{error}");
@@ -401,7 +408,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "native-code [--cwd PATH] [--dev-data | --native-code-data | --native-code-db PATH | --legacy-data | --legacy-db PATH]\nDevelopment builds use a separate database; release builds use the installed Native Code database.\n--dev-data opens an isolated development database under Native Code Development.\n--native-code-data opens the installed desktop database (ai.esagra.nativecode/native-code.db).\n--native-code-db PATH opens a specific desktop database.\n--legacy-data opens the legacy desktop database from the original app.\n--legacy-db PATH opens a specific legacy-schema database.\n--fixture, --chat-fixture, --visual-fixture, --artifact-fixture and --todo-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nartifact docs prints the artifact guide; artifact publish/update publish into a live session.\nvisual-mcp runs the session visual and artifact tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "native-code [--cwd PATH] [--dev-data | --native-code-data | --native-code-db PATH | --legacy-data | --legacy-db PATH]\nDevelopment builds use a separate database; release builds use the installed Native Code database.\n--dev-data opens an isolated development database under Native Code Development.\n--native-code-data opens the installed desktop database (ai.esagra.nativecode/native-code.db).\n--native-code-db PATH opens a specific desktop database.\n--legacy-data opens the legacy desktop database from the original app.\n--legacy-db PATH opens a specific legacy-schema database.\n--fixture, --chat-fixture, --visual-fixture, --artifact-fixture and --todo-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nartifact docs prints the artifact guide; artifact publish/update publish into a live session.\nvisual-mcp runs the session visual and artifact tool server over standard input/output.\nmcp serve runs the external MCP server (threads and Bots) over standard input/output; see docs/MCP.md.\n--check-data validates and lists the selected store read-only, then exits."
                 );
                 return;
             }

@@ -4,7 +4,7 @@ use native_code_core::mono::{Document, Launch, bridge::Call, diary, files, memor
 use native_code_core::{app_access as app, session_groups::Groups, time::now_ms};
 use serde_json::{Value, json};
 use std::path::Path;
-enum Effect {
+pub(super) enum Effect {
     Card(Value),
     CardDismissed {
         index: usize,
@@ -22,7 +22,7 @@ enum Effect {
     Groups(String, Groups),
     Todos,
 }
-fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usize) -> usize {
+pub(super) fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usize) -> usize {
     v.get(key)
         .and_then(Value::as_u64)
         .map_or(default, |n| n as usize)
@@ -30,7 +30,7 @@ fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usize) -> usiz
 }
 /// A Bot as the app actions report it: enough to identify and manage it
 /// without returning every queued outbox entry or document body.
-fn mono_view(mono: &Mono) -> Value {
+pub(super) fn mono_view(mono: &Mono) -> Value {
     json!({
         "id": mono.id,
         "name": mono.name,
@@ -58,7 +58,7 @@ fn parse_color(value: &str) -> Result<u32, String> {
 }
 /// Applies create/update fields, keeping assigned projects inside the caller's
 /// own project list so a Bot can never widen its scope through another Bot.
-fn apply_mono_fields(
+pub(super) fn apply_mono_fields(
     mono: &mut Mono,
     input: &Value,
     caller_projects: &[String],
@@ -134,7 +134,7 @@ fn apply_mono_fields(
     mono.normalize();
     Ok(())
 }
-fn text(v: &Value, key: &str, max: usize) -> Result<String, String> {
+pub(super) fn text(v: &Value, key: &str, max: usize) -> Result<String, String> {
     v.get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty() && s.len() <= max)
@@ -181,7 +181,7 @@ fn launch_limit_reached(
 fn flag(v: &Value, key: &str, default: bool) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
-fn fingerprint(call: &Call) -> String {
+pub(super) fn fingerprint(call: &Call) -> String {
     files::content_hash(&format!("{}:{}", call.action, call.input))
 }
 impl Monos {
@@ -207,7 +207,12 @@ impl Monos {
         }
         Ok(mono)
     }
-    fn finish_call(&mut self, call: Call, result: Result<Value, String>, cx: &mut Context<Self>) {
+    pub(super) fn finish_call(
+        &mut self,
+        call: Call,
+        result: Result<Value, String>,
+        cx: &mut Context<Self>,
+    ) {
         let key = (call.session, call.request_id.clone());
         self.app_pending.remove(&key);
         if self.app_results.len() > 1024
@@ -240,7 +245,7 @@ impl Monos {
             let _ = call.reply.send(reply.and(result));
         }));
     }
-    fn call_work(
+    pub(super) fn call_work(
         &mut self,
         call: Call,
         mono_id: String,
@@ -1135,38 +1140,7 @@ impl Monos {
                             .into_iter()
                             .map(|h| h.id)
                             .collect();
-                        let mut cards: Vec<Value> = rows
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, row)| row.role == "mono-card")
-                            .filter_map(|(index, row)| {
-                                let mut value: Value = serde_json::from_str(&row.text).ok()?;
-                                if value["dismissed"] == true {
-                                    return None;
-                                }
-                                let id = value["id"].as_str()?.to_owned();
-                                match value["type"].as_str().unwrap_or_default() {
-                                    "choices" => {
-                                        let answered = rows[index + 1..].iter().any(|r| {
-                                            r.role == "user"
-                                                && r.first
-                                                && !r.text.starts_with("[Delegated work completed]")
-                                                && !r.text.starts_with("[Scheduled habit")
-                                                && !r.text.starts_with("[Heartbeat]")
-                                        });
-                                        value["answered"] = json!(answered);
-                                    }
-                                    "habit" => {
-                                        value["started"] =
-                                            json!(started.contains(&format!("card-{id}")));
-                                    }
-                                    _ => {}
-                                }
-                                Some(value)
-                            })
-                            .collect();
-                        cards.reverse();
-                        cards.truncate(limit);
+                        let cards = mono::cards::list_from_rows(&rows, &started, limit);
                         Ok((json!({"cards": cards}), Effect::None))
                     },
                     cx,
@@ -1185,34 +1159,24 @@ impl Monos {
                     move |store| {
                         let mut db = locked(&store)?;
                         let rows = db.load(session)?.rows;
-                        let index = rows
-                            .iter()
-                            .position(|row| {
-                                row.role == "mono-card"
-                                    && serde_json::from_str::<Value>(&row.text)
-                                        .ok()
-                                        .and_then(|v| v["id"].as_str().map(str::to_owned))
-                                        .as_deref()
-                                        == Some(card_id.as_str())
-                            })
-                            .ok_or("Card not found in this Bot's chat")?;
-                        let mut value: Value =
-                            serde_json::from_str(&rows[index].text).map_err(|e| e.to_string())?;
-                        if value["dismissed"] == true {
-                            return Ok((json!({"id": card_id, "dismissed": true}), Effect::None));
+                        match mono::cards::dismiss_row(&rows, &card_id)? {
+                            mono::cards::CardDismiss::AlreadyDismissed => {
+                                Ok((json!({"id": card_id, "dismissed": true}), Effect::None))
+                            }
+                            mono::cards::CardDismiss::Dismissed { index, value } => {
+                                let mut row = rows[index].clone();
+                                row.text = value.to_string();
+                                db.write_rows(session, index, std::slice::from_ref(&row))?;
+                                Ok((
+                                    json!({"id": card_id, "dismissed": true}),
+                                    Effect::CardDismissed {
+                                        index,
+                                        id: card_id,
+                                        value,
+                                    },
+                                ))
+                            }
                         }
-                        value["dismissed"] = json!(true);
-                        let mut row = rows[index].clone();
-                        row.text = value.to_string();
-                        db.write_rows(session, index, std::slice::from_ref(&row))?;
-                        Ok((
-                            json!({"id": card_id, "dismissed": true}),
-                            Effect::CardDismissed {
-                                index,
-                                id: card_id,
-                                value,
-                            },
-                        ))
                     },
                     cx,
                 );

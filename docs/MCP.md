@@ -1,0 +1,169 @@
+# Servidor MCP externo de Native Code
+
+Native Code exposes a real [Model Context Protocol](https://modelcontextprotocol.io)
+server so external clients — Claude Desktop, Cursor, T3 Code, other agents — can
+use and manage **threads** (conversations) and **Bots** (Monos) from outside the
+app, the same way the in-app `native_code_app` MCP serves a Bot's own provider
+process.
+
+- **Entry point**: `native-code mcp serve` (stdio JSON-RPC, newline-delimited
+  frames). It runs before any GUI initialization and never opens a window.
+- **Target**: the **running** Native Code app, never a copy of the data. If the
+  app is not open, every tool call fails with an actionable error.
+- **Implementation**: `crates/native-code-core/src/external_bridge.rs` (grant
+  server, client, validator, MCP stdio server) plus the app-side dispatch in
+  `crates/native-code-gpui/src/shell/external_commands.rs` (threads, projects,
+  worktrees, events) and `crates/native-code-gpui/src/monos/external.rs` (Bots).
+  Business logic is reused from the existing app-access layer
+  (`app_access`, `store::app_access`, `mono::api`, the Operator/Mono
+  dispatchers); nothing is re-implemented against the database behind the app's
+  back.
+
+## Cómo se conecta (y qué tan seguro es)
+
+1. Al arrancar, la app abre un servidor TCP **solo en loopback**
+   (`127.0.0.1`, puerto efímero) y escribe un **grant file**
+   `external-access.json` **junto a su base de datos** con
+   `{"endpoint": "127.0.0.1:PORT", "token": "…"}`. El token es aleatorio en
+   cada arranque; al cerrar, la app borra el grant solo si sigue siendo suyo.
+2. El servidor MCP descubre el grant, en este orden:
+   - `--grant PATH` o la variable `NATIVE_CODE_MCP_GRANT` (ruta explícita),
+   - `$NATIVE_CODE_DATA_DIR/external-access.json` (instancia de desarrollo),
+   - el directorio de datos de desarrollo por defecto
+     (`…/Native Code Development/external-access.json`),
+   - el directorio de la app instalada
+     (`…/ai.esagra.nativecode/external-access.json`).
+     Prueba cada candidato con un `ping` autenticado y usa el primero que
+     responda, así que reiniciar la app (que rota el token) no exige reiniciar
+     el cliente.
+3. Cada llamada viaja por el **mismo protocolo de una línea JSON** que usan los
+   bridges internos (`mono::bridge`): petición `{token, requestId, action,
+   input}` → respuesta `{ok, result|error, requestId}`, con comparación del
+   token en tiempo constante, límites de tamaño (1 MiB de petición, 4 MiB de
+   respuesta) y timeouts. Las llamadas llegan a la app como **sesión 0**, que
+   ningún hilo ni chat de Bot tiene nunca, así que los recibos de
+   idempotencia no colisionan con los de un Operator o un Bot.
+
+**Modelo de confianza.** El grant file es la capacidad: vive en el directorio de
+datos del usuario (permisos `0600` en Unix; ACL de perfil de usuario en
+Windows), de modo que leerlo exige el mismo acceso que leer la base de datos de
+sesiones directamente. No hay escalada de privilegios respecto a lo que el
+propio usuario ya puede hacer. El token **nunca se imprime ni se registra**;
+los errores no lo devuelven. Para desactivar el acceso externo por completo,
+arranca la app con `NATIVE_CODE_DISABLE_EXTERNAL_ACCESS=1`: no se abre el
+servidor ni se escribe el grant.
+
+**Aislamiento.** El cliente externo actúa con nivel de usuario (sus proyectos,
+sus hilos, sus Bots). Los Bots conservan sus propios límites: sus procesos
+provider siguen autorizándose por su capability de sesión y por los proyectos
+asignados, igual que antes. Las acciones `bots.*` solo pueden asignar a un Bot
+proyectos que la app conoce (abiertos o con hilos); un proyecto nuevo se abre
+primero en la app.
+
+## Configuración del cliente
+
+El servidor es stdio: el cliente arranca `native-code mcp serve` como proceso
+hijo y habla JSON-RPC por sus pipes. Ejemplo `mcpServers` (Claude Desktop,
+Cursor, T3 Code y cualquier cliente compatible):
+
+```json
+{
+  "mcpServers": {
+    "native-code": {
+      "command": "C:\\Users\\<tu-usuario>\\...\\native-code.exe",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
+```
+
+- Usa la ruta absoluta al **mismo binario** con el que arrancas la app
+  (desarrollo: `target/native-dev/native-code.exe`; instalado: el de la app).
+- Si la app corre con un directorio de datos aislado
+  (`NATIVE_CODE_DATA_DIR=…`), pasa la misma variable al servidor o usa
+  `"args": ["mcp", "serve", "--grant", "C:\\ruta\\al\\external-access.json"]`.
+- `native-code mcp help` imprime el uso. stdout lleva **solo** tramas MCP;
+  cualquier diagnóstico va a stderr.
+
+Verificación rápida a mano (PowerShell): arranca el servidor, escribe
+`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` en su stdin y
+deberías recibir `serverInfo.name = "native_code"`.
+
+## Tools
+
+Salidas compactas en JSON (contenido `text`). Los errores llegan como
+`isError: true` con un mensaje accionable. Las tools mutadoras aceptan un
+`requestId` opcional: **reintenta una mutación incierta con el mismo
+`requestId` y los mismos argumentos**; la app deduplica por recibos durables.
+
+### Proyectos y worktrees
+
+| Tool | Entrada | Qué hace |
+| --- | --- | --- |
+| `projects_list` | — | Proyectos conocidos (abiertos o con hilos) con nº de hilos y si están abiertos. Usa estos paths como `project`. |
+| `worktrees_list` | `{project}` | Worktrees y ramas git del proyecto. |
+
+### Hilos (threads)
+
+| Tool | Entrada | Qué hace |
+| --- | --- | --- |
+| `threads_list` | `{project?, includeArchived?}` | Lista hilos. Excluye los chats de Bot (se leen con `bots_chat`) y los archivados salvo `includeArchived`. Cada hilo trae `busy`, `hasDraft`, `archived`, `hidden` y `bot` (dueño). |
+| `threads_read` | `{sessionId, before?, limit?, maxChars?, charOffset?}` | Transcript en exchanges de prosa con estado. Pagina con `nextBefore`→`before` y `nextCharOffset`→`charOffset`. |
+| `threads_create` | `{project, prompt, title?, harness?, model?, modelSettings?, effort?, runtimeMode?, workspaceMode?, worktreeBase?, worktreeCwd?, draft?, notifyOnComplete?, requestId?}` | Crea un hilo en un directorio de proyecto existente. `workspaceMode` es `current` o `worktree`. `draft:true` guarda el prompt como borrador sin enviar. `notifyOnComplete:true` emite una `notifications/message` cuando settle el primer turno. |
+| `threads_send` | `{sessionId, prompt, requestId?}` | Envía un mensaje de usuario. Falla si el hilo está ocupado o tiene borrador sin enviar. |
+| `threads_stop` | `{sessionId, requestId?}` | Detiene el turno en curso. |
+| `threads_archive` | `{sessionId, requestId?}` | Archiva (detiene el turno antes). |
+| `threads_delete` | `{sessionId, requestId?}` | Borra el hilo y sus datos. Irreversible. |
+
+Los chats de los Bots **no** son hilos: las tools de hilos los rechazan con un
+error que apunta a las tools `bots_*`.
+
+### Bots (Monos)
+
+| Tool | Entrada | Qué hace |
+| --- | --- | --- |
+| `bots_list` | `{includeArchived?}` | Lista Bots con su configuración resumida. |
+| `bots_read` | `{id}` | Lee un Bot. |
+| `bots_create` | `{name?, mascot?, color?, projects?, heartbeatMinutes?, maxActiveSessions?, showStartedSessionsInSidebar?, useSidebarFolders?, subsessions?, requestId?}` | Crea un Bot. `projects` solo admite proyectos conocidos; omitido hereda todos. `heartbeatMinutes` 0 (off) o 5–1440; `maxActiveSessions` 1–20. El id deriva del `requestId`: reintentar no duplica. |
+| `bots_update` | `{id, …mismos campos…, requestId?}` | Actualiza solo los campos dados. |
+| `bots_archive` / `bots_restore` | `{id, requestId?}` | Archiva (detiene turnos, heartbeats y sub-agentes; conserva archivos, memoria e historial) o restaura. |
+| `bots_send` | `{id, text, requestId?}` | Envía un mensaje de usuario al chat del Bot; la respuesta llega asíncrona. |
+| `bots_chat` | `{id, before?, limit?, maxChars?, charOffset?}` | Lee la conversación del Bot, paginada como `threads_read`. |
+| `bots_cards_list` | `{id, limit?}` | Tarjetas guardadas del chat del Bot, más nuevas primero. |
+| `bots_cards_dismiss` | `{id, cardId, requestId?}` | Retira una tarjeta obsoleta sin borrar historial. |
+| `bots_diary_read` | `{id, limit?}` | Últimas entradas del diario del Bot. |
+
+## Límites y comportamiento
+
+- `threads_read`/`bots_chat` devuelven hasta 3 exchanges por página
+  (`maxChars` 200–6000 por mensaje, por defecto 1200); los mensajes largos se
+  siguen con `charOffset`.
+- `events.wait` (interno, lo usa `notifyOnComplete`) hace long-polling de hasta
+  55 s por llamada; el servidor MCP reintenta hasta que llega el evento o la app
+  cierra.
+- Si la app no está abierta, no hay grant o el token rotó, la tool devuelve un
+  error que lista las rutas buscadas y qué hacer («Open Native Code and try
+  again»).
+- Concurrencia: hasta 16 conexiones simultáneas al grant server, como los
+  bridges internos.
+
+## Solución de problemas
+
+| Síntoma | Causa probable | Qué hacer |
+| --- | --- | --- |
+| `Native Code is not running (no external-access.json found)` | La app está cerrada o corre con otro directorio de datos | Abre la app; si usas `NATIVE_CODE_DATA_DIR`, pásala también al servidor o usa `--grant`. |
+| `Native Code accepted no connection at: …` | Grant viejo (app cerrada sin limpiar) o acceso desactivado | Cierra y reabre la app; revisa que `NATIVE_CODE_DISABLE_EXTERNAL_ACCESS` no esté puesto. |
+| `Request ID was already used with different input` | Reutilizaste un `requestId` con otros argumentos | Usa un `requestId` nuevo por mutación distinta. |
+| La tool tarda ~60 s y falla | La app no respondió a tiempo | Reintenta con el mismo `requestId`; la app deduplica. |
+
+## Pruebas
+
+- Unitarias e integración del protocolo en
+  `crates/native-code-core/src/external_bridge/tests.rs` (auth, framing,
+  validate, mapeo tool→acción, máquina de estados de `events.wait`, stack
+  completo MCP→TCP→app simulada).
+- De la app real en `crates/native-code-gpui/src/shell/external_commands/tests.rs`
+  (listar/leer/crear/enviar/parar/archivar/borrar hilos, gestión de Bots,
+  rechazo de chats de Bot, idempotencia por `requestId`).
+- End-to-end real con la app arrancada en datos aislados y un cliente MCP stdio
+  de verdad: ver la sección correspondiente en [`VERIFICATION.md`](VERIFICATION.md).

@@ -1,0 +1,489 @@
+use super::*;
+use serde_json::json;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+
+fn temp_grant() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(GRANT_FILE);
+    (dir, path)
+}
+
+fn send_raw(endpoint: &str, line: &str) -> Option<String> {
+    let mut stream = TcpStream::connect(endpoint).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    writeln!(stream, "{line}").ok()?;
+    let mut result = String::new();
+    BufReader::new(stream).read_line(&mut result).ok()?;
+    (!result.is_empty()).then_some(result)
+}
+
+fn wire(token: &str, request_id: &str, action: &str, input: Value) -> String {
+    serde_json::to_string(&Wire {
+        token: token.into(),
+        request_id: request_id.into(),
+        action: action.into(),
+        input,
+    })
+    .unwrap()
+}
+
+fn recv_call(rx: &async_channel::Receiver<crate::mono::bridge::Call>) -> crate::mono::bridge::Call {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(call) = rx.try_recv() {
+            return call;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "authenticated request was not dispatched"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn grant_file_round_trips_with_owner_only_permissions() {
+    let (_dir, path) = temp_grant();
+    let grant = Grant {
+        endpoint: "127.0.0.1:1234".into(),
+        token: "secret-token".into(),
+    };
+    write_grant(&path, &grant).unwrap();
+    let loaded = read_grant(&path).unwrap();
+    assert_eq!(loaded.endpoint, grant.endpoint);
+    assert_eq!(loaded.token, grant.token);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the grant file must be owner-only");
+    }
+    // A rewrite replaces the token atomically.
+    let next = Grant {
+        endpoint: "127.0.0.1:9999".into(),
+        token: "next-token".into(),
+    };
+    write_grant(&path, &next).unwrap();
+    assert_eq!(read_grant(&path).unwrap().token, "next-token");
+}
+
+#[test]
+fn server_authenticates_the_token_and_dispatches_session_zero() {
+    let (_dir, path) = temp_grant();
+    let (server, rx) = Server::start(&path).unwrap();
+    let grant = read_grant(&path).unwrap();
+    assert_eq!(grant.endpoint, server.endpoint());
+
+    // A wrong token never reaches the app and gets no response.
+    let bad = wire("wrong", "read-1", "ping", json!({}));
+    let response = send_raw(&grant.endpoint, &bad);
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < deadline {
+        assert!(
+            rx.try_recv().is_err(),
+            "unauthenticated call was dispatched"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(response.is_none(), "unauthenticated call got a response");
+
+    // A malformed request ID is rejected at the bridge.
+    let bad_id = wire(&grant.token, "bad id!", "ping", json!({}));
+    assert!(send_raw(&grant.endpoint, &bad_id).is_none());
+    assert!(rx.try_recv().is_err());
+
+    // The right token dispatches as the external session and answers.
+    let good = wire(
+        &grant.token,
+        "read-1",
+        "sessions.list",
+        json!({"project":"/work"}),
+    );
+    let handle = std::thread::spawn(move || send_raw(&grant.endpoint, &good));
+    let call = recv_call(&rx);
+    assert_eq!(call.session, EXTERNAL_SESSION);
+    assert_eq!(call.action, "sessions.list");
+    assert_eq!(call.input, json!({"project":"/work"}));
+    call.reply.send(Ok(json!({"sessions":[]}))).unwrap();
+    let response = handle.join().unwrap().unwrap();
+    let response: Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["result"], json!({"sessions":[]}));
+    assert_eq!(response["requestId"], "read-1");
+}
+
+#[test]
+fn oversized_requests_are_rejected_before_dispatch() {
+    let (_dir, path) = temp_grant();
+    let (server, rx) = Server::start(&path).unwrap();
+    let grant = read_grant(&path).unwrap();
+    let huge = format!(
+        "{}{}",
+        wire(&grant.token, "big", "ping", json!({})),
+        "x".repeat(MAX_REQUEST)
+    );
+    assert!(send_raw(&grant.endpoint, &huge).is_none());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(rx.try_recv().is_err());
+    drop(server);
+}
+
+#[test]
+fn dropping_the_server_removes_only_its_own_grant() {
+    let (_dir, path) = temp_grant();
+    let (server, _rx) = Server::start(&path).unwrap();
+    let mine = read_grant(&path).unwrap();
+    // A newer instance overwrote the grant: dropping must not remove it.
+    write_grant(
+        &path,
+        &Grant {
+            endpoint: mine.endpoint.clone(),
+            token: "newer-instance".into(),
+        },
+    )
+    .unwrap();
+    drop(server);
+    assert!(path.exists(), "another instance's grant must survive");
+    let (server, _rx) = Server::start(&path).unwrap();
+    drop(server);
+    assert!(!path.exists(), "the owner's grant is removed on exit");
+}
+
+#[test]
+fn event_waiters_fire_on_the_busy_to_idle_transition() {
+    let (_dir, path) = temp_grant();
+    let (server, _rx) = Server::start(&path).unwrap();
+
+    // Armed while busy: the settle fires the waiter.
+    let waiter = server.waiter(7, true, "Thread");
+    server.session_changed(7, true, "Thread");
+    assert!(waiter.try_recv().is_err(), "still busy must not fire");
+    server.session_changed(7, false, "Thread");
+    let event = waiter.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(event["type"], "session.idle");
+    assert_eq!(event["sessionId"], 7);
+    assert_eq!(event["title"], "Thread");
+
+    // Armed while idle: a full busy cycle is needed before firing.
+    let waiter = server.waiter(8, false, "Other");
+    server.session_changed(8, false, "Other");
+    assert!(waiter.try_recv().is_err());
+    server.session_changed(8, true, "Other");
+    assert!(waiter.try_recv().is_err(), "starting must not fire");
+    server.session_changed(8, false, "Other");
+    assert!(waiter.recv_timeout(Duration::from_secs(1)).is_ok());
+
+    // Unwatched sessions are ignored, and a fired waiter stays fired once.
+    server.session_changed(99, false, "Nope");
+    let waiter = server.waiter(7, false, "Thread");
+    server.session_changed(7, false, "Thread");
+    assert!(waiter.try_recv().is_err());
+}
+
+#[test]
+fn validate_whitelists_fields_and_types() {
+    assert!(validate("ping", &json!({})).is_ok());
+    assert!(validate("ping", &json!({"extra":1})).is_err());
+    assert!(validate("unknown.action", &json!({})).is_err());
+    assert!(validate(
+        "sessions.list",
+        &json!({"project":"/work","includeArchived":true})
+    )
+    .is_ok());
+    assert!(validate("sessions.list", &json!({"includeArchived":"yes"})).is_err());
+    assert!(validate("sessions.read", &json!({"sessionId":7,"maxChars":1200})).is_ok());
+    assert!(validate("sessions.read", &json!({"sessionId":7,"maxChars":"a lot"})).is_err());
+    assert!(validate(
+        "sessions.start",
+        &json!({"project":"/work","prompt":"hi","workspaceMode":"worktree","draft":true})
+    )
+    .is_ok());
+    assert!(validate(
+        "sessions.start",
+        &json!({"project":"/work","prompt":"hi","workspaceMode":"checkout"})
+    )
+    .is_err());
+    assert!(validate(
+        "sessions.start",
+        &json!({"project":"/work","prompt":"hi","runtimeMode":"unsafe"})
+    )
+    .is_err());
+    assert!(validate("sessions.send", &json!({"sessionId":"abc","prompt":"hi"})).is_ok());
+    assert!(validate("sessions.stop", &json!({"sessionId":7,"force":true})).is_err());
+    assert!(validate("bots.list", &json!({})).is_ok());
+    assert!(validate("bots.read", &json!({"id":"mono-1"})).is_ok());
+    assert!(validate("bots.read", &json!({"id":7})).is_err());
+    assert!(
+        validate(
+            "bots.create",
+            &json!({"name":"Atlas","color":"#4f8ef7","projects":["/work"],"heartbeatMinutes":30,"maxActiveSessions":4})
+        )
+        .is_ok()
+    );
+    assert!(validate("bots.create", &json!({"color":"blue"})).is_err());
+    assert!(validate("bots.create", &json!({"heartbeatMinutes":2})).is_err());
+    assert!(validate("bots.create", &json!({"heartbeatMinutes":0})).is_ok());
+    assert!(validate("bots.create", &json!({"maxActiveSessions":0})).is_err());
+    assert!(validate("bots.create", &json!({"maxActiveSessions":21})).is_err());
+    assert!(validate("bots.create", &json!({"projects":"/work"})).is_err());
+    assert!(validate("bots.send", &json!({"id":"m","text":"hello"})).is_ok());
+    assert!(validate("bots.send", &json!({"id":"m","text":7})).is_err());
+    assert!(validate("bots.cards.dismiss", &json!({"id":"m","cardId":"c-1"})).is_ok());
+    assert!(validate("bots.cards.dismiss", &json!({"id":"m","cardId":""})).is_err());
+    assert!(validate("events.wait", &json!({"sessionId":7,"timeoutMs":50000})).is_ok());
+    assert!(validate("events.wait", &json!({"sessionId":7,"timeoutMs":"soon"})).is_err());
+    assert!(validate("sessions.list", &json!("not an object")).is_err());
+}
+
+#[test]
+fn tool_action_maps_tools_to_app_actions() {
+    let (action, input, watch) = tool_action(
+        "threads_create",
+        &json!({"project":"/work","prompt":"hi","notifyOnComplete":true,"requestId":"r-1"}),
+    )
+    .unwrap();
+    assert_eq!(action, "sessions.start");
+    assert_eq!(input, json!({"project":"/work","prompt":"hi"}));
+    assert!(watch);
+    let (_, input, watch) = tool_action(
+        "threads_create",
+        &json!({"project":"/work","prompt":"hi","draft":true,"notifyOnComplete":true}),
+    )
+    .unwrap();
+    assert_eq!(input["draft"], true);
+    assert!(!watch, "a draft never submits, so nothing completes");
+    let (action, input, watch) =
+        tool_action("threads_list", &json!({"includeArchived":true})).unwrap();
+    assert_eq!(action, "sessions.list");
+    assert_eq!(input, json!({"includeArchived":true}));
+    assert!(!watch);
+    assert_eq!(
+        tool_action("bots_cards_dismiss", &json!({"id":"m","cardId":"c"}))
+            .unwrap()
+            .0,
+        "bots.cards.dismiss"
+    );
+    assert_eq!(
+        tool_action("bots_diary_read", &json!({"id":"m"}))
+            .unwrap()
+            .0,
+        "bots.diary.read"
+    );
+    assert_eq!(
+        tool_action("projects_list", &json!({})).unwrap().0,
+        "projects.list"
+    );
+    assert!(tool_action("nope", &json!({})).is_err());
+}
+
+#[derive(Clone)]
+struct FakeAccess {
+    calls: Arc<Mutex<Vec<(String, Value, String)>>>,
+    result: Arc<Mutex<Result<Value, String>>>,
+}
+
+impl FakeAccess {
+    fn answering(result: Result<Value, String>) -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            result: Arc::new(Mutex::new(result)),
+        }
+    }
+}
+
+impl AppAccess for FakeAccess {
+    fn call(&mut self, action: &str, input: Value, request_id: &str) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((action.to_owned(), input, request_id.to_owned()));
+        self.result.lock().unwrap().clone()
+    }
+
+    fn fork(&self) -> Box<dyn AppAccess> {
+        Box::new(self.clone())
+    }
+}
+
+fn mcp_with(access: Box<dyn AppAccess>) -> Mcp {
+    Mcp {
+        access,
+        out: Arc::new(Mutex::new(std::io::stdout())),
+    }
+}
+
+#[test]
+fn mcp_protocol_serves_initialize_tools_and_calls() {
+    let fake = FakeAccess::answering(Ok(json!({"sessions":[]})));
+    let calls = fake.calls.clone();
+    let mut mcp = mcp_with(Box::new(fake));
+
+    let init = mcp
+        .reply(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}))
+        .unwrap();
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(init["result"]["serverInfo"]["name"], MCP_SERVER);
+    assert!(init["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("threads_create"));
+
+    let list = mcp
+        .reply(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .unwrap();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 20);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "tool name {name} must be MCP-spec compliant"
+        );
+        assert!(tool["description"].as_str().unwrap().len() > 20);
+        assert_eq!(tool["inputSchema"]["type"], "object");
+    }
+
+    let call = mcp
+        .reply(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"threads_list","arguments":{"project":"/work"}}}))
+        .unwrap();
+    assert_eq!(call["result"]["isError"], Value::Null);
+    assert_eq!(
+        call["result"]["content"][0]["text"],
+        json!({"sessions":[]}).to_string()
+    );
+    let recorded = calls.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].0, "sessions.list");
+    assert_eq!(recorded[0].1, json!({"project":"/work"}));
+    assert!(
+        !recorded[0].2.is_empty(),
+        "a request ID is always generated"
+    );
+    drop(recorded);
+
+    // Tool errors come back as isError content, not protocol errors.
+    let mut mcp = mcp_with(Box::new(FakeAccess::answering(Err(
+        "Session not found".into()
+    ))));
+    let call = mcp
+        .reply(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"threads_read","arguments":{"sessionId":7}}}))
+        .unwrap();
+    assert_eq!(call["result"]["isError"], true);
+    assert_eq!(call["result"]["content"][0]["text"], "Session not found");
+
+    // Unknown tools and methods are actionable.
+    let call = mcp
+        .reply(&json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"nope","arguments":{}}}))
+        .unwrap();
+    assert_eq!(call["result"]["isError"], true);
+    assert!(call["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Unknown tool"));
+    let unknown = mcp
+        .reply(&json!({"jsonrpc":"2.0","id":6,"method":"resources/list"}))
+        .unwrap();
+    assert_eq!(unknown["error"]["code"], -32601);
+
+    // Notifications never get a reply.
+    assert!(mcp
+        .reply(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .is_none());
+    assert!(mcp
+        .reply(&json!({"jsonrpc":"2.0","id":7,"method":"ping"}))
+        .is_some());
+}
+
+#[test]
+fn client_discovers_the_grant_and_talks_to_the_server() {
+    let (_dir, path) = temp_grant();
+    let (server, rx) = Server::start(&path).unwrap();
+    let endpoint = server.endpoint().to_owned();
+    let dispatcher = std::thread::spawn(move || {
+        while let Ok(call) = rx.recv_blocking() {
+            let result = match call.action.as_str() {
+                "ping" => Ok(json!({"app":"native-code"})),
+                "sessions.list" => Ok(json!({"sessions":[{"id":1}]})),
+                _ => Err("Unknown external action".into()),
+            };
+            let _ = call.reply.send(result);
+        }
+    });
+
+    let client = Client::discover(Some(&path)).unwrap();
+    assert_eq!(
+        client.call("ping", json!({}), "p-1").unwrap(),
+        json!({"app":"native-code"})
+    );
+    assert_eq!(
+        client.call("sessions.list", json!({}), "l-1").unwrap(),
+        json!({"sessions":[{"id":1}]})
+    );
+    let error = client.call("nope", json!({}), "n-1").unwrap_err();
+    assert_eq!(error, "Unknown external action");
+
+    // A stale grant (nothing listening) produces an actionable error.
+    drop(server);
+    std::thread::sleep(Duration::from_millis(50));
+    let stale = Client::from_grant(Grant {
+        endpoint,
+        token: "stale".into(),
+    });
+    let error = stale.call("ping", json!({}), "p-2").unwrap_err();
+    assert!(error.contains("Cannot reach the running Native Code app"));
+    drop(dispatcher);
+}
+
+#[test]
+fn full_stack_mcp_client_reaches_the_app_over_tcp() {
+    let (_dir, path) = temp_grant();
+    let (_server, rx) = Server::start(&path).unwrap();
+    let dispatcher = std::thread::spawn(move || {
+        while let Ok(call) = rx.recv_blocking() {
+            assert_eq!(call.session, EXTERNAL_SESSION);
+            let result = match call.action.as_str() {
+                "ping" => Ok(json!({"app":"native-code"})),
+                "sessions.list" => Ok(json!({"cwd":"/work","sessions":[{"id":1,"title":"T"}]})),
+                _ => Err("Unknown external action".into()),
+            };
+            let _ = call.reply.send(result);
+        }
+    });
+
+    let mut mcp = mcp_with(Box::new(McpClient {
+        explicit: Some(path.clone()),
+        cached: None,
+    }));
+    let init = mcp
+        .reply(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}))
+        .unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], MCP_SERVER);
+    let call = mcp
+        .reply(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"threads_list","arguments":{}}}))
+        .unwrap();
+    let text = call["result"]["content"][0]["text"].as_str().unwrap();
+    let value: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(value["sessions"][0]["title"], "T");
+    drop(dispatcher);
+}
+
+#[test]
+fn grant_candidates_prefer_explicit_paths() {
+    let explicit = PathBuf::from("/tmp/explicit-grant.json");
+    let candidates = grant_candidates(Some(&explicit));
+    assert_eq!(candidates[0], explicit);
+    assert!(candidates.iter().any(|p| p.ends_with(GRANT_FILE)));
+    let deduped = grant_candidates(None);
+    let mut seen = std::collections::HashSet::new();
+    assert!(
+        deduped.iter().all(|p| seen.insert(p.clone())),
+        "candidates are deduplicated"
+    );
+}
