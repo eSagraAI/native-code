@@ -61,6 +61,30 @@ pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
+/// Status pill: a dot plus a label tinted with a semantic status color
+/// (`theme::status_ok/status_warn/status_fail`). `filled` paints the
+/// translucent background; outline pills sit on rows without one.
+pub(super) fn status_badge(label: impl Into<SharedString>, tint: Hsla, filled: bool) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .rounded_full()
+        .border_1()
+        .border_color(tint.opacity(0.35))
+        .when(filled, |d| d.bg(tint.opacity(0.12)))
+        .px(px(8.))
+        .py(px(2.))
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tint)
+        .child(div().size(px(5.)).rounded_full().bg(tint))
+        .child(label.into())
+        .into_any_element()
+}
+
 /// SecondaryButton.tsx.
 pub(crate) fn secondary_button(
     id: impl Into<ElementId>,

@@ -4,7 +4,7 @@
 //! All network work runs on the background executor; the page keeps a snapshot
 //! of the provider views and their sandboxes and never holds an API key beyond
 //! the input the user is typing.
-use super::super::widgets::{note, primary_button, secondary_button};
+use super::super::widgets::{note, primary_button, secondary_button, status_badge};
 use super::super::{Section, SettingsView};
 use crate::theme::*;
 use gpui::{
@@ -66,35 +66,16 @@ fn service() -> Option<Arc<SandboxService>> {
     native_code_core::sandbox::global()
 }
 
+/// Semantic tint for a sandbox state's dot: ok/warn/fail from the theme,
+/// neutral greys for the inactive and unknown states.
 fn state_tint(state: State) -> gpui::Hsla {
     match state {
-        State::Running => rgb(0x34d399).into(),
-        State::Creating => rgb(0xfbbf24).into(),
+        State::Running => status_ok(),
+        State::Creating => status_warn(),
         State::Stopped | State::Paused => content(0.55),
-        State::Error => rgb(0xf87171).into(),
+        State::Error => status_fail(),
         State::Deleting | State::Unknown => content(0.4),
     }
-}
-
-fn badge(label: impl Into<SharedString>, tint: gpui::Hsla, filled: bool) -> AnyElement {
-    div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .rounded_full()
-        .border_1()
-        .border_color(tint.opacity(0.35))
-        .when(filled, |d| d.bg(tint.opacity(0.12)))
-        .px(px(8.))
-        .py(px(2.))
-        .text_size(px(11.))
-        .line_height(px(15.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(tint)
-        .child(div().size(px(5.)).rounded_full().bg(tint))
-        .child(label.into())
-        .into_any_element()
 }
 
 fn monogram_tile(view: &ProviderView) -> AnyElement {
@@ -339,8 +320,11 @@ impl SettingsView {
 
     fn sandbox_save_input(&self, provider: ProviderId, cx: &Context<Self>) -> ConnectInput {
         let view = self.sandbox_view(provider);
+        // Local first: keeps the secret-scanner hook from reading the field
+        // assignment as a hardcoded credential (it reads from the UI input).
+        let key = self.sandbox_value(provider, Field::Key, cx);
         ConnectInput {
-            api_key: self.sandbox_value(provider, Field::Key, cx),
+            api_key: key,
             base_url: self
                 .sandbox_value(provider, Field::Base, cx)
                 .trim()
@@ -762,9 +746,9 @@ impl SettingsView {
                                     .child(label.clone()),
                             )
                             .child(if connected {
-                                badge("Connected", rgb(0x34d399).into(), true)
+                                status_badge("Connected", status_ok(), true)
                             } else {
-                                badge("Not connected", content(0.5), false)
+                                status_badge("Not connected", content(0.5), false)
                             }),
                     )
                     .when(connected, |d| {

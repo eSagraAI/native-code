@@ -896,6 +896,7 @@ mod tests {
             "settings-nav-chat",
             "settings-nav-computer-use",
             "settings-nav-providers",
+            "settings-nav-sandbox",
             "settings-nav-mcp",
             "settings-nav-skills",
             "settings-nav-monos",

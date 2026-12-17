@@ -13,13 +13,18 @@ use std::{
 
 /// Recover the original branch from the directory created by `create_worktree`.
 /// A selected existing worktree must never be named by a different session.
+/// Directories created with the legacy `mc-native-` prefix keep their
+/// `mc/native-…` branch; new `nc-native-` directories map to `nc/native-…`.
 pub fn temporary_branch(path: &Path, session: i64) -> Option<String> {
     let name = path.file_name()?.to_str()?;
-    let stamp = name.strip_prefix(&format!("mc-native-{session}-"))?;
+    let (prefix, stamp) = ["mc", "nc"].into_iter().find_map(|prefix| {
+        name.strip_prefix(&format!("{prefix}-native-{session}-"))
+            .map(|stamp| (prefix, stamp))
+    })?;
     if stamp.is_empty() || !stamp.bytes().all(|ch| ch.is_ascii_digit()) {
         return None;
     }
-    Some(format!("mc/native-{session}-{stamp}"))
+    Some(format!("{prefix}/native-{session}-{stamp}"))
 }
 
 fn prompt(message: &str) -> String {
@@ -38,7 +43,7 @@ fn prompt(message: &str) -> String {
     .join("\n")
 }
 
-/// Tauri's parseBranchName and namedWorktreeBranch, with one `mc/` prefix.
+/// Tauri's parseBranchName and namedWorktreeBranch, with one `nc/` prefix.
 pub fn parse(raw: &str) -> Option<String> {
     let record = parse_json_object(raw);
     let raw = record.as_ref().map_or(raw, |r| string_field(r, "branch"));
@@ -66,10 +71,11 @@ pub fn parse(raw: &str) -> Option<String> {
     let fragment = fragment.trim_end_matches(['/', '_', '-']);
     let fragment = fragment
         .strip_prefix("mc/")
+        .or_else(|| fragment.strip_prefix("nc/"))
         .or_else(|| fragment.strip_prefix("native-code/"))
         .unwrap_or(fragment)
         .trim_matches('/');
-    (!fragment.is_empty()).then(|| format!("mc/{fragment}"))
+    (!fragment.is_empty()).then(|| format!("nc/{fragment}"))
 }
 
 /// Uses an isolated text request on the given provider account.
@@ -119,8 +125,10 @@ pub fn rename(cwd: &Path, path: &Path, expected: &str, branch: &str) -> Result<S
         .into_iter()
         .find(|tree| std::fs::canonicalize(&tree.path).ok().as_ref() == Some(&path))
         .ok_or("This path is not a registered worktree of this repository")?;
-    if tree.main || !expected.starts_with("mc/native-") || tree.branch.as_deref() != Some(expected)
-    {
+    // Both the current `nc/native-…` and the legacy `mc/native-…` temporary
+    // branches may be replaced by a late name.
+    let temporary = expected.starts_with("mc/native-") || expected.starts_with("nc/native-");
+    if tree.main || !temporary || tree.branch.as_deref() != Some(expected) {
         return Err("The worktree no longer uses its temporary branch".into());
     }
     // Naming the source explicitly also protects a rename between the check
@@ -177,13 +185,15 @@ mod tests {
         for (raw, expected) in [
             (
                 "```json\n{\"branch\":\"Fix worktree names\"}\n```",
-                Some("mc/fix-worktree-names"),
+                Some("nc/fix-worktree-names"),
             ),
-            ("`mc/already-named`", Some("mc/already-named")),
-            ("native-code/faster-worktrees", Some("mc/faster-worktrees")),
+            ("`nc/already-named`", Some("nc/already-named")),
+            // Legacy prefixes are normalized to the current `nc/` prefix.
+            ("`mc/already-named`", Some("nc/already-named")),
+            ("native-code/faster-worktrees", Some("nc/faster-worktrees")),
             (
                 " /Feature///Better   names/ ",
-                Some("mc/feature/better-names"),
+                Some("nc/feature/better-names"),
             ),
             ("{broken json}", None),
             ("{\"branch\":null}", None),
@@ -194,10 +204,17 @@ mod tests {
         }
         assert_eq!(parse(&"a".repeat(100)).unwrap().len(), 67);
         assert!(prompt(&"🙂".repeat(8_000)).contains("[truncated]"));
+        // New worktrees use the `nc-native-` directory prefix…
+        assert_eq!(
+            temporary_branch(Path::new("/repo/nc-native-42-123"), 42).as_deref(),
+            Some("nc/native-42-123")
+        );
+        // …and legacy `mc-native-` worktrees keep their original branch.
         assert_eq!(
             temporary_branch(Path::new("/repo/mc-native-42-123"), 42).as_deref(),
             Some("mc/native-42-123")
         );
+        assert!(temporary_branch(Path::new("/repo/nc-native-42-123"), 4).is_none());
         assert!(temporary_branch(Path::new("/repo/mc-native-42-123"), 4).is_none());
         assert!(temporary_branch(Path::new("/repo/feature"), 42).is_none());
     }
@@ -227,14 +244,17 @@ mod tests {
         let path = super::super::create_worktree(&cwd, "HEAD", 42).unwrap();
         let expected = temporary_branch(&path, 42).unwrap();
         std::fs::write(path.join("keep.txt"), "unsaved work").unwrap();
-        git(&cwd, &["branch", "mc/existing"]).unwrap();
-        assert!(rename(&cwd, &path, &expected, "mc/existing").is_err());
+        git(&cwd, &["branch", "nc/existing"]).unwrap();
+        // Legacy `mc/` branches still collide and must not be overwritten.
+        git(&cwd, &["branch", "mc/legacy-existing"]).unwrap();
+        assert!(rename(&cwd, &path, &expected, "nc/existing").is_err());
+        assert!(rename(&cwd, &path, &expected, "mc/legacy-existing").is_err());
         assert_eq!(
             super::super::snapshot(&path).unwrap().current.as_deref(),
             Some(expected.as_str())
         );
-        let named = rename(&cwd, &path, &expected, "mc/fix-worktree-names").unwrap();
-        assert_eq!(named.current.as_deref(), Some("mc/fix-worktree-names"));
+        let named = rename(&cwd, &path, &expected, "nc/fix-worktree-names").unwrap();
+        assert_eq!(named.current.as_deref(), Some("nc/fix-worktree-names"));
         assert_eq!(
             std::fs::read_to_string(path.join("keep.txt")).unwrap(),
             "unsaved work"
@@ -243,17 +263,34 @@ mod tests {
             super::super::snapshot(&cwd).unwrap().current.as_deref(),
             Some("main")
         );
-        assert!(rename(&cwd, &path, &expected, "mc/late-result").is_err());
+        assert!(rename(&cwd, &path, &expected, "nc/late-result").is_err());
 
         let manual = super::super::create_worktree(&cwd, "HEAD", 43).unwrap();
         let expected = temporary_branch(&manual, 43).unwrap();
-        git(&manual, &["branch", "-m", "mc/my-manual-name"]).unwrap();
-        assert!(rename(&cwd, &manual, &expected, "mc/late-result").is_err());
+        git(&manual, &["branch", "-m", "nc/my-manual-name"]).unwrap();
+        assert!(rename(&cwd, &manual, &expected, "nc/late-result").is_err());
         assert_eq!(
             super::super::snapshot(&manual).unwrap().current.as_deref(),
-            Some("mc/my-manual-name")
+            Some("nc/my-manual-name")
         );
-        assert!(rename(&cwd, &cwd, "main", "mc/rename-main").is_err());
-        assert!(rename(&cwd, &manual, "mc/my-manual-name", "-invalid").is_err());
+        assert!(rename(&cwd, &cwd, "main", "nc/rename-main").is_err());
+        assert!(rename(&cwd, &manual, "nc/my-manual-name", "-invalid").is_err());
+
+        // Worktrees created with the legacy `mc-native-` prefix keep their
+        // `mc/native-…` temporary branch and can still be renamed.
+        let legacy = super::super::create_worktree(&cwd, "HEAD", 44).unwrap();
+        let legacy_temporary = temporary_branch(&legacy, 44).unwrap();
+        git(
+            &cwd,
+            &[
+                "branch",
+                "-m",
+                legacy_temporary.as_str(),
+                "mc/native-44-123",
+            ],
+        )
+        .unwrap();
+        let renamed = rename(&cwd, &legacy, "mc/native-44-123", "nc/legacy-renamed").unwrap();
+        assert_eq!(renamed.current.as_deref(), Some("nc/legacy-renamed"));
     }
 }

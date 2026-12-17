@@ -7,6 +7,33 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-17**.
 
+## Renombrado Bots, prefijo `nc/` y rediseño de Settings (2026-12-17)
+
+Pasada sobre tres frentes: (1) terminar el renombrado visible «Monos» → «Bots»
+(app móvil, ayuda de `native-code app help`, docs; `docs/MONOS.md` pasa a
+`docs/BOTS.md`), (2) prefijo por defecto de ramas automáticas `mc/…` → `nc/…`
+con compatibilidad de lectura para worktrees legados, y (3) rediseño de
+**Settings → Computer Use** (Status/Controls + secciones colapsadas) y
+**Settings → Providers** (tarjetas por proveedor con badges de estado), con
+tokens semánticos `status_ok/status_warn/status_fail` en `theme.rs` y un
+`status_badge` compartido en `settings/widgets.rs` que también adopta Sandbox
+Providers. No se tocó la marca «Monocode» (rebranding F0/F1, ADR 0005) ni los
+identificadores internos (`monos.*`, `mono-roster`, `<datos>/monos/`).
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests core (git + monos) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev --lib -- git:: mono::` | **OK** — 53/53, incluidos los tests de `git::naming` con los casos nuevos `nc/` y los legados `mc-native-…`/`mc/…`. |
+| Tests GPUI (settings, worktree_naming, hub computer) | `cargo test … -p native-code-gpui --profile native-dev --bin native-code -- settings:: worktree_naming hub_tests::settings_computer` | **OK** — 34/34. Incluye `settings_replace_native_rail_and_tabs_and_return_to_the_same_session`, que fallaba **ya en HEAD** (la PR #38 añadió la sección Sandbox sin actualizar la lista de selectores del test); se reparó añadiendo `settings-nav-sandbox`. |
+| Tests GPUI (sandbox) | `cargo test … --bin native-code -- sandbox` | **OK** — 7/7, incluido `sandbox_page_lists_every_provider_with_its_connection_form` y los tints de estado migrados a los tokens semánticos. |
+| Build | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev` | **OK** — binario `crates/native-code-gpui/target/native-dev/native-code.exe`. |
+| Renombrado visible | `grep` de control sobre `mobile/src` y literales de `crates/` | **OK** — no queda ninguna cadena visible con «Mono(s)»; los restantes son identificadores, comentarios, fixtures de tests y la marca «Monocode» (fuera de alcance). `node scripts/check-repo.mjs` **OK** — 4/4, incluidos los 287 enlaces Markdown tras el renombrado a `docs/BOTS.md`. |
+| UI real (oscuro/claro) | Instancia aislada con `NATIVE_CODE_DATA_DIR` temporal + `--dev-data --cwd` sobre un repo Git de demostración, controlada con las tools Computer Use en modo background-only | **OK** — **Computer Use** muestra la nueva jerarquía (tarjeta **Status** con badge de salud + toggle, **Controls**, overrides por hilo/Bot y secciones avanzadas colapsadas) y **Providers** las tarjetas por proveedor con badge **Available**/**Not installed**, en oscuro y en claro (tema cambiado desde Settings → Appearance). Capturas en [`screenshots/settings-computer-use-dark.png`](screenshots/settings-computer-use-dark.png), [`settings-computer-use-light.png`](screenshots/settings-computer-use-light.png), [`settings-providers-dark.png`](screenshots/settings-providers-dark.png) y [`settings-providers-light.png`](screenshots/settings-providers-light.png). |
+| Tests host (vitest) | `npx -y vitest run host/git-worktrees.test.ts` | **No ejecutado** — el worktree no tiene `node_modules` ni el árbol `src/` que importan `host/engine.ts` y `host/providers.ts` (imports colgados heredados del repo original, preexistente). Los regex `/^(mc\|nc)\/[a-z0-9]{8}$/` se verificaron manualmente con `node` (aceptan `nc/12345678` y el legado `mc/12345678`, rechazan el resto). Si el árbol `src/` externo se reintegra, `namedWorktreeBranch` debe emitir también el prefijo `nc/`. |
+| Límite de UI | Scroll y atajos de teclado sobre `Zed::Window` en background-only | **No ejecutado** — el driver no entrega rueda ni chords en background sobre ventanas GPUI (limitación ya documentada); para las capturas se redimensionó la ventana aislada por PowerShell (`SetWindowPos`) en lugar de hacer scroll. |
+| Limpieza | `Stop-Process -Id <pid>` (PID propio de la instancia aislada) + borrado del directorio temporal | **OK** — no se tocó ningún proceso `native-code.exe` del usuario (PIDs <eliminados>, del checkout principal, siguen vivos). |
+
 ## Revisión de Bots (Monos) (2026-12-17)
 
 Pasada sobre el sistema de orquestación, herramientas y UI de los Bots. No se

@@ -1,4 +1,4 @@
-# Bots (Monos)
+# Bots
 
 Un **Bot** (en el código, `Mono`) es un agente persistente con identidad propia
 —avatar, color, nombre y proyectos asignados— con el que el usuario habla como

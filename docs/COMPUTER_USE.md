@@ -306,7 +306,7 @@ muere al terminar el turno (`computer_bridge.rs`).
   con nombre y `env`.
 - **OMP, Pi, OpenCode y Grok/fx reanudados**: nota breve en el prompt del turno
   con `native-code computer …`; `computer docs` carga la guía.
-- **Bots (Monos)**: sus chats y sesiones lanzadas usan `runtime::run_turn`, por
+- **Bots**: sus chats y sesiones lanzadas usan `runtime::run_turn`, por
   lo que reciben exactamente los mismos bridges MCP/CLI cuando la capacidad está
   activa (precedencia hilo → Bot → global). El navegador integrado también está
   disponible en el panel de detalles del Bot cuando Browser está activo.

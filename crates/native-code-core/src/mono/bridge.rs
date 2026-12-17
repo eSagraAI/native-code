@@ -43,15 +43,15 @@ monos.list {includeArchived?}; monos.read {id}
 monos.create {name?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?}
 monos.update {id,name?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?}
 monos.archive {id}; monos.restore {id}
-Ordinary Operator sessions are visible in project history. Mono launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
+Ordinary Operator sessions are visible in project history. Bot launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
 sessions.start workspaceMode is current or worktree; continue an existing session with sessions.send instead of starting duplicates.
 cards.list returns the Bot's saved chat cards newest first; cards.dismiss retires a stale choice or suggestion from the chat.
 diary.add records a short dated continuity note (secrets redacted); diary.read returns recent entries and the latest travel in the Bot's context.
-monos.* manages other Bots from a Mono's app access: projects may only be chosen among the caller's own assigned projects (omitted projects inherit the caller's); a Bot cannot archive itself, and only archive/restore is exposed (no delete). heartbeatMinutes is 0 (off) or 5–1440; maxActiveSessions is 1–20.
+monos.* manages other Bots from a Bot's app access: projects may only be chosen among the caller's own assigned projects (omitted projects inherit the caller's); a Bot cannot archive itself, and only archive/restore is exposed (no delete). heartbeatMinutes is 0 (off) or 5–1440; maxActiveSessions is 1–20.
 sessions.read returns up to three prose exchanges and nextBefore for older turns; pass that turn ID as before. maxChars (200-6000) caps each message; a longer one has nextCharOffset, so read on by repeating the call with that value as charOffset (without limit, charOffset reads only the latest exchange).
 notes.write requires body for a new note; existing notes accept title, body or tags independently.
 To-dos are actionable work: status is backlog|todo|in_progress|done (default todo), priority is none|low|medium|high|urgent; project must be an assigned project; an empty project clears it on update. todos.complete defaults done:true and done:false reopens.
-Artifacts, memory, soul, diary, habits, cards, monos and notifyOnComplete:true require a Mono.
+Artifacts, memory, soul, diary, habits, cards, bots and notifyOnComplete:true require a Bot.
 The CLI returns {ok,result,requestId}. Retry uncertain mutations with the same request ID and identical input.
 Assigned projects alone may be addressed. Credentials are provided in the environment; never print them.
 "#;

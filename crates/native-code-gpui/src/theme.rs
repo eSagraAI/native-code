@@ -239,6 +239,18 @@ pub(crate) fn content(alpha: f32) -> Hsla {
     color
 }
 
+/// Semantic status colors, tuned per theme: light themes use the darker
+/// 600-shade so text and dots keep contrast on light surfaces.
+pub(crate) fn status_ok() -> Hsla {
+    rgb(if is_light() { 0x059669 } else { 0x34d399 }).into()
+}
+pub(crate) fn status_warn() -> Hsla {
+    rgb(if is_light() { 0xd97706 } else { 0xfbbf24 }).into()
+}
+pub(crate) fn status_fail() -> Hsla {
+    rgb(if is_light() { 0xdc2626 } else { 0xf87171 }).into()
+}
+
 /// `[data-composer-box]::before` uses content ink at 3% over its backdrop.
 /// Light mode instead gives the box the solid `background-base` surface.
 pub(crate) fn composer_fill() -> Hsla {

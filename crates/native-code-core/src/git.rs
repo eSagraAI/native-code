@@ -292,7 +292,7 @@ pub fn create_worktree(cwd: &Path, base: &str, session: i64) -> Result<PathBuf, 
             .as_millis();
         return remote::create_worktree(
             cwd,
-            &format!("mc/native-{session}-{stamp}"),
+            &format!("nc/native-{session}-{stamp}"),
             Some(base),
             false,
         )
@@ -309,7 +309,7 @@ pub fn create_worktree(cwd: &Path, base: &str, session: i64) -> Result<PathBuf, 
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let name = format!("mc/native-{session}-{stamp}");
+    let name = format!("nc/native-{session}-{stamp}");
     let path = parent.join(name.replace('/', "-"));
     let commit = git(
         cwd,

@@ -281,7 +281,7 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   separan explícitamente ambos dominios: `todos.*` para trabajo accionable,
   Artifacts/`visual_show` para entregables y `notes.*` solo como legado.
 
-## Bots (Monos)
+## Bots
 
 - `crates/native-code-core/src/mono.rs` define `Mono` (identidad, proyectos,
   `archived`, `maxActiveSessions`, `subsessions`, `capabilities`, launches y
@@ -314,7 +314,7 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   un único informe combinado cuando terminan todas las sesiones del grupo;
   `monos.archive`/`monos.restore` detienen y reanudan actividad sin perder
   archivos ni historial. Detalle operativo y catálogo de acciones en
-  [`MONOS.md`](MONOS.md).
+  [`BOTS.md`](BOTS.md).
 
 ## Persistencia y datos
 

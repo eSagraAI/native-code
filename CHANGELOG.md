@@ -27,7 +27,7 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   Bots archivados y no reclama runs mientras la cuota del proveedor esté
   agotada; `sessions.start` rechaza con error accionable al superar el límite
   de sub-agentes y `habits.run` sobre un run en curso devuelve
-  `alreadyRunning` sin duplicar. Guía completa en [`docs/MONOS.md`](docs/MONOS.md).
+  `alreadyRunning` sin duplicar. Guía completa en [`docs/BOTS.md`](docs/BOTS.md).
 - **Sandbox Providers: sandboxes en la nube desde el agente**: Native Code se
   conecta directamente a **Instabox** (`api.instabox.sh`, API real asíncrona
   con `Idempotency-Key`, polling de operaciones, templates y snapshots) —clave
@@ -323,6 +323,34 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   tarjetas estructuradas, que además no desplegaba nada en notas planas.
 
 ### Cambiado
+
+- **«Monos» queda completamente renombrado a «Bots» de cara al usuario**: la
+  app móvil termina el rebranding iniciado en desktop («New bot», «Bots only»,
+  «Projects and bots», «Messages from bots», «Delete bot»…), el texto de ayuda
+  de `native-code app help` y la descripción de la tool MCP hablan de Bots, y
+  la guía pasa de `docs/MONOS.md` a [`docs/BOTS.md`](docs/BOTS.md). Los
+  identificadores internos, las acciones `monos.*`, las rutas de
+  almacenamiento (`mono-roster`, `<datos>/monos/`) y las migraciones de datos
+  existentes se mantienen intactas por compatibilidad; la marca «Monocode» del
+  host y de la app móvil pertenece al rebranding F0/F1 (ADR 0005) y no se toca.
+- **El prefijo por defecto de ramas automáticas pasa de `mc/…` a `nc/…`**: los
+  worktrees que crea un hilo (incluidos los de sub-agentes y app access) usan
+  rama `nc/native-<sesión>-<sello>` y directorio `nc-native-…`, y los nombres
+  descriptivos generados por el modelo se normalizan a `nc/<fragmento>`. Los
+  worktrees existentes con prefijo legado `mc-native-…`/`mc/…` siguen
+  reconociéndose y renombrando (`temporary_branch` acepta ambos prefijos y
+  `rename` valida los dos), y las ramas ya existentes no se tocan.
+- **Settings se simplifica y se pulen dos paneles**: **Computer Use** se
+  reorganiza en tarjeta de **Status** (badge de salud del motor + activación),
+  **Controls** esenciales, overrides por hilo/Bot compactos y dos secciones
+  colapsadas cerradas por defecto (**Engine and diagnostics** con el doctor y
+  las acciones de instalación, y **Requirements, limits and provenance**);
+  **Providers** convierte la lista de Agent CLIs en **tarjetas por proveedor**
+  con tile de icono, badge de estado **Available**/**Not installed**, tipografía
+  y espaciado consistentes y los mismos controles de antes. Los colores de
+  estado (ok/warn/fail) pasan a tokens semánticos de `theme.rs` con variante
+  claro/oscuro y un `status_badge` compartido en `settings/widgets.rs`, que
+  también adopta **Sandbox Providers**.
 
 - El hub de herramientas del sidebar derecho se reduce a **Browser** y
   **Terminal** (Archivos, Cambios, Historial, Hilos y Ajustes del agente ya

@@ -144,7 +144,7 @@ mod tests {
                 view
             });
             let worker_store = store.clone();
-            let generated = format!("mc/descriptive-worktree-name-{id}");
+            let generated = format!("nc/descriptive-worktree-name-{id}");
             let name = generated.clone();
             view.update(cx, |view, cx| {
                 view.start_worktree_naming(cx, move |_, _| {
