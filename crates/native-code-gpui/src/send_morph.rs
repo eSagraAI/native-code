@@ -13,8 +13,9 @@ use gpui::{
 use std::time::{Duration, Instant};
 
 const HEIGHT: f32 = 26.;
-/// The same soft corner square or pill: it widens, it never turns round.
-const RADIUS: f32 = 7.;
+/// Half the height: the resting button is a circle and the expanded pill
+/// keeps fully round ends, like the reference capture's send button.
+const RADIUS: f32 = HEIGHT / 2.;
 /// The collapsed square, and the glyph's slot inside the pill.
 const SQUARE: f32 = 26.;
 const GLYPH: f32 = 14.;

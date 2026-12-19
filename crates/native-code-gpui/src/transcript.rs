@@ -2010,6 +2010,7 @@ impl TranscriptView {
                             .flex_col()
                             .px_3()
                             .py_2()
+                            .text_color(user_bubble_ink())
                             .child(
                                 canvas(
                                     |_, _, _| {},
@@ -2017,7 +2018,7 @@ impl TranscriptView {
                                         let radius = if bounds.size.height <= px(37.) {
                                             f32::from(bounds.size.height) * 0.5
                                         } else {
-                                            12.
+                                            16.
                                         };
                                         window.paint_quad(
                                             gpui::fill(bounds, user_bubble_fill())
@@ -2245,7 +2246,15 @@ impl TranscriptView {
                         .text_size(px(12.))
                         .line_height(px(16.))
                         .text_color(content(0.68))
-                        .child(label),
+                        .child(if cx.reduce_motion() {
+                            div().child(label).into_any_element()
+                        } else {
+                            // The live label shimmers like the work headers.
+                            crate::activity::shimmer(
+                                label.to_string(),
+                                self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                            )
+                        }),
                 )
                 .into_any_element();
         }
@@ -4881,7 +4890,9 @@ impl TranscriptView {
         let attachments = message.attachments.clone();
         // A Mono's chat shows sent images above the bubble, like photos in a
         // messaging app; only other files stay inside it.
-        let (photos, bubble_files) = if user && first && self.mono {
+        let (photos, bubble_files) = if user && first && (self.mono || self.chat_layout) {
+            // Photos leave the bubble as framed multimedia cards above it, in
+            // Mono chats and in the chat layout alike; only files stay inside.
             attachments::split_photos(&attachments)
         } else {
             (Vec::new(), attachments.to_vec())
@@ -4899,6 +4910,29 @@ impl TranscriptView {
             row.body,
             Body::Tool { .. } | Body::Phase { .. } | Body::Reasoning
         );
+        // The assistant's prose reads as a card in the chat layout: each
+        // contiguous run of markdown rows in an assistant message wears one
+        // rounded surface, like the reference capture's reply card. Work
+        // rails, reasoning, errors, Mono chats and the classic transcript
+        // layout keep their own look.
+        let card_prose = !user
+            && !reasoning
+            && !error
+            && !row.work
+            && row.thought_phase.is_none()
+            && !self.mono
+            && self.chat_layout
+            && matches!(row.body, Body::Markdown(..));
+        let card_run = |at: usize| {
+            self.rows.get(at).is_some_and(|r| {
+                r.message == row.message
+                    && !r.work
+                    && r.thought_phase.is_none()
+                    && matches!(r.body, Body::Markdown(..))
+            })
+        };
+        let card_first = card_prose && (ix == 0 || !card_run(ix - 1));
+        let card_last = card_prose && !card_run(ix + 1);
         let body = match row.body {
             Body::GitAction(card) => self.git_card_row(&card, message_start, cx),
             Body::RemotePlan(plan) => self.remote_plan_card(&plan, cx),
@@ -5265,7 +5299,7 @@ impl TranscriptView {
                     )
                     .into_any_element()
                 };
-                div()
+                let prose = div()
                     .when(self.mono, |d| {
                         let key = row.key;
                         d.debug_selector(move || format!("mono-prose-{}-{}", key.0, key.1))
@@ -5292,8 +5326,28 @@ impl TranscriptView {
                                 .child(md.marker.clone().unwrap_or_default()),
                         )
                     })
-                    .child(body)
-                    .into_any_element()
+                    .child(body);
+                if card_prose {
+                    // The reply card bleeds 10px into the column's padding on
+                    // each side, so the prose keeps its exact measure while
+                    // the surface reads wider than the text. Contiguous rows
+                    // stack into one continuous card: side hairlines on every
+                    // row, top edge on the run's first, bottom edge and
+                    // breathing room on its last.
+                    div()
+                        .relative()
+                        .mx(px(-10.))
+                        .px(px(10.))
+                        .bg(assistant_card_fill())
+                        .border_x_1()
+                        .border_color(assistant_card_border())
+                        .when(card_first, |d| d.rounded_t_2xl().border_t_1())
+                        .when(card_last, |d| d.rounded_b_2xl().border_b_1().pb(px(12.)))
+                        .child(prose)
+                        .into_any_element()
+                } else {
+                    prose.into_any_element()
+                }
             }
             Body::Plain(text)
                 if user
@@ -5342,6 +5396,9 @@ impl TranscriptView {
                     .flex_col()
                     .text_color(if error {
                         rgb(0xf87171).into()
+                    } else if user {
+                        // The bubble is a near-solid accent surface now.
+                        user_bubble_ink()
                     } else {
                         content(1.)
                     })
@@ -5364,7 +5421,7 @@ impl TranscriptView {
                                             if first && last && bounds.size.height <= px(37.) {
                                                 f32::from(bounds.size.height) * 0.5
                                             } else {
-                                                12.
+                                                16.
                                             };
                                         let corners = gpui::Corners {
                                             top_left: px(if first { radius } else { 0. }),
@@ -6355,6 +6412,69 @@ mod scroll_tests {
                     bubble.corner_radii.top_left,
                     bubble.corner_radii.bottom_left
                 );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn assistant_prose_runs_wear_one_continuous_reply_card(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(900.), px(1000.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| TranscriptView::new()),
+            )
+            .unwrap()
+        });
+        let mut transcript = native_code_core::transcript::Transcript::default();
+        transcript.begin("user");
+        transcript.append("Give me three points");
+        transcript.begin("assistant");
+        transcript.append("First point here.\n\nSecond point follows.\n\nThird point closes.");
+        window
+            .update(cx, |view, _, cx| {
+                view.patch(0, transcript.rows, cx);
+                settle(view, cx);
+            })
+            .unwrap();
+        for _ in 0..2 {
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+        }
+        window
+            .update(cx, |_, window, _| {
+                let mut cards: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.background == assistant_card_fill().into())
+                    .collect();
+                cards.sort_by(|a, b| a.bounds.top().0.total_cmp(&b.bounds.top().0));
+                assert!(
+                    !cards.is_empty(),
+                    "the assistant's prose wears the reply card"
+                );
+                let first = &cards[0];
+                let last = cards.last().unwrap();
+                assert!(first.corner_radii.top_left.0 > 0., "the run opens rounded");
+                assert!(
+                    last.corner_radii.bottom_left.0 > 0.,
+                    "the run closes rounded"
+                );
+                for pair in cards.windows(2) {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    assert_eq!(a.bounds.left(), b.bounds.left(), "shared left edge");
+                    assert_eq!(a.bounds.size.width, b.bounds.size.width, "shared width");
+                    assert_eq!(a.bounds.bottom(), b.bounds.top(), "no gaps between rows");
+                    assert_eq!(a.corner_radii.bottom_left.0, 0., "middle rows stay square");
+                    assert_eq!(b.corner_radii.top_left.0, 0., "middle rows stay square");
+                }
             })
             .unwrap();
     }

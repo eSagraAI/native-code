@@ -64,7 +64,7 @@ use std::{
 // Keep empty and docked composers aligned with the transcript column. Below
 // this width the empty session drops its title.
 const COMPOSER_COLUMN: f32 = COLUMN;
-pub(crate) const COMPOSER_RADIUS: f32 = 14.;
+pub(crate) const COMPOSER_RADIUS: f32 = 20.;
 // RUNTIME_MODE_LABEL and RUNTIME_MODE_HINT from the React session model,
 // with AccessPicker's icons; Full access is amber.
 const ACCESS_MODES: &[(&str, &str, &str, &str)] = &[
@@ -343,6 +343,14 @@ impl Conversation {
             self.project_appearance = appearance;
             cx.notify();
         }
+    }
+    /// Whether a custom project background is leading this chat: the warm
+    /// canvas then paints only its air (glows and lattice) over the artwork.
+    fn custom_background_leads(&self) -> bool {
+        self.project_appearance
+            .background
+            .as_ref()
+            .is_some_and(|background| background.opacity(!self.summary.has_messages) > 0.)
     }
     /// SessionCardPreview.tsx's compact model/status header and workspace details.
     /// Its latest message is saved as a draft, not sent (`session.draft`).
@@ -3372,7 +3380,8 @@ impl Conversation {
                             .pb(px(10.))
                             .child(
                                 tool_pill("composer-add", "Add files or choose a mode")
-                                    .bg(gpui::transparent_black())
+                                    .bg(content(0.05))
+                                    .rounded_full()
                                     .aria_expanded(self.menu_is(ComposerMenu::Add))
                                     .when(self.menu_is(ComposerMenu::Add), |d| d.bg(content(0.2)))
                                     .child(self.add_anchor.probe())
@@ -3854,6 +3863,9 @@ impl Conversation {
             .size_full()
             .flex()
             .justify_center()
+            .child(crate::atmosphere::chat_canvas(
+                !self.custom_background_leads(),
+            ))
             .child(crate::atmosphere::constellation())
             .children(canvas_fill)
             .child(
@@ -4409,6 +4421,9 @@ impl Render for Conversation {
         }
         self.attachment_drop_target("session-chat", cx)
             .relative()
+            .child(crate::atmosphere::chat_canvas(
+                !self.custom_background_leads(),
+            ))
             .capture_action(
                 cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| {
                     if this.close_artifacts(cx) {
