@@ -13,10 +13,17 @@ pub enum Capability {
     Computer,
     Sandbox,
     Vault,
+    Email,
 }
 
 impl Capability {
-    pub const ALL: [Self; 4] = [Self::Browser, Self::Computer, Self::Sandbox, Self::Vault];
+    pub const ALL: [Self; 5] = [
+        Self::Browser,
+        Self::Computer,
+        Self::Sandbox,
+        Self::Vault,
+        Self::Email,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -24,6 +31,7 @@ impl Capability {
             Self::Computer => "computer",
             Self::Sandbox => "sandbox",
             Self::Vault => "vault",
+            Self::Email => "email",
         }
     }
 
@@ -33,6 +41,7 @@ impl Capability {
             Self::Computer => "Computer Use",
             Self::Sandbox => "Cloud Sandboxes",
             Self::Vault => "Vault",
+            Self::Email => "Email",
         }
     }
 
@@ -42,6 +51,7 @@ impl Capability {
             "computer" => Some(Self::Computer),
             "sandbox" => Some(Self::Sandbox),
             "vault" => Some(Self::Vault),
+            "email" => Some(Self::Email),
             _ => None,
         }
     }
@@ -109,6 +119,8 @@ pub struct CapabilityOverrides {
     pub sandbox: CapabilityOverride,
     #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
     pub vault: CapabilityOverride,
+    #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
+    pub email: CapabilityOverride,
 }
 
 impl CapabilityOverrides {
@@ -118,6 +130,7 @@ impl CapabilityOverrides {
             Capability::Computer => self.computer,
             Capability::Sandbox => self.sandbox,
             Capability::Vault => self.vault,
+            Capability::Email => self.email,
         }
     }
 
@@ -127,6 +140,7 @@ impl CapabilityOverrides {
             Capability::Computer => self.computer = value,
             Capability::Sandbox => self.sandbox = value,
             Capability::Vault => self.vault = value,
+            Capability::Email => self.email = value,
         }
     }
 
@@ -146,6 +160,9 @@ pub struct GlobalCapabilities {
     /// Opt-in: the vault lists secret metadata and brokers secret use, so it
     /// stays off until the user enables it in Settings -> Vault.
     pub vault: bool,
+    /// Opt-in: the email tools read the user's mail cache and save drafts, so
+    /// it stays off until the user enables it in Settings -> Email.
+    pub email: bool,
 }
 
 impl Default for GlobalCapabilities {
@@ -155,6 +172,7 @@ impl Default for GlobalCapabilities {
             computer: false,
             sandbox: true,
             vault: false,
+            email: false,
         }
     }
 }
@@ -183,10 +201,12 @@ pub struct EffectiveCapabilities {
     pub computer: bool,
     pub sandbox: bool,
     pub vault: bool,
+    pub email: bool,
     pub browser_source: CapabilitySource,
     pub computer_source: CapabilitySource,
     pub sandbox_source: CapabilitySource,
     pub vault_source: CapabilitySource,
+    pub email_source: CapabilitySource,
 }
 
 impl EffectiveCapabilities {
@@ -196,6 +216,7 @@ impl EffectiveCapabilities {
             Capability::Computer => self.computer,
             Capability::Sandbox => self.sandbox,
             Capability::Vault => self.vault,
+            Capability::Email => self.email,
         }
     }
 
@@ -205,6 +226,7 @@ impl EffectiveCapabilities {
             Capability::Computer => self.computer_source,
             Capability::Sandbox => self.sandbox_source,
             Capability::Vault => self.vault_source,
+            Capability::Email => self.email_source,
         }
     }
 }
@@ -237,15 +259,18 @@ pub fn resolve(
         resolve_one(Capability::Computer, global.computer, thread, bot);
     let (sandbox, sandbox_source) = resolve_one(Capability::Sandbox, global.sandbox, thread, bot);
     let (vault, vault_source) = resolve_one(Capability::Vault, global.vault, thread, bot);
+    let (email, email_source) = resolve_one(Capability::Email, global.email, thread, bot);
     EffectiveCapabilities {
         browser,
         computer,
         sandbox,
         vault,
+        email,
         browser_source,
         computer_source,
         sandbox_source,
         vault_source,
+        email_source,
     }
 }
 
@@ -328,6 +353,7 @@ mod tests {
             computer: false,
             sandbox: true,
             vault: false,
+            email: false,
         };
         let inherit = CapabilityOverrides::default();
         let resolved = resolve(global, inherit, None);
@@ -366,7 +392,8 @@ mod tests {
         assert_eq!(resolved.sandbox_source, CapabilitySource::Thread);
         assert_eq!(Capability::from_id("sandbox"), Some(Capability::Sandbox));
         assert_eq!(Capability::from_id("vault"), Some(Capability::Vault));
-        assert_eq!(Capability::ALL.len(), 4);
+        assert_eq!(Capability::from_id("email"), Some(Capability::Email));
+        assert_eq!(Capability::ALL.len(), 5);
         // Vault is opt-in globally and resolvable per thread.
         assert!(!resolved.vault);
         let mut caps = CapabilityOverrides::default();
@@ -374,6 +401,13 @@ mod tests {
         let resolved = resolve(global, caps, None);
         assert!(resolved.vault);
         assert_eq!(resolved.vault_source, CapabilitySource::Thread);
+        // Email is opt-in globally and resolvable per thread.
+        assert!(!resolved.email);
+        let mut caps = CapabilityOverrides::default();
+        caps.set(Capability::Email, CapabilityOverride::On);
+        let resolved = resolve(global, caps, None);
+        assert!(resolved.email);
+        assert_eq!(resolved.email_source, CapabilitySource::Thread);
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub(crate) enum Section {
     Skills,
     Monos,
     Inbox,
+    Email,
     Archive,
     Worktrees,
 }
@@ -48,12 +49,17 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
     ),
     (
         "Workspace",
-        &[Section::Inbox, Section::Archive, Section::Worktrees],
+        &[
+            Section::Inbox,
+            Section::Email,
+            Section::Archive,
+            Section::Worktrees,
+        ],
     ),
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 15] = [
+    pub(crate) const ALL: [Section; 16] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -67,6 +73,7 @@ impl Section {
         Section::Skills,
         Section::Monos,
         Section::Inbox,
+        Section::Email,
         Section::Archive,
         Section::Worktrees,
     ];
@@ -85,6 +92,7 @@ impl Section {
             Section::Skills => "skills",
             Section::Monos => "monos",
             Section::Inbox => "inbox",
+            Section::Email => "email",
             Section::Archive => "archive",
             Section::Worktrees => "worktrees",
         }
@@ -104,6 +112,7 @@ impl Section {
             Section::Skills => "Skills",
             Section::Monos => "Bots",
             Section::Inbox => "Inbox",
+            Section::Email => "Email",
             Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
         }
@@ -143,6 +152,9 @@ impl Section {
             Section::Inbox => {
                 "Manage Inbox services and notification preferences for each project."
             }
+            Section::Email => {
+                "Your email accounts, their IMAP and SMTP servers, and the rules that filter incoming mail."
+            }
             Section::Archive => "Projects and conversations you have archived.",
             Section::Worktrees => "Manage additional worktrees for each project.",
         }
@@ -178,6 +190,9 @@ impl Section {
             Section::Inbox => {
                 "github gitlab linear jira atlassian azure devops connect token integration"
             }
+            Section::Email => {
+                "email mail imap smtp account inbox server password rule filter folder"
+            }
             Section::Archive => "archived restore delete hidden",
             Section::Worktrees => "git branch worktree working copy project create delete",
         }
@@ -198,6 +213,7 @@ impl Section {
             Section::Skills => "sparkles",
             Section::Monos => "bot",
             Section::Inbox => "inbox-hi",
+            Section::Email => "mail",
             Section::Archive => "archive",
             Section::Worktrees => "folder-tree",
         }

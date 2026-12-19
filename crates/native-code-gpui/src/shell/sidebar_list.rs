@@ -580,6 +580,10 @@ impl Shell {
                 .icon("inbox")
                 .toggle(self.workspace.sidebar_inbox_visible)
                 .into(),
+            MenuAction::new("sidebar-email", "Email")
+                .icon("mail")
+                .toggle(self.workspace.sidebar_email_visible)
+                .into(),
             MenuAction::new("sidebar-monos", "Bots")
                 .icon("bot")
                 .toggle(self.workspace.preferences.monos)
@@ -603,6 +607,7 @@ impl Shell {
             "sidebar-todos" => &mut self.workspace.sidebar_todos_visible,
             "sidebar-automations" => &mut self.workspace.sidebar_automations_visible,
             "sidebar-inbox" => &mut self.workspace.sidebar_inbox_visible,
+            "sidebar-email" => &mut self.workspace.sidebar_email_visible,
             "sidebar-monos" => &mut self.workspace.preferences.monos,
             "sidebar-activity" => &mut self.workspace.sidebar_activity_visible,
             "compact-session-cards" => &mut self.workspace.compact_session_cards,
@@ -713,6 +718,7 @@ impl Shell {
                 [
                     ("New", "square-plus"),
                     ("Inbox", "inbox"),
+                    ("Email", "mail"),
                     ("To-dos", "check-circle-2"),
                     ("Artifacts", "sticky-note"),
                     ("Automations", "zap"),
@@ -727,6 +733,7 @@ impl Shell {
                     "Artifacts" => true,
                     "Automations" => self.workspace.sidebar_automations_visible,
                     "Inbox" => self.workspace.sidebar_inbox_visible,
+                    "Email" => self.workspace.sidebar_email_visible,
                     _ => true,
                 })
                 .map(|(label, glyph)| {
@@ -830,6 +837,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, window, cx| match label {
                             "New" => this.new_chat(cx),
                             "Inbox" => this.open_inbox(window, cx),
+                            "Email" => this.open_email(window, cx),
                             "To-dos" => this.open_todos(window, cx),
                             "Artifacts" => this.open_artifacts(window, cx),
                             "Automations" => this.open_automations(window, cx),
@@ -974,6 +982,34 @@ mod tests {
         visual.simulate_click(back.center(), Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("artifacts-viewer").is_none());
+        window
+            .read_with(visual, |shell, _| assert_eq!(shell.app_view_label(), None))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn sidebar_email_entry_opens_the_client_and_returns(cx: &mut TestAppContext) {
+        let (window, _, _) = super::super::tests::window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let entry = visual
+            .debug_bounds("sidebar-navigation-Email")
+            .expect("Email row in the main sidebar");
+        visual.simulate_click(entry.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("email-view").is_some());
+        window
+            .read_with(visual, |shell, _| {
+                assert_eq!(shell.app_view_label(), Some("Email"));
+            })
+            .unwrap();
+        window
+            .update(visual, |shell, window, cx| {
+                shell.close_app_view(window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("email-view").is_none());
         window
             .read_with(visual, |shell, _| assert_eq!(shell.app_view_label(), None))
             .unwrap();

@@ -702,6 +702,31 @@ fn run_turn_using(
             None
         };
         let _vault_bridge = &vault_bridge;
+        // Native email: the bridge only needs the shared service and this
+        // turn's capability. No tool sends mail; drafts wait for the user's
+        // confirmation in the Email view.
+        let email_bridge = if !settings.text_only && !raw_native_command && capabilities.email {
+            match native_code_core::email_bridge::Server::start(summary.id) {
+                Ok(bridge) => {
+                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                    settings.environment.extend(bridge.environment(&executable));
+                    if fallback_hint {
+                        prompt = format!(
+                            "{}\n\n{prompt}",
+                            native_code_core::email_bridge::cli_hint(&executable)
+                        );
+                    }
+                    Some(bridge)
+                }
+                Err(error) => {
+                    log::warn!("Email is unavailable for this turn: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let _email_bridge = &email_bridge;
         let request = Request {
             kind,
             binary,
