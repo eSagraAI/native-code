@@ -1353,23 +1353,27 @@ impl Monos {
         })
         .detach();
     }
-    pub(crate) fn rail(&mut self, project: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        self.rail_impl(project, false, false, cx)
-    }
-    /// Original navigation lists every Mono, before the projects; the inset
-    /// layout continues to list only the current project's Monos.
+    /// Original navigation lists every Mono, before the projects. The unified
+    /// sidebar lists every Mono too, through `sidebar_rail`; project
+    /// assignment stays internal Bot data and never filters the navigation.
     pub(crate) fn project_navigation_rail(
         &mut self,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.rail_impl(None, true, compact, cx)
+        self.rail_impl(None, true, compact, true, cx)
+    }
+    /// The unified sidebar lists every Mono regardless of the active project;
+    /// the Shell renders the section heading itself.
+    pub(crate) fn sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.rail_impl(None, false, false, false, cx)
     }
     fn rail_impl(
         &mut self,
         project: Option<String>,
         original: bool,
         compact: bool,
+        show_heading: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.prefs.monos {
@@ -1437,7 +1441,7 @@ impl Monos {
             .when(compact, |d| {
                 d.w_full().flex().flex_col().items_center().gap(px(6.))
             })
-            .when(!compact, |d| d.child(heading))
+            .when(!compact && show_heading, |d| d.child(heading))
             .when(!has, |d| {
                 d.child(
                     div()

@@ -82,6 +82,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Sidebar principal unificado: Bots globales y proyectos con sus hilos**:
+  el sidebar izquierdo deja de depender del selector de proyecto de la
+  cabecera (desaparecen el botón y el menú `Switch project`, `Switch worktree`,
+  `Project settings` y `Open folder on a machine…`). La navegación pasa a ser
+  un árbol único con dos secciones: **Bots**, siempre visible y con todos los
+  Bots accesibles sin importar el proyecto activo (colapso propio persistido,
+  contador y botón New bot), y **Projects**, con un grupo colapsable por
+  proyecto (icono, nombre, rama, punto de hilo en marcha y contador) que lista
+  debajo sus hilos agrupados (Pinned, Folders y fechas) aunque no sea el
+  proyecto activo. Cada cabecera de proyecto ofrece New thread y un menú de
+  acciones (New thread, Open project, Switch worktree con flyout propio, Theme
+  colors, Background image); abrir un hilo de otro proyecto cambia el proyecto
+  activo. La navegación por teclado (`Session: Previous/Next`) recorre todos
+  los proyectos en el orden visible y respeta el colapso. El layout clásico
+  conserva su sidebar por proyecto.
 - **Tema oscuro estrictamente monocromo (negro, gris y blanco)**: el tema
   `default` —oscuro y claro— pasa a una escala neutra real sin ningún acento
   cromático en el chrome: superficies grafito (`#141414`…), tinta `#ebebeb`,

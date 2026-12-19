@@ -32,11 +32,20 @@ impl Shell {
         path_key(scope) == path_key(self.working_copy())
     }
     pub(super) fn in_sidebar_worktree_scope(&self, id: i64, cx: &App) -> bool {
-        self.worktree_focus
-            .get(&self.workspace.project)
-            .is_none_or(|focus| {
-                path_key(self.session_working_copy(id, cx)) == path_key(&focus.path)
-            })
+        let project = self.workspace.project.clone();
+        self.in_project_sidebar_worktree_scope(id, &project, cx)
+    }
+    /// The sidebar scope of one project's own selected worktree, so the
+    /// unified navigation can list every project's threads at once.
+    pub(super) fn in_project_sidebar_worktree_scope(
+        &self,
+        id: i64,
+        project: &str,
+        cx: &App,
+    ) -> bool {
+        self.worktree_focus.get(project).is_none_or(|focus| {
+            path_key(self.session_working_copy(id, cx)) == path_key(&focus.path)
+        })
     }
     pub(super) fn record_worktree_session(&mut self, id: i64, _cx: &App) {
         let project = self.workspace.project.clone();
@@ -48,13 +57,14 @@ impl Shell {
         }
         self.worktree_returns.insert((project, path), id);
     }
-    pub(super) fn worktree_flyout(
+    pub(super) fn worktree_flyout_for(
         &self,
+        project: &str,
         events: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Flyout {
-        let project = self.workspace.project.clone();
+        let project = project.to_owned();
         let ids = self
             .order
             .iter()
@@ -112,11 +122,16 @@ impl Shell {
                         this.sync_git(cx);
                         this.invalidate_chrome(cx);
                     }
-                    Event::Selected(focus) if this.workspace.project == project => {
+                    Event::Selected(focus) => {
                         this.close_menu(cx);
+                        // The unified sidebar opens this flyout from any
+                        // project's group, not only the active one.
+                        if this.workspace.project != project {
+                            this.select_project(project.clone(), window, cx);
+                        }
                         this.select_worktree(focus.clone(), window, cx);
                     }
-                    Event::Selected(_) | Event::Dismissed => {
+                    Event::Dismissed => {
                         this.close_menu(cx);
                         this.focus_workspace(window, cx);
                     }
@@ -220,7 +235,7 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn header_menu_drops_settings_and_the_sidebar_footer_opens_it(cx: &mut TestAppContext) {
+    fn project_menu_drops_settings_and_the_sidebar_footer_opens_it(cx: &mut TestAppContext) {
         cx.update(|cx| {
             input::bind(cx);
             crate::popover::bind(cx);
@@ -229,9 +244,10 @@ mod tests {
         let (window, _, active) = window(cx);
         window
             .update(cx, |shell, w, cx| {
+                let path = shell.workspace.project.clone();
                 shell.open_menu(
-                    MenuTarget::Header,
-                    Anchor::Slot(shell.project_anchor.clone()),
+                    MenuTarget::Project { path, rail: false },
+                    Anchor::Point(gpui::point(px(300.), px(60.))),
                     w,
                     cx,
                 );
@@ -259,9 +275,10 @@ mod tests {
         window
             .update(visual, |shell, w, cx| {
                 assert!(shell.settings.is_none());
+                let path = shell.workspace.project.clone();
                 shell.open_menu(
-                    MenuTarget::Header,
-                    Anchor::Slot(shell.project_anchor.clone()),
+                    MenuTarget::Project { path, rail: false },
+                    Anchor::Point(gpui::point(px(300.), px(60.))),
                     w,
                     cx,
                 );
@@ -333,9 +350,10 @@ mod tests {
             .update(cx, |shell, w, cx| {
                 shell.sessions[&existing]
                     .update(cx, |session, _| session.summary.has_messages = true);
+                let path = shell.workspace.project.clone();
                 shell.open_menu(
-                    MenuTarget::Header,
-                    Anchor::Slot(shell.project_anchor.clone()),
+                    MenuTarget::Project { path, rail: false },
+                    Anchor::Point(gpui::point(px(300.), px(60.))),
                     w,
                     cx,
                 );
