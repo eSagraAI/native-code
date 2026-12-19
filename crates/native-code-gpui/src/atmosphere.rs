@@ -4,7 +4,10 @@
 //!
 //! The empty session adds [`constellation`]: a quiet field of points that fades
 //! out from the hero, giving the landing surface depth without moving.
-use crate::theme::{brand_azure, brand_cyan, edge_sheen, is_light};
+use crate::theme::{
+    brand_azure, brand_cyan, chat_canvas_base_bottom, chat_canvas_base_top, chat_canvas_depth,
+    chat_canvas_dot, chat_canvas_glow, edge_sheen, is_light,
+};
 use gpui::{
     Bounds, Corners, Pixels, Window, canvas, fill, linear_color_stop, linear_gradient, point,
     prelude::*, px, size,
@@ -132,6 +135,74 @@ fn paint_constellation(bounds: Bounds<Pixels>, window: &mut Window) {
             );
             window
                 .paint_quad(fill(dot, brand_cyan(alpha)).corner_radii(Corners::all(px(DOT / 2.))));
+        }
+    }
+}
+
+/// The chat canvas: a warm olive-green atmosphere behind the whole
+/// conversation. A soft vertical gradient carries the base tone, sage light
+/// enters from the top-left, forest depth settles in the lower right and a
+/// very discrete dot lattice adds texture. With `full` false — a custom
+/// project background is leading — only the air (glows and lattice) is
+/// painted, so the artwork still reads through.
+pub(crate) fn chat_canvas(full: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| paint_chat_canvas(bounds, full, window),
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn paint_chat_canvas(bounds: Bounds<Pixels>, full: bool, window: &mut Window) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if width <= 0. || height <= 0. {
+        return;
+    }
+    if full {
+        window.paint_quad(fill(
+            bounds,
+            linear_gradient(
+                180.,
+                linear_color_stop(chat_canvas_base_top(), 0.),
+                linear_color_stop(chat_canvas_base_bottom(), 1.),
+            ),
+        ));
+    }
+    window.paint_quad(fill(
+        bounds,
+        linear_gradient(
+            135.,
+            linear_color_stop(chat_canvas_glow(), 0.),
+            linear_color_stop(gpui::transparent_black(), 0.62),
+        ),
+    ));
+    window.paint_quad(fill(
+        bounds,
+        linear_gradient(
+            315.,
+            linear_color_stop(chat_canvas_depth(), 0.),
+            linear_color_stop(gpui::transparent_black(), 0.55),
+        ),
+    ));
+    // A very discrete dot lattice: quiet texture, never competing with prose.
+    const GAP: f32 = 32.;
+    const DOT: f32 = 1.5;
+    let ink = chat_canvas_dot();
+    let cols = (width / GAP).ceil() as i32;
+    let rows = (height / GAP).ceil() as i32;
+    for row in 0..rows {
+        for col in 0..cols {
+            let dot = Bounds::new(
+                bounds.origin
+                    + point(
+                        px(col as f32 * GAP + GAP / 2.),
+                        px(row as f32 * GAP + GAP / 2.),
+                    ),
+                size(px(DOT), px(DOT)),
+            );
+            window.paint_quad(fill(dot, ink).corner_radii(Corners::all(px(DOT / 2.))));
         }
     }
 }

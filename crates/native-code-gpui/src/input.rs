@@ -265,7 +265,7 @@ impl Input {
             secret: false,
             max_chars: None,
             centered: false,
-            placeholder: "Ask, build, or describe a change…".into(),
+            placeholder: "Ask, build, @ for references…".into(),
             placeholder_alpha: None,
             label: "Message composer".into(),
             font_size: FONT_SIZE,

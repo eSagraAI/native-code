@@ -377,6 +377,7 @@ impl Shell {
             .when(!self.workspace.project_rail_open, |d| {
                 d.child(self.app_update_footer(cx))
             })
+            .child(self.sidebar_settings_footer(cx))
             .children(self.classic_worktree_popover(cx))
             .children(self.classic_session_preview(cx))
             .into_any()
