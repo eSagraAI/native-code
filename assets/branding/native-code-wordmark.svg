@@ -28,7 +28,7 @@
     <rect x="28" y="28" width="200" height="200" rx="46" fill="url(#tile)"/>
     <rect x="28" y="28" width="200" height="200" rx="46" fill="url(#glow)"/>
   </g>
-  <g transform="translate(-7.5 -7.5) scale(0.21)">
+  <g transform="translate(28 28) scale(0.1953125)">
     <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="112">
       <path d="M306 642V302" stroke="url(#stems)"/>
       <path d="M670 642V302" stroke="url(#stems)"/>
