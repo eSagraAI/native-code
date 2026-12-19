@@ -16,6 +16,20 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-19**.
 
+## Chat premium, lienzo atmosférico y Settings al pie del sidebar (2026-12-19)
+
+Pasada de evolución visual del chat y navegación: lienzo oliva-verde
+atmosférico (papel cálido en claro), mensajes de usuario sólidos con tinta AA,
+respuestas del asistente como tarjetas continuas, adjuntos como tarjetas
+multimedia, composer píldora y shimmer en el estado de streaming; Settings sale
+del menú del proyecto y pasa a un botón al pie del sidebar izquierdo.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev --all-targets -- -D warnings` | **OK** — sin avisos. |
+| Tests dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- chat_surface_tests assistant_prose_runs header_menu_drops_settings` | **OK** — 5 passed, 0 failed (contraste AA de la burbuja en ambos temas y acentos, tarjeta de respuesta sobre el lienzo, colores del lienzo oscuro/claro, tarjeta continua de prosa y apertura de Settings desde el pie del sidebar sin entrada en el menú del proyecto). |
+
 ## Menú Thread tools solo On/Off (2026-12-19)
 
 El menú de capacidades del composer deja de duplicar los defaults de Bot y

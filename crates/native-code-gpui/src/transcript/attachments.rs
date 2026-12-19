@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{AnyElement, ImageSource};
+use gpui::{AnyElement, BoxShadow, ImageSource};
 use std::path::PathBuf;
 
 #[derive(Clone)]
@@ -292,8 +292,8 @@ impl TranscriptView {
                         .gap_1p5()
                         .px_1()
                         .py_1()
-                        .rounded_md()
-                        .bg(content(0.06))
+                        .rounded_lg()
+                        .bg(bubble_chip_fill())
                         .child(crate::file_icons::file_type_icon(
                             &file.name, false, false, 16.,
                         ))
@@ -310,8 +310,9 @@ impl TranscriptView {
             .into_any_element()
     }
 
-    /// A Mono chat's sent images, shown whole above the bubble like photos
-    /// in a messaging app.
+    /// Sent images, shown whole above the bubble like photos in a messaging
+    /// app: framed multimedia cards with a hairline edge and a soft elevation,
+    /// not raw dumps. Clicking one opens the lightbox.
     pub(super) fn photo_row(
         &mut self,
         files: &[Attachment],
@@ -327,6 +328,15 @@ impl TranscriptView {
             .children(files.iter().enumerate().map(|(ix, file)| {
                 self.image_tile(file, &format!("photo-{key}"), ix, true, cx)
                     .rounded(px(16.))
+                    .border_1()
+                    .border_color(content(0.12))
+                    .bg(content(0.04))
+                    .shadow(vec![
+                        BoxShadow::new(px(0.), px(1.), black(0.2)).blur_radius(px(2.)),
+                        BoxShadow::new(px(0.), px(6.), black(0.16))
+                            .blur_radius(px(16.))
+                            .spread_radius(px(-4.)),
+                    ])
                     .into_any_element()
             }))
             .into_any_element()

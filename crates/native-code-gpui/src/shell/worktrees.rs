@@ -220,7 +220,7 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn header_settings_and_worktree_actions_open_focused_native_surfaces(cx: &mut TestAppContext) {
+    fn header_menu_drops_settings_and_the_sidebar_footer_opens_it(cx: &mut TestAppContext) {
         cx.update(|cx| {
             input::bind(cx);
             crate::popover::bind(cx);
@@ -239,7 +239,11 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let settings = visual.debug_bounds("menu-action-settings").unwrap();
+        // Settings left the project menu; it lives at the sidebar's foot now.
+        assert!(visual.debug_bounds("menu-action-settings").is_none());
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        let settings = visual.debug_bounds("sidebar-settings").unwrap();
         visual.simulate_click(settings.center(), Default::default());
         visual.run_until_parked();
         window

@@ -7,7 +7,50 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Lienzo atmosférico del chat**: la conversación se dibuja ahora sobre un
+  lienzo cálido oliva-verde con profundidad sutil —gradiente vertical suave,
+  luz salvia entrando desde la esquina superior izquierda, profundidad de
+  bosque en la inferior derecha y una trama de puntos muy discreta— con su
+  versión papel cálido en los temas claros. Vive en `atmosphere::chat_canvas`
+  con tokens propios en `theme.rs` (`chat_canvas_*`), se pinta detrás de toda
+  la conversación (sesión vacía incluida) y respeta los fondos de proyecto
+  personalizados: cuando uno manda, el lienzo pinta solo su aire (brillos y
+  trama) sobre la imagen.
+- **Settings al pie del sidebar izquierdo**: nuevo botón redondeado con icono,
+  etiqueta «Settings» y atajo visible al final del sidebar de sesiones (layout
+  moderno y clásico), al estilo del pie del rail de proyectos.
+
 ### Cambiado
+
+- **Settings sale del menú desplegable del proyecto**: el menú de cabecera del
+  proyecto (Switch worktree / Switch project / Project settings / Open folder
+  on a machine…) ya no incluye «Settings»; el acceso pasa al botón del pie del
+  sidebar. Se mantienen intactos Ctrl+, (⌘, en macOS), el botón del rail de
+  proyectos, el quick open, el menú nativo de la app y el resto de puntos de
+  entrada existentes.
+- **Mensajes como tarjetas**: la burbuja del usuario es ahora una superficie
+  casi sólida del acento activo (radio 16 px, píldora en línea única) con tinta
+  de contraste elegida por luminancia —la misma regla AA del botón enviar— en
+  lugar del lavado translúcido; la prosa del asistente se presenta como
+  **tarjeta de respuesta**: cada trama contigua de filas Markdown de un mensaje
+  del asistente viste una superficie continua con radio 16 px, hairline de
+  borde, sangrado de 10 px sobre el padding de la columna (la medida del texto
+  no cambia) y respiro inferior al final de la trama. Los chips de archivos dentro de la
+  burbuja usan un relleno esmerilado derivado de la tinta de la burbuja.
+- **Imágenes como tarjetas multimedia**: las fotos adjuntas salen de la
+  burbuja y se muestran enteras encima de ella como tarjetas con marco
+  (hairline, fondo y elevación suave) en el layout chat igual que en los chats
+  de Bots; clic abre el lightbox como antes.
+- **Composer tipo píldora**: la caja del composer sube su radio de 14 a 20 px,
+  el botón «+» pasa a círculo con relleno tenue y el botón enviar descansa
+  como círculo (sus extremos de píldora expandida quedan totalmente
+  redondeados). El placeholder pasa a «Ask, build, @ for references…».
+- **Microinteracciones**: la etiqueta de estado en vivo del streaming
+  («Streaming…» / «Thinking…» / «Working…») ahora hace shimmer como las
+  cabeceras de trabajo, respetando `reduce-motion`; la aparición de mensajes y
+  las transiciones existentes se aplican también a las nuevas tarjetas.
 
 - **El menú Thread tools del composer ahora solo controla este hilo**: una fila
   por capacidad (Browser, Computer Use y Cloud Sandboxes) con un interruptor

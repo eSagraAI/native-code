@@ -310,6 +310,50 @@ pub(crate) fn edge_sheen() -> Hsla {
 pub(crate) fn brand_glow(alpha: f32) -> Hsla {
     brand_cyan(alpha * if is_light() { 0.7 } else { 1. })
 }
+
+/// The chat canvas' warm olive atmosphere: fixed forest hues that keep their
+/// voice across project themes, with a warm paper version for light themes so
+/// prose stays readable. Painted by `atmosphere::chat_canvas` behind the whole
+/// conversation; a custom project background keeps leading and only the air
+/// (glows and lattice) is painted over it.
+pub(crate) fn chat_canvas_base_top() -> Hsla {
+    if is_light() {
+        gpui::hsla(80. / 360., 0.24, 0.955, 0.96)
+    } else {
+        gpui::hsla(84. / 360., 0.2, 0.105, 0.94)
+    }
+}
+pub(crate) fn chat_canvas_base_bottom() -> Hsla {
+    if is_light() {
+        gpui::hsla(88. / 360., 0.2, 0.905, 0.96)
+    } else {
+        gpui::hsla(92. / 360., 0.24, 0.062, 0.94)
+    }
+}
+/// Sage light entering from the top-left corner.
+pub(crate) fn chat_canvas_glow() -> Hsla {
+    if is_light() {
+        gpui::hsla(78. / 360., 0.34, 0.72, 0.16)
+    } else {
+        gpui::hsla(80. / 360., 0.32, 0.52, 0.1)
+    }
+}
+/// Forest depth settling in the lower right corner.
+pub(crate) fn chat_canvas_depth() -> Hsla {
+    if is_light() {
+        gpui::hsla(96. / 360., 0.26, 0.78, 0.14)
+    } else {
+        gpui::hsla(100. / 360., 0.36, 0.19, 0.16)
+    }
+}
+/// The discrete dot lattice's ink: quiet texture, never competing with prose.
+pub(crate) fn chat_canvas_dot() -> Hsla {
+    if is_light() {
+        gpui::hsla(84. / 360., 0.3, 0.32, 0.05)
+    } else {
+        gpui::hsla(80. / 360., 0.3, 0.75, 0.035)
+    }
+}
 /// Accent ink for small labels. Light themes darken the accent so it clears
 /// AA on pale washes and paper.
 pub(crate) fn accent_text() -> Hsla {
@@ -327,12 +371,34 @@ pub(crate) fn accent_text() -> Hsla {
         accent
     }
 }
-/// `.user-message-bubble`: the picked accent, or a brand wash by default.
+/// `.user-message-bubble`: the picked accent as a near-solid surface, like
+/// the reference capture's blue bubble, in both themes and with custom
+/// accents. The ink on top is chosen by [`user_bubble_ink`].
 pub(crate) fn user_bubble_fill() -> Hsla {
-    user_accent().map_or(
-        picked_accent().opacity(if is_light() { 0.12 } else { 0.18 }),
-        |a| a.opacity(0.24),
-    )
+    picked_accent().opacity(if is_light() { 0.9 } else { 0.95 })
+}
+/// The ink on the solid user bubble: black or white by the accent's relative
+/// luminance, the same AA rule `primary_action` uses for the send button.
+pub(crate) fn user_bubble_ink() -> Hsla {
+    primary_action(true).1
+}
+/// A file chip on the solid user bubble: a frosted lift of the bubble's ink,
+/// so the chip reads as part of the bubble instead of a grey dump.
+pub(crate) fn bubble_chip_fill() -> Hsla {
+    user_bubble_ink().opacity(0.14)
+}
+/// The assistant reply card's surface: a quiet lift over the chat canvas in
+/// dark themes, a white card over the warm paper in light ones.
+pub(crate) fn assistant_card_fill() -> Hsla {
+    if is_light() {
+        white(0.6)
+    } else {
+        content(0.035)
+    }
+}
+/// The reply card's hairline edge.
+pub(crate) fn assistant_card_border() -> Hsla {
+    content(if is_light() { 0.1 } else { 0.075 })
 }
 /// `.user-message-bubble[data-draft]`: an 8% wash inside a 38% dashed edge.
 pub(crate) fn draft_bubble_fill() -> Hsla {
@@ -828,5 +894,96 @@ mod composer_tests {
         assert!(configure_project(&preferences, None, false, false));
         assert!(!tweening());
         assert_eq!(accent_color(), app_accent);
+    }
+}
+
+#[cfg(test)]
+mod chat_surface_tests {
+    use super::*;
+
+    struct Restore(Option<Tokens>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TOKENS.with(|tokens| *tokens.borrow_mut() = self.0);
+        }
+    }
+
+    fn relative_luminance(color: Hsla) -> f32 {
+        let c = color.to_rgb();
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    #[test]
+    fn the_user_bubble_is_solid_and_its_ink_keeps_aa_contrast() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        for (theme, accent) in [
+            ("dark", None),
+            ("light", None),
+            ("dark", Some("#1e3a8a")),
+            ("light", Some("#fde68a")),
+        ] {
+            preferences.theme = theme.into();
+            preferences.accent_color = accent.map(Into::into);
+            configure(&preferences, false);
+            let fill = user_bubble_fill();
+            assert!(fill.a >= 0.9, "the bubble reads as a solid surface");
+            let (l_fill, l_ink) = (
+                relative_luminance(fill),
+                relative_luminance(user_bubble_ink()),
+            );
+            let (hi, lo) = if l_fill > l_ink {
+                (l_fill, l_ink)
+            } else {
+                (l_ink, l_fill)
+            };
+            let ratio = (hi + 0.05) / (lo + 0.05);
+            assert!(
+                ratio >= 4.4,
+                "bubble ink keeps AA contrast on {theme} {accent:?}: {ratio}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_reply_card_lifts_over_the_canvas_in_both_themes() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        configure(&preferences, false);
+        assert_eq!(assistant_card_fill(), content(0.035));
+        assert!(assistant_card_border().a > 0.);
+        assert_eq!(bubble_chip_fill(), user_bubble_ink().opacity(0.14));
+        preferences.theme = "light".into();
+        configure(&preferences, false);
+        let fill = assistant_card_fill().to_rgb();
+        assert!(
+            fill.r > 0.9 && fill.g > 0.9 && fill.b > 0.9,
+            "the light card is white paper"
+        );
+    }
+
+    #[test]
+    fn the_chat_canvas_is_warm_olive_in_dark_and_paper_in_light() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        configure(&preferences, false);
+        let top = chat_canvas_base_top();
+        let bottom = chat_canvas_base_bottom();
+        assert!(top.l < 0.15 && bottom.l < 0.15, "dark canvas stays deep");
+        assert!(top.l > bottom.l, "light enters from the top");
+        assert!(chat_canvas_dot().a <= 0.05, "the lattice stays discrete");
+        preferences.theme = "light".into();
+        configure(&preferences, false);
+        assert!(
+            chat_canvas_base_top().l > 0.9 && chat_canvas_base_bottom().l > 0.85,
+            "light canvas is warm paper"
+        );
     }
 }
