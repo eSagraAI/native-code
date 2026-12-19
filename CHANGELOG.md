@@ -24,6 +24,32 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Tema oscuro estrictamente monocromo (negro, gris y blanco)**: el tema
+  `default` —oscuro y claro— pasa a una escala neutra real sin ningún acento
+  cromático en el chrome: superficies grafito (`#141414`…), tinta `#ebebeb`,
+  acento blanco en oscuro y tinta casi negra en claro. La jerarquía ahora
+  viene de luminancia, contraste, elevación y tipografía, con estética
+  editorial en blanco y negro. Desaparecen de este tema los acentos cian /
+  azul de marca (`brand_cyan`, `brand_azure`, `brand_glow`, `edge_sheen`), la
+  atmósfera oliva del lienzo de chat (ahora grafito neutro, desaturada in
+  place conservando su estructura de luminancia), los tintes del sidebar y
+  menús, los degradados de tiles de actividad, el chip badge violeta, los
+  efectos «burst» de colores, el prompt de GitHub Star naranja, el resaltado
+  de búsqueda color arena y los tintes por color de Bot en dots, anillos,
+  textos y carpetas del sidebar. Botones primarios blanco/negro, burbuja de
+  usuario blanca con tinta negra en oscuro (invertida en claro), selección y
+  foco en blanco/gris, spinner en rampa de grises. Los colores **semánticos**
+  se conservan (éxito/aviso/error, diff, sintaxis, links, acciones
+  destructivas), igual que las marcas de proveedor, el logo de la app y el
+  color de los avatares de Bot (solo el glifo; todo su chrome alrededor es
+  idéntico al de un hilo normal). Las paletas de color (`moss`, `ember`,…),
+  los selectores de acento y los sliders HSL siguen plenamente funcionales:
+  quien elige una paleta conserva su voz cromática, también en oscuro; los
+  temas de color se rediseñarán más adelante. Los usuarios existentes con los
+  valores legacy intactos (hue 220 / saturación 18) migran automáticamente a
+  la escala neutra; los ajustes explícitos se respetan. Tests de presentación
+  nuevos: acromaticidad estricta del tema default en oscuro y claro,
+  contraste AA, y paridad de chrome Bot vs hilo normal.
 - **Settings sale del menú desplegable del proyecto**: el menú de cabecera del
   proyecto (Switch worktree / Switch project / Project settings / Open folder
   on a machine…) ya no incluye «Settings»; el acceso pasa al botón del pie del

@@ -499,6 +499,9 @@ impl Workspace {
         }
         // Hidden project navigation is retired; collapsed always means icons.
         state.preferences.collapsed_project_rail = "compact".into();
+        // The default theme is strictly monochrome now: drop the legacy
+        // cool-graphite tint where it was never explicitly chosen.
+        state.preferences.migrate_legacy_default_tint();
         state.project_rail_width = if state.project_rail_width.is_finite() {
             state.project_rail_width.clamp(176., 360.)
         } else {
@@ -508,6 +511,16 @@ impl Workspace {
             state.project = cwd.into();
         }
         for appearance in state.project_appearance.values_mut() {
+            // A project theme that still holds the untouched legacy app
+            // defaults loses its tint too; explicit project colors stay.
+            if let Some(theme) = &mut appearance.theme
+                && theme.workspace_theme == "default"
+                && theme.accent_color.is_none()
+                && (theme.hue, theme.saturation, theme.dark_lightness) == (220, 18, 8)
+            {
+                theme.hue = 0;
+                theme.saturation = 0;
+            }
             appearance.normalize();
         }
         let mut known: HashSet<_> = sessions.iter().map(|s| s.0).collect();

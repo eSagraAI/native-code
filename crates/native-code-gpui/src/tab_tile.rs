@@ -471,6 +471,8 @@ pub(crate) const ACTIVITY_TILE: TileSize = TileSize {
 /// A transcript work phase's tile, coloured by the kind of work like an
 /// app icon: commands on a dark terminal tile, edits amber, reading and
 /// searching blue, sub-agents violet, the app's own visuals neutral.
+/// Under the strictly monochrome default the kind tiles turn neutral — the
+/// glyph carries the kind, not a hue; opt-in color palettes keep the hues.
 /// A work phase's tile face, its mark and the ink that suits other marks
 /// on it: white on a coloured tile, the theme's ink on a neutral one.
 pub(crate) fn activity_face(glyph: &'static str) -> (Face, AnyElement, Hsla) {
@@ -483,11 +485,24 @@ pub(crate) fn activity_face(glyph: &'static str) -> (Face, AnyElement, Hsla) {
             .into_any_element()
     };
     let ink: Hsla = gpui::white();
+    // One work-kind tile: its app-icon hue under color palettes, a neutral
+    // tile under the monochrome default.
+    let kind = |top: u32, bottom: u32, name: &'static str| {
+        if accent_is_neutral() {
+            (
+                Face::Neutral,
+                icon(name, 12.).text_color(tile_ink()).into_any_element(),
+                tile_ink(),
+            )
+        } else {
+            (fill(top, bottom), white(name, 12.), ink)
+        }
+    };
     match glyph {
         "terminal" => (fill(0x3A3A3C, 0x1C1C1E), white("prompt.svg", 12.), ink),
-        "pencil-line" => (fill(0xF6B44B, 0xE08A12), white("pencil-line", 12.), ink),
-        "search" => (fill(0x6AAEFF, 0x2F6FE4), white("search", 12.), ink),
-        "bot" => (fill(0xA98BF5, 0x7246E0), white("bot", 12.), ink),
+        "pencil-line" => kind(0xF6B44B, 0xE08A12, "pencil-line"),
+        "search" => kind(0x6AAEFF, 0x2F6FE4, "search"),
+        "bot" => kind(0xA98BF5, 0x7246E0, "bot"),
         // The app's own logo keeps its colours.
         "native-code" => (
             Face::Neutral,

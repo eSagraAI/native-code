@@ -168,8 +168,8 @@ impl Default for Preferences {
             inset_glass: true,
             accent_color: None,
             diff_palette: "default".into(),
-            theme_hue: 220,
-            theme_saturation: 18,
+            theme_hue: 0,
+            theme_saturation: 0,
             theme_dark_lightness: 8,
             sidebar_opacity: 85,
             sidebar_blur: 24,
@@ -247,6 +247,31 @@ impl Preferences {
         self.theme_saturation = (color.s * 100.).round() as u32;
         self.theme_dark_lightness = ((color.l * 100.).round() as u32).min(30);
         self.workspace_theme = id;
+    }
+
+    /// The default theme used to tint its shell cool graphite (hue 220,
+    /// saturation 18). It is strictly monochrome now: reset the tint only
+    /// when the saved values are exactly the untouched legacy defaults —
+    /// an explicit slider or palette choice keeps its colors.
+    pub(crate) fn migrate_legacy_default_tint(&mut self) {
+        let legacy: gpui::Hsla = gpui::rgb(0x111318).into();
+        let derived = (
+            (legacy.h * 360.).round() as u32,
+            (legacy.s * 100.).round() as u32,
+            ((legacy.l * 100.).round() as u32).min(30),
+        );
+        let current = (
+            self.theme_hue,
+            self.theme_saturation,
+            self.theme_dark_lightness,
+        );
+        if self.workspace_theme == "default"
+            && self.accent_color.is_none()
+            && (current == (220, 18, 8) || current == derived)
+        {
+            self.theme_hue = 0;
+            self.theme_saturation = 0;
+        }
     }
 
     /// The color settings a project copies when it gets its own theme.

@@ -11,19 +11,23 @@ pub(crate) const PALETTES: &[(&str, &str, Palette, Palette)] = &[
     (
         "default",
         "Default",
+        // The default theme is strictly monochrome: a real neutral scale
+        // (deep black, greys, white) with no chromatic accent. Hierarchy
+        // comes from luminance, elevation and type. Color palettes stay
+        // available below as opt-in themes.
         Palette {
-            surface: 0x111318,
-            panel: 0x0f1115,
-            solid: 0x171b24,
-            content: 0xecf0f6,
-            accent: 0x4da3f5,
+            surface: 0x141414,
+            panel: 0x0d0d0d,
+            solid: 0x1f1f1f,
+            content: 0xebebeb,
+            accent: 0xffffff,
         },
         Palette {
-            surface: 0xf4f6f9,
+            surface: 0xf5f5f5,
             panel: 0xffffff,
             solid: 0xffffff,
-            content: 0x1b2432,
-            accent: 0x0f6fcb,
+            content: 0x1a1a1a,
+            accent: 0x0a0a0a,
         },
     ),
     (

@@ -2,7 +2,7 @@
 //! field that drifts, curls and fades; holding charges a vortex that pulls
 //! the ink into a spiral, and letting go bursts it outward as a shockwave.
 //! Painted on the charts' 3px Bayer grid so it reads as the same halftone.
-use crate::{session_mark::SPINNER_ROWS, visuals::dither};
+use crate::{session_mark::spinner_rows, visuals::dither};
 use gpui::{
     Bounds, Context, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, Render, Window, canvas, div, point, prelude::*, px, rgb, size,
@@ -352,14 +352,16 @@ impl Sim {
         if self.quiet() {
             return;
         }
-        // The brand's azure, cyan and ice: resting wisps settle deeper into
-        // the canvas while lit cores carry the brightest light.
+        // The spinner's three tones — brand azure, cyan and ice in color
+        // themes, a neutral grey ramp in the monochrome default: resting
+        // wisps settle deeper into the canvas while lit cores carry the
+        // brightest light.
         let tint = |hex: u32, alpha: f32| -> Hsla {
             let mut color: Hsla = rgb(hex).into();
             color.a = alpha * if dither::light() { 1.3 } else { 1. };
             color
         };
-        let [azure, cyan, ice] = SPINNER_ROWS;
+        let [azure, cyan, ice] = spinner_rows();
         let ink = [tint(azure, 0.16), tint(cyan, 0.2), tint(ice, 0.26)];
         let lit_ink = [tint(azure, 0.22), tint(cyan, 0.3), tint(ice, 0.38)];
         let level = |tone: f32| (tone * 3.).clamp(0., 2.) as usize;

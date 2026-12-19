@@ -59,7 +59,18 @@ fn bot_word(state: &str) -> &'static str {
     }
 }
 
-fn bot_state_color(state: &str, color: u32) -> Hsla {
+/// The dock's bot state color: the bot's own color under color palettes;
+/// in the strictly monochrome default, luminance steps plus the semantic
+/// amber for "needs you" — the bot's color stays on its avatar.
+pub(crate) fn bot_state_color(state: &str, color: u32) -> Hsla {
+    if crate::theme::accent_is_neutral() {
+        return match state {
+            "waiting" | "blocked" => status_warn(),
+            "thinking" | "working" => content(0.9),
+            "done" => content(0.5),
+            _ => content(0.3),
+        };
+    }
     match state {
         "waiting" | "blocked" => accent_color(),
         "thinking" | "working" | "done" => rgb(color).into(),
@@ -1758,7 +1769,10 @@ fn dock_surface(width: f32, radius: f32) -> Div {
                     let base: Hsla = if light {
                         rgba(0xfffffff5).into()
                     } else {
-                        rgba(0x0d1118f2).into()
+                        // Neutral deep plate: no blue tint in the
+                        // monochrome default (the wash above follows the
+                        // theme's brand tokens).
+                        rgba(0x0d0d0df2).into()
                     };
                     window.paint_quad(
                         gpui::fill(bounds, base).corner_radii(Corners::all(px(radius))),

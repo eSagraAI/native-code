@@ -1274,10 +1274,17 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             .or_else(|| groups.create_folder(&[session], mono::new_id()));
         if let Some(folder) = folder {
             groups.rename_folder(&folder, &mono.label());
-            let color = mono::COLORS_MONO
-                .iter()
-                .position(|c| *c == mono.color)
-                .map(|n| if n == 8 { 6 } else { n + 1 });
+            // A bot's folder takes its color only while a color palette is
+            // active; the strictly monochrome default keeps the sidebar
+            // chrome neutral (the avatar keeps the bot's color).
+            let color = if crate::theme::accent_is_neutral() {
+                None
+            } else {
+                mono::COLORS_MONO
+                    .iter()
+                    .position(|c| *c == mono.color)
+                    .map(|n| if n == 8 { 6 } else { n + 1 })
+            };
             groups.set_color(&folder, color);
             groups.add_to_folder(&folder, session);
         }

@@ -56,13 +56,37 @@ fn status_label(state: &str) -> &'static str {
         _ => "Idle",
     }
 }
-/// MonoStatusDot and MonoStatus's dot: accent when it needs you, the Mono's
-/// color while it works, grey at rest.
-fn status_fill(state: &str, color: u32) -> gpui::Hsla {
+/// MonoStatusDot and MonoStatus's dot: amber when it needs you, the Mono's
+/// color while it works under color palettes, grey at rest. The strictly
+/// monochrome default reads state through luminance steps and keeps the
+/// semantic amber for "needs you"; the bot's color stays on its avatar.
+pub(crate) fn status_fill(state: &str, color: u32) -> gpui::Hsla {
+    if crate::theme::accent_is_neutral() {
+        return match state {
+            "waiting" | "blocked" => status_warn(),
+            "working" => content(0.9),
+            "done" => content(0.5),
+            _ => content(0.3),
+        };
+    }
     match state {
         "working" | "done" => rgb(color).into(),
         "waiting" | "blocked" => accent_color(),
         _ => content(0.3),
+    }
+}
+
+/// The ink of a bot's status text: semantic amber when it needs you in the
+/// monochrome default, the accent under color palettes, quiet ink otherwise.
+pub(crate) fn status_ink(state: &str, resting: f32) -> gpui::Hsla {
+    if matches!(state, "waiting" | "blocked") {
+        if crate::theme::accent_is_neutral() {
+            status_warn()
+        } else {
+            accent_color()
+        }
+    } else {
+        content(resting)
     }
 }
 impl Floating {

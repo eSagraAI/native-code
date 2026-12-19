@@ -1534,11 +1534,11 @@ impl Menu {
                             .px(px(6.))
                             .py(px(2.))
                             .rounded_full()
-                            .bg(gpui::hsla(0.82, 1., 0.83, 0.1))
+                            .bg(chrome(content(0.08), gpui::hsla(0.82, 1., 0.83, 0.1)))
                             .text_size(px(9.))
                             .line_height(px(9.))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(gpui::hsla(0.81, 1., 0.9, 0.55))
+                            .text_color(chrome(content(0.55), gpui::hsla(0.81, 1., 0.9, 0.55)))
                             .child(badge.clone()),
                     )
                     .into_any(),

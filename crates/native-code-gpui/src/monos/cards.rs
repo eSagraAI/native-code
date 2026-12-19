@@ -44,15 +44,23 @@ fn choices(
         .children(options.into_iter().enumerate().map(|(ix, label)| {
             let checked = picked == Some(ix);
             let mark = if checked {
+                // The chosen option reads as a filled neutral disc with an
+                // ink check in the monochrome default; color palettes keep
+                // the green "picked" mark.
+                let (fill, check) = if crate::theme::accent_is_neutral() {
+                    (content(0.9), black(0.85))
+                } else {
+                    (rgb(0x34d399).into(), rgb(0x062e22).into())
+                };
                 div()
                     .size(px(16.))
                     .flex_shrink_0()
                     .rounded_full()
-                    .bg(rgb(0x34d399))
+                    .bg(fill)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icon("check", 11.).text_color(rgb(0x062e22)))
+                    .child(icon("check", 11.).text_color(check))
             } else {
                 div()
                     .size(px(16.))

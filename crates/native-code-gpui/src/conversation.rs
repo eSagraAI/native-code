@@ -103,6 +103,12 @@ fn tint(color: u32, alpha: f32) -> gpui::Hsla {
     c.a = alpha;
     c
 }
+/// A decorative accent tint: quiet ink in the strictly monochrome default,
+/// the Tailwind hue while an opt-in color palette is active. Semantic
+/// warnings keep using `tint` directly.
+pub(super) fn menu_tint(color: u32, alpha: f32) -> gpui::Hsla {
+    chrome(content(alpha), tint(color, alpha))
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ComposerMenu {
@@ -2766,17 +2772,17 @@ impl Conversation {
                             .description("Attach files or images"),
                         MenuAction::new("plan", "Plan mode")
                             .icon("ai-idea")
-                            .icon_color(tint(YELLOW_300, 0.8))
+                            .icon_color(menu_tint(YELLOW_300, 0.8))
                             .description("Review a plan before building"),
                         MenuAction::new("operator", "Operator")
                             .disabled(self.is_remote())
                             .icon("cursor-magic")
-                            .icon_color(tint(SKY_300, 0.8))
+                            .icon_color(menu_tint(SKY_300, 0.8))
                             .description("Give this thread access to Native Code"),
                         MenuAction::new("orchestrator", "Orchestrator")
                             .disabled(self.is_remote())
                             .icon("share")
-                            .icon_color(tint(FUCHSIA_300, 0.65))
+                            .icon_color(menu_tint(FUCHSIA_300, 0.65))
                             .badge("v1")
                             .description("Plan and coordinate agent work"),
                         MenuAction::new("draft", "Draft")

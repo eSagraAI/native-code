@@ -14,7 +14,22 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2026-12-19**.
+ Última actualización: **2026-12-19**.
+
+## Tema oscuro monocromo (negro, gris y blanco) (2026-12-19)
+
+El tema `default` (oscuro y claro) pasa a una escala neutra real: superficies
+grafito, tinta clara, acento blanco en oscuro y tinta casi negra en claro, sin
+acentos cian/azul ni tintes por color de Bot en el chrome. La jerarquía viene
+de luminancia, contraste, elevación y tipografía; los colores semánticos
+(estado, diff, sintaxis, destructivo) se conservan y las paletas de color
+elegidas siguen siendo cromáticas.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev --all-targets -- -D warnings` | **OK** — sin avisos. |
+| Tests dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- theme::` | **OK** — 9 passed, 0 failed (acromaticidad estricta del tema default en oscuro y claro, contraste AA, lienzo grafito neutro, tarjeta de respuesta sobre el lienzo, burbuja de usuario sólida, paridad de chrome Bot vs hilo normal y paletas de color funcionales). |
 
 ## Chat premium, lienzo atmosférico y Settings al pie del sidebar (2026-12-19)
 

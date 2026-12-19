@@ -1,10 +1,14 @@
 use gpui::{AnyElement, Div, Hsla, Role, Stateful, Svg, div, img, prelude::*, px, rgb, rgba, svg};
 // Shared appearance tokens. Interaction fills use translucent content ink
-// rather than opaque replacement greys.
+// rather than opaque replacement greys. The default theme is strictly
+// monochrome — deep black, greys, white — and every accent-derived light
+// resolves through `accent_is_neutral`; opt-in color palettes keep their
+// chromatic voice.
 pub(crate) const CHAT: u32 = 0x141414;
 pub(crate) const TEXT: u32 = 0xebebeb;
 pub(crate) const MUTED: u32 = 0x969696;
-/// Native Code brand azure; the default fallback before preferences load.
+/// Native Code brand azure, kept for the terminal's OSC color reply; the
+/// default theme's accent is neutral white (dark) / ink (light).
 pub(crate) const ACCENT: u32 = 0x4da3f5;
 /// Native Code brand cyan and deep azure, for the atmosphere washes and
 /// luminous edges around the selected accent.
@@ -225,7 +229,10 @@ pub(crate) fn accent_color() -> Hsla {
         t.borrow()
             .as_ref()
             .map(|t| t.accent)
-            .unwrap_or_else(|| rgb(ACCENT).into())
+            // Before preferences load the default theme is monochrome, so
+            // the fallback is neutral white rather than the brand azure
+            // (which lives on as ACCENT for the terminal's OSC reply).
+            .unwrap_or_else(|| white(1.))
     })
 }
 pub(crate) fn content(alpha: f32) -> Hsla {
@@ -278,11 +285,38 @@ fn user_accent() -> Option<Hsla> {
 pub(crate) fn picked_accent() -> Hsla {
     user_accent().unwrap_or_else(accent_color)
 }
+/// Whether the active accent carries no hue: the default theme is strictly
+/// monochrome, so every accent-derived light resolves to neutral white (dark)
+/// or ink (light) instead of a brand colour. Opt-in color palettes and custom
+/// accents keep their chromatic voice.
+pub(crate) fn accent_is_neutral() -> bool {
+    picked_accent().s <= 0.02
+}
+/// A decorative chrome color: `neutral` in the strictly monochrome default
+/// theme, `chromatic` while an opt-in color palette or custom accent is
+/// active. Hardcoded decorative hues use this so color themes keep their
+/// voice while the default stays free of chroma.
+pub(crate) fn chrome(neutral: Hsla, chromatic: Hsla) -> Hsla {
+    if accent_is_neutral() {
+        neutral
+    } else {
+        chromatic
+    }
+}
 /// Mix the active accent toward a brand colour, keeping the requested alpha.
 /// Themes with another accent carry their own hue into the atmosphere while
-/// retaining the cyan/azure light of Native Code.
+/// retaining the cyan/azure light of Native Code. A neutral accent paints
+/// neutral light instead: white washes in dark, ink washes in light.
 fn brand_mix(brand: u32, weight: f32, alpha: f32) -> Hsla {
-    let accent = picked_accent().to_rgb();
+    let picked = picked_accent();
+    if picked.s <= 0.02 {
+        return if is_light() {
+            black(alpha)
+        } else {
+            white(alpha)
+        };
+    }
+    let accent = picked.to_rgb();
     let brand: Hsla = rgb(brand).into();
     let brand = brand.to_rgb();
     let mix = |a: f32, b: f32| a + (b - a) * weight;
@@ -302,8 +336,13 @@ pub(crate) fn brand_cyan(alpha: f32) -> Hsla {
 pub(crate) fn brand_azure(alpha: f32) -> Hsla {
     brand_mix(BRAND_AZURE, 0.5, alpha)
 }
-/// The hairline catch of light along a raised surface's top edge.
+/// The hairline catch of light along a raised surface's top edge. In the
+/// monochrome default it is a white catch in dark and a quiet ink hairline
+/// in light, where a light catch would be invisible on paper.
 pub(crate) fn edge_sheen() -> Hsla {
+    if accent_is_neutral() {
+        return if is_light() { black(0.14) } else { white(0.5) };
+    }
     brand_cyan(if is_light() { 0.34 } else { 0.46 })
 }
 /// The outer glow of an active or focused interactive surface.
@@ -311,47 +350,58 @@ pub(crate) fn brand_glow(alpha: f32) -> Hsla {
     brand_cyan(alpha * if is_light() { 0.7 } else { 1. })
 }
 
-/// The chat canvas' warm olive atmosphere: fixed forest hues that keep their
-/// voice across project themes, with a warm paper version for light themes so
-/// prose stays readable. Painted by `atmosphere::chat_canvas` behind the whole
-/// conversation; a custom project background keeps leading and only the air
-/// (glows and lattice) is painted over it.
+/// The chat canvas atmosphere behind the whole conversation. The monochrome
+/// default paints a neutral graphite gradient — same luminance structure as
+/// the olive voice, zero chroma — while opt-in color palettes keep the warm
+/// olive atmosphere (paper in light themes). A custom project background
+/// keeps leading and only the air (glows and lattice) is painted over it.
+///
+/// Each tone desaturates in place: the neutral variant keeps the exact
+/// lightness and alpha of its chromatic counterpart, so the atmosphere's
+/// luminance design is identical in both voices.
+fn canvas_tone(hue: f32, saturation: f32, lightness: f32, alpha: f32) -> Hsla {
+    if accent_is_neutral() {
+        gpui::hsla(0., 0., lightness, alpha)
+    } else {
+        gpui::hsla(hue, saturation, lightness, alpha)
+    }
+}
 pub(crate) fn chat_canvas_base_top() -> Hsla {
     if is_light() {
-        gpui::hsla(80. / 360., 0.24, 0.955, 0.96)
+        canvas_tone(80. / 360., 0.24, 0.955, 0.96)
     } else {
-        gpui::hsla(84. / 360., 0.2, 0.105, 0.94)
+        canvas_tone(84. / 360., 0.2, 0.105, 0.94)
     }
 }
 pub(crate) fn chat_canvas_base_bottom() -> Hsla {
     if is_light() {
-        gpui::hsla(88. / 360., 0.2, 0.905, 0.96)
+        canvas_tone(88. / 360., 0.2, 0.905, 0.96)
     } else {
-        gpui::hsla(92. / 360., 0.24, 0.062, 0.94)
+        canvas_tone(92. / 360., 0.24, 0.062, 0.94)
     }
 }
-/// Sage light entering from the top-left corner.
+/// Light entering from the top-left corner.
 pub(crate) fn chat_canvas_glow() -> Hsla {
     if is_light() {
-        gpui::hsla(78. / 360., 0.34, 0.72, 0.16)
+        canvas_tone(78. / 360., 0.34, 0.72, 0.16)
     } else {
-        gpui::hsla(80. / 360., 0.32, 0.52, 0.1)
+        canvas_tone(80. / 360., 0.32, 0.52, 0.1)
     }
 }
-/// Forest depth settling in the lower right corner.
+/// Depth settling in the lower right corner.
 pub(crate) fn chat_canvas_depth() -> Hsla {
     if is_light() {
-        gpui::hsla(96. / 360., 0.26, 0.78, 0.14)
+        canvas_tone(96. / 360., 0.26, 0.78, 0.14)
     } else {
-        gpui::hsla(100. / 360., 0.36, 0.19, 0.16)
+        canvas_tone(100. / 360., 0.36, 0.19, 0.16)
     }
 }
 /// The discrete dot lattice's ink: quiet texture, never competing with prose.
 pub(crate) fn chat_canvas_dot() -> Hsla {
     if is_light() {
-        gpui::hsla(84. / 360., 0.3, 0.32, 0.05)
+        canvas_tone(84. / 360., 0.3, 0.32, 0.05)
     } else {
-        gpui::hsla(80. / 360., 0.3, 0.75, 0.035)
+        canvas_tone(80. / 360., 0.3, 0.75, 0.035)
     }
 }
 /// Accent ink for small labels. Light themes darken the accent so it clears
@@ -969,13 +1019,59 @@ mod chat_surface_tests {
         );
     }
 
+    /// Channel spread of a color: zero means strictly achromatic.
+    fn chroma(color: Hsla) -> f32 {
+        let c = color.to_rgb();
+        c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)
+    }
+
+    fn assert_achromatic(color: Hsla, what: &str) {
+        assert!(
+            chroma(color) <= 1. / 255. + 1e-4,
+            "{what} carries chroma in the monochrome default: {color:?}"
+        );
+    }
+
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let (la, lb) = (relative_luminance(a), relative_luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Alpha-composite `fg` over `bg`.
+    fn over(fg: Hsla, bg: Hsla) -> Hsla {
+        let (f, b) = (fg.to_rgb(), bg.to_rgb());
+        let a = fg.a + b.a * (1. - fg.a);
+        gpui::Rgba {
+            r: (f.r * fg.a + b.r * b.a * (1. - fg.a)) / a,
+            g: (f.g * fg.a + b.g * b.a * (1. - fg.a)) / a,
+            b: (f.b * fg.a + b.b * b.a * (1. - fg.a)) / a,
+            a,
+        }
+        .into()
+    }
+
     #[test]
-    fn the_chat_canvas_is_warm_olive_in_dark_and_paper_in_light() {
+    fn the_chat_canvas_is_neutral_graphite_in_the_default_theme() {
         let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
         let mut preferences = crate::settings::Preferences::default();
+        for theme in ["dark", "light"] {
+            preferences.theme = theme.into();
+            configure(&preferences, false);
+            for (tone, what) in [
+                (chat_canvas_base_top(), "base top"),
+                (chat_canvas_base_bottom(), "base bottom"),
+                (chat_canvas_glow(), "glow"),
+                (chat_canvas_depth(), "depth"),
+                (chat_canvas_dot(), "dot lattice"),
+            ] {
+                assert_achromatic(tone, &format!("{theme} canvas {what}"));
+            }
+        }
+        // The atmosphere keeps its luminance structure, only without hue.
+        preferences.theme = "dark".into();
         configure(&preferences, false);
-        let top = chat_canvas_base_top();
-        let bottom = chat_canvas_base_bottom();
+        let (top, bottom) = (chat_canvas_base_top(), chat_canvas_base_bottom());
         assert!(top.l < 0.15 && bottom.l < 0.15, "dark canvas stays deep");
         assert!(top.l > bottom.l, "light enters from the top");
         assert!(chat_canvas_dot().a <= 0.05, "the lattice stays discrete");
@@ -983,7 +1079,165 @@ mod chat_surface_tests {
         configure(&preferences, false);
         assert!(
             chat_canvas_base_top().l > 0.9 && chat_canvas_base_bottom().l > 0.85,
-            "light canvas is warm paper"
+            "light canvas is paper"
+        );
+    }
+
+    #[test]
+    fn color_palettes_keep_their_chromatic_voice() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        preferences.apply_workspace_theme("moss".into());
+        configure(&preferences, false);
+        assert!(!accent_is_neutral(), "moss keeps a chromatic accent");
+        assert!(chroma(accent_color()) > 0.02, "moss accent keeps its hue");
+        assert!(
+            chroma(chat_canvas_base_top()) > 0.02,
+            "the olive canvas returns with a color palette"
+        );
+        assert!(
+            chroma(brand_cyan(0.5)) > 0.02,
+            "brand light keeps its hue with a color palette"
+        );
+    }
+
+    #[test]
+    fn the_default_theme_is_strictly_achromatic() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        for theme in ["dark", "light"] {
+            preferences.theme = theme.into();
+            configure(&preferences, false);
+            assert!(
+                accent_is_neutral(),
+                "{theme}: the default accent is neutral"
+            );
+            for (color, what) in [
+                (accent_color(), "accent"),
+                (picked_accent(), "picked accent"),
+                (accent_text(), "accent text"),
+                (shell_fill(), "shell"),
+                (pane_fill(), "pane"),
+                (inset_pane_fill(), "inset pane"),
+                (background_base(), "background base"),
+                (floating_fill(), "floating fill"),
+                (rail_color(), "rail"),
+                (brand_cyan(0.5), "brand cyan"),
+                (brand_azure(0.5), "brand azure"),
+                (brand_glow(0.5), "brand glow"),
+                (edge_sheen(), "edge sheen"),
+                (text_selection(), "text selection"),
+                (user_bubble_fill(), "user bubble fill"),
+                (user_bubble_ink(), "user bubble ink"),
+                (draft_bubble_fill(), "draft bubble fill"),
+                (draft_bubble_edge(), "draft bubble edge"),
+                (title_tab_fill(true, false), "selected tab"),
+                (title_tab_fill(true, true), "selected tab hover"),
+                (title_tab_fill(false, true), "hovered tab"),
+                (composer_border(true), "focused composer border"),
+                (composer_border(false), "resting composer border"),
+                (composer_fill(), "composer fill"),
+                (assistant_card_fill(), "assistant card fill"),
+                (assistant_card_border(), "assistant card border"),
+                (bubble_chip_fill(), "bubble chip"),
+                (content(1.), "content ink"),
+                (content(0.5), "muted ink"),
+                (primary_action(true).0, "primary action fill"),
+                (primary_action(true).1, "primary action ink"),
+                (primary_action(false).0, "disabled action fill"),
+            ] {
+                assert_achromatic(color, &format!("{theme} {what}"));
+            }
+            for shadow in composer_lift(true, true) {
+                assert_achromatic(shadow.color, &format!("{theme} composer shadow"));
+            }
+            for row in crate::session_mark::spinner_rows() {
+                assert_achromatic(rgb(row).into(), &format!("{theme} spinner row"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_default_theme_keeps_aa_contrast() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        for theme in ["dark", "light"] {
+            preferences.theme = theme.into();
+            configure(&preferences, false);
+            let base = background_base();
+            assert!(
+                contrast(content(1.), base) >= 4.5,
+                "{theme} body ink keeps AA on the app surface"
+            );
+            // The quiet-label tier stays at its previous >=3:1 parity (AA for
+            // graphical objects and large text); body ink above carries AA.
+            assert!(
+                contrast(over(content(0.5), base), base) >= 3.,
+                "{theme} muted ink keeps its tier"
+            );
+            let (fill, ink) = primary_action(true);
+            assert!(
+                contrast(fill, ink) >= 4.5,
+                "{theme} primary action keeps AA"
+            );
+            let bubble = over(user_bubble_fill(), chat_canvas_base_top());
+            assert!(
+                contrast(bubble, user_bubble_ink()) >= 4.5,
+                "{theme} user bubble keeps AA"
+            );
+            let plate = over(title_tab_fill(true, false), base);
+            assert!(
+                contrast(content(1.), plate) >= 4.5,
+                "{theme} selected tab label keeps AA"
+            );
+        }
+    }
+
+    #[test]
+    fn bot_chrome_matches_normal_threads_in_the_monochrome_default() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        // Every Bot gets exactly the same chrome as a normal thread: state
+        // reads through luminance and the semantic amber, never through the
+        // bot's own color — which stays on its avatar glyph only.
+        for theme in ["dark", "light"] {
+            preferences.theme = theme.into();
+            configure(&preferences, false);
+            for state in ["thinking", "working", "waiting", "blocked", "done", "idle"] {
+                assert_eq!(
+                    crate::shell::bot_state_color(state, 0xff0000),
+                    crate::shell::bot_state_color(state, 0x00ff00),
+                    "{theme} {state}: dock chrome must not depend on the bot color"
+                );
+                assert_eq!(
+                    crate::monos::status_fill(state, 0xff0000),
+                    crate::monos::status_fill(state, 0x00ff00),
+                    "{theme} {state}: status dot must not depend on the bot color"
+                );
+            }
+            // Status ink carries no bot color by construction; the "needs
+            // you" signal keeps its semantic amber.
+            assert_eq!(crate::monos::status_ink("working", 0.45), content(0.45));
+            assert_eq!(crate::monos::status_ink("waiting", 0.45), status_warn());
+            assert_eq!(
+                crate::monos::status_fill("waiting", 0xff0000),
+                status_warn(),
+                "{theme}: waiting keeps the semantic warning tone"
+            );
+        }
+        // Opt-in color palettes keep the per-bot tint, as before.
+        preferences.theme = "dark".into();
+        preferences.apply_workspace_theme("moss".into());
+        configure(&preferences, false);
+        assert_ne!(
+            crate::shell::bot_state_color("working", 0xff0000),
+            crate::shell::bot_state_color("working", 0x00ff00),
+            "color palettes keep the per-bot tint"
+        );
+        assert_ne!(
+            crate::monos::status_fill("working", 0xff0000),
+            crate::monos::status_fill("working", 0x00ff00),
+            "color palettes keep the per-bot tint"
         );
     }
 }
