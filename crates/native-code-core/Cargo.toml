@@ -40,6 +40,10 @@ minisign-verify = "0.2.5"
 tempfile = "3"
 flate2 = "1"
 tar = "0.4"
+# Vault: authenticated encryption at rest, key derivation and zeroization.
+aes-gcm = "0.11"
+pbkdf2 = "0.12"
+zeroize = "1.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
@@ -49,6 +53,8 @@ unicode-normalization = "0.1"
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 rusty-leveldb = "1"
 tempfile = "3"
+# DPAPI (CryptProtectData/CryptUnprotectData) wraps the vault master key.
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
 
 # Exercise WebView2 storage fixtures on Linux and macOS too.
 [target.'cfg(not(windows))'.dev-dependencies]

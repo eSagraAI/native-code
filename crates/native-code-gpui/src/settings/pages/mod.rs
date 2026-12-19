@@ -13,6 +13,7 @@ mod monos;
 mod providers;
 mod sandbox;
 mod skills;
+mod vault;
 mod worktrees;
 
 pub(super) use appearance::parse_hex;
@@ -22,6 +23,7 @@ pub(super) use connections::ConnectionsState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
 pub(crate) use sandbox::SandboxState;
+pub(crate) use vault::VaultState;
 
 use super::{Section, SettingsView};
 use gpui::{AnyElement, Context, Window};
@@ -39,6 +41,7 @@ impl SettingsView {
             }
             Section::Appearance => self.appearance_page(window, cx),
             Section::Keybindings => self.keybindings_page(cx),
+            Section::Vault => self.vault_page(window, cx),
             Section::Chat => self.chat_page(cx),
             Section::ComputerUse => self.computer_page(cx),
             Section::Providers => self.providers_page(cx),

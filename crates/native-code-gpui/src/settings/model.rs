@@ -10,6 +10,7 @@ pub(crate) enum Section {
     Connections,
     Appearance,
     Keybindings,
+    Vault,
     Chat,
     ComputerUse,
     Providers,
@@ -30,6 +31,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Connections,
             Section::Appearance,
             Section::Keybindings,
+            Section::Vault,
         ],
     ),
     (
@@ -51,11 +53,12 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 14] = [
+    pub(crate) const ALL: [Section; 15] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
         Section::Keybindings,
+        Section::Vault,
         Section::Chat,
         Section::ComputerUse,
         Section::Providers,
@@ -73,6 +76,7 @@ impl Section {
             Section::Connections => "connections",
             Section::Appearance => "appearance",
             Section::Keybindings => "keybindings",
+            Section::Vault => "vault",
             Section::Chat => "chat",
             Section::ComputerUse => "computer-use",
             Section::Providers => "providers",
@@ -91,6 +95,7 @@ impl Section {
             Section::Connections => "Connections",
             Section::Appearance => "Appearance",
             Section::Keybindings => "Keybindings",
+            Section::Vault => "Vault",
             Section::Chat => "Chat",
             Section::ComputerUse => "Computer Use",
             Section::Providers => "Providers",
@@ -114,6 +119,9 @@ impl Section {
             }
             Section::Keybindings => {
                 "Every shortcut the workspace handles, from the app menu and the key handler."
+            }
+            Section::Vault => {
+                "The encrypted secrets vault: entries, the master key, auto-lock, and encrypted exports."
             }
             Section::Chat => {
                 "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
@@ -147,6 +155,9 @@ impl Section {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
             }
             Section::Keybindings => "shortcut hotkey keyboard binding",
+            Section::Vault => {
+                "vault secrets password api key token connection string store lock unlock dpapi passphrase export import generator"
+            }
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
             }
@@ -178,6 +189,7 @@ impl Section {
             Section::Connections => "internet",
             Section::Appearance => "palette",
             Section::Keybindings => "keyboard",
+            Section::Vault => "square-lock",
             Section::Chat => "message-square",
             Section::ComputerUse => "cursor-magic",
             Section::Providers => "bot",
@@ -506,6 +518,18 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Sandbox,
         "Sandbox providers",
         "instabox api key connect validate url template",
+    ),
+    (
+        "vault-enabled",
+        Section::Vault,
+        "Vault tools",
+        "vault secrets enable disable agents tools",
+    ),
+    (
+        "vault-entries",
+        Section::Vault,
+        "Vault entries",
+        "secrets passwords api keys tokens store manage reveal generate export import",
     ),
     (
         "agent-clis",

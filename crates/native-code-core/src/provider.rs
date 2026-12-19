@@ -576,6 +576,16 @@ impl Protocol {
                             )
                             .into();
                         }
+                        if let Some(instructions) = crate::vault_bridge::instructions(
+                            &self.request.settings.environment,
+                            false,
+                        ) {
+                            params["developerInstructions"] = format!(
+                                "{}\n\n{instructions}",
+                                params["developerInstructions"].as_str().unwrap_or_default()
+                            )
+                            .into();
+                        }
                         if let Some(mono) = self
                             .request
                             .settings
@@ -1473,6 +1483,7 @@ fn run_operation(
             crate::browser_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::computer_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::sandbox_bridge::configure_codex(&mut command, &request.settings.environment);
+            crate::vault_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::mono::bridge::configure_codex(
                 &mut command,
                 request.settings.mono.as_ref(),
@@ -1574,6 +1585,15 @@ fn run_operation(
                 allowed.push(crate::sandbox_bridge::CLAUDE_ALLOWED_TOOLS);
                 if let Some(instructions) =
                     crate::sandbox_bridge::instructions(&settings.environment, true)
+                {
+                    system.push(instructions);
+                }
+            }
+            if let Some(server) = crate::vault_bridge::mcp_server(&settings.environment) {
+                servers.insert(crate::vault_bridge::MCP_SERVER.into(), server);
+                allowed.push(crate::vault_bridge::CLAUDE_ALLOWED_TOOLS);
+                if let Some(instructions) =
+                    crate::vault_bridge::instructions(&settings.environment, true)
                 {
                     system.push(instructions);
                 }

@@ -16,6 +16,37 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-19**.
 
+## Vault cifrado nativo (2026-12-19)
+
+Vault por usuario con cifrado real en reposo (AES-256-GCM, nonce único por
+escritura, cabecera ligada como AAD), clave maestra envuelta con DPAPI de
+Windows o passphrase maestra (PBKDF2-HMAC-SHA256, 600 000 iteraciones),
+escritura atómica, zeroización, auto-bloqueo, detección de manipulación,
+tools de agente que nunca devuelven valores (`vault_request` con formulario
+nativo y handle con TTL; `vault_exec` con inyección y redacción), capacidad
+`Vault` opt-in con override hilo → Bot → global, Settings → Vault y modal de
+solicitud de secreto. Detalle en [`VAULT.md`](VAULT.md).
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto (ambos crates) | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos (5 lints detectados y corregidos durante la pasada: `large_enum_variant`, `unnecessary_sort_by`, `derivable_impls` ×2 en core y `redundant_closure` en gpui). |
+| Suite completa de core | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev` | **OK** — 837 passed, 0 failed, 2 ignored (incluye los 32 tests del vault y los 6 del bridge). |
+| Tests del vault (dirigidos) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev vault` | **OK** — 32 passed, 0 failed: round-trip y manipulación de ciphertext/cabecera, nonce único, passphrase incorrecta, **DPAPI real en Windows** (`dpapi_wrap_round_trip` contra `CryptProtectData`/`CryptUnprotectData`), atomicidad y permisos del fichero, ciclo de vida lock/unlock/CRUD, auto-bloqueo por inactividad, flujo de solicitud aprobado/denegado/expirado, redacción de `vault_exec` en modos env y file, aislamiento de handles por sesión, export/import cifrado, generador de contraseñas, cambio de passphrase y **flujo completo de agente sobre el wire loopback real** (socket TCP + token + tramas JSON + crypto en disco en tempdir aislado, con un hilo que simula el formulario). |
+| Tests dirigidos de gpui | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev --bin native-code -- --test-threads=1 vault settings:: capability menu_tests` | **OK** — 55 passed, 0 failed (página Settings → Vault, navegación de las 15 secciones incluida la nueva, menú de capacidades del hilo con la switch de Vault y su estado efectivo, overrides por hilo). |
+| Check de scripts | `npm run check:fast` | **OK** — higiene del repo (enlaces de docs incluidos), bundles, fork GPUI y tests Node: 14 pass, 0 fail, 2 skip. |
+| Humo con binario real y datos aislados | `NATIVE_CODE_DATA_DIR=<temp> target/native-dev/native-code.exe vault docs \| --help \| status \| bogus` y `vault-mcp` con frames JSON-RPC | **OK** — `vault docs` imprime la guía; `--help` el uso; `vault status` sin capability sale con código 1 y error accionable que lista las variables `NATIVE_CODE_VAULT_*` ausentes; `vault bogus` error de tool desconocida; `vault-mcp` responde `initialize` (`serverInfo.name = native_code_vault`) y `tools/list` con las 6 tools. El data dir aislado queda intacto: no hay fallback local fuera de un turno. |
+
+**Límites documentados (no simulados):** no se ejecutó un turno real con un
+provider (Claude/Codex/ACP) de extremo a extremo; el flujo de agente está
+cubierto por el test end-to-end sobre el wire real con un resolvedor que
+simula el formulario nativo. El modal de solicitud (`vault_requests.rs`) y la
+página Settings → Vault no tienen test automatizado de interacción GPUI
+(verificación por `cargo check` + Clippy + tests de estado de la página); su
+comportamiento en vivo queda **pendiente de verificación manual**. No se
+tomaron capturas. La redacción de `vault_exec` cubre ocurrencias literales del
+valor, no transformaciones (base64, hashes) que el comando haga por su cuenta.
+
 ## Tema oscuro monocromo (negro, gris y blanco) (2026-12-19)
 
 El tema `default` (oscuro y claro) pasa a una escala neutra real: superficies
