@@ -14,7 +14,21 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2026-12-17**.
+Última actualización: **2026-12-19**.
+
+## Menú Thread tools solo On/Off (2026-12-19)
+
+El menú de capacidades del composer deja de duplicar los defaults de Bot y
+globales: muestra una fila por capacidad (Browser, Computer Use, Cloud
+Sandboxes) con un interruptor On/Off para el hilo y el estado efectivo con su
+origen. Los popovers altos se limitan a la sala disponible junto a su ancla y
+hacen scroll interno.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev --all-targets -- -D warnings` | **OK** — sin avisos. |
+| Tests dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- thread_tools_ tall_cards_cap a_long_menu_fits` | **OK** — 4 passed, 0 failed (menú con un switch por capacidad y estado efectivo, persistencia y refresco al pulsar, menú largo con scroll sobre ancla inferior, capping al espacio junto al ancla). |
 
 ## Servidor MCP externo (`native-code mcp serve`) (2026-12-17)
 

@@ -256,20 +256,25 @@ pub(crate) enum Anchor {
     },
 }
 impl Anchor {
-    fn bounds(&self) -> Bounds<Pixels> {
+    /// Bounds from the last layout pass, or None while the trigger has not
+    /// been laid out yet, or when the anchor is not a placed trigger.
+    fn known_bounds(&self) -> Option<Bounds<Pixels>> {
         match self {
-            Self::Slot(slot) => slot.get().unwrap_or_default(),
-            Self::Point(p) => Bounds::new(*p, size(px(0.), px(0.))),
-            Self::Center => Bounds::default(),
+            Self::Slot(slot) => slot.get(),
+            Self::Point(p) => Some(Bounds::new(*p, size(px(0.), px(0.)))),
+            Self::Center => None,
             Self::Submenu { row, surface } => {
-                let row = row.get().unwrap_or_default();
+                let row = row.get()?;
                 let surface = surface.get().unwrap_or(row);
-                Bounds::new(
+                Some(Bounds::new(
                     point(surface.left(), row.top()),
                     size(surface.size.width, row.size.height),
-                )
+                ))
             }
         }
+    }
+    fn bounds(&self) -> Bounds<Pixels> {
+        self.known_bounds().unwrap_or_default()
     }
 }
 
@@ -463,11 +468,26 @@ impl Popover {
             tint()
         };
         let viewport = f32::from(viewport_height) - self.options.padding * 2.;
-        let max_height = self
+        let mut max_height = self
             .options
             .max_height
             .unwrap_or(f32::INFINITY)
             .min(viewport);
+        // A card taller than the room beside its anchor would spill past the
+        // viewport on the far side, where placement cannot reach it: cap the
+        // frame to the roomier of the two vertical sides so the content
+        // scrolls inside the card instead. The placement pass still picks the
+        // side; an anchor not laid out yet keeps the viewport cap.
+        if self.options.side.vertical()
+            && let Some(anchor) = self.anchor.known_bounds()
+        {
+            let anchor = Rect::from_bounds(anchor);
+            let viewport = (f32::from(viewport_width), f32::from(viewport_height));
+            let (gap, padding) = (self.options.gap, self.options.padding);
+            let room = |side: Side| room_on(side, &anchor, viewport, gap, padding).max(0.);
+            let side = self.options.side;
+            max_height = max_height.min(room(side).max(room(side.opposite())));
+        }
         let frame = div()
             .id(self.id)
             .occlude()
@@ -1868,6 +1888,151 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert_eq!(card.get().unwrap().size.width, px(300.));
+    }
+
+    /// A tracked card with content taller than any window, anchored a fixed
+    /// distance above the viewport's bottom edge like the composer's menus.
+    struct TallHost {
+        side: Side,
+        from_bottom: f32,
+        content: f32,
+        card: AnchorSlot,
+    }
+    impl Render for TallHost {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            let anchor = point(px(100.), viewport.height - px(self.from_bottom));
+            div().size_full().child(
+                popover("tall-test", Anchor::Point(anchor))
+                    .side(self.side)
+                    .padding(8.)
+                    .track(self.card.clone())
+                    .child(div().w(px(200.)).h(px(self.content)))
+                    .render_at(1., viewport),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn tall_cards_cap_to_the_room_beside_the_anchor(cx: &mut gpui::TestAppContext) {
+        let card = AnchorSlot::default();
+        let window = cx.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(800.), px(600.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|_| TallHost {
+                        side: Side::Top,
+                        from_bottom: 100.,
+                        content: 50.,
+                        card: card.clone(),
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.run_until_parked();
+        let vh = window
+            .update(cx, |_, window, _| f32::from(window.viewport_size().height))
+            .unwrap();
+        // Short content hugs its rows and rests right above the anchor.
+        let short = card.get().unwrap();
+        assert_eq!(short.size.height, px(50. + 16. + 2.));
+        assert!((f32::from(short.bottom()) - (vh - 100. - 6.)).abs() < 0.51);
+        // Tall content caps to the room above the anchor and stays on screen,
+        // so the overflow stays reachable by scrolling inside the card.
+        window
+            .update(cx, |host, window, cx| {
+                host.content = f32::from(window.viewport_size().height) * 3.;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let anchor_y = vh - 100.;
+        let room_top = anchor_y - 6. - 8.;
+        let tall = card.get().unwrap();
+        assert!(f32::from(tall.size.height) <= room_top + 0.51);
+        assert!(f32::from(tall.top()) >= 8. - 0.51);
+        assert!(f32::from(tall.bottom()) <= anchor_y - 6. + 0.51);
+        // Preferring the crowded side flips to the roomier one, still capped.
+        window
+            .update(cx, |host, _, cx| {
+                host.side = Side::Bottom;
+                host.from_bottom = 60.;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let anchor_y = vh - 60.;
+        let room_top = anchor_y - 6. - 8.;
+        let flipped = card.get().unwrap();
+        assert!(f32::from(flipped.size.height) <= room_top + 0.51);
+        assert!(f32::from(flipped.top()) >= 8. - 0.51);
+        assert!(f32::from(flipped.bottom()) <= anchor_y - 6. + 0.51);
+    }
+
+    /// A many-row menu opened over a bottom anchor, like Thread tools does.
+    struct TallMenuHost {
+        menu: Entity<Menu>,
+        surface: AnchorSlot,
+    }
+    impl Render for TallMenuHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport = window.viewport_size();
+            let anchor = point(px(100.), viewport.height - px(100.));
+            div()
+                .size_full()
+                .child(menu_popover(&self.menu, Anchor::Point(anchor), cx).side(Side::Top))
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_menu_fits_above_a_bottom_anchor(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(800.), px(600.)),
+                    ))),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    cx.new(|cx| {
+                        let items = (0..40)
+                            .map(|ix| {
+                                MenuAction::new(format!("row-{ix}"), format!("Row {ix}")).into()
+                            })
+                            .collect();
+                        let menu = cx.new(|cx| {
+                            Menu::new("Tools", items, window, cx).style(MenuStyle::Settings)
+                        });
+                        let surface = menu.read(cx).surface_region();
+                        TallMenuHost { menu, surface }
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |host, window, _| {
+                let vh = f32::from(window.viewport_size().height);
+                let anchor_y = vh - 100.;
+                // Settings rows are 36px: 40 rows cannot fit above the anchor.
+                let room_top = anchor_y - 6. - 4.;
+                let surface = host.surface.get().unwrap();
+                assert!(f32::from(surface.size.height) <= room_top + 0.51);
+                assert!(f32::from(surface.top()) >= 4. - 0.51);
+                assert!(f32::from(surface.bottom()) <= anchor_y - 6. + 0.51);
+            })
+            .unwrap();
     }
 
     #[gpui::test]

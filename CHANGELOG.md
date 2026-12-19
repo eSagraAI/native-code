@@ -7,7 +7,19 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
-_Nada pendiente por ahora._
+### Cambiado
+
+- **El menú Thread tools del composer ahora solo controla este hilo**: una fila
+  por capacidad (Browser, Computer Use y Cloud Sandboxes) con un interruptor
+  On/Off que fija el override del hilo, el estado efectivo y su origen
+  (`thread`, `bot` o `global`) en cada fila, y una nota que recuerda que los
+  defaults de Bot y globales se editan en Settings. Desaparecen el bloque
+  «Bot default» y las opciones «Inherit default» / «Inherit global», que
+  duplicaban Settings y hacían que el menú no cupiera en pantalla; para volver
+  a heredar un default, Settings → Computer Use sigue ofreciendo Inherit por
+  hilo y por Bot. Los menús y popovers altos se limitan ahora a la sala
+  disponible junto a su ancla y hacen scroll interno en lugar de salirse de
+  la ventana.
 
 ## [0.1.0] - 2026-12-19
 

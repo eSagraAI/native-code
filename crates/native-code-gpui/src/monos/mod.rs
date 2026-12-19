@@ -937,12 +937,6 @@ impl Monos {
                         this.chat_changed(&source, cx);
                     },
                 ));
-                this.observations.push(cx.subscribe(
-                    &view,
-                    move |this, _, event: &crate::conversation::SetMonoCapability, cx| {
-                        this.set_mono_capability(&event.mono_id, event.capability, event.value, cx);
-                    },
-                ));
                 let source = id.clone();
                 this.observations.push(cx.subscribe(
                     &view,
