@@ -119,7 +119,8 @@ enum ComposerMenu {
     Setting(usize),
     /// The commit pill's chevron above the composer.
     GitActions,
-    /// Browser / Computer Use overrides for this thread and Bot.
+    /// Thread tools: per-thread On/Off switches for Browser, Computer Use and
+    /// Cloud Sandboxes, each row showing the effective state and its source.
     Capabilities,
 }
 struct OpenMenu {
@@ -132,12 +133,6 @@ pub(crate) struct SessionChanged;
 pub(crate) struct ChooseFolder(pub(crate) AnchorSlot);
 /// The review card asked to open the session's recorded changes.
 pub(crate) struct OpenSessionChanges(pub(crate) crate::review::ReviewTab);
-/// The Conversation asked to override a Bot-wide capability from its menu.
-pub(crate) struct SetMonoCapability {
-    pub(crate) mono_id: String,
-    pub(crate) capability: native_code_core::capabilities::Capability,
-    pub(crate) value: native_code_core::capabilities::CapabilityOverride,
-}
 pub(crate) struct Conversation {
     editing_last_turn: edit_last_turn::State,
     btw: Option<Entity<btw::Btw>>,
@@ -1694,7 +1689,6 @@ impl Conversation {
 impl EventEmitter<SessionChanged> for Conversation {}
 impl EventEmitter<ChooseFolder> for Conversation {}
 impl EventEmitter<OpenSessionChanges> for Conversation {}
-impl EventEmitter<SetMonoCapability> for Conversation {}
 impl EventEmitter<Transfer> for Conversation {}
 impl EventEmitter<composer_features::StartOrchestration> for Conversation {}
 impl EventEmitter<composer_features::StopOrchestration> for Conversation {}
@@ -2147,37 +2141,40 @@ impl Conversation {
             return;
         }
         if let Some(rest) = id.strip_prefix("capability:") {
-            use native_code_core::capabilities::{Capability, CapabilityOverride};
+            use native_code_core::capabilities::{Capability, CapabilityOverride, resolve};
             let parts: Vec<&str> = rest.split(':').collect();
             if parts.len() == 3
+                && parts[0] == "thread"
                 && let Some(capability) = Capability::from_id(parts[1])
             {
-                let value = CapabilityOverride::from_id(parts[2]);
-                match parts[0] {
-                    "thread" => {
-                        let result = crate::runtime::locked(&self.store).and_then(|store| {
-                            let mut caps = store.session_capabilities(self.summary.id)?;
-                            caps.set(capability, value);
-                            store.save_session_capabilities(self.summary.id, &caps)
-                        });
-                        if let Err(error) = result {
-                            self.status = error;
+                let result = crate::runtime::locked(&self.store).and_then(|store| {
+                    let mut caps = store.session_capabilities(self.summary.id)?;
+                    // A switch flips the effective state; a named value sets it.
+                    let value = if parts[2] == "toggle" {
+                        let bot = self
+                            .settings
+                            .mono
+                            .as_ref()
+                            .map(|context| context.mono.capabilities);
+                        let effective =
+                            resolve(native_code_core::capabilities::global(), caps, bot);
+                        if effective.get(capability) {
+                            CapabilityOverride::Off
+                        } else {
+                            CapabilityOverride::On
                         }
-                        self.refresh_sandbox_capable();
-                        cx.emit(SessionChanged);
-                        cx.notify();
-                    }
-                    "bot" => {
-                        if let Some(context) = &self.settings.mono {
-                            cx.emit(SetMonoCapability {
-                                mono_id: context.mono.id.clone(),
-                                capability,
-                                value,
-                            });
-                        }
-                    }
-                    _ => {}
+                    } else {
+                        CapabilityOverride::from_id(parts[2])
+                    };
+                    caps.set(capability, value);
+                    store.save_session_capabilities(self.summary.id, &caps)
+                });
+                if let Err(error) = result {
+                    self.status = error;
                 }
+                self.refresh_sandbox_capable();
+                cx.emit(SessionChanged);
+                cx.notify();
             }
             return;
         }
@@ -2626,6 +2623,16 @@ impl Conversation {
         events.push(
             cx.subscribe_in(&menu, window, |this, menu, event: &MenuEvent, _, cx| {
                 if let MenuEvent::Picked(id, _) = event {
+                    if id.starts_with("capability:") {
+                        // Thread tool switches keep the menu open; rebuild its
+                        // rows so the effective state and its source follow
+                        // the override just saved.
+                        this.menu_choice(id, cx);
+                        let items = this.capability_menu_items();
+                        menu.update(cx, |menu, cx| menu.replace_items(items, cx));
+                        cx.notify();
+                        return;
+                    }
                     let toggle = menu.read(cx).toggle_state(id);
                     if id.as_ref() == "upload" {
                         this.choose_attachments(cx);
@@ -3030,8 +3037,12 @@ impl Conversation {
         }
     }
 
+    /// Thread tools: one switch per capability flips this thread's override
+    /// between On and Off. Each row names the effective state and its source
+    /// (thread, bot or global); the Bot and global defaults themselves are
+    /// edited in Settings, not duplicated here.
     fn capability_menu_items(&self) -> Vec<MenuItem> {
-        use native_code_core::capabilities::{Capability, CapabilityOverride, resolve};
+        use native_code_core::capabilities::{Capability, resolve};
         let global = native_code_core::capabilities::global();
         let thread = crate::runtime::locked(&self.store)
             .and_then(|store| store.session_capabilities(self.summary.id))
@@ -3044,60 +3055,24 @@ impl Conversation {
         let effective = resolve(global, thread, bot);
         let mut items = vec![MenuItem::Header("This thread".into())];
         for capability in Capability::ALL {
-            items.push(MenuItem::Header(
-                format!(
-                    "{} · effective {} ({})",
+            let on = effective.get(capability);
+            items.push(
+                MenuAction::new(
+                    format!("capability:thread:{}:toggle", capability.id()),
                     capability.label(),
-                    if effective.get(capability) {
-                        "On"
-                    } else {
-                        "Off"
-                    },
-                    effective.source(capability).label()
                 )
+                .value(format!(
+                    "{} · {}",
+                    if on { "On" } else { "Off" },
+                    effective.source(capability).label()
+                ))
+                .toggle(on)
                 .into(),
-            ));
-            for option in CapabilityOverride::ALL {
-                let label = match option {
-                    CapabilityOverride::Inherit => "Inherit default",
-                    CapabilityOverride::On => "On",
-                    CapabilityOverride::Off => "Off",
-                };
-                items.push(
-                    MenuAction::new(
-                        format!("capability:thread:{}:{}", capability.id(), option.id()),
-                        label,
-                    )
-                    .checked(thread.get(capability) == option)
-                    .into(),
-                );
-            }
+            );
         }
-        if let Some(context) = &self.settings.mono {
-            let bot_caps = context.mono.capabilities;
-            items.push(MenuItem::Separator);
-            items.push(MenuItem::Header(
-                format!("Bot default · {}", context.mono.label()).into(),
-            ));
-            for capability in Capability::ALL {
-                items.push(MenuItem::Header(capability.label().into()));
-                for option in CapabilityOverride::ALL {
-                    let label = match option {
-                        CapabilityOverride::Inherit => "Inherit global",
-                        CapabilityOverride::On => "On",
-                        CapabilityOverride::Off => "Off",
-                    };
-                    items.push(
-                        MenuAction::new(
-                            format!("capability:bot:{}:{}", capability.id(), option.id()),
-                            label,
-                        )
-                        .checked(bot_caps.get(capability) == option)
-                        .into(),
-                    );
-                }
-            }
-        }
+        items.push(MenuItem::Note(
+            "Switches override this thread only. Bot and global defaults live in Settings.".into(),
+        ));
         items
     }
     /// The model trigger: the composer's model menu.
@@ -3513,7 +3488,7 @@ impl Conversation {
                                             .debug_selector(|| "composer-tools".into())
                                             .bg(gpui::transparent_black())
                                             .px(px(8.))
-                                            .aria_label("Browser and Computer Use tools")
+                                            .aria_label("Thread tools: Browser, Computer Use and Cloud Sandboxes")
                                             .aria_expanded(self.menu_is(ComposerMenu::Capabilities))
                                             .child(self.capabilities_anchor.probe())
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -5596,6 +5571,165 @@ mod menu_tests {
             .update(cx, |c, _, _| assert!(c.menu.is_none()))
             .unwrap();
         assert!(input_focused(window, cx));
+    }
+
+    #[gpui::test]
+    fn thread_tools_menu_shows_one_switch_per_capability_with_the_effective_state(
+        cx: &mut TestAppContext,
+    ) {
+        use native_code_core::capabilities::{Capability, GlobalCapabilities, set_global};
+        set_global(GlobalCapabilities::default());
+        let window = conversation(cx);
+        window
+            .update(cx, |c, _, _| {
+                let items = c.capability_menu_items();
+                // A header, one switch row per capability and the Settings note.
+                assert_eq!(items.len(), 5);
+                assert!(matches!(items[0], MenuItem::Header(_)));
+                assert!(matches!(items[4], MenuItem::Note(_)));
+                for (ix, capability) in Capability::ALL.iter().enumerate() {
+                    let MenuItem::Action(action) = &items[ix + 1] else {
+                        panic!("row {ix} is a switch action");
+                    };
+                    let expected = format!("capability:thread:{}:toggle", capability.id());
+                    assert_eq!(action.id.as_ref(), expected.as_str());
+                    assert!(action.switch && action.keep_open);
+                    // Global defaults: Browser and Cloud Sandboxes on, Computer Use off.
+                    let on = !matches!(capability, Capability::Computer);
+                    assert_eq!(
+                        action.checked, on,
+                        "{capability:?} follows the global default"
+                    );
+                    assert_eq!(
+                        action.value.as_deref(),
+                        Some(if on { "On · global" } else { "Off · global" })
+                    );
+                }
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn thread_tool_switches_save_the_override_and_flip_the_effective_state(
+        cx: &mut TestAppContext,
+    ) {
+        use native_code_core::capabilities::{
+            Capability, CapabilityOverride, GlobalCapabilities, set_global,
+        };
+        set_global(GlobalCapabilities::default());
+        let window = conversation(cx);
+        window
+            .update(cx, |c, _, cx| {
+                let saved = |c: &Conversation| {
+                    let store = crate::runtime::locked(&c.store).unwrap();
+                    store.session_capabilities(c.summary.id).unwrap()
+                };
+                // Browser defaults on: the switch overrides it off for this thread.
+                c.menu_choice("capability:thread:browser:toggle", cx);
+                assert_eq!(saved(c).get(Capability::Browser), CapabilityOverride::Off);
+                let items = c.capability_menu_items();
+                let MenuItem::Action(action) = &items[1] else {
+                    panic!("browser row");
+                };
+                assert!(!action.checked);
+                assert_eq!(action.value.as_deref(), Some("Off · thread"));
+                // Flipping again pins it on, still as a thread override.
+                c.menu_choice("capability:thread:browser:toggle", cx);
+                assert_eq!(saved(c).get(Capability::Browser), CapabilityOverride::On);
+                let items = c.capability_menu_items();
+                let MenuItem::Action(action) = &items[1] else {
+                    panic!("browser row");
+                };
+                assert!(action.checked);
+                assert_eq!(action.value.as_deref(), Some("On · thread"));
+                // Computer Use defaults off: one flip turns it on for this thread.
+                c.menu_choice("capability:thread:computer:toggle", cx);
+                assert_eq!(saved(c).get(Capability::Computer), CapabilityOverride::On);
+                // The sandbox pill follows the override without reopening the thread.
+                c.menu_choice("capability:thread:sandbox:toggle", cx);
+                assert!(!c.sandbox_capable);
+                assert_eq!(saved(c).get(Capability::Sandbox), CapabilityOverride::Off);
+                c.menu_choice("capability:thread:sandbox:toggle", cx);
+                assert!(c.sandbox_capable);
+                assert_eq!(saved(c).get(Capability::Sandbox), CapabilityOverride::On);
+                // Unknown scopes and capabilities are ignored.
+                c.menu_choice("capability:bot:browser:off", cx);
+                c.menu_choice("capability:thread:nope:toggle", cx);
+                assert_eq!(saved(c).get(Capability::Browser), CapabilityOverride::On);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn thread_tools_switches_stay_open_and_refresh_the_rows(cx: &mut TestAppContext) {
+        use native_code_core::capabilities::{
+            Capability, CapabilityOverride, GlobalCapabilities, set_global,
+        };
+        cx.update(|cx| {
+            set_global(GlobalCapabilities::default());
+            cx.set_reduce_motion(true);
+        });
+        let window = conversation(cx);
+        open(window, ComposerMenu::Capabilities, cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        for selector in [
+            "menu-action-capability:thread:browser:toggle",
+            "menu-action-capability:thread:computer:toggle",
+            "menu-action-capability:thread:sandbox:toggle",
+        ] {
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "{selector} has a switch row"
+            );
+        }
+        assert!(
+            visual
+                .debug_bounds("menu-action-capability:bot:browser:on")
+                .is_none(),
+            "the Bot default block is gone"
+        );
+        let browser = visual
+            .debug_bounds("menu-action-capability:thread:browser:toggle")
+            .unwrap();
+        visual.simulate_click(browser.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |c, _, _| {
+                assert!(
+                    c.menu_is(ComposerMenu::Capabilities),
+                    "a switch keeps the menu open"
+                );
+                let caps = {
+                    let store = crate::runtime::locked(&c.store).unwrap();
+                    store.session_capabilities(c.summary.id).unwrap()
+                };
+                assert_eq!(caps.get(Capability::Browser), CapabilityOverride::Off);
+                let items = c.capability_menu_items();
+                let MenuItem::Action(action) = &items[1] else {
+                    panic!("browser row");
+                };
+                assert!(!action.checked);
+                assert_eq!(action.value.as_deref(), Some("Off · thread"));
+            })
+            .unwrap();
+        // The refreshed row flips back on the next click.
+        let browser = visual
+            .debug_bounds("menu-action-capability:thread:browser:toggle")
+            .unwrap();
+        visual.simulate_click(browser.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |c, _, _| {
+                let caps = {
+                    let store = crate::runtime::locked(&c.store).unwrap();
+                    store.session_capabilities(c.summary.id).unwrap()
+                };
+                assert_eq!(caps.get(Capability::Browser), CapabilityOverride::On);
+                assert!(c.menu_is(ComposerMenu::Capabilities));
+            })
+            .unwrap();
     }
 }
 

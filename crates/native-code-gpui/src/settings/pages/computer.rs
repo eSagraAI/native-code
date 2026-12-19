@@ -939,7 +939,7 @@ impl SettingsView {
         }
         if monos.is_empty() {
             bot_rows.push(note(
-                "No Bots yet. Create a Bot and its Browser / Computer Use defaults appear here and in its chat's Tools menu.",
+                "No Bots yet. Create a Bot and its Browser / Computer Use defaults appear here and apply to its chats.",
             ));
         } else {
             bot_rows.push(note(
@@ -951,7 +951,7 @@ impl SettingsView {
             false,
             "Bots",
             Some(
-                "What each Bot can use by default. The Bot's chat composer exposes the same overrides in its Tools menu."
+                "What each Bot can use by default in its chats. The chat's Tools menu switches override these per thread."
                     .into(),
             ),
             None,
