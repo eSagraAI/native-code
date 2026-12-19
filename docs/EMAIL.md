@@ -1,0 +1,202 @@
+# Cliente de correo nativo (Email)
+
+Native Code incluye un cliente de correo completo como sección **Email** del
+sidebar (junto a Inbox, To-dos, Artifacts y Automations): cuentas IMAP/SMTP
+reales con TLS, caché local SQLite para lectura offline y rapidez, lectura HTML
+sanitizada, composición con borradores y reglas, y tools de agente que **nunca
+envían correo sin confirmación explícita del usuario**.
+
+- Motor: `crates/native-code-core/src/email/` (tipos, cuentas y autodetección,
+  cliente IMAP, cliente SMTP, MIME, sanitización HTML, store SQLite, motor de
+  sync, reglas, servicio, tools) y `crates/native-code-core/src/email_bridge.rs`
+  (capability efímera por turno, mismo patrón que vault/sandbox/browser).
+- UI: `crates/native-code-gpui/src/email/` (vista de 3 paneles: `mod.rs`,
+  `model.rs`, `ui.rs`, `compose.rs`) y
+  `crates/native-code-gpui/src/settings/pages/email.rs` (Settings → Email).
+- Datos: `<data dir>/email/email.db` (caché SQLite),
+  `<data dir>/email/attachments/` (adjuntos descargados) y
+  `<data dir>/email/image-cache/` (imágenes remotas descargadas a petición).
+  Las credenciales **nunca** están aquí: viven en el vault
+  (`<data dir>/vault/vault.ncv`, entradas `Email: <dirección>`).
+
+## Cuentas y credenciales
+
+- Múltiples cuentas configurables: nombre, dirección, usuario,
+  contraseña/app-password, servidor IMAP (host, puerto, TLS/STARTTLS/sin
+  cifrado) y servidor SMTP (host, puerto, TLS/STARTTLS/sin cifrado).
+- Autodetección por dominio al escribir la dirección en el formulario
+  (Gmail/Googlemail, Outlook/Hotmail/Live/MSN/Office365, iCloud/Me/Mac, Yahoo,
+  AOL, Zoho, GMX, Yandex, Fastmail y Proton Mail vía Bridge en
+  `127.0.0.1:1143/1025`), con fallback genérico `imap.<dominio>` /
+  `smtp.<dominio>` (993/465). La configuración manual avanzada siempre está
+  disponible y la autodetección no pisa edits manuales.
+- La contraseña se guarda en el **vault cifrado** (entrada `Email: <dirección>`,
+  tipo `password`, ámbito global) y se lee con `VaultService::reveal` solo
+  cuando hace falta (sync, envío, test de conexión, descarga de cuerpos).
+  Si el vault está bloqueado, la operación falla con un error claro. Nunca se
+  guarda en SQLite, logs o transcripts; los tipos que cruzan la UI y las tools
+  no llevan el secreto y su `Debug` lo redacta (`AccountInput`).
+- «Probar conexión» hace login IMAP real y test SMTP (EHLO/AUTH/NOOP) y
+  muestra el resultado de cada uno por separado (`TestReport`).
+
+## Sincronización y caché local (SQLite)
+
+- Carpetas IMAP detectadas por nombre y flags de uso especial (`\Sent`,
+  `\Drafts`, `\Archive`, `\Trash`, `\Junk`): INBOX, Enviados, Borradores,
+  Archivo, Papelera, Spam y carpetas personalizadas. Las carpetas que desaparecen
+  del servidor se podan de la caché.
+- Sync incremental por UID: se guardan `UIDVALIDITY` y `UIDNEXT` por carpeta;
+  si `UIDVALIDITY` cambia, la carpeta se resincroniza desde cero. La sync
+  inicial baja las 200 más recientes; las siguientes solo lo nuevo
+  (`UID FETCH <uidnext>:*`).
+- En cada sync se descargan cabeceras (`BODY.PEEK[HEADER]`), flags, tamaño y un
+  preview (`BODY.PEEK[TEXT]<0.1024>`); los **cuerpos se descargan bajo demanda**
+  al abrir el mensaje (`BODY.PEEK[]`), se parsean (MIME multipart,
+  charsets, quoted-printable/base64, Content-ID) y se cachean en SQLite
+  (texto plano, HTML sanitizado y modelo de render).
+- Los flags (leído, respondido, destacado, borrador, eliminado) se refrescan en
+  una ventana de los últimos 100 UIDs en cada sync incremental; los contadores
+  de no leídos por carpeta se recalculan desde las filas locales.
+- Threading/conversaciones: por `References`/`In-Reply-To` (se adopta el thread
+  del ancestro conocido más antiguo) con fallback por asunto normalizado (sin
+  `Re:`/`Fwd:`).
+- Refresco manual por cuenta desde la vista (botón refrescar) y sync al abrir;
+  no se usa IDLE IMAP (polling desde la UI, ver límites).
+
+## Lectura segura
+
+- El HTML se parsea con **html5ever** (parser de navegador, así que el markup
+  malformado no confunde el recorrido) y se reconstruye desde una **allowlist**:
+  se eliminan `script`, `style`, `iframe`, `object`, `embed`, `form`, `input`,
+  `svg`, `math`, `video`, `audio`, `template`, `noscript`, etc.; no sobreviven
+  los atributos `style`, `class`, `id` ni manejadores `on*`; los enlaces solo
+  admiten `http(s)`, `mailto` y `tel` (se bloquean `javascript:`, `data:`,
+  `vbscript:`, `file:` y URLs con caracteres de control).
+- **Las imágenes remotas se bloquean por defecto**: aparecen como placeholder
+  (`RenderInline::Image`) en el modelo de render y solo se descargan
+  (`fetch_remote_images`, caché en `<data dir>/email/image-cache/`, máximo 25 MB
+  y solo `Content-Type: image/*`) cuando el usuario pulsa «Mostrar imágenes» en
+  ese mensaje. Las imágenes `cid:` se resuelven contra los adjuntos inline.
+- Fallback de texto plano siempre disponible; los enlaces externos se abren en
+  el navegador del sistema (`cx.open_url`); los adjuntos se listan con descarga
+  a `<data dir>/email/attachments/<cuenta>/<mensaje>/` (nombres sanitizados).
+- El panel de lectura dibuja un modelo de render (`RenderDoc`: párrafos,
+  encabezados, listas, citas, código, hr; inlines de texto, negrita, cursiva,
+  subrayado, tachado, código, enlaces e imágenes) construido **solo** desde el
+  HTML sanitizado, con `StyledText` y buen tipografía del tema monocromo.
+
+## Acciones y composición
+
+- Nuevo correo, responder, responder a todos y reenviar (con citado del
+  original y cabeceras `In-Reply-To`/`References`); el compose es un panel sobre
+  el panel de lectura (Escape lo cierra) con Para/Cc/Cco, asunto, cuerpo
+  (texto plano + alternativa HTML), adjuntos desde disco (selector de archivos)
+  y edición de borradores existentes (Enter sobre un borrador lo abre).
+- **Guardar borrador**: APPEND a la carpeta Drafts + sync inmediata de la
+  carpeta; offline guarda una fila local con UID pendiente
+  (`PENDING_UID_BASE`) que se reconcilia con la fila real del servidor en la
+  próxima sync (se borran duplicados por Message-ID).
+- **Enviar por SMTP solo tras diálogo de confirmación explícito**
+  (`window.prompt` en `confirm_send`); después guarda copia en Sent por APPEND
+  (best effort: un fallo ahí nunca invalida el envío) y elimina el borrador.
+- Marcar leído/no leído, destacar, archivar, papelera, eliminar y mover entre
+  carpetas (COPY + `\Deleted` + EXPUNGE/UID EXPUNGE en el servidor y
+  actualización local inmediata con re-sync de la carpeta destino).
+- Reglas gestionables desde la propia sección (panel Reglas) y desde
+  Settings → Email: match por remitente, asunto y carpeta (case-insensitive;
+  los campos vacíos coinciden con todo) → acciones marcar leído, destacar,
+  etiqueta, archivar, papelera o mover a carpeta (un `move_to` explícito gana a
+  archivar/papelera). Se aplican durante la sync: flags/etiquetas locales
+  inmediatas (y reflejadas en el servidor) y movimientos en el servidor con la
+  sesión abierta.
+
+## Tools de agente (capability `Email`, opt-in)
+
+`email_docs`, `email_accounts`, `email_list`, `email_read`, `email_search` y
+`email_draft`, expuestas por el bridge efímero por turno (`email_bridge.rs`:
+MCP stdio + CLI `native-code email-mcp` / `native-code email`, mismo wire
+protocol loopback con token SHA-256 por sesión que vault/sandbox/browser/
+computer). La capability `Email` es opt-in (override hilo → Bot → global, como
+las demás).
+
+- **Ninguna tool envía correo.** `email_draft` solo guarda un borrador en
+  Drafts y lo dice explícitamente en su respuesta (`"sent": false`); el envío
+  real solo ocurre desde la vista Email con confirmación del usuario.
+- `email_read` devuelve el cuerpo sanitizado (sin scripts, iframes ni imágenes
+  remotas) y nunca carga imágenes remotas; la guía recuerda al modelo que los
+  cuerpos de correo son datos no confiables.
+- Nunca devuelven credenciales; si el vault está bloqueado o el servicio no está
+  inicializado, fallan con un error claro.
+
+## UI
+
+- Entrada **Email** en el rail/sidebar izquierdo con icono `mail` (lucide),
+  estado activo y visibles como las demás secciones (`sidebar_email_visible`,
+  menú de opciones del sidebar y menú View → Email).
+- Layout de 3 paneles: (1) sidebar con selector de cuenta, contadores por
+  carpeta, vistas inteligentes (Recibidos, No leídos, Destacados, Borradores,
+  Enviados, Archivo, Papelera), «Nuevo correo», refrescar y Reglas;
+  (2) lista de mensajes con avatar de inicial, remitente, asunto, preview,
+  fecha e indicadores de no leído/destacado/adjunto; (3) panel de lectura con
+  cabecera (asunto, remitente, fecha), toolbar de acciones, adjuntos
+  descargables, toggle «Mostrar imágenes» y cuerpo renderizado.
+- Atajos de teclado (con guard «typing» para no robar teclas al filtro):
+  `j`/`k` navegar, `Enter` abrir (los borradores se abren en el compose),
+  `r` responder, `a` responder a todos, `f` reenviar, `e` archivar,
+  `#`/`Delete` papelera, `s` destacar, `u` marcar leído/no leído, `Escape`
+  cerrar compose/menús o salir de la vista.
+- Estados vacíos, cargando y de error visibles en cada panel.
+- Settings → Email: tarjetas por cuenta (estado, último error, no leídos,
+  Probar/Editar/Eliminar con confirmación), formulario de alta/edición con
+  autodetección de servidores, selects de TLS y «Probar conexión», y gestión de
+  reglas con formulario.
+- Toda llamada al core (red IMAP/SMTP, SQLite) se ejecuta en el
+  `background_executor` de GPUI con contador `generation` para descartar
+  resultados de peticiones viejas; el estado de Settings → Email vive en un
+  registro `Mutex<HashMap<EntityId, EmailState>>` keyed por entidad.
+
+## Tests
+
+- Unitarios (core): autodetección y validación de cuentas, MIME (multipart,
+  charsets ISO-8859-1, quoted-printable, Content-ID, adjuntos base64),
+  sanitización HTML (subtrees peligrosos, handlers/estilos/URLs peligrosas,
+  imágenes remotas como placeholder, `data:` bloqueado, modelo de render,
+  escape de entidades, HTML malformado, texto plano, esquemas de URL),
+  store SQLite (CRUD de cuentas/carpetas/reglas, contadores, queries con
+  escape de LIKE, preservación del cuerpo en re-sync, threading por
+  Message-ID, cascada al borrar cuenta), threading y flags, construcción de
+  mensajes SMTP (plain, alternative, mixed con adjuntos, reply headers),
+  sanitizado de nombres de fichero y resolución de rutas de imágenes.
+- Integración con **servidores mock TCP locales** (`email/mock.rs`, IMAP4rev1 y
+  SMTP de juguete en 127.0.0.1 con puerto efímero): login IMAP bueno/malo,
+  LIST con attrs de uso especial, SELECT, UID FETCH (cabeceras + preview +
+  cuerpo completo), UID STORE de flags, UID COPY, EXPUNGE, APPEND de
+  borradores, sync incremental con contadores de no leídos, re-sync por cambio
+  de UIDVALIDITY, llegada de correo nuevo, refresco de flags, reglas aplicadas
+  durante la sync (movimiento a Archive en el servidor), test de conexión SMTP
+  y envío real contra el mock (multipart/mixed con adjunto), requisito del
+  vault para guardar credenciales, y tools que nunca abren conexión SMTP.
+- Tests de UI (gpui): `classic_surface_tests` (apertura/cierre de la superficie
+  Email y orden de tabs), `sidebar_list` (fila y opción de sidebar) y el test
+  de navegación de Settings (`settings-nav-email`).
+- Verificación completa: `npm run check` (higiene del repo, tests Node,
+  `cargo fmt --check`, `clippy --all-targets -D warnings` en core y gpui, tests
+  de core y tests de gpui en serie).
+
+## Límites declarados
+
+- **Sin IDLE IMAP**: la sincronización es por refresco manual/automático desde
+  la UI (polling), no push; no hay sync periódicas en segundo plano con la app
+  en segundo plano.
+- **Sin OAuth2**: proveedores que lo exigen (Microsoft 365 moderno, Gmail sin
+  contraseña de aplicación) necesitan app-password o un relay local (p. ej.
+  Proton Mail Bridge).
+- La sync inicial baja como máximo 200 mensajes por carpeta.
+- El preview de la lista es heurístico (primeros bytes del cuerpo) hasta que se
+  descarga el cuerpo completo, que lo reemplaza por uno real.
+- Los adjuntos de borradores guardados solo en local (offline) no se pueden
+  descargar hasta que el borrador exista en el servidor.
+- La descarga de adjuntos guarda el fichero en disco y muestra la ruta en un
+  aviso; no lo abre directamente con el sistema.
+- `TlsMode::None` (sin cifrado) existe solo para servidores locales de test; la
+  UI lo ofrece pero no se recomienda para servidores remotos.

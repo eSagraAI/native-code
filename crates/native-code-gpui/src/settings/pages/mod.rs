@@ -4,6 +4,7 @@ mod archive;
 mod chat;
 mod computer;
 mod connections;
+mod email;
 mod general;
 mod inbox;
 mod keybindings;
@@ -50,6 +51,7 @@ impl SettingsView {
             Section::Skills => self.skills_page(cx),
             Section::Monos => self.monos_page(cx),
             Section::Inbox => self.inbox_page(cx),
+            Section::Email => self.email_page(cx),
             Section::Archive => self.archive_page(cx),
             Section::Worktrees => self.worktrees_page(cx),
         }

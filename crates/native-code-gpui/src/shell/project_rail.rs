@@ -617,6 +617,7 @@ impl Shell {
             .children(
                 [
                     ("Inbox", "inbox"),
+                    ("Email", "mail"),
                     ("To-dos", "check-circle-2"),
                     ("Artifacts", "sticky-note"),
                     ("Automations", "zap"),
@@ -624,6 +625,7 @@ impl Shell {
                 .into_iter()
                 .filter(|(label, _)| match *label {
                     "Inbox" => self.workspace.sidebar_inbox_visible,
+                    "Email" => self.workspace.sidebar_email_visible,
                     "To-dos" => {
                         self.workspace.preferences.todos && self.workspace.sidebar_todos_visible
                     }
@@ -667,6 +669,7 @@ impl Shell {
                         })
                         .on_click(cx.listener(move |this, _, w, cx| match label {
                             "Inbox" => this.open_inbox(w, cx),
+                            "Email" => this.open_email(w, cx),
                             "To-dos" => this.open_todos(w, cx),
                             "Artifacts" => this.open_artifacts(w, cx),
                             "Automations" => this.open_automations(w, cx),
@@ -842,6 +845,10 @@ impl Shell {
                         self.workspace.sidebar_inbox_visible,
                     ),
                     (
+                        workspace::AppView::Email,
+                        self.workspace.sidebar_email_visible,
+                    ),
+                    (
                         workspace::AppView::Todos,
                         self.workspace.preferences.todos && self.workspace.sidebar_todos_visible,
                     ),
@@ -858,6 +865,7 @@ impl Shell {
                     icon_button(
                         match view {
                             workspace::AppView::Inbox => "rail-inbox",
+                            workspace::AppView::Email => "rail-email",
                             workspace::AppView::Todos => "rail-todos",
                             workspace::AppView::Artifacts => "rail-artifacts",
                             workspace::AppView::Automations => "rail-automations",
@@ -885,6 +893,7 @@ impl Shell {
                         } else {
                             match view {
                                 workspace::AppView::Inbox => this.open_inbox(w, cx),
+                                workspace::AppView::Email => this.open_email(w, cx),
                                 workspace::AppView::Todos => this.open_todos(w, cx),
                                 workspace::AppView::Artifacts => this.open_artifacts(w, cx),
                                 workspace::AppView::Automations => this.open_automations(w, cx),

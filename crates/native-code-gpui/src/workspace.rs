@@ -12,6 +12,7 @@ pub(crate) enum AppView {
     Todos,
     Artifacts,
     Automations,
+    Email,
 }
 impl AppView {
     pub fn label(self) -> &'static str {
@@ -20,6 +21,7 @@ impl AppView {
             Self::Todos => "To-dos",
             Self::Artifacts => "Artifacts",
             Self::Automations => "Automations",
+            Self::Email => "Email",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -28,6 +30,7 @@ impl AppView {
             Self::Todos => "check-circle-2",
             Self::Artifacts => "sticky-note",
             Self::Automations => "zap",
+            Self::Email => "mail",
         }
     }
 }
@@ -129,6 +132,7 @@ pub(crate) struct Workspace {
     pub sidebar_todos_visible: bool,
     pub sidebar_automations_visible: bool,
     pub sidebar_inbox_visible: bool,
+    pub sidebar_email_visible: bool,
     pub sidebar_activity_visible: bool,
     /// The inset right panel: open state, tab, width and tab order.
     pub right_panel_open: bool,
@@ -366,6 +370,7 @@ impl Default for Workspace {
             sidebar_todos_visible: true,
             sidebar_automations_visible: true,
             sidebar_inbox_visible: true,
+            sidebar_email_visible: true,
             sidebar_activity_visible: true,
             right_panel_open: false,
             right_panel_tab: Default::default(),

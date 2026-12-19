@@ -44,6 +44,13 @@ tar = "0.4"
 aes-gcm = "0.11"
 pbkdf2 = "0.12"
 zeroize = "1.9"
+# Email: real IMAP/SMTP clients over TLS, MIME parsing and HTML sanitization.
+imap = "2.4.1"
+native-tls = "0.2"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "native-tls", "hostname", "builder"] }
+mailparse = "0.19"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }

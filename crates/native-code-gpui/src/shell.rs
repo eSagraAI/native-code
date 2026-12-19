@@ -150,6 +150,7 @@ actions!(
         GoToFile,
         OpenCommandPalette,
         OpenInbox,
+        OpenEmail,
         OpenTodos,
         CheckForUpdates,
         MinimizeWindow,
@@ -761,6 +762,7 @@ pub(crate) struct Shell {
     artifacts_page: Option<Entity<crate::artifacts::Artifacts>>,
     artifact_count: Option<usize>,
     inbox: Option<Entity<crate::inbox::Inbox>>,
+    email: Option<Entity<crate::email::Email>>,
     automations: Option<Entity<crate::automations::Automations>>,
     active_app_view: Option<app_views::AppView>,
     app_view_events: Vec<Subscription>,
@@ -954,6 +956,12 @@ impl Shell {
         // by Settings, the secret-request form and every turn's bridge.
         if let Err(error) = native_code_core::vault::init_global(remote_dir.join("vault")) {
             log::warn!("The vault is unavailable: {error}");
+        }
+        // The email client lives beside the app data; the service is shared by
+        // the Email view, Settings and the agent's email tools. Credentials
+        // stay in the vault, so the email service needs it initialized first.
+        if let Err(error) = native_code_core::email::init_global(remote_dir.join("email")) {
+            log::warn!("The email service is unavailable: {error}");
         }
         // The secret-request form polls the shared vault for the pending
         // requests agents block on, and answers them with the user's decision.
@@ -1205,6 +1213,7 @@ impl Shell {
             artifacts_page: None,
             artifact_count: None,
             inbox: None,
+            email: None,
             automations: None,
             active_app_view: None,
             app_view_events: Vec::new(),
@@ -1475,6 +1484,12 @@ impl Shell {
                 && self.settings.is_none()
                 && !self.search_page();
             inbox.update(cx, |inbox, cx| inbox.set_active(active, cx));
+        }
+        if let Some(email) = &self.email {
+            let active = self.active_app_view == Some(app_views::AppView::Email)
+                && self.settings.is_none()
+                && !self.search_page();
+            email.update(cx, |email, cx| email.set_active(active, cx));
         }
         // Every pane of the active tab is on screen, not just the focused one.
         let mut shown: HashSet<i64> = match self.workspace.active_tab() {
@@ -9470,6 +9485,7 @@ impl Render for Shell {
                 this.open_settings(crate::settings::Section::General, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenEmail, window, cx| this.open_email(window, cx)))
             .on_action(cx.listener(|this, _: &OpenTodos, window, cx| this.open_todos(window, cx)))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
                 this.notification_state

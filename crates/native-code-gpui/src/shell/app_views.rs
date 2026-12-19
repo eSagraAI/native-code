@@ -1,6 +1,6 @@
 //! Application destinations share one navigation and focus boundary.
 use super::*;
-use crate::{artifacts, automations, inbox, todos};
+use crate::{artifacts, automations, email, inbox, todos};
 
 pub(super) use crate::workspace::AppView;
 
@@ -15,6 +15,7 @@ impl Shell {
             AppView::Todos => "To-dos",
             AppView::Artifacts => "Artifacts",
             AppView::Automations => "Automations",
+            AppView::Email => "Email",
         })
     }
 
@@ -268,6 +269,7 @@ impl Shell {
         match self.active_app_view? {
             AppView::Todos => self.todos.clone().map(IntoElement::into_any_element),
             AppView::Inbox => self.inbox.clone().map(IntoElement::into_any_element),
+            AppView::Email => self.email.clone().map(IntoElement::into_any_element),
             AppView::Artifacts => self
                 .artifacts_page
                 .clone()
@@ -280,6 +282,7 @@ impl Shell {
         let focus = match self.active_app_view {
             Some(AppView::Todos) => self.todos.as_ref().map(|view| view.focus_handle(cx)),
             Some(AppView::Inbox) => self.inbox.as_ref().map(|view| view.focus_handle(cx)),
+            Some(AppView::Email) => self.email.as_ref().map(|view| view.focus_handle(cx)),
             Some(AppView::Artifacts) => self
                 .artifacts_page
                 .as_ref()
@@ -412,6 +415,30 @@ impl Shell {
             inbox.update(cx, |inbox, cx| inbox.refresh(cx));
         }
         self.show_app_view(AppView::Inbox, window, cx);
+    }
+
+    pub(super) fn open_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_app_view(window, cx);
+        self.ensure_email(window, cx);
+        if let Some(email) = &self.email {
+            email.update(cx, |email, cx| email.refresh(cx));
+        }
+        self.show_app_view(AppView::Email, window, cx);
+    }
+
+    /// Creates the Email view on first use; it reads the shared service.
+    pub(super) fn ensure_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.email.is_none() {
+            let view = cx.new(email::Email::new);
+            self.app_view_events.push(cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &email::Event, window, cx| match event {
+                    email::Event::Close => this.close_app_view(window, cx),
+                },
+            ));
+            self.email = Some(view);
+        }
     }
 
     pub(super) fn ensure_background_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
