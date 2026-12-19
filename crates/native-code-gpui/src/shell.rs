@@ -59,6 +59,8 @@ pub(crate) use top_dock::bot_state_color;
 mod title_tabs;
 #[cfg(test)]
 mod todos_tests;
+#[cfg(test)]
+mod unified_nav_tests;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_chrome;
 mod worktrees;
@@ -383,8 +385,6 @@ pub(crate) enum MenuTarget {
     AppTab(app_views::AppView),
     Session(i64),
     Folder(String),
-    /// The sidebar project header's menu.
-    Header,
     /// The original project rail's local or remote folder menu.
     ProjectRailAdd,
     CompactProjectPicker,
@@ -6397,80 +6397,6 @@ impl Shell {
                     MenuStyle::Switcher,
                 )
             }
-            // SidebarWorktreeSwitcher's menu under the project header.
-            MenuTarget::Header => {
-                let picker = cx.new(|cx| {
-                    ProjectPicker::new(&self.workspace.projects, &self.workspace.project, cx)
-                        .appearance(self.workspace.project_appearance.clone())
-                        .allow_remote()
-                });
-                events.push(cx.subscribe_in(
-                    &picker,
-                    window,
-                    |this, _, picked: &ProjectPicked, window, cx| {
-                        this.close_menu(cx);
-                        match picked {
-                            ProjectPicked::Project(path) if *path != this.workspace.project => {
-                                this.select_project(path.clone(), window, cx)
-                            }
-                            ProjectPicked::Project(_) | ProjectPicked::Mono(_) => {}
-                            ProjectPicked::New => this.open_project(cx),
-                            ProjectPicked::Remote => {
-                                this.open_remote_project(window, cx);
-                                return;
-                            }
-                        }
-                        this.focus_active(window, cx);
-                        this.invalidate_chrome(cx);
-                        cx.notify();
-                    },
-                ));
-                let focus = picker.read(cx).search_focus(cx);
-                let branch = self
-                    .worktree_focus
-                    .get(&self.workspace.project)
-                    .and_then(|focus| focus.branch.clone())
-                    .or_else(|| {
-                        crate::conversation::git_branch(std::path::Path::new(
-                            &self.workspace.project,
-                        ))
-                    });
-                let worktree = MenuAction::new("switch-worktree", "Switch worktree")
-                    .icon("folder-tree")
-                    .flyout(self.worktree_flyout(events, window, cx));
-                (
-                    format!("{} menu", self.project_label(&self.workspace.project)).into(),
-                    vec![
-                        match branch {
-                            Some(branch) => worktree.value(branch),
-                            None => worktree,
-                        }
-                        .into(),
-                        MenuItem::Separator,
-                        MenuAction::new("switch-project", "Switch project")
-                            .icon("folder")
-                            .flyout(Flyout {
-                                view: picker.into(),
-                                width: 286.,
-                                padding: 0.,
-                                height: None,
-                                max_height: Some(380.),
-                                focus: Some(focus),
-                                surface: None,
-                            })
-                            .into(),
-                        MenuAction::new("project-settings", "Project settings")
-                            .icon("sliders")
-                            .flyout(self.project_settings_flyout(events, window, cx))
-                            .into(),
-                        MenuAction::new("open-remote-project", "Open folder on a machine…")
-                            .icon("globe")
-                            .into(),
-                    ],
-                    240.,
-                    MenuStyle::Switcher,
-                )
-            }
             MenuTarget::ProjectRailGroup(id) => {
                 let controls = self.project_rail_group_controls(id, events, window, cx);
                 (
@@ -6491,7 +6417,40 @@ impl Shell {
             // TabGroupMenu's appearance controls and project actions.
             MenuTarget::Project { path, rail } => {
                 let controls = self.project_appearance_controls(path, events, window, cx);
-                let mut items: Vec<MenuItem> = vec![
+                let mut items: Vec<MenuItem> = Vec::new();
+                if !rail {
+                    // The unified sidebar keeps the project actions on each
+                    // group's header, with no modal project selector.
+                    items.push(
+                        MenuAction::new("new-thread", "New thread")
+                            .icon("square-plus")
+                            .into(),
+                    );
+                    if path != &self.workspace.project {
+                        items.push(
+                            MenuAction::new("select-project", "Open project")
+                                .icon("folder")
+                                .into(),
+                        );
+                    }
+                    let branch = self
+                        .worktree_focus
+                        .get(path)
+                        .and_then(|focus| focus.branch.clone())
+                        .or_else(|| crate::conversation::git_branch(std::path::Path::new(path)));
+                    let worktree = MenuAction::new("switch-worktree", "Switch worktree")
+                        .icon("folder-tree")
+                        .flyout(self.worktree_flyout_for(path, events, window, cx));
+                    items.push(
+                        match branch {
+                            Some(branch) => worktree.value(branch),
+                            None => worktree,
+                        }
+                        .into(),
+                    );
+                    items.push(MenuItem::Separator);
+                }
+                items.extend([
                     MenuItem::Custom(controls.clone().into(), controls.read(cx).focus(cx)),
                     MenuItem::Separator,
                     MenuAction::new("project-theme", "Theme colors")
@@ -6500,7 +6459,7 @@ impl Shell {
                     MenuAction::new("background", "Background image")
                         .icon("image-add")
                         .into(),
-                ];
+                ]);
                 if *rail {
                     let mut groups = vec![MenuAction::new("project-group:new", "New group…")];
                     if self.workspace.project_rail_assignments.contains_key(path) {
@@ -6647,23 +6606,17 @@ impl Shell {
                     self.projects_frame.update(cx, |_, cx| cx.notify());
                 }
             }
-            MenuTarget::Header => {
-                // "Project settings" opens the project's menu beside its row.
-                // Settings itself lives at the foot of the sidebar now.
-                if action == "open-remote-project" {
-                    self.open_remote_project(window, cx);
-                } else if action == "project-settings" {
-                    let at = row
-                        .map_or_else(Point::default, |r| Point::new(r.right(), r.top() - px(8.)));
-                    let target = MenuTarget::Project {
-                        path: self.workspace.project.clone(),
-                        rail: false,
-                    };
-                    self.open_menu(target, Anchor::Point(at), window, cx);
-                }
-            }
             MenuTarget::Project { path, .. } => {
-                if action == "pin" {
+                if action == "new-thread" {
+                    // The unified sidebar's project groups start their own
+                    // threads without a modal project selector.
+                    if self.workspace.project != path {
+                        self.select_project(path.clone(), window, cx);
+                    }
+                    self.new_chat(cx);
+                } else if action == "select-project" {
+                    self.select_project(path.clone(), window, cx);
+                } else if action == "pin" {
                     self.toggle_project_rail_pin(&path, cx);
                 } else if action == "project-group:new" {
                     let id = self.create_project_rail_group(Some(&path), cx);
@@ -7358,8 +7311,24 @@ impl Shell {
             .into_any()
     }
 
+    /// Projects listed by the unified navigation, in order. The active
+    /// project is included even if it is not (yet) part of the saved project
+    /// list, so its threads never disappear from the sidebar.
+    pub(super) fn unified_project_order(&self) -> Vec<String> {
+        let mut order = self.workspace.visible_project_order();
+        if !order.iter().any(|path| path == &self.workspace.project) {
+            order.push(self.workspace.project.clone());
+        }
+        order
+    }
     /// The project's sessions as the sidebar lists them, top to bottom.
     fn sidebar_session_ids(&self, cx: &App) -> Vec<i64> {
+        self.sidebar_project_ids(&self.workspace.project, cx)
+    }
+    /// One project's sessions as the sidebar lists them. The unified
+    /// navigation calls this for every project, so all threads stay visible
+    /// at once; each project keeps its own selected-worktree scope.
+    fn sidebar_project_ids(&self, project: &str, cx: &App) -> Vec<i64> {
         let start = self
             .workspace
             .session_filters
@@ -7373,10 +7342,10 @@ impl Shell {
                 .monos
                 .as_ref()
                 .is_some_and(|m| m.read(cx).hidden_session(id))
-                && s.summary.cwd == self.workspace.project
+                && s.summary.cwd == project
                 && s.summary.has_messages
                 && !self.orchestration_worker(id)
-                && self.in_sidebar_worktree_scope(id, cx)
+                && self.in_project_sidebar_worktree_scope(id, project, cx)
         };
         let shown: HashSet<_> = self
             .order
@@ -7555,93 +7524,7 @@ impl Shell {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .child(
-                                    div().flex_1().min_w_0().flex().items_center().child(
-                                        div()
-                                            .id("workspace-project")
-                                            .debug_selector(|| "sidebar-project-button".into())
-                                            .relative()
-                                            .role(Role::Button)
-                                            .aria_label(format!(
-                                                "Switch project, {}",
-                                                self.project_label(&self.workspace.project)
-                                            ))
-                                            .aria_description(self.workspace.project.clone())
-                                            .aria_expanded(self.menu_open(&MenuTarget::Header))
-                                            .cursor_pointer()
-                                            .h(px(28.))
-                                            // The whole picker shares Search's left edge.
-                                            .px_1p5()
-                                            .ml(px(-4.))
-                                            .rounded_md()
-                                            .max_w_full()
-                                            .hover(|s| {
-                                                s.bg(picked_accent().opacity(if is_light() {
-                                                    0.1
-                                                } else {
-                                                    0.12
-                                                }))
-                                            })
-                                            .when(self.menu_open(&MenuTarget::Header), |d| {
-                                                d.bg(picked_accent().opacity(if is_light() {
-                                                    0.16
-                                                } else {
-                                                    0.2
-                                                }))
-                                            })
-                                            .min_w_0()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(crate::project_settings::header_project_icon(
-                                                &self.appearance(&self.workspace.project),
-                                                &self.workspace.project,
-                                            ))
-                                            .child(
-                                                div().min_w_0().truncate().child(
-                                                    self.project_label(&self.workspace.project),
-                                                ),
-                                            )
-                                            .when_some(
-                                                self.worktree_focus.get(&self.workspace.project),
-                                                |d, focus| {
-                                                    d.child(
-                                                        div()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .font_weight(FontWeight::NORMAL)
-                                                            .text_color(content(0.45))
-                                                            .child(
-                                                                focus
-                                                                    .branch
-                                                                    .clone()
-                                                                    .unwrap_or_else(|| {
-                                                                        "detached".into()
-                                                                    }),
-                                                            ),
-                                                    )
-                                                },
-                                            )
-                                            .child(icon("chevron-down", 14.))
-                                            .child(self.project_anchor.probe())
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                if this.menu_open(&MenuTarget::Header) {
-                                                    this.close_menu(cx);
-                                                } else {
-                                                    let anchor =
-                                                        Anchor::Slot(this.project_anchor.clone());
-                                                    this.open_menu(
-                                                        MenuTarget::Header,
-                                                        anchor,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            })),
-                                    ),
-                                )
+                                .child(div().flex_1())
                                 .when(self.workspace.sidebar_search_visible, |d| {
                                     d.child(
                                         icon_button("sidebar-search", "Search", "search")
@@ -10665,7 +10548,7 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
-    fn header_menu_switches_projects_from_its_picker_flyout(cx: &mut TestAppContext) {
+    fn project_group_menu_switches_projects_without_a_modal_selector(cx: &mut TestAppContext) {
         let (window, _, _) = window(cx);
         cx.update(|cx| {
             input::bind(cx);
@@ -10673,20 +10556,29 @@ mod tests {
         });
         let before = window
             .update(cx, |shell, w, cx| {
-                let anchor = Anchor::Slot(shell.project_anchor.clone());
-                shell.open_menu(MenuTarget::Header, anchor, w, cx);
+                shell.open_menu(
+                    MenuTarget::Project {
+                        path: "/work/another-project".into(),
+                        rail: false,
+                    },
+                    Anchor::Point(gpui::point(px(300.), px(60.))),
+                    w,
+                    cx,
+                );
                 shell.workspace.project.clone()
             })
             .unwrap();
         cx.run_until_parked();
-        // Switch worktree is first; skip the separator to Switch project, open
-        // its picker (which focuses the search field), and take the next project.
-        cx.simulate_keystrokes(window.into(), "down right down enter");
-        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // The group's menu carries the project actions; Open project switches.
+        let row = visual.debug_bounds("menu-action-select-project").unwrap();
+        visual.simulate_click(row.center(), Default::default());
+        visual.run_until_parked();
         window
-            .update(cx, |shell, _, _| {
+            .update(visual, |shell, _, _| {
                 assert!(shell.menu.is_none());
                 assert_ne!(shell.workspace.project, before);
+                assert_eq!(shell.workspace.project, "/work/another-project");
             })
             .unwrap();
     }
@@ -10703,50 +10595,32 @@ mod tests {
         });
         window
             .update(cx, |shell, w, cx| {
-                let anchor = Anchor::Slot(shell.project_anchor.clone());
-                shell.open_menu(MenuTarget::Header, anchor, w, cx);
+                // The unified sidebar opens the project's menu from its group
+                // header; the appearance controls take focus on open.
+                shell.open_menu(
+                    MenuTarget::Project {
+                        path: "/work/native-code".into(),
+                        rail: false,
+                    },
+                    Anchor::Point(gpui::point(px(300.), px(60.))),
+                    w,
+                    cx,
+                );
             })
             .unwrap();
-        cx.run_until_parked();
-        // The settings flyout opens beside the header menu and focuses its name.
-        cx.simulate_keystrokes(window.into(), "down down right");
         cx.run_until_parked();
         cx.simulate_input(window.into(), "Small");
         cx.simulate_keystrokes(window.into(), "space");
         cx.simulate_input(window.into(), "Studio");
         cx.run_until_parked();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let flyout = window
-            .update(visual, |shell, _, cx| {
-                shell
-                    .menu
-                    .as_ref()
-                    .unwrap()
-                    .menu
-                    .read(cx)
-                    .submenu_region()
-                    .get()
-                    .unwrap()
-            })
-            .unwrap();
         let controls = visual.debug_bounds("project-appearance-controls").unwrap();
         let name = visual.debug_bounds("project-appearance-name").unwrap();
         let logo = visual.debug_bounds("choose-project-logo").unwrap();
-        // TabGroupMenu's p-2 belongs to the whole card, including its actions.
-        for inset in [
-            controls.left() - flyout.left(),
-            flyout.right() - controls.right(),
-            name.top() - flyout.top(),
-        ] {
-            assert_eq!(inset, px(9.), "8px of padding inside the card's 1px frame");
-        }
         assert_eq!(name.left(), controls.left());
         assert_eq!(logo.left() - controls.left(), px(2.));
         assert_eq!(logo.top() - name.bottom(), px(8.));
         assert_eq!(logo.size, gpui::size(px(36.), px(36.)));
-        let background = visual.debug_bounds("menu-action-background").unwrap();
-        assert_eq!(background.left() - flyout.left(), px(9.));
-        assert_eq!(flyout.right() - background.right(), px(9.));
         let color = visual
             .debug_bounds("project-color-4")
             .expect("appearance controls in the flyout");
@@ -12603,19 +12477,26 @@ mod tests {
         let transcript =
             root.read_with(cx, |s, cx| s.sessions[&active].read(cx).transcript.clone());
         let before = transcript.read_with(cx, |t, _| t.render_passes);
-        cx.update_window(window.into(), |_, w, cx| {
-            w.simulate_mouse_move(gpui::point(px(40.), px(133.)), cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(root.read_with(cx, |s, _| s.sidebar_hover), Some("Inbox"));
-        cx.update_window(window.into(), |_, w, cx| {
-            w.simulate_mouse_move(gpui::point(px(40.), px(166.)), cx)
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(root.read_with(cx, |s, _| s.sidebar_hover), Some("To-dos"));
-        assert_eq!(transcript.read_with(cx, |t, _| t.render_passes), before);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let inbox = visual
+            .debug_bounds("sidebar-navigation-Inbox")
+            .expect("the Inbox row is laid out");
+        let todos = visual
+            .debug_bounds("sidebar-navigation-To-dos")
+            .expect("the To-dos row is laid out");
+        visual.simulate_mouse_move(inbox.center(), None::<MouseButton>, Default::default());
+        visual.run_until_parked();
+        assert_eq!(
+            root.read_with(visual, |s, _| s.sidebar_hover),
+            Some("Inbox")
+        );
+        visual.simulate_mouse_move(todos.center(), None::<MouseButton>, Default::default());
+        visual.run_until_parked();
+        assert_eq!(
+            root.read_with(visual, |s, _| s.sidebar_hover),
+            Some("To-dos")
+        );
+        assert_eq!(transcript.read_with(visual, |t, _| t.render_passes), before);
     }
     #[gpui::test]
     fn many_blank_tabs_fit_without_creating_sidebar_conversations(cx: &mut TestAppContext) {

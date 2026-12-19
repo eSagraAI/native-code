@@ -7,7 +7,14 @@ use std::cell::{Cell, RefCell};
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Row {
     Navigation,
+    MonosHeading,
     Monos,
+    ProjectsHeading,
+    ProjectGroup {
+        path: String,
+        count: usize,
+        running: bool,
+    },
     Pinned,
     Folders,
     Group(Entry),
@@ -241,132 +248,192 @@ impl Shell {
             {
                 self.sidebar_list.structural_rebuilds += 1;
             }
-            let ids = self.sidebar_session_ids(cx);
-            self.sync_rails(&ids, cx);
-            let entries = self.session_entries(&ids, cx);
-            let listed: HashSet<_> = ids.iter().copied().collect();
-            self.session_row_bounds.retain(|id, _| listed.contains(id));
-            for id in ids {
-                self.session_row_bounds.entry(id).or_default();
+            if self.workspace.classic_layout {
+                let ids = self.sidebar_session_ids(cx);
+                self.sync_rails(&ids, cx);
+                let entries = self.session_entries(&ids, cx);
+                self.retain_sidebar_bounds(&ids, &entries);
+                self.prepare_classic_sidebar_list(&entries);
+            } else {
+                // The unified navigation lists every project with its
+                // threads, so all of them feed the rails and the bounds.
+                let projects = self.unified_project_entries(cx);
+                let ids: Vec<i64> = projects
+                    .iter()
+                    .flat_map(|(_, ids, _)| ids.iter().copied())
+                    .collect();
+                self.sync_rails(&ids, cx);
+                let entries: Vec<Entry> = projects
+                    .iter()
+                    .flat_map(|(_, _, entries)| entries.iter().cloned())
+                    .collect();
+                self.retain_sidebar_bounds(&ids, &entries);
+                self.prepare_unified_sidebar_list(&projects, cx);
             }
-            let folders: HashSet<_> = entries
-                .iter()
-                .filter_map(|entry| match entry {
-                    Entry::Folder { id, .. } => Some(id.clone()),
-                    _ => None,
-                })
-                .collect();
-            self.folder_bounds.retain(|id, _| folders.contains(id));
-            for id in folders {
-                self.folder_bounds.entry(id).or_default();
-            }
-            self.prepare_sidebar_list(&entries, cx);
         }
         self.sync_sidebar_list_visibility();
         self.sidebar_list.clear_bounds();
     }
 
+    /// Keep the row anchors of the sessions and folders actually listed.
+    fn retain_sidebar_bounds(&mut self, ids: &[i64], entries: &[Entry]) {
+        let listed: HashSet<_> = ids.iter().copied().collect();
+        self.session_row_bounds.retain(|id, _| listed.contains(id));
+        for id in ids {
+            self.session_row_bounds.entry(*id).or_default();
+        }
+        let folders: HashSet<_> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Folder { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        self.folder_bounds.retain(|id, _| folders.contains(id));
+        for id in folders {
+            self.folder_bounds.entry(id).or_default();
+        }
+    }
+
+    /// Every visible project with its listable sessions and grouped entries,
+    /// in the order the unified sidebar shows them.
+    fn unified_project_entries(&self, cx: &App) -> Vec<(String, Vec<i64>, Vec<Entry>)> {
+        self.unified_project_order()
+            .into_iter()
+            .map(|path| {
+                let ids = self.sidebar_project_ids(&path, cx);
+                let entries = self.session_entries_for(&path, &ids, cx);
+                (path, ids, entries)
+            })
+            .collect()
+    }
+
     fn sidebar_scope(&self) -> String {
+        // The unified navigation lists every project, so its scope follows
+        // the visible project order instead of only the active project.
+        let projects = if self.workspace.classic_layout {
+            String::new()
+        } else {
+            self.unified_project_order().join("\u{1}")
+        };
         format!(
-            "{}\0{}\0{}\0{:?}\0{}\0{}\0{}",
+            "{}\0{}\0{}\0{:?}\0{}\0{}\0{}\0{}",
             self.workspace.project,
             self.working_copy(),
             self.query,
             self.workspace.session_filters,
             self.workspace.preferences.show_archived,
             self.workspace.boxy_layout(),
-            self.workspace.classic_layout
+            self.workspace.classic_layout,
+            projects
         )
     }
 
-    pub(super) fn prepare_sidebar_list(&mut self, entries: &[Entry], cx: &App) {
-        if self.workspace.classic_layout {
-            self.prepare_classic_sidebar_list(entries);
-            return;
-        }
-        let groups = self.project_groups();
+    /// The unified navigation: the global Bots section, then every project
+    /// as a collapsible group with its own folders, pins and dated threads,
+    /// all visible at once without entering a project.
+    fn prepare_unified_sidebar_list(
+        &mut self,
+        projects: &[(String, Vec<i64>, Vec<Entry>)],
+        cx: &App,
+    ) {
+        let searching = !self.query.is_empty();
         let now = native_code_core::time::now_ms();
-        let mut rows = vec![Row::Navigation, Row::Monos];
-        let mut folders = false;
-        for entry in entries {
-            let (members, collapsed) = match entry {
-                Entry::Pinned { sessions } => {
-                    // Pins sit between the folders and the dated sessions,
-                    // as ordinary cards under a plain label.
-                    if folders {
+        let mut rows = vec![Row::Navigation];
+        if self.workspace.preferences.monos {
+            rows.push(Row::MonosHeading);
+            if !self.workspace.sidebar_bots_collapsed || searching {
+                rows.push(Row::Monos);
+            }
+        }
+        rows.push(Row::ProjectsHeading);
+        let mut first = true;
+        for (path, ids, entries) in projects {
+            let collapsed = self.workspace.sidebar_collapsed_projects.contains(path);
+            let running = ids.iter().any(|id| self.session_metadata(*id, cx).busy);
+            rows.push(Row::ProjectGroup {
+                path: path.clone(),
+                count: ids.len(),
+                running,
+            });
+            if collapsed && !searching {
+                continue;
+            }
+            let groups = self.groups.get(path).cloned().unwrap_or_default();
+            let mut folders = false;
+            for entry in entries {
+                let (members, collapsed) = match entry {
+                    Entry::Pinned { sessions } => {
+                        // Pins sit between the folders and the dated sessions,
+                        // as ordinary cards under a plain label.
+                        if folders {
+                            rows.push(Row::Gap);
+                            folders = false;
+                        }
+                        rows.push(Row::Pinned);
+                        rows.extend(
+                            sessions
+                                .iter()
+                                .filter(|id| !self.rails.children.contains(id))
+                                .map(|id| Row::Session(*id)),
+                        );
                         rows.push(Row::Gap);
-                        folders = false;
+                        continue;
                     }
-                    rows.push(Row::Pinned);
+                    Entry::Reminders {
+                        sessions,
+                        collapsed,
+                    } => (sessions, *collapsed),
+                    Entry::Folder { id, sessions } => {
+                        (sessions, groups.folder(id).is_some_and(|g| g.collapsed))
+                    }
+                    Entry::Session(_) => continue,
+                };
+                if !folders {
+                    rows.push(Row::Folders);
+                    folders = true;
+                }
+                rows.push(Row::Group(entry.clone()));
+                if !collapsed || searching {
+                    let members: Vec<_> = members
+                        .iter()
+                        .copied()
+                        .filter(|id| !self.rails.children.contains(id))
+                        .collect();
                     rows.extend(
-                        sessions
+                        members
                             .iter()
-                            .filter(|id| !self.rails.children.contains(id))
-                            .map(|id| Row::Session(*id)),
+                            .enumerate()
+                            .map(|(ix, id)| Row::GroupedSession {
+                                id: *id,
+                                first: ix == 0,
+                                last: ix + 1 == members.len(),
+                            }),
                     );
-                    rows.push(Row::Gap);
+                }
+            }
+            if folders {
+                rows.push(Row::Gap);
+            }
+            let mut previous = None;
+            for entry in entries {
+                let Entry::Session(id) = entry else {
+                    continue;
+                };
+                if self.rails.children.contains(id) {
                     continue;
                 }
-                Entry::Reminders {
-                    sessions,
-                    collapsed,
-                } => (sessions, *collapsed),
-                Entry::Folder { id, sessions } => {
-                    (sessions, groups.folder(id).is_some_and(|g| g.collapsed))
+                let label = age_label(self.session_metadata(*id, cx).summary.updated_at, now);
+                if previous != Some(label) {
+                    rows.push(Row::Heading { label, first });
+                    previous = Some(label);
+                    first = false;
                 }
-                Entry::Session(_) => continue,
-            };
-            if !folders {
-                rows.push(Row::Folders);
-                folders = true;
-            }
-            rows.push(Row::Group(entry.clone()));
-            if !collapsed || !self.query.is_empty() {
-                let members: Vec<_> = members
-                    .iter()
-                    .copied()
-                    .filter(|id| !self.rails.children.contains(id))
-                    .collect();
-                rows.extend(
-                    members
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, id)| Row::GroupedSession {
-                            id: *id,
-                            first: ix == 0,
-                            last: ix + 1 == members.len(),
-                        }),
-                );
+                rows.push(Row::Session(*id));
             }
         }
-        if folders {
-            rows.push(Row::Gap);
-        }
-        let mut previous = None;
-        let mut first = true;
-        for entry in entries {
-            let Entry::Session(id) = entry else {
-                continue;
-            };
-            if self.rails.children.contains(id) {
-                continue;
-            }
-            let label = age_label(self.session_metadata(*id, cx).summary.updated_at, now);
-            if previous != Some(label) {
-                rows.push(Row::Heading { label, first });
-                previous = Some(label);
-                first = false;
-            }
-            rows.push(Row::Session(*id));
-        }
-        if first {
-            rows.push(Row::Heading {
-                label: "Sessions",
-                first: true,
-            });
-            if entries.is_empty() {
-                rows.push(Row::Empty);
-            }
+        if projects.iter().all(|(_, ids, _)| ids.is_empty()) {
+            rows.push(Row::Empty);
         }
         self.sidebar_list.update(self.sidebar_scope(), rows);
     }
@@ -480,16 +547,23 @@ impl Shell {
         self.sidebar_list.visible_rows.borrow_mut().push(ix);
         let content = match row {
             Row::Navigation => return self.sidebar_navigation(cx),
+            Row::MonosHeading => return self.sidebar_monos_heading(cx),
             Row::Monos => {
+                // The unified sidebar lists every Bot, not only the active
+                // project's; the Shell renders the section heading above.
                 return self
                     .monos
                     .clone()
-                    .map(|monos| {
-                        monos.update(cx, |monos, cx| {
-                            monos.rail(Some(self.workspace.project.clone()), cx)
-                        })
-                    })
+                    .map(|monos| monos.update(cx, |monos, cx| monos.sidebar_rail(cx)))
                     .unwrap_or_else(|| div().into_any());
+            }
+            Row::ProjectsHeading => return self.sidebar_projects_heading(cx),
+            Row::ProjectGroup {
+                path,
+                count,
+                running,
+            } => {
+                return self.sidebar_project_group_row(&path, count, running, cx);
             }
             Row::Pinned => section_label("Pinned").into_any(),
             Row::Folders => section_label("Folders").into_any(),
@@ -502,10 +576,9 @@ impl Shell {
                 self.sidebar_group_header(&entry, cx)
             }
             Row::Gap => return div().h(px(12.)).into_any(),
-            Row::Heading { label, first } => section_label(label)
-                .when(!first, |d| d.mt_3())
-                .when(first, |d| d.child(self.sidebar_filter_button(cx)))
-                .into_any(),
+            Row::Heading { label, first } => {
+                section_label(label).when(!first, |d| d.mt_3()).into_any()
+            }
             Row::Session(id) => self.session_card(id, cx),
             Row::GroupedSession { id, first, last } => {
                 return div()
@@ -923,6 +996,278 @@ impl Shell {
                     );
                 }
             }))
+    }
+}
+
+impl Shell {
+    /// The unified sidebar's Bots heading: collapse toggle, count and the
+    /// New bot action on the section rows' trailing axis. The roster itself
+    /// is global; project assignment stays internal Bot data.
+    fn sidebar_monos_heading(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let collapsed = self.workspace.sidebar_bots_collapsed;
+        let count = self
+            .monos
+            .as_ref()
+            .map(|monos| {
+                monos
+                    .read(cx)
+                    .roster
+                    .monos
+                    .iter()
+                    .filter(|mono| !mono.archived)
+                    .count()
+            })
+            .unwrap_or(0);
+        div()
+            .id("sidebar-bots-heading")
+            .debug_selector(|| "sidebar-bots-heading".into())
+            .px_2()
+            .pb_px()
+            .child(
+                div()
+                    .id("sidebar-bots-heading-row")
+                    .role(Role::Button)
+                    .aria_label("Bots")
+                    .aria_expanded(!collapsed)
+                    .cursor_pointer()
+                    .h(px(28.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.5))
+                    .hover(|s| s.text_color(content(0.8)))
+                    .child(icon(
+                        if collapsed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        14.,
+                    ))
+                    .child(div().flex_1().child("Bots"))
+                    .when(count > 0, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(content(0.35))
+                                .child(count.to_string()),
+                        )
+                        .child(
+                            icon_button("new-mono", "New bot", "plus")
+                                .debug_selector(|| "sidebar-mono-button".into())
+                                .size(px(20.))
+                                .mr(px(-3.))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let project = this.workspace.project.clone();
+                                    if let Some(monos) = this.monos.clone() {
+                                        monos.update(cx, |monos, cx| {
+                                            monos.create(vec![project], window, cx)
+                                        });
+                                    }
+                                })),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.workspace.sidebar_bots_collapsed =
+                            !this.workspace.sidebar_bots_collapsed;
+                        this.persist(cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any()
+    }
+
+    /// The unified sidebar's Projects heading: the add-project action and
+    /// the session filter share the section rows' trailing axis.
+    fn sidebar_projects_heading(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("sidebar-projects-heading")
+            .debug_selector(|| "sidebar-projects-heading".into())
+            .px_2()
+            .pb_px()
+            .child(
+                div()
+                    .h(px(28.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.5))
+                    .child(div().flex_1().child("Projects"))
+                    .child(
+                        icon_button("sidebar-add-project", "Open project", "plus")
+                            .debug_selector(|| "sidebar-add-project".into())
+                            .size(px(20.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_project(cx);
+                            })),
+                    )
+                    .child(self.sidebar_filter_button(cx)),
+            )
+            .into_any()
+    }
+
+    /// One project's group header in the unified sidebar: collapse toggle,
+    /// identity, branch, running state, thread count and the project
+    /// actions, with no modal project selector in between.
+    fn sidebar_project_group_row(
+        &mut self,
+        path: &str,
+        count: usize,
+        running: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let searching = !self.query.is_empty();
+        let collapsed = self.workspace.sidebar_collapsed_projects.contains(path);
+        let expanded = searching || !collapsed;
+        let active = self.workspace.project == path;
+        let label = self.project_label(path);
+        let branch = self
+            .worktree_focus
+            .get(path)
+            .and_then(|focus| focus.branch.clone());
+        let toggle = path.to_owned();
+        let new_thread = path.to_owned();
+        let menu = path.to_owned();
+        div()
+            .id(SharedString::from(format!("sidebar-project-group-{path}")))
+            .debug_selector({
+                let path = path.to_owned();
+                move || format!("sidebar-project-group-{path}")
+            })
+            .px_2()
+            .pb_px()
+            .child(
+                div()
+                    .id(SharedString::from(format!("sidebar-project-row-{path}")))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .aria_expanded(expanded)
+                    .cursor_pointer()
+                    .h(px(32.))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_color(content(if active { 0.9 } else { 0.5 }))
+                    .when(expanded, |d| d.bg(content(0.05)))
+                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                    .child(
+                        icon(
+                            if expanded {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            14.,
+                        )
+                        .text_color(content(0.45)),
+                    )
+                    .child(self.project_mark(path, 16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label),
+                    )
+                    .when_some(branch, |d, branch| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(content(0.45))
+                                .child(branch),
+                        )
+                    })
+                    .when(running, |d| {
+                        d.child(
+                            div()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(picked_accent())
+                                .flex_shrink_0(),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(content(0.4))
+                            .child(count.to_string()),
+                    )
+                    .child(
+                        icon_button("sidebar-project-new", "New thread", "plus")
+                            .debug_selector({
+                                let path = path.to_owned();
+                                move || format!("sidebar-project-new-{path}")
+                            })
+                            .size(px(20.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if this.workspace.project != new_thread {
+                                    this.select_project(new_thread.clone(), window, cx);
+                                }
+                                this.new_chat(cx);
+                            })),
+                    )
+                    .child(
+                        icon_button("sidebar-project-menu", "Project actions", "more-horizontal")
+                            .debug_selector({
+                                let path = path.to_owned();
+                                move || format!("sidebar-project-menu-{path}")
+                            })
+                            .size(px(20.))
+                            .mr(px(-3.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    let at = match event {
+                                        gpui::ClickEvent::Mouse(click) => click.up.position,
+                                        gpui::ClickEvent::Touch(touch) => touch.position,
+                                        gpui::ClickEvent::Keyboard(click) => click.bounds.center(),
+                                    };
+                                    this.open_menu(
+                                        MenuTarget::Project {
+                                            path: menu.clone(),
+                                            rail: false,
+                                        },
+                                        Anchor::Point(at),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.query.is_empty() {
+                            return;
+                        }
+                        if this.workspace.sidebar_collapsed_projects.contains(&toggle) {
+                            this.workspace.sidebar_collapsed_projects.remove(&toggle);
+                        } else {
+                            this.workspace
+                                .sidebar_collapsed_projects
+                                .insert(toggle.clone());
+                        }
+                        this.persist(cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any()
     }
 }
 
