@@ -234,6 +234,26 @@ y adaptarlos está en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y en la fase F4 de
   `NATIVE_CODE_UPDATER_ENDPOINT` y `NATIVE_CODE_UPDATER_PUBKEY`; las
   builds locales quedan sin updater. La estrategia propia es F5.
 
+## Releases
+
+Cada release pública se documenta y verifica antes de publicarla:
+
+1. **CHANGELOG**: pasar `## [Unreleased]` a `## [x.y.z] - YYYY-MM-DD` (Keep a
+   Changelog) con los cambios de usuario; dejar `## [Unreleased]` vacío para la
+   siguiente versión.
+2. **Versión**: alinear `package.json`, `Cargo.toml`/`Cargo.lock` y
+   `docs/DEVELOPMENT.md`; comprobar `native-code --version`.
+3. **Verificación**: registrar los checks reales de la pasada en
+   [`VERIFICATION.md`](VERIFICATION.md) (fmt, Clippy estricto, tests dirigidos,
+   `npm run check:fast`, build `release`).
+4. **Build y artefactos**: `npm run build`; renombrar el binario a
+   `native-code-X.Y.Z-windows-x64.exe` y generar `SHA256SUMS.txt`.
+5. **Publicar**: commit + tag `vX.Y.Z` y `gh release create vX.Y.Z <exe>
+   <SHA256SUMS.txt> --title "Native Code X.Y.Z" --notes-file ... --latest`.
+   Las notas incluyen descarga, checksum, requisitos y aviso de build sin firma.
+6. **Comprobar**: URL del asset accesible, SHA-256 correcto, release no draft y
+   `dev` sincronizado con `main`.
+
 ## Fork GPUI (`vendor/gpui-pre*`)
 
 Los crates `gpui-pre*` se fijan a la instantánea upstream declarada en

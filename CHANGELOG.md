@@ -7,6 +7,14 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+_Nada pendiente por ahora._
+
+## [0.1.0] - 2026-12-19
+
+Primera release pública de Native Code para Windows 10/11 x64 (portable
+`native-code-0.1.0-windows-x64.exe`). Incluye la base F0–F3 y los cambios
+siguientes.
+
 ### Añadido
 
 - **Servidor MCP externo para clientes de fuera (Claude Desktop, Cursor, T3
@@ -409,12 +417,12 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 - El `ComposerRunner` usa el avatar vectorial del bot en lugar del sprite
   heredado, y los iconos de proyecto usan el mismo generador de avatares.
 
-## [0.1.0] - 2026-12-15
+### Base inicial (F0–F3, 2026-12-15)
 
 Primera versión propia de Native Code; reinicia la numeración respecto a la
 base heredada `0.16.0`.
 
-### Añadido (F3 — fork GPUI gestionado)
+#### Añadido (F3 — fork GPUI gestionado)
 
 - Instantánea upstream fijada en `scripts/gpui-fork/upstream.lock.json` (crates
   `gpui-pre*` 0.3.9 de crates.io, SHA-256 por `.crate`, snapshot Zed
@@ -429,7 +437,7 @@ base heredada `0.16.0`.
 - `node scripts/gpui-fork/sync.mjs verify` validado con la instantánea actual:
   upstream 0.3.9 + 5 parches reproduce los 5 crates de `vendor/`.
 
-### Añadido (F2 — tooling del editor)
+#### Añadido (F2 — tooling del editor)
 
 - Proyecto Node separado `scripts/editor-tools/` con versiones fijadas
   (`esbuild` 0.28.2, CodeMirror/Lezer, Prettier 3.9.6) para regenerar
@@ -445,7 +453,7 @@ base heredada `0.16.0`.
   `nativeCodeChunkAction`, `nativeCodeEmmet`, `nativeCodeFormat` y
   `NativeArcade`; `editor_analysis.rs` usa los nuevos nombres.
 
-### Añadido (F1 — identidad visual)
+#### Añadido (F1 — identidad visual)
 
 - Identidad visual propia de Native Code: símbolo `N_` (N geométrica con
   diagonal cian-azul y cursor de terminal), logotipo claro/oscuro y símbolo
@@ -458,14 +466,14 @@ base heredada `0.16.0`.
 - Logotipo en el README (adaptado a tema claro/oscuro) y marca `N_` en la
   pantalla vacía de una conversación.
 
-### Cambiado (F1 — identidad visual)
+#### Cambiado (F1 — identidad visual)
 
 - Tema por defecto azul grafito en oscuro (`hue 220`, saturación 18 %,
   luminosidad 8 %) y papel frío con azul de acción `#0F6FCB` en claro.
 - Los SVG, el icono embebido y la documentación sustituyen a los recursos
   heredados; `Assets.car` y `monocode.png` se eliminan del repositorio.
 
-### Añadido (F0 — rebranding interno)
+#### Añadido (F0 — rebranding interno)
 
 - ADR 0007 con la nomenclatura definitiva, la estrategia de datos (corte
   limpio con acceso explícito a la base heredada) y la allowlist de
@@ -477,7 +485,7 @@ base heredada `0.16.0`.
 - Pruebas de separación de rutas nativas/heredadas y del corte limpio de
   preferencias web.
 
-### Añadido
+#### Añadido
 
 - Base inicial de Native Code: motor `native-code-core`, shell nativo GPUI
   `native-code-gpui`, enlace móvil `mobile-link` y framework GPUI vendorizado.
@@ -492,7 +500,7 @@ base heredada `0.16.0`.
   `%USERPROFILE%\.cargo\bin`, hook `pre-push` opcional y plantillas de PR e
   issues.
 
-### Cambiado
+#### Cambiado
 
 - Rebranding interno completo: crates `native-code-core`, `native-code-gpui` y
   `native-code-mobile-link`; binario `native-code`; variables `NATIVE_CODE_*`;
@@ -503,7 +511,7 @@ base heredada `0.16.0`.
   `native-code-*`; scripts de desarrollo, empaquetado y pruebas adaptados a los
   nombres nuevos.
 
-### Corregido
+#### Corregido
 
 - Adaptación de la base a Windows: los tests de atajos usan el modificador
   nativo `secondary-` en lugar de `cmd-`; los fixtures de enlaces a archivos y
@@ -515,7 +523,7 @@ base heredada `0.16.0`.
   `native-code-core` y `native-code-gpui` (gates de plataforma, imports y constantes
   no usados en Windows).
 
-### Eliminado
+#### Eliminado
 
 - Aplicación web/React, shell Tauri, pruebas web, documentación y workflows de
   GitHub Actions heredados del proyecto original. El historial Git upstream no
