@@ -1,8 +1,10 @@
 # Instalación y compilación (Windows primero)
 
-Native Code todavía no publica binarios propios: no hay pipeline de releases
-(ver [`ROADMAP.md`](ROADMAP.md), fase F5). Esta guía explica cómo compilarlo y
-ejecutarlo desde el código fuente.
+Las builds para Windows 10/11 x64 se publican en
+[GitHub Releases](https://github.com/eSagraAI/native-code/releases/latest)
+(`native-code-0.1.0-windows-x64.exe`). Son builds preliminares sin firma de
+código, por lo que Windows puede mostrar un aviso de SmartScreen. Esta guía
+explica también cómo compilarlo y ejecutarlo desde el código fuente.
 
 > **Plataforma objetivo actual: Windows 10/11 x64.** El desarrollo y la
 > verificación se centran en Windows. Las secciones de macOS y Linux se

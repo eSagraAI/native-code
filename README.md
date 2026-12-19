@@ -109,7 +109,12 @@ Dependencias por sistema operativo (detalle en [`docs/INSTALL.md`](docs/INSTALL.
 
 ## Inicio rápido
 
-Desde la raíz del repositorio:
+**Binario para Windows 10/11 x64**: descarga la última build desde
+[GitHub Releases](https://github.com/eSagraAI/native-code/releases/latest)
+(`native-code-0.1.0-windows-x64.exe`). La build es preliminar y no está firmada
+con certificado de código, así que Windows puede mostrar un aviso de SmartScreen.
+
+También puedes compilarlo desde la raíz del repositorio:
 
 ```bash
 # Compila en perfil native-dev, empaqueta (en macOS) y abre la app con una base
