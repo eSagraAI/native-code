@@ -198,6 +198,44 @@ struct Palette {
 
 impl Palette {
     fn new(kind: Kind, light: bool) -> Self {
+        // The strictly monochrome default paints the burst in neutral
+        // tones — white light in dark, ink shapes in light; opt-in color
+        // palettes keep each kind's celebratory hue.
+        if crate::theme::accent_is_neutral() {
+            return if light {
+                Self {
+                    color: hex(0x1a1a1a, 0.85),
+                    glow: hex(0x1a1a1a, 0.45),
+                    spark: hex(0xffffff, 0.95),
+                    ink: hex(0xffffff, 0.95),
+                    halo_ring: hex(0x1a1a1a, 0.3),
+                    halo_glow: hex(0x1a1a1a, 0.18),
+                    sheen: [
+                        (0.3, hex(0x1a1a1a, 0.)),
+                        (0.48, hex(0x1a1a1a, 0.22)),
+                        (0.52, hex(0x1a1a1a, 0.14)),
+                        (0.7, hex(0x1a1a1a, 0.)),
+                    ],
+                    ember_glow: hex(0x1a1a1a, 0.2),
+                }
+            } else {
+                Self {
+                    color: hex(0xffffff, 0.95),
+                    glow: hex(0xffffff, 0.8),
+                    spark: hex(0xffffff, 1.),
+                    ink: hex(0x0a0a0a, 0.9),
+                    halo_ring: hex(0xffffff, 0.48),
+                    halo_glow: hex(0xffffff, 0.3),
+                    sheen: [
+                        (0.3, hex(0xffffff, 0.)),
+                        (0.48, hex(0xffffff, 0.3)),
+                        (0.52, hex(0xffffff, 0.22)),
+                        (0.7, hex(0xffffff, 0.)),
+                    ],
+                    ember_glow: hex(0xffffff, 0.28),
+                }
+            };
+        }
         if kind == Kind::Operator {
             let color = if light {
                 hex(0xf59e0b, 1.)

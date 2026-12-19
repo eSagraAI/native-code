@@ -26,20 +26,25 @@ escritorio.
 | --- | --- | --- |
 | Tinta profunda | `#050A13` | Fondo inferior del icono, texto de marca en claro |
 | Tinta | `#0B1424` | Centro del icono, texto de wordmark claro |
-| Grafito nativo | `#111318` | Superficie por defecto en tema oscuro |
-| Panel | `#0F1115` | Panel del tema oscuro |
-| Sólido elevado | `#171B24` | Tarjetas y superficies del tema oscuro |
-| Azul Native Code | `#4DA3F5` | Acento por defecto en oscuro (6,97:1 sobre `#111318`) |
+| Grafito nativo | `#141414` | Superficie por defecto en tema oscuro (neutro) |
+| Panel | `#0D0D0D` | Panel del tema oscuro (neutro) |
+| Sólido elevado | `#1F1F1F` | Tarjetas y superficies del tema oscuro (neutro) |
+| Azul Native Code | `#4DA3F5` | Marca: icono, wordmark y paletas de color opt-in |
 | Cian de marca | `#38BDF8` | Diagonal, cursor y resplandor del icono |
-| Azul de acción claro | `#0F6FCB` | Acento por defecto en claro (4,67:1 sobre `#F4F6F9`) |
-| Papel | `#F4F6F9` | Superficie por defecto en tema claro |
-| Tinta clara | `#1B2432` | Texto principal en tema claro (14,42:1 sobre `#F4F6F9`) |
+| Papel | `#F5F5F5` | Superficie por defecto en tema claro (neutro) |
+| Tinta clara | `#1A1A1A` | Texto principal en tema claro (neutro) |
 
-El tema `default` pasa a un grafito frío (`hue 220`, `saturación 18 %`,
-`luminosidad 8 %`) en oscuro y a un azul más profundo en claro para que el
-acento tenga contraste AA sobre el papel. El resto de paletas (`harbor`, `moss`,
-`ember`, `orchid`, `tidepool`, `dune`, `rosewood`, `glacier`, `arcade`, `ink`)
-se conserva.
+El tema `default` es **estrictamente monocromo** desde la evolución de
+diseño de 2026-12-19: una escala neutra real (negro profundo, grises,
+blanco) sin acentos cromáticos en el chrome —superficies, glows,
+gradientes, bordes, botones, selecciones, chips, burbujas—. El acento del
+tema default es blanco en oscuro y tinta casi negra (`#0A0A0A`) en claro;
+la jerarquía viene de luminancia, contraste, elevación y tipografía. Los
+colores de marca (cian/azul) viven en los assets del icono y del wordmark y
+en las paletas de color opt-in. El resto de paletas (`harbor`, `moss`,
+`ember`, `orchid`, `tidepool`, `dune`, `rosewood`, `glacier`, `arcade`,
+`ink`) se conserva como temas de color funcionales; se rediseñarán más
+adelante.
 
 ## Recursos
 
@@ -80,20 +85,23 @@ build no dependa de un navegador.
   inicio en 22 px y un subtítulo de ayuda (`empty-session-brand`,
   `empty-session-title`, `empty-session-subtitle`). Detrás, un campo de puntos
   en retícula de 26 px se difumina radialmente desde el hero
-  (`atmosphere::constellation`). El campo de tinta y los spinners usan los
-  tonos azul/cian/hielo de la marca.
-- La tarjeta del workspace pinta una atmósfera quieta con dos degradados
-  (cian desde la esquina superior izquierda, azul profundo en la inferior
-  derecha), una veladura vertical de profundidad y un reflejo de 1 px en el
-  borde superior; el acento activo tiñe esa luz para que las paletas de
-  proyecto sigan siendo propias.
+  (`atmosphere::constellation`). En el tema default monocromo el campo de
+  tinta, los spinners, el anillo y su resplandor se pintan en tonos neutros
+  (rampa de grises / blanco); los tonos azul/cian/hielo de la marca aparecen
+  con las paletas de color opt-in.
+- La tarjeta del workspace pinta una atmósfera quieta con dos degradados, una
+  veladura vertical de profundidad y un reflejo de 1 px en el borde superior;
+  en el tema default esa luz es neutra (blanco en oscuro, tinta en claro) y el
+  acento activo la tiñe solo cuando una paleta de color está activa.
 - El composer de sesión y sus variantes laterales (`btw` y Bots) comparten
-  radio 14, elevación, borde neutro en reposo y borde en el acento activo con
-  halo contenido al enfocar o mientras trabaja; los controles de su barra son
-  fantasma hasta el hover. Las tarjetas de pregunta reutilizan la misma
-  superficie de cristal. El acento se aplica al botón de envío, las burbujas de
-  usuario, las pestañas activas, la navegación seleccionada y el selector de
-  proyecto, con tintes atenuados.
+  radio, elevación, borde neutro en reposo y borde de foco con halo contenido;
+  los controles de su barra son fantasma hasta el hover. Las tarjetas de
+  pregunta reutilizan la misma superficie de cristal. En el tema default el
+  «acento» es blanco en oscuro y tinta en claro: botón de envío, burbuja de
+  usuario (blanca con tinta negra en oscuro, invertida en claro), pestañas
+  activas, navegación seleccionada y selector de proyecto. Los hilos de Bots
+  usan exactamente el mismo tratamiento que los hilos normales; el color de
+  cada Bot vive solo en el glifo de su avatar.
 - Las notificaciones de actualización y las tarjetas de actividad usan el mismo
   icono embebido.
 - El icono de ventana y de la barra de tareas en Windows sale de `icon.ico`

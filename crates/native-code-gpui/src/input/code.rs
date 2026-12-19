@@ -2001,7 +2001,10 @@ impl Element for CodeElement {
                                         point(x + a.x, y + a.y),
                                         size((b.x - a.x).max(px(2.)), lh),
                                     ),
-                                    rgb(0xe2c08d).opacity(0.46),
+                                    crate::theme::chrome(
+                                        crate::theme::content(0.22),
+                                        rgb(0xe2c08d).opacity(0.46).into(),
+                                    ),
                                 ));
                             }
                         }

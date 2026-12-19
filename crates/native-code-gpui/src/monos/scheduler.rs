@@ -412,7 +412,7 @@ impl Monos {
                                 div()
                                     .size(px(8.))
                                     .rounded_full()
-                                    .bg(rgb(mono.color))
+                                    .bg(floating::status_fill("working", mono.color))
                                     .into_any_element()
                             } else {
                                 icon("clock", 14.)
@@ -621,7 +621,7 @@ impl Monos {
                             .size(px(8.))
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(rgb(mono.color)),
+                            .bg(floating::status_fill("working", mono.color)),
                     )
                     .child(div().flex_1().min_w_0().child("Running now"))
                     .child(
@@ -702,7 +702,16 @@ impl Monos {
             .or(run.error.as_ref())
             .is_some_and(|text| !text.is_empty());
         let (label, color) = match run.outcome.as_str() {
-            "posted" => ("Messaged you", rgb(mono.color).into()),
+            // The bot's color marks its own report only under color
+            // palettes; the monochrome default reads it as quiet ink.
+            "posted" => (
+                "Messaged you",
+                if crate::theme::accent_is_neutral() {
+                    content(0.6)
+                } else {
+                    rgb(mono.color).into()
+                },
+            ),
             "quiet" => ("Nothing to report", content(0.25)),
             _ => ("Couldn't finish", rgb(0xf87171).into()),
         };

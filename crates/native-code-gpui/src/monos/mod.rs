@@ -57,6 +57,10 @@ pub(crate) struct Changed;
 pub(crate) struct TabOpened(pub String);
 pub(crate) struct ShowDetails(pub String);
 pub(crate) use notifications::{NotificationChanged, NotificationFinished, NotificationPosted};
+// Re-exported so the theme's presentation tests can assert Bot chrome
+// parity without widening the module itself.
+#[cfg(test)]
+pub(crate) use floating::{status_fill, status_ink};
 #[derive(Clone, PartialEq)]
 pub(crate) struct OverviewChrome {
     active: Option<String>,
@@ -661,11 +665,7 @@ impl Monos {
                     .flex_shrink_0()
                     .text_size(px(12.))
                     .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(if matches!(state, "waiting" | "blocked") {
-                        accent_color()
-                    } else {
-                        content(0.45)
-                    })
+                    .text_color(floating::status_ink(state, 0.45))
                     .child(status),
             )
             .into_any_element()
@@ -1541,13 +1541,7 @@ impl Monos {
                                         .rounded_full()
                                         .border_1()
                                         .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
-                                        .bg(if matches!(state, "working" | "done") {
-                                            rgb(mono.color).into()
-                                        } else if matches!(state, "waiting" | "blocked") {
-                                            accent_color()
-                                        } else {
-                                            content(0.3)
-                                        }),
+                                        .bg(floating::status_fill(state, mono.color)),
                                 )
                             }),
                     )

@@ -52,6 +52,10 @@ mod thread_popup;
 mod top_dock;
 mod tray_icon;
 use terminal_panes::terminal_drag_ghost;
+// Re-exported so the theme's presentation tests can assert Bot chrome
+// parity without widening the module itself.
+#[cfg(test)]
+pub(crate) use top_dock::bot_state_color;
 mod title_tabs;
 #[cfg(test)]
 mod todos_tests;
@@ -6840,8 +6844,9 @@ impl Shell {
         let mode = rail.map(|(rail, _)| match rail {
             rails::Rail::Agents(summary) => (
                 "share",
-                // fuchsia-200/90
-                gpui::Hsla::from(rgb(0xf5d0fe)).opacity(0.9),
+                // fuchsia-200/90 under color palettes; quiet ink in the
+                // monochrome default — the glyph and label carry the kind.
+                chrome(content(0.7), gpui::Hsla::from(rgb(0xf5d0fe)).opacity(0.9)),
                 format!(
                     "Orchestrator, {} {}",
                     summary.tasks.len(),
@@ -6854,8 +6859,8 @@ impl Shell {
             ),
             rails::Rail::Started(children) => (
                 "cursor-magic",
-                // sky-200/90
-                gpui::Hsla::from(rgb(0xbae6fd)).opacity(0.9),
+                // sky-200/90 under color palettes; quiet ink in the default.
+                chrome(content(0.7), gpui::Hsla::from(rgb(0xbae6fd)).opacity(0.9)),
                 format!(
                     "Operator, started {} {}",
                     children.len(),
