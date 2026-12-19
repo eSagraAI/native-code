@@ -16,6 +16,50 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-19**.
 
+## Sidebar principal unificado — Bots globales + proyectos e hilos (2026-12-19)
+
+Rediseño de la navegación izquierda del layout Focused
+(`crates/native-code-gpui/src/shell/sidebar_list.rs`): sección **Bots** global
+de primer nivel (todos los Bots no archivados, sin filtro por proyecto activo,
+con avatar, estado, no leídos, acceso directo al chat, colapso persistido y
+contador) y sección **Projects** con un grupo colapsable por proyecto que lista
+sus propios hilos (recordatorios, carpetas, fijados y fechas) todos visibles a
+la vez. El selector de proyecto de la cabecera (botón `#workspace-project` y
+`MenuTarget::Header` con Switch worktree / Switch project / Project settings)
+desaparece; las acciones de proyecto (nuevo hilo, abrir proyecto, cambiar
+worktree, apariencia, tema, fondo, mover, revelar, editor externo,
+notificaciones, archivar, borrar) viven en la cabecera de cada grupo
+(`MenuTarget::Project { rail: false }`, con `worktree_flyout_for(path)`).
+Abrir un hilo de otro proyecto cambia el proyecto activo automáticamente
+(`activate_session`). La navegación por teclado (Ctrl+Shift+↑/↓) recorre los
+hilos de todos los proyectos en orden de visualización. Detalle en
+[`ARCHITECTURE.md`](ARCHITECTURE.md#sidebar-principal-unificado) y tests de
+superficie nuevos en `shell/unified_nav_tests.rs`.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Compilación (todos los targets) | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --all-targets --profile native-dev` | **OK** — sin avisos. |
+| Clippy estricto (ambos crates) | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos (re-lint forzado con `touch` sobre los archivos modificados). |
+| Tests nuevos de navegación unificada | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1 unified_nav` | **OK** — 8 passed, 0 failed (`shell::unified_nav_tests`): Bots globales tras cambiar de proyecto, colapso/expansión de la sección Bots, grupos de proyecto con sus hilos visibles sin entrar, apertura de hilo de otro proyecto (cambia el activo), colapso por proyecto persistido en el workspace, botón de hilo nuevo por proyecto, menú del grupo con sus acciones y stepping de teclado unificado. |
+| Tests dirigidos de sidebar/shell | `cargo test ... -- --test-threads=1 shell::sidebar_list:: shell::session_groups:: shell::classic_surface_tests:: shell::project_rail::` y `shell::tests:: shell::worktrees::` y `monos::tests:: shell::rails::` | **OK** — 44 + 53 passed, 0 failed, más todo `shell::tests` y `shell::worktrees` en verde; incluye los tests reescritos contra el menú de grupo (`project_group_menu_switches_projects_without_a_modal_selector`, `project_appearance_menu_edits_and_background_dialog_persist_per_project`, `project_menu_drops_settings_and_the_sidebar_footer_opens_it`, `project_folder_selection_keeps_subfolder_sessions_and_new_session_cwd`, `sidebar_header_controls_share_the_trailing_alignment`) y los de virtualización (`large_project_only_lays_out_nearby_session_cards`, `sidebar_hover_updates_labels_without_rebuilding_the_chat`). Barridos dirigidos adicionales del agente verificador: sidebar 52/52, session_groups 11/11, worktrees 14/14, monos 77/77. |
+| Suite completa de GPUI | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1` | **939 passed, 7 failed** — los 6 fallos deterministas se reprodujeron idénticos en `main` limpio (9a59b8c), por lo que son **preexistentes**, no de este cambio: `thread_tools_menu` (Email activado por defecto), `todo_fixture` (8 vs 7), `project_tabs` layout a 320px, `terminal_dock` (espera 3 tabs sin Browser), `multiline bubble follow_tests`, `retained_row_measurements` (254 vs 253px). El séptimo (`editor_analysis` parity) es flaky por deadlock bajo carga y **pasó en aislamiento**. |
+| `npm run check:fast` | `npm run check:fast` | **OK** — 14 pass, 2 skip (verificación del agente verificador). |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 5 comprobaciones (archivos obligatorios, sin workflows de Actions, includes literales, 481 enlaces locales válidos, sin patrones de secretos). |
+
+**Límites documentados (no simulados):** no hay capturas nuevas de la UI; la
+verificación de la navegación nueva es por tests de superficie GPUI
+(`VisualTestContext` + selectores de depuración). El layout clásico conserva su
+rail de proyectos con picker compacto y su sidebar de sesiones del proyecto
+activo (no se rediseñó); la app móvil (`shell/mobile_host.rs`) no cambia y
+sigue listando su catálogo con el scope del proyecto activo; la
+multiselección contextual del sidebar (`session_menu_ids`) sigue acotada al
+proyecto activo; el contador y el punto «en marcha» de cada grupo se calculan
+al reconstruir la estructura de la lista (invalidaciones de datos + refresco
+por minuto), no en cada frame; los tests de `native-code-core` no se
+reejecutaron porque no hay cambios en core; los 6 fallos preexistentes de la
+suite completa quedan pendientes de corrección aparte (ver arriba).
+
 ## Cliente de correo nativo — Email (2026-12-19)
 
 Cliente IMAP/SMTP completo como sección **Email** del sidebar/rail
@@ -824,6 +868,10 @@ fallos ajenos que aparecían en la suite completa de `native-code-core`:
 
 ## Qué no se ha ejecutado
 
+- Sidebar unificado (2026-12-19): tests de `native-code-core` (sin cambios en
+  core), capturas de la UI nueva ni prueba interactiva manual; la verificación
+  es por tests de superficie GPUI. Quedan pendientes los 6 fallos preexistentes
+  de la suite completa listado en su sección.
 - `npm run build` (release) ni un flujo interactivo completo de la UI en esta
   pasada; el arranque de desarrollo se comprobó de forma aislada durante 6 s.
 - Empaquetado NSIS, firma, instalación o actualizaciones (F5). En esta máquina

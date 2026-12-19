@@ -134,6 +134,10 @@ pub(crate) struct Workspace {
     pub sidebar_inbox_visible: bool,
     pub sidebar_email_visible: bool,
     pub sidebar_activity_visible: bool,
+    /// The unified sidebar's Bots section, collapsed by the user.
+    pub sidebar_bots_collapsed: bool,
+    /// Projects whose thread group is collapsed in the unified sidebar.
+    pub sidebar_collapsed_projects: HashSet<String>,
     /// The inset right panel: open state, tab, width and tab order.
     pub right_panel_open: bool,
     pub right_panel_tab: crate::right_panel::RightTab,
@@ -372,6 +376,8 @@ impl Default for Workspace {
             sidebar_inbox_visible: true,
             sidebar_email_visible: true,
             sidebar_activity_visible: true,
+            sidebar_bots_collapsed: false,
+            sidebar_collapsed_projects: HashSet::new(),
             right_panel_open: false,
             right_panel_tab: Default::default(),
             right_panel_width: crate::right_panel::WIDTH_DEFAULT,

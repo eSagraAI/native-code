@@ -82,6 +82,42 @@
 - `vendor/gpui-pre/build.rs` rechaza la feature `screen-capture` antes de
   compilar su implementación.
 
+## Sidebar principal unificado
+
+- `crates/native-code-gpui/src/shell/sidebar_list.rs` construye la navegación
+  izquierda del layout Focused como un árbol único con dos secciones:
+  **Bots** (siempre visible, sin filtrar por proyecto) y **Projects** (un
+  grupo colapsable por proyecto con sus hilos, Pinned, Folders y fechas). El
+  selector de proyecto de la cabecera y su `MenuTarget::Header` ya no existen;
+  las acciones del proyecto (New thread, Open project, Switch worktree, Theme
+  colors, Background image) viven en la cabecera de cada grupo
+  (`MenuTarget::Project { rail: false }`).
+- La sección Bots usa `Monos::sidebar_rail` (`monos/mod.rs`), que lista el
+  roster completo (no archivados) sin depender del proyecto activo; la
+  asignación de proyectos de cada Bot sigue siendo dato interno de gestión. El
+  colapso se persiste en `Workspace::sidebar_bots_collapsed` y el de cada
+  proyecto en `Workspace::sidebar_collapsed_projects`.
+- Cada proyecto conserva su propio ámbito de worktree
+  (`in_project_sidebar_worktree_scope` y `worktree_flyout_for` en
+  `shell/worktrees.rs`) y sus carpetas/pins (`session_entries_for` en
+  `shell/session_groups.rs`). `Shell::unified_project_entries` lista los
+  proyectos de `Workspace::visible_project_order()` con sus sesiones
+  (`sidebar_project_ids`, el mismo filtro que `sidebar_session_ids` pero
+  parametrizado por proyecto), y `sidebar_scope` cubre el orden de proyectos
+  visibles para invalidar la estructura al cambiar. Abrir un hilo cambia el
+  proyecto activo solo (`activate_session` fija `workspace.project` al `cwd`
+  de la sesión), así que no hace falta «entrar» en un proyecto.
+  `sidebar_navigation_ids` recorre todos los proyectos en orden de
+  visualización y respeta el colapso. El filtro de sesiones vive ahora en la
+  cabecera de la sección Projects, en la misma columna trailing que el resto
+  de acciones de sección.
+- El layout clásico mantiene su sidebar por proyecto (`prepare_classic_sidebar_list`
+  y `sidebar_session_ids`); la paridad móvil no se toca. Límites: el contador
+  y el punto «en marcha» de cada grupo se calculan al reconstruir la
+  estructura de la lista (invalidaciones de datos + refresco por minuto), y la
+  multiselección contextual (`session_menu_ids`) sigue acotada al proyecto
+  activo.
+
 ## Sidebar derecho y hub de herramientas
 
 - El sidebar derecho del layout Focused (redondeado o boxy) se abre en un

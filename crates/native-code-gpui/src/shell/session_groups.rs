@@ -333,20 +333,52 @@ impl Shell {
 
     /// The project's sidebar entries, reminders first.
     pub(super) fn session_entries(&self, ids: &[i64], cx: &App) -> Vec<Entry> {
+        let project = self.workspace.project.clone();
+        self.session_entries_for(&project, ids, cx)
+    }
+    /// One project's sidebar entries, reminders first. The unified
+    /// navigation groups every project's threads this way.
+    pub(super) fn session_entries_for(&self, project: &str, ids: &[i64], cx: &App) -> Vec<Entry> {
         let reminders: Vec<_> = self
             .reminders
             .iter()
             .map(|r| (r.session_id, r.due_at))
             .collect();
+        let groups = self.groups.get(project).cloned().unwrap_or_default();
         build_list(
             ids,
             |id| self.session_metadata(id, cx).summary.pinned,
-            &self.project_groups(),
+            &groups,
             &reminders,
         )
     }
     /// The sessions in the order the sidebar shows them, for stepping.
     pub(super) fn sidebar_navigation_ids(&self, cx: &App) -> Vec<i64> {
+        if !self.workspace.classic_layout {
+            // The unified navigation steps through every project's threads
+            // in display order; opening one switches the active project.
+            let searching = !self.query.is_empty();
+            let mut ids = Vec::new();
+            for path in self.unified_project_order() {
+                if self.workspace.sidebar_collapsed_projects.contains(&path) && !searching {
+                    continue;
+                }
+                let project_ids = self.sidebar_project_ids(&path, cx);
+                let groups = self.groups.get(&path).cloned().unwrap_or_default();
+                let entries: Vec<_> = self
+                    .session_entries_for(&path, &project_ids, cx)
+                    .into_iter()
+                    .filter(|entry| match entry {
+                        Entry::Folder { id, .. } => {
+                            searching || groups.folder(id).is_none_or(|f| !f.collapsed)
+                        }
+                        _ => true,
+                    })
+                    .collect();
+                ids.extend(navigation_ids(&entries, searching));
+            }
+            return ids;
+        }
         let ids = self.sidebar_session_ids(cx);
         let groups = self.project_groups();
         let entries: Vec<_> = self
@@ -2047,8 +2079,8 @@ mod tests {
     #[gpui::test]
     fn sidebar_header_controls_share_the_trailing_alignment(cx: &mut TestAppContext) {
         let (window, _, _) = setup(cx);
-        // The header's plus appears once this project has a Mono. The empty
-        // state uses a full-width creation row instead.
+        // The Bots heading's plus appears once the roster has a Mono. The
+        // empty state uses a full-width creation row instead.
         window
             .update(cx, |shell, _, cx| {
                 if let Some(monos) = &shell.monos {
@@ -2065,16 +2097,17 @@ mod tests {
             .unwrap();
         cx.refresh().unwrap();
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        // The unified header keeps no project selector: projects live as
+        // groups in the list, with their own actions.
+        assert!(visual.debug_bounds("sidebar-project-button").is_none());
         let options = visual.debug_bounds("sidebar-options").unwrap();
+        let search = visual.debug_bounds("sidebar-search-button").unwrap();
+        assert!(search.right() <= options.left());
+        // The section rows' trailing actions share one axis with the header.
         let mono = visual.debug_bounds("sidebar-mono-button").unwrap();
         let filter = visual.debug_bounds("sidebar-filter-button").unwrap();
         assert!((options.center().x - mono.center().x).abs() <= px(1.));
         assert!((options.center().x - filter.center().x).abs() <= px(1.));
-        let project = visual.debug_bounds("sidebar-project-button").unwrap();
-        let search = visual.debug_bounds("sidebar-search-button").unwrap();
-        assert_eq!(project.size.height, px(28.));
-        assert!(project.right() < search.left());
-        assert!(search.right() <= options.left());
     }
 
     #[gpui::test]
