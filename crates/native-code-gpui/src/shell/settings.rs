@@ -527,6 +527,7 @@ impl Shell {
                 computer: self.workspace.preferences.computer_use_enabled,
                 sandbox: self.workspace.preferences.sandbox_enabled,
                 vault: self.workspace.preferences.vault_enabled,
+                email: self.workspace.preferences.email_enabled,
             },
         );
         native_code_core::computer::configure_global(native_code_core::computer::ComputerConfig {
@@ -903,6 +904,7 @@ mod tests {
             "settings-nav-skills",
             "settings-nav-monos",
             "settings-nav-inbox",
+            "settings-nav-email",
             "settings-nav-archive",
             "settings-nav-worktrees",
         ]) {

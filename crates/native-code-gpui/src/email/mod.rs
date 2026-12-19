@@ -1,0 +1,757 @@
+//! The Email app view: a three-pane mail client (folders, message list,
+//! reading pane) on top of `native_code_core::email`, plus the compose
+//! surface. Every service call is blocking, so all of them run on the
+//! background executor and apply their result with a generation counter
+//! that discards stale answers, like the Inbox does.
+mod compose;
+mod model;
+mod ui;
+
+pub(crate) use model::{Selection, SmartFolder};
+
+use crate::{
+    input::{self, Input},
+    theme::*,
+};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
+    Subscription, Window,
+};
+use native_code_core::email::{
+    self, AccountStatus, EmailService, FLAG_FLAGGED, FLAG_SEEN, FolderView, MessageDetail,
+    MessageSummary, Rule, SpecialFolder,
+};
+use std::sync::Arc;
+
+pub(crate) enum Event {
+    Close,
+}
+
+pub(crate) struct Email {
+    focus: FocusHandle,
+    service: Option<Arc<EmailService>>,
+    accounts: Vec<AccountStatus>,
+    account_id: Option<String>,
+    folders: Vec<FolderView>,
+    selection: Selection,
+    messages: Vec<MessageSummary>,
+    selected: Option<i64>,
+    detail: Option<MessageDetail>,
+    rules: Vec<Rule>,
+    search: Entity<Input>,
+    list_scroll: ScrollHandle,
+    read_scroll: ScrollHandle,
+    loading: bool,
+    loaded: bool,
+    detail_loading: bool,
+    body_loading: bool,
+    syncing: bool,
+    acting: bool,
+    error: Option<String>,
+    detail_error: Option<String>,
+    notice: Option<String>,
+    generation: u64,
+    detail_generation: u64,
+    active: bool,
+    /// Messages whose remote images the user asked to see.
+    show_images: std::collections::HashSet<i64>,
+    images_loading: std::collections::HashSet<i64>,
+    compose: Option<compose::Compose>,
+    move_menu_open: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<Event> for Email {}
+impl Focusable for Email {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Email {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            let mut input = Input::field("Filter messages", "Filter messages", content(0.4), cx);
+            input.set_font_size(12.);
+            input
+        });
+        let subscriptions = vec![cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
+            this.reload_list(cx);
+        })];
+        let mut this = Self {
+            focus: cx.focus_handle(),
+            service: email::global(),
+            accounts: Vec::new(),
+            account_id: None,
+            folders: Vec::new(),
+            selection: Selection::Smart(SmartFolder::Inbox),
+            messages: Vec::new(),
+            selected: None,
+            detail: None,
+            rules: Vec::new(),
+            search,
+            list_scroll: ScrollHandle::new(),
+            read_scroll: ScrollHandle::new(),
+            loading: false,
+            loaded: false,
+            detail_loading: false,
+            body_loading: false,
+            syncing: false,
+            acting: false,
+            error: None,
+            detail_error: None,
+            notice: None,
+            generation: 0,
+            detail_generation: 0,
+            active: false,
+            show_images: Default::default(),
+            images_loading: Default::default(),
+            compose: None,
+            move_menu_open: false,
+            _subscriptions: subscriptions,
+        };
+        this.refresh(cx);
+        this
+    }
+
+    pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if active {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn service(&self) -> Option<Arc<EmailService>> {
+        self.service.clone()
+    }
+
+    fn selected_summary(&self) -> Option<MessageSummary> {
+        let id = self.selected?;
+        self.messages
+            .iter()
+            .find(|message| message.id == id)
+            .cloned()
+    }
+
+    /// Reloads accounts, folders, the message list and the rules together.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.service() else {
+            self.error = Some(
+                "The email service is not available. Open Settings → Email to add an account."
+                    .into(),
+            );
+            self.loaded = true;
+            cx.notify();
+            return;
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading = true;
+        self.error = None;
+        let account_id = self.account_id.clone();
+        let selection = self.selection;
+        let filter = self.search.read(cx).content.to_string();
+        let task = cx.background_executor().spawn(async move {
+            let accounts = service.list_accounts()?;
+            let account_id = account_id
+                .filter(|id| accounts.iter().any(|status| status.account.id == *id))
+                .or_else(|| accounts.first().map(|status| status.account.id.clone()));
+            let mut folders = Vec::new();
+            let mut messages = Vec::new();
+            let mut rules = Vec::new();
+            if let Some(id) = account_id.as_deref() {
+                folders = service.folders(id)?;
+                if let Some(mut query) = selection.query(id) {
+                    let filter = filter.trim().to_owned();
+                    if !filter.is_empty() {
+                        query.query = Some(filter);
+                    }
+                    messages = service.messages(&query)?;
+                }
+                rules = service.list_rules(Some(id)).unwrap_or_default();
+            }
+            Ok::<_, String>((accounts, account_id, folders, messages, rules))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.loading = false;
+                this.loaded = true;
+                match result {
+                    Ok((accounts, account_id, folders, messages, rules)) => {
+                        if this.account_id != account_id {
+                            this.selected = None;
+                            this.detail = None;
+                            this.detail_error = None;
+                        }
+                        this.accounts = accounts;
+                        this.account_id = account_id;
+                        this.folders = folders;
+                        this.messages = messages;
+                        this.rules = rules;
+                        if let Some(selected) = this.selected
+                            && !this.messages.iter().any(|message| message.id == selected)
+                        {
+                            this.selected = None;
+                            this.detail = None;
+                        }
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Reloads only the message list (a filter or selection changed).
+    fn reload_list(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.service() else {
+            return;
+        };
+        let Some(account_id) = self.account_id.clone() else {
+            return;
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading = true;
+        let selection = self.selection;
+        let filter = self.search.read(cx).content.to_string();
+        let task = cx.background_executor().spawn(async move {
+            let mut messages = Vec::new();
+            if let Some(mut query) = selection.query(&account_id) {
+                let filter = filter.trim().to_owned();
+                if !filter.is_empty() {
+                    query.query = Some(filter);
+                }
+                messages = service.messages(&query)?;
+            }
+            Ok::<_, String>(messages)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.loading = false;
+                match result {
+                    Ok(messages) => {
+                        this.messages = messages;
+                        if let Some(selected) = this.selected
+                            && !this.messages.iter().any(|message| message.id == selected)
+                        {
+                            this.selected = None;
+                            this.detail = None;
+                        }
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn select_account(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.account_id.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.account_id = Some(id);
+        self.selected = None;
+        self.detail = None;
+        self.detail_error = None;
+        self.refresh(cx);
+    }
+
+    fn select_folder(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        if self.selection == selection {
+            return;
+        }
+        self.selection = selection;
+        self.selected = None;
+        self.detail = None;
+        self.detail_error = None;
+        self.move_menu_open = false;
+        self.list_scroll = ScrollHandle::new();
+        self.reload_list(cx);
+    }
+
+    /// Opens a message in the reading pane, fetching its body when the
+    /// headers-only sync left it pending.
+    fn select(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.selected == Some(id) {
+            return;
+        }
+        self.selected = Some(id);
+        self.detail = None;
+        self.detail_error = None;
+        self.detail_generation += 1;
+        let generation = self.detail_generation;
+        self.detail_loading = true;
+        self.read_scroll = ScrollHandle::new();
+        let Some(service) = self.service() else {
+            self.detail_loading = false;
+            return;
+        };
+        let task = cx
+            .background_executor()
+            .spawn(async move { service.message(id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.detail_generation != generation || this.selected != Some(id) {
+                    return;
+                }
+                this.detail_loading = false;
+                match result {
+                    Ok(Some(detail)) => {
+                        let pending = detail.body_pending;
+                        this.detail = Some(detail);
+                        if pending {
+                            this.fetch_body(id, cx);
+                        } else {
+                            this.mark_seen(id, cx);
+                        }
+                    }
+                    Ok(None) => {
+                        this.detail_error = Some("The message is no longer available.".into())
+                    }
+                    Err(error) => this.detail_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Downloads a pending body, then marks the message as seen.
+    fn fetch_body(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(service) = self.service() else {
+            return;
+        };
+        self.detail_generation += 1;
+        let generation = self.detail_generation;
+        self.body_loading = true;
+        let task = cx
+            .background_executor()
+            .spawn(async move { service.fetch_body(id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.detail_generation != generation || this.selected != Some(id) {
+                    return;
+                }
+                this.body_loading = false;
+                match result {
+                    Ok(detail) => {
+                        this.detail = Some(detail);
+                        this.mark_seen(id, cx);
+                    }
+                    Err(error) => this.detail_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Marks an unread message as seen, best-effort on the server, and
+    /// keeps the local counters in step without reloading the list.
+    fn mark_seen(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(service) = self.service() else {
+            return;
+        };
+        let Some(message) = self
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        if !message.is_unread() {
+            return;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { service.set_flags(id, Some(true), None) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if result.is_ok() {
+                    this.apply_seen(id, &message);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_seen(&mut self, id: i64, message: &MessageSummary) {
+        if let Some(row) = self.messages.iter_mut().find(|row| row.id == id) {
+            row.flags |= FLAG_SEEN;
+        }
+        if let Some(detail) = self.detail.as_mut()
+            && detail.summary.id == id
+        {
+            detail.summary.flags |= FLAG_SEEN;
+        }
+        if let Some(folder) = self
+            .folders
+            .iter_mut()
+            .find(|folder| folder.id == message.folder_id)
+        {
+            folder.unread = (folder.unread - 1).max(0);
+        }
+        if let Some(account) = self
+            .accounts
+            .iter_mut()
+            .find(|status| status.account.id == message.account_id)
+        {
+            account.unread_total = (account.unread_total - 1).max(0);
+        }
+    }
+
+    /// Runs one blocking message action off the UI thread. `reload` drops
+    /// the selection and refreshes afterwards (the message left the list).
+    fn message_action(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&EmailService) -> Result<(), String> + Send + 'static,
+        reload: bool,
+    ) {
+        if self.acting {
+            return;
+        }
+        let Some(service) = self.service() else {
+            return;
+        };
+        if self.selected.is_none() {
+            return;
+        }
+        self.acting = true;
+        self.detail_error = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { work(&service) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.acting = false;
+                match result {
+                    Ok(()) => {
+                        if reload {
+                            this.selected = None;
+                            this.detail = None;
+                            this.refresh(cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.detail_error = Some(error);
+                        this.refresh(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn set_flag(&mut self, seen: Option<bool>, flagged: Option<bool>, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        // Optimistic local update; an error reloads the truth.
+        if let Some(seen) = seen {
+            for row in self.messages.iter_mut().filter(|row| row.id == id) {
+                row.flags = if seen {
+                    row.flags | FLAG_SEEN
+                } else {
+                    row.flags & !FLAG_SEEN
+                };
+            }
+            if let Some(detail) = self.detail.as_mut()
+                && detail.summary.id == id
+            {
+                detail.summary.flags = if seen {
+                    detail.summary.flags | FLAG_SEEN
+                } else {
+                    detail.summary.flags & !FLAG_SEEN
+                };
+            }
+        }
+        if let Some(flagged) = flagged {
+            for row in self.messages.iter_mut().filter(|row| row.id == id) {
+                row.flags = if flagged {
+                    row.flags | FLAG_FLAGGED
+                } else {
+                    row.flags & !FLAG_FLAGGED
+                };
+            }
+            if let Some(detail) = self.detail.as_mut()
+                && detail.summary.id == id
+            {
+                detail.summary.flags = if flagged {
+                    detail.summary.flags | FLAG_FLAGGED
+                } else {
+                    detail.summary.flags & !FLAG_FLAGGED
+                };
+            }
+        }
+        self.message_action(
+            cx,
+            move |service| service.set_flags(id, seen, flagged),
+            false,
+        );
+        cx.notify();
+    }
+
+    fn toggle_flagged(&mut self, cx: &mut Context<Self>) {
+        let Some(message) = self.selected_summary() else {
+            return;
+        };
+        self.set_flag(None, Some(!message.is_flagged()), cx);
+    }
+
+    fn toggle_unread(&mut self, cx: &mut Context<Self>) {
+        let Some(message) = self.selected_summary() else {
+            return;
+        };
+        self.set_flag(Some(message.is_unread()), None, cx);
+    }
+
+    fn archive(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        self.message_action(
+            cx,
+            move |service| service.move_to_special(id, SpecialFolder::Archive),
+            true,
+        );
+    }
+
+    fn trash(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        self.message_action(
+            cx,
+            move |service| service.move_to_special(id, SpecialFolder::Trash),
+            true,
+        );
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        self.message_action(cx, move |service| service.delete_message(id), true);
+    }
+
+    fn move_to_folder(&mut self, folder_id: i64, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        self.move_menu_open = false;
+        self.message_action(cx, move |service| service.move_message(id, folder_id), true);
+    }
+
+    /// Runs a full account sync, then reloads what it found.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        if self.syncing {
+            return;
+        }
+        let Some(service) = self.service() else {
+            return;
+        };
+        let Some(account_id) = self.account_id.clone() else {
+            return;
+        };
+        self.syncing = true;
+        self.error = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { service.sync_account(&account_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.syncing = false;
+                match result {
+                    Ok(report) => {
+                        if let Some(error) = report.error {
+                            this.error = Some(error);
+                        } else {
+                            this.notice = Some(format!(
+                                "Sync complete: {} new, {} updated.",
+                                report.new_messages, report.updated_flags
+                            ));
+                        }
+                        this.refresh(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Downloads one attachment and reports where it landed.
+    fn download_attachment(&mut self, attachment_id: i64, cx: &mut Context<Self>) {
+        let Some(service) = self.service() else {
+            return;
+        };
+        self.acting = true;
+        let task = cx
+            .background_executor()
+            .spawn(async move { service.download_attachment(attachment_id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.acting = false;
+                match result {
+                    Ok(path) => this.notice = Some(format!("Saved to {}", path.to_string_lossy())),
+                    Err(error) => this.detail_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Downloads the remote images of the open message and reloads it so
+    /// the render model carries the local paths.
+    fn show_remote_images(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        if self.images_loading.contains(&id) {
+            return;
+        }
+        let Some(service) = self.service() else {
+            return;
+        };
+        self.images_loading.insert(id);
+        let task = cx
+            .background_executor()
+            .spawn(async move { service.fetch_remote_images(id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.images_loading.remove(&id);
+                match result {
+                    Ok(_) => {
+                        this.show_images.insert(id);
+                        // Reload the detail so the doc carries local paths.
+                        this.detail_generation += 1;
+                        let generation = this.detail_generation;
+                        let Some(service) = this.service() else {
+                            return;
+                        };
+                        let task = cx
+                            .background_executor()
+                            .spawn(async move { service.message(id) });
+                        cx.spawn(async move |this, cx| {
+                            let result = task.await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.detail_generation != generation || this.selected != Some(id)
+                                {
+                                    return;
+                                }
+                                if let Ok(Some(detail)) = result {
+                                    this.detail = Some(detail);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                    Err(error) => this.detail_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn move_selection(&mut self, delta: i64, cx: &mut Context<Self>) {
+        if self.messages.is_empty() {
+            return;
+        }
+        let index = self
+            .selected
+            .and_then(|id| self.messages.iter().position(|message| message.id == id))
+            .map(|index| index as i64)
+            .unwrap_or(-1);
+        let next = (index + delta).clamp(0, self.messages.len() as i64 - 1) as usize;
+        let id = self.messages[next].id;
+        self.select(id, cx);
+        self.list_scroll.scroll_to_item(next);
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if self.compose.is_some() {
+            if key == "escape" {
+                self.close_compose(cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        // While a field holds the focus, character keys belong to it.
+        let typing = self.search.focus_handle(cx).is_focused(window);
+        match key {
+            "escape" => {
+                if self.move_menu_open {
+                    self.move_menu_open = false;
+                } else {
+                    cx.emit(Event::Close);
+                }
+            }
+            "j" if !typing => self.move_selection(1, cx),
+            "k" if !typing => self.move_selection(-1, cx),
+            "enter" if !typing => self.open_selected(cx),
+            "r" if !typing => self.reply(false, cx),
+            "a" if !typing => self.reply(true, cx),
+            "f" if !typing => self.forward(cx),
+            "e" if !typing => self.archive(cx),
+            "#" | "delete" if !typing => self.trash(cx),
+            "s" if !typing => self.toggle_flagged(cx),
+            "u" if !typing => self.toggle_unread(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Enter opens the selected message; a draft opens in the composer.
+    fn open_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(message) = self.selected_summary() else {
+            return;
+        };
+        if message.is_draft() {
+            self.edit_draft(cx);
+        } else {
+            self.select(message.id, cx);
+        }
+    }
+}

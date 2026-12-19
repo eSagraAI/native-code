@@ -9,6 +9,31 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Cliente de correo nativo (sección Email)**: cliente IMAP/SMTP real en Rust
+  (crates `imap` + `native-tls` y `lettre`, con TLS implícito y STARTTLS) como
+  nueva vista `AppView::Email` en el rail/sidebar junto a Inbox, To-dos,
+  Artifacts y Automations, con layout de 3 paneles (carpetas con contadores y
+  vistas inteligentes, lista de mensajes, lectura), compose con borradores y
+  envío solo tras confirmación explícita, y Settings → Email con tarjetas de
+  cuentas, autodetección por dominio (Gmail, Outlook, iCloud, Proton Bridge…),
+  test de conexión IMAP+SMTP y gestión de reglas. Las credenciales se guardan
+  en el vault cifrado (entradas `Email: <dirección>`), nunca en SQLite ni logs.
+  Caché local SQLite propia (`<data dir>/email/email.db`) con sync incremental
+  por UID (re-sync al cambiar UIDVALIDITY), descarga de cuerpos bajo demanda,
+  flags, contadores de no leídos y threading por References/In-Reply-To con
+  fallback de asunto. Lectura HTML sanitizada con html5ever desde allowlist
+  (sin scripts/iframes/estilos/handlers; URLs solo http(s)/mailto/tel) e
+  imágenes remotas bloqueadas por defecto con toggle «Mostrar imágenes» por
+  mensaje; adjuntos descargables. Reglas por remitente/asunto/carpeta con
+  acciones de flags, etiquetas y movimiento, aplicadas durante la sync. Tools de
+  agente `email_accounts`, `email_list`, `email_read`, `email_search` y
+  `email_draft` (capability `Email` opt-in, bridge efímero por turno como el
+  vault) que **nunca envían correo**. Motor en
+  `crates/native-code-core/src/email/` + `email_bridge.rs`; UI en
+  `crates/native-code-gpui/src/email/` y `settings/pages/email.rs`; tests
+  unitarios y de integración con servidores mock TCP locales (login, listado,
+  lectura MIME, flags, envío, reglas y sanitización). Detalle en
+  [`docs/EMAIL.md`](docs/EMAIL.md).
 - **Vault cifrado nativo para secretos de usuario y agentes**: nuevo vault por
   usuario en `<data dir>/vault/vault.ncv` con cifrado real en reposo
   (AES-256-GCM con nonce único por escritura y cabecera ligada como AAD), clave

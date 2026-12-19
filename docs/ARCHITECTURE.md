@@ -33,6 +33,7 @@
 │  providers/transports · store SQLite · accounts · git/scm/worktrees  │
 │  files/search/checkpoint/diff · inbox · remote SSH · mobile host     │
 │  automations · orquestación · visual bridge · todos/notes/skills     │
+│  email (IMAP/SMTP + caché SQLite) · vault                            │
 └───────┬───────────────────────────┬──────────────────────────────────┘
         │                           │
 ┌───────▼────────┐          ┌───────▼──────────────┐
@@ -241,6 +242,50 @@
   (`vault::init_global`), junto a sandbox/browser/computer. El modelo de
   amenaza, el formato de fichero, los permisos y los límites están en
   [`VAULT.md`](VAULT.md).
+
+## Cliente de correo nativo (Email)
+
+- `crates/native-code-core/src/email/` es el motor: `types.rs` (cuentas, carpetas,
+  mensajes, reglas, compose y el modelo de render `RenderDoc`), `account.rs`
+  (autodetección por dominio —Gmail, Outlook, iCloud, Proton Bridge…— y fallback
+  genérico `imap./smtp.<dominio>`), `imap_client.rs` (cliente IMAP sobre el crate
+  `imap` + `native-tls`: TLS implícito, STARTTLS o TCP plano solo para tests,
+  con timeouts; login, LIST, SELECT, UID FETCH de cabeceras/preview/cuerpo,
+  STORE de flags, COPY, EXPUNGE/UID EXPUNGE y APPEND), `smtp_client.rs`
+  (cliente SMTP sobre `lettre`: test de conexión, construcción de mensajes
+  multipart/mixed+alternative con adjuntos y cabeceras de respuesta, envío),
+  `mime.rs` (parseo MIME con `mailparse`: multipart, charsets,
+  quoted-printable/base64, Content-ID, threading por References/In-Reply-To y
+  asunto normalizado), `sanitize.rs` (sanitización HTML con `html5ever` desde
+  allowlist: sin scripts/iframes/formularios/estilos/handlers, URLs solo
+  http(s)/mailto/tel, imágenes remotas como placeholder bloqueado por defecto, y
+  construcción del modelo de render), `store.rs` (caché SQLite propia en
+  `<data dir>/email/email.db`: cuentas sin secretos, carpetas con
+  UIDVALIDITY/UIDNEXT y contadores, mensajes con flags y cuerpos bajo demanda,
+  adjuntos, reglas), `sync.rs` (sync incremental por UID con re-sync al cambiar
+  UIDVALIDITY, refresco de flags, threading y aplicación de reglas),
+  `rules.rs` (motor de reglas), `service.rs` (fachada `EmailService` global:
+  credenciales en el vault —entradas `Email: <dirección>`— nunca en SQLite ni
+  logs; sync, fetch de cuerpos bajo demanda, flags/mover/borrar, borradores con
+  UID pendiente offline, envío SMTP con copia a Sent, descarga de adjuntos e
+  imágenes remotas, reply/forward) y `tools.rs`/`tool_spec.rs` (las tools
+  `email_*`, que **nunca envían correo**).
+- `crates/native-code-core/src/email_bridge.rs` expone por turno el servidor
+  MCP stdio `email-mcp` y el CLI `native-code email …` con el mismo patrón de
+  capability efímera que vault (socket loopback, token SHA-256 por sesión,
+  tramas acotadas); la capability `Email` es **opt-in** en `capabilities.rs`.
+- `crates/native-code-gpui/src/email/` es la vista de 3 paneles (carpetas con
+  contadores y vistas inteligentes, lista de mensajes, lectura con HTML
+  sanitizado renderizado desde `RenderDoc`, toggle «Mostrar imágenes» y
+  adjuntos descargables) más el panel de compose con confirmación explícita de
+  envío; se integra como `AppView::Email` en el shell (rail, sidebar, tabs,
+  menú View) con atajos j/k/r/a/f/e/#/s/u. `settings/pages/email.rs` añade
+  Settings → Email (tarjetas de cuentas, formulario con autodetección, test de
+  conexión y reglas). Toda llamada al core corre en `background_executor`.
+- El servicio global se inicializa en `shell.rs` bajo `<data dir>/email`
+  (`email::init_global`), junto a vault/sandbox/browser/computer. El detalle
+  completo, los tests con servidores mock TCP y los límites están en
+  [`EMAIL.md`](EMAIL.md).
 
 ## Proveedores y transporte
 

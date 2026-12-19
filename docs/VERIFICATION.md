@@ -16,6 +16,35 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-19**.
 
+## Cliente de correo nativo — Email (2026-12-19)
+
+Cliente IMAP/SMTP completo como sección **Email** del sidebar/rail
+(`AppView::Email`), con layout de tres paneles (carpetas y vistas
+inteligentes, lista de mensajes, lectura con HTML sanitizado y toggle de
+imágenes remotas), compose con borradores y envío solo tras confirmación
+explícita, Settings → Email (cuentas, autodetección por dominio, test de
+conexión, reglas) y tools de agente que nunca envían correo. Las credenciales
+viven en el vault cifrado; la caché local es SQLite. Detalle en
+[`EMAIL.md`](EMAIL.md).
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — core + GPUI compilan. |
+| Clippy estricto (ambos crates) | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests de core (dirigidos) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev -- email` | **OK** — 61 passed, 0 failed: autodetección/validación de cuentas, MIME (multipart, charsets, quoted-printable, adjuntos), sanitización HTML, store SQLite, threading, reglas, construcción SMTP y flujo de integración contra servidores IMAP4rev1/SMTP mock TCP locales (login, LIST, FETCH, flags, COPY, APPEND, sync incremental, UIDVALIDITY, envío, tools que nunca envían). |
+| Tests de GPUI (superficies) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- classic_surface_tests` | **OK** — 17 passed, 0 failed (incluye `AppView::Email` en rail, tabs y apertura/cierre de superficies). |
+| Tests de GPUI (Settings) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- settings` | **OK** — 49 passed, 0 failed (incluye `settings-nav-email` en la navegación de secciones). |
+| Test de sidebar (Email) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- sidebar_email_entry` | **OK** — 1 passed: clic en la fila Email abre la vista y `app_view_label() == "Email"`; cerrar vuelve a la sesión. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 5 comprobaciones, 480 enlaces válidos, 675 archivos sin secretos. |
+
+**Límites documentados (no simulados):** no se probó contra un servidor
+IMAP/SMTP real (solo mocks TCP locales); no hay capturas de la vista; la
+página Settings → Email y el compose no tienen test de interacción GPUI
+automatizado (solo navegación, apertura/cierre y tests de estado del core); la
+sincronización es por polling/refresco manual (sin IDLE); sin OAuth2 (requiere
+app-password o relay local).
+
 ## Vault cifrado nativo (2026-12-19)
 
 Vault por usuario con cifrado real en reposo (AES-256-GCM, nonce único por
