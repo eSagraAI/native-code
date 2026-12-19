@@ -9,6 +9,39 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Vault cifrado nativo para secretos de usuario y agentes**: nuevo vault por
+  usuario en `<data dir>/vault/vault.ncv` con cifrado real en reposo
+  (AES-256-GCM con nonce único por escritura y cabecera ligada como AAD), clave
+  maestra de 256 bits protegida con DPAPI de Windows (`CryptProtectData`) o con
+  passphrase maestra (PBKDF2-HMAC-SHA256, 600 000 iteraciones), escritura
+  atómica con permisos restringidos, zeroización de secretos en memoria,
+  auto-bloqueo por inactividad (5 min por defecto) y detección de manipulación
+  con errores accionables. Las entradas guardan nombre, tipo (`api_key`,
+  `password`, `token`, `connection_string`, `custom`), valor, notas, etiquetas,
+  ámbito global/proyecto, timestamps y último uso; el listado nunca incluye
+  valores. Incluye generador de contraseñas, búsqueda/filtrado, import/export
+  cifrado opcional y versionado del formato. Motor en
+  `crates/native-code-core/src/vault/`; documento con el modelo de amenaza en
+  [`docs/VAULT.md`](docs/VAULT.md).
+- **Tools de vault para agentes (hilos y Bots, CLI/MCP por turno)**: nueva
+  capacidad `Vault` (opt-in por defecto, override hilo → Bot → global como las
+  demás) con bridge efímero por turno (`vault_bridge.rs`, mismo patrón de
+  socket loopback y token por sesión que sandbox/browser/computer) y tools
+  `vault_docs`, `vault_status`, `vault_list`, `vault_request`, `vault_exec` y
+  `vault_forget`. Los agentes **nunca reciben valores**: `vault_request` abre un
+  formulario nativo con nombre/tipo/descripción/motivo prellenados, campo
+  enmascarado, medidor de fuerza y botones Denegar / Guardar y permitir uso
+  (con TTL y opción de recordar), y devuelve solo un handle con caducidad;
+  `vault_exec` inyecta el secreto como variable de entorno o fichero temporal
+  en un comando y redacta el valor de la salida. CLI `native-code vault …` y
+  MCP `native-code vault-mcp`; sin fallback local fuera de un turno.
+- **Settings → Vault y formulario de solicitud de secreto**: página nueva en
+  Settings con bloqueo/desbloqueo, estado de seguridad, búsqueda, lista de
+  entradas con tipo/ámbito/último uso, revelar/copiar con confirmación,
+  alta/edición/borrado, generador, auto-bloqueo, cambio de passphrase e
+  import/export; y modal nativo a nivel de app (`vault_requests.rs`) que ven
+  los hilos y Bots cuando piden un secreto, coherente con el tema monocromo.
+
 - **Lienzo atmosférico del chat**: la conversación se dibuja ahora sobre un
   lienzo cálido oliva-verde con profundidad sutil —gradiente vertical suave,
   luz salvia entrando desde la esquina superior izquierda, profundidad de

@@ -29,6 +29,9 @@ pub(crate) struct Preferences {
     pub computer_use_enabled: bool,
     /// Cloud sandbox providers exposed to agents by default.
     pub sandbox_enabled: bool,
+    /// Encrypted vault tools exposed to agents by default (opt-in: the vault
+    /// lists secret metadata and brokers secret use).
+    pub vault_enabled: bool,
     /// Cua Driver permission mode: "standard" or "bounded".
     pub computer_permission_mode: String,
     /// Non-intrusive background-only mode: no focus steal, real pointer or
@@ -155,6 +158,7 @@ impl Default for Preferences {
             browser_enabled: true,
             computer_use_enabled: false,
             sandbox_enabled: true,
+            vault_enabled: false,
             computer_permission_mode: "standard".into(),
             computer_background_only: true,
             computer_use_preview: true,

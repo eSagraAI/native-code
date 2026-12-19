@@ -292,6 +292,7 @@ pub(crate) struct SettingsView {
     mobile: pages::MobileState,
     computer: pages::ComputerState,
     sandbox: pages::SandboxState,
+    vault: pages::VaultState,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -444,12 +445,14 @@ impl SettingsView {
             mobile: pages::MobileState::default(),
             computer: pages::ComputerState::default(),
             sandbox: pages::SandboxState::default(),
+            vault: pages::VaultState::default(),
             _subscriptions: subscriptions,
         };
         this.watch_mobile(cx);
         this.watch_connections(cx);
         this.watch_computer(cx);
         this.watch_sandbox(cx);
+        this.watch_vault(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
@@ -519,11 +522,13 @@ impl SettingsView {
             self.leave_mobile(cx);
             self.leave_connections(cx);
             self.leave_sandbox(cx);
+            self.leave_vault(cx);
             self.section = section;
             self.watch_mobile(cx);
             self.watch_connections(cx);
             self.watch_computer(cx);
             self.watch_sandbox(cx);
+            self.watch_vault(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }

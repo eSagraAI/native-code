@@ -768,6 +768,8 @@ pub(crate) struct Shell {
     settings: Option<Entity<crate::settings::SettingsView>>,
     settings_events: Option<Subscription>,
     settings_overlay_watch: Option<Subscription>,
+    /// The native secret-request form agents trigger with `vault_request`.
+    vault_requests: Entity<crate::vault_requests::VaultRequests>,
     app_search: Option<search::Open>,
     saved_search: Option<(String, native_code_core::search::Scope)>,
     order: Vec<i64>,
@@ -948,6 +950,14 @@ impl Shell {
         if let Err(error) = native_code_core::sandbox::init_global(remote_dir.join("sandbox")) {
             log::warn!("Sandbox providers are unavailable: {error}");
         }
+        // The encrypted vault lives beside the app data; the service is shared
+        // by Settings, the secret-request form and every turn's bridge.
+        if let Err(error) = native_code_core::vault::init_global(remote_dir.join("vault")) {
+            log::warn!("The vault is unavailable: {error}");
+        }
+        // The secret-request form polls the shared vault for the pending
+        // requests agents block on, and answers them with the user's decision.
+        let vault_requests = cx.new(crate::vault_requests::VaultRequests::new);
         let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
             .unwrap_or_else(|_| {
                 Arc::new(
@@ -1202,6 +1212,7 @@ impl Shell {
             settings: None,
             settings_events: None,
             settings_overlay_watch: None,
+            vault_requests,
             app_search: None,
             saved_search: None,
             order: Vec::new(),
@@ -9876,6 +9887,10 @@ impl Render for Shell {
                 self.settings
                     .clone()
                     .and_then(|view| view.update(cx, |view, cx| view.mobile_overlay(window, cx))),
+            )
+            .children(
+                self.vault_requests
+                    .update(cx, |view, cx| view.overlay(window, cx)),
             )
             .children(
                 self.image_lightbox
