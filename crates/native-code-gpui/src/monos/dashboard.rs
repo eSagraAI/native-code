@@ -548,7 +548,19 @@ impl Monos {
         };
         let now = now_ms();
         let today = Local::now().date_naive();
-        let tint: Hsla = rgb(mono.color).into();
+        // The bot's color tints its live indicators only under color
+        // palettes; the monochrome default reads them as neutral ink (the
+        // avatar keeps the bot's color).
+        let tint: Hsla = if crate::theme::accent_is_neutral() {
+            content(0.75)
+        } else {
+            rgb(mono.color).into()
+        };
+        let tint_ink: Hsla = if crate::theme::accent_is_neutral() {
+            content(0.55)
+        } else {
+            tint
+        };
         let views = self
             .owner
             .upgrade()
@@ -638,19 +650,15 @@ impl Monos {
                             .items_center()
                             .gap_1p5()
                             .text_size(px(12.))
-                            .text_color(if matches!(state, "waiting" | "blocked") {
-                                accent_color()
-                            } else {
-                                content(0.55)
-                            })
+                            .text_color(floating::status_ink(state, 0.55))
                             .when(live, |d| {
-                                d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(
-                                    if matches!(state, "waiting" | "blocked") {
-                                        accent_color()
-                                    } else {
-                                        tint
-                                    },
-                                ))
+                                d.child(
+                                    div()
+                                        .size(px(6.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(floating::status_fill(state, mono.color)),
+                                )
                             })
                             .child(div().min_w_0().truncate().child(ticker)),
                     ),
@@ -859,7 +867,7 @@ impl Monos {
                         .text_size(px(11.))
                         .font_features(tabular())
                         .text_color(if running.is_some() {
-                            tint
+                            tint_ink
                         } else {
                             content(0.4)
                         })

@@ -52,6 +52,11 @@ fn folder_color(ix: usize) -> Option<gpui::Hsla> {
 }
 /// Sidebar.tsx's REMINDERS_COLOR, amber-500.
 const REMINDERS_COLOR: u32 = 0xf59e0b;
+/// The Reminders group tint: amber under color palettes, quiet ink in the
+/// strictly monochrome default.
+fn reminders_color() -> gpui::Hsla {
+    crate::theme::chrome(content(0.6), rgb(REMINDERS_COLOR).into())
+}
 
 fn local_ms(at: NaiveDateTime) -> Option<u64> {
     Local
@@ -1074,7 +1079,7 @@ impl Shell {
                         .rounded_sm()
                         .bg(content(0.1))
                         .border_1()
-                        .border_color(rgba(0x4da3f566))
+                        .border_color(crate::theme::accent_color().opacity(0.4))
                         .text_size(px(14.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(content(1.))
@@ -1107,7 +1112,7 @@ impl Shell {
                 .px(px(2.))
                 .rounded_sm()
                 .text_size(px(11.))
-                .text_color(rgb(ACCENT))
+                .text_color(crate::theme::accent_color())
                 .child(
                     icon(
                         if item.kind == "pr" {
@@ -1117,14 +1122,14 @@ impl Shell {
                         },
                         12.,
                     )
-                    .text_color(rgb(ACCENT)),
+                    .text_color(crate::theme::accent_color()),
                 )
                 .when(!compact, |d| d.child(format!("#{}", item.number)))
                 .cursor_pointer()
                 .when(compact, |d| {
                     d.border_b_1()
                         .border_color(gpui::transparent_black())
-                        .hover(|s| s.border_color(rgb(ACCENT)))
+                        .hover(|s| s.border_color(crate::theme::accent_color()))
                 })
                 .when(!compact, |d| d.hover(|s| s.underline()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1163,7 +1168,7 @@ impl Shell {
                 "reminders".into(),
                 "Reminders".into(),
                 "clock",
-                Some(rgb(REMINDERS_COLOR).into()),
+                Some(reminders_color()),
                 *collapsed,
                 sessions,
             ),
@@ -1565,7 +1570,7 @@ impl Shell {
 
     fn classic_group_fill(&self, entry: &Entry) -> gpui::Hsla {
         let color = match entry {
-            Entry::Reminders { .. } => Some(rgb(REMINDERS_COLOR).into()),
+            Entry::Reminders { .. } => Some(reminders_color()),
             Entry::Folder { id, .. } => self.project_groups().folder(id).and_then(|folder| {
                 folder
                     .custom_color

@@ -8,8 +8,22 @@ use std::time::Duration;
 
 /// One wave across the grid, as TerminalSpinner's `native-code-spinner-wave`.
 pub(crate) const SPINNER_PERIOD: Duration = Duration::from_millis(1_200);
-/// Native Code azure, cyan and ice, top row to bottom.
+/// Native Code azure, cyan and ice, top row to bottom, for opt-in color
+/// themes. The strictly monochrome default paints a neutral grey ramp
+/// instead — same luminance steps, no hue — so no chromatic light leaks
+/// into the chrome.
 pub(crate) const SPINNER_ROWS: [u32; 3] = [0x3b82f6, 0x38bdf8, 0x7de3f9];
+/// The spinner's three row tones for the active theme.
+pub(crate) fn spinner_rows() -> [u32; 3] {
+    if !accent_is_neutral() {
+        return SPINNER_ROWS;
+    }
+    if is_light() {
+        [0xc4c4c4, 0x8f8f8f, 0x4a4a4a]
+    } else {
+        [0x6e6e6e, 0xa3a3a3, 0xe3e3e3]
+    }
+}
 
 /// The working spinner turning on the shared clock at `rate`.
 pub(crate) fn spinner(id: impl Into<ElementId>, rate: Rate) -> pulse::Looping {
@@ -21,6 +35,7 @@ pub(crate) fn spinner(id: impl Into<ElementId>, rate: Rate) -> pulse::Looping {
 /// center diagonal peak dimmer.
 pub(crate) fn spinner_at(fraction: f32) -> gpui::Div {
     let phase = fraction * TAU;
+    let rows = spinner_rows();
     div()
         .size(px(12.))
         .flex()
@@ -30,7 +45,7 @@ pub(crate) fn spinner_at(fraction: f32) -> gpui::Div {
                 let wave = (0.5 - 0.5 * (phase - (col + row) as f32 * 0.9).cos()).powf(3.52);
                 let peak = 0.93 * (1. - 0.65 * (col as f32 - row as f32).abs() / 2.);
                 let alpha = 0.07 + peak * wave;
-                let mut color: Hsla = rgb(SPINNER_ROWS[row]).into();
+                let mut color: Hsla = rgb(rows[row]).into();
                 color.a = alpha;
                 div()
                     .size(px(4.))

@@ -519,8 +519,8 @@ impl Conversation {
             .p_3()
             .rounded_lg()
             .border_1()
-            .border_color(tint(FUCHSIA_300, 0.2))
-            .bg(tint(FUCHSIA_300, 0.04))
+            .border_color(menu_tint(FUCHSIA_300, 0.2))
+            .bg(menu_tint(FUCHSIA_300, 0.04))
             .flex()
             .flex_col()
             .gap_2()
@@ -530,7 +530,7 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(icon("share", 16.).text_color(tint(FUCHSIA_300, 0.8)))
+                    .child(icon("share", 16.).text_color(menu_tint(FUCHSIA_300, 0.8)))
                     .child(
                         self.orchestration_plan
                             .as_ref()

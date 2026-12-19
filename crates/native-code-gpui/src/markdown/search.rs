@@ -1,13 +1,18 @@
 use super::*;
 
 pub(crate) fn search_background(current: bool) -> gpui::Hsla {
-    let mut color = if current {
-        accent_color()
-    } else {
-        rgb(0xe2c08d).into()
-    };
-    color.a = if current { 0.62 } else { 0.46 };
-    color
+    if current {
+        let mut color = accent_color();
+        color.a = 0.62;
+        return color;
+    }
+    // A non-current match: quiet ink wash in the monochrome default, the
+    // warm tan while a color palette is active.
+    chrome(content(0.22), {
+        let mut color: gpui::Hsla = rgb(0xe2c08d).into();
+        color.a = 0.46;
+        color
+    })
 }
 pub(crate) fn row_text(row: &MarkdownRow) -> String {
     match &row.part {

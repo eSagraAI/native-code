@@ -19,9 +19,14 @@ pub(super) struct State {
     task: Option<gpui::Task<()>>,
 }
 
-/// Tailwind's orange-400, the colour of the desktop prompt.
+/// Tailwind's orange-400, the colour of the desktop prompt. The strictly
+/// monochrome default paints the prompt in quiet ink instead; opt-in color
+/// palettes keep the orange.
 fn orange(alpha: f32) -> gpui::Hsla {
-    gpui::Hsla::from(gpui::rgb(0xfb923c)).opacity(alpha)
+    crate::theme::chrome(
+        crate::theme::content(alpha),
+        gpui::Hsla::from(gpui::rgb(0xfb923c)).opacity(alpha),
+    )
 }
 
 impl Shell {

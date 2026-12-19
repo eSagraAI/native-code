@@ -12,8 +12,14 @@ use crate::theme::*;
 use gpui::{Hsla, div, prelude::*, px, rgb};
 use native_code_core::artifacts::ArtifactKind;
 
-/// Accent per artifact kind, with AA contrast in light and dark themes.
+/// Tone per artifact kind, with AA contrast in light and dark themes.
+/// The strictly monochrome default reads every kind as quiet ink — the
+/// glyph and the label carry the type, not a hue; opt-in color palettes
+/// keep the per-kind hues.
 pub(crate) fn kind_tone(kind: ArtifactKind) -> Hsla {
+    if accent_is_neutral() {
+        return content(0.75);
+    }
     let light = is_light();
     match kind {
         ArtifactKind::Document => accent_text(),
