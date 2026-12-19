@@ -5605,9 +5605,9 @@ mod menu_tests {
             .update(cx, |c, _, _| {
                 let items = c.capability_menu_items();
                 // A header, one switch row per capability and the Settings note.
-                assert_eq!(items.len(), 5);
+                assert_eq!(items.len(), 1 + Capability::ALL.len() + 1);
                 assert!(matches!(items[0], MenuItem::Header(_)));
-                assert!(matches!(items[4], MenuItem::Note(_)));
+                assert!(matches!(items[items.len() - 1], MenuItem::Note(_)));
                 for (ix, capability) in Capability::ALL.iter().enumerate() {
                     let MenuItem::Action(action) = &items[ix + 1] else {
                         panic!("row {ix} is a switch action");
@@ -5615,8 +5615,9 @@ mod menu_tests {
                     let expected = format!("capability:thread:{}:toggle", capability.id());
                     assert_eq!(action.id.as_ref(), expected.as_str());
                     assert!(action.switch && action.keep_open);
-                    // Global defaults: Browser and Cloud Sandboxes on, Computer Use off.
-                    let on = !matches!(capability, Capability::Computer);
+                    // Global defaults: Browser and Cloud Sandboxes on, Computer
+                    // Use and Vault off.
+                    let on = !matches!(capability, Capability::Computer | Capability::Vault);
                     assert_eq!(
                         action.checked, on,
                         "{capability:?} follows the global default"

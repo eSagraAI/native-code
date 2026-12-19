@@ -199,6 +199,49 @@
   más allá del campo de entrada. El detalle de API, límites y seguridad está en
   [`SANDBOXES.md`](SANDBOXES.md).
 
+## Vault cifrado nativo
+
+- `crates/native-code-core/src/vault/` es el motor: `crypto.rs` (AES-256-GCM
+  con nonce de 96 bits nuevo por escritura, cabecera ligada como AAD; clave
+  maestra de 256 bits envuelta con DPAPI —`CryptProtectData`, solo Windows— o
+  con passphrase maestra vía PBKDF2-HMAC-SHA256 de 600 000 iteraciones;
+  zeroización con `zeroize`), `types.rs` (entradas con nombre, tipo, valor,
+  notas, etiquetas, ámbito global/proyecto, timestamps y último uso; sobre JSON
+  versionado `native-code-vault` v1 con migration hooks), `file.rs` (escritura
+  atómica tmp+sync+rename, `0600` en Unix, detección de manipulación sin
+  sobrescribir el fichero), `service.rs` (máquina de estados
+  bloqueado/desbloqueado, auto-bloqueo por inactividad, CRUD, búsqueda,
+  generador de contraseñas, import/export cifrado opcional, handles de agente
+  con TTL ligados a la sesión, y solicitudes de secreto bloqueantes que espera
+  el worker del bridge hasta que el usuario responde en el formulario nativo),
+  `tools.rs`/`tool_spec.rs` (las tools `vault_*` y su guía).
+- `crates/native-code-core/src/vault_bridge.rs` expone por turno el servidor
+  MCP stdio `vault-mcp` y el CLI `native-code vault …` con el mismo patrón de
+  capability efímera que sandbox (socket loopback, token `SHA-256(secreto:
+  sesión)` en tiempo constante, tramas acotadas); **sin fallback local fuera de
+  un turno**. Los agentes nunca reciben valores: `vault_request` devuelve un
+  handle con caducidad y `vault_exec` inyecta el secreto como variable de
+  entorno o fichero temporal en un comando y redacta el valor de la salida.
+  Al caer el bridge se revocan los handles del turno.
+- `crates/native-code-core/src/capabilities.rs` suma `Vault` al modelo único
+  (override por hilo → Bot → global; **opt-in**: `vault_enabled=false` por
+  defecto en `settings/preferences.rs`). El runtime (`runtime.rs`) arranca el
+  bridge solo si la capacidad efectiva está activa, inyecta el entorno y el
+  `cli_hint` para los transportes sin MCP por turno; `provider.rs`/`acp.rs`
+  inyectan el MCP y las instrucciones como con los demás bridges.
+- `crates/native-code-gpui/src/settings/pages/vault.rs` (Settings → Vault)
+  concentra bloqueo/desbloqueo, estado de seguridad, búsqueda, lista sin
+  valores, revelar/copiar con confirmación, alta/edición/borrado, generador,
+  auto-bloqueo, cambio de passphrase e import/export.
+  `crates/native-code-gpui/src/vault_requests.rs` dibuja el formulario nativo
+  de solicitud de secreto que ven los hilos y Bots (origen, motivo, campo
+  enmascarado con medidor de fuerza, Denegar / Guardar y permitir uso con TTL),
+  sondeando `pending_requests()` y resolviendo con `resolve_request`.
+- El servicio global se inicializa en `shell.rs` bajo `<data dir>/vault`
+  (`vault::init_global`), junto a sandbox/browser/computer. El modelo de
+  amenaza, el formato de fichero, los permisos y los límites están en
+  [`VAULT.md`](VAULT.md).
+
 ## Proveedores y transporte
 
 Los transportes viven en `crates/native-code-core/src/provider/` y reutilizan la

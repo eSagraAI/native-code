@@ -45,6 +45,8 @@ pub mod tool;
 pub mod transcript;
 pub mod usage;
 pub mod user_links;
+pub mod vault;
+pub mod vault_bridge;
 pub mod visual;
 pub mod visual_bridge;
 

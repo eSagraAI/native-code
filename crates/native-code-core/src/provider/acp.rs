@@ -120,6 +120,10 @@ impl Protocol {
             {
                 list.extend(sandbox.iter().cloned());
             }
+            if let Some(vault) = crate::vault_bridge::acp_servers(&settings.environment).as_array()
+            {
+                list.extend(vault.iter().cloned());
+            }
         }
         if let (Some(list), Some(app)) = (
             servers.as_array_mut(),

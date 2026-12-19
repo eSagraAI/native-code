@@ -526,6 +526,7 @@ impl Shell {
                 browser: self.workspace.preferences.browser_enabled,
                 computer: self.workspace.preferences.computer_use_enabled,
                 sandbox: self.workspace.preferences.sandbox_enabled,
+                vault: self.workspace.preferences.vault_enabled,
             },
         );
         native_code_core::computer::configure_global(native_code_core::computer::ComputerConfig {
@@ -893,6 +894,7 @@ mod tests {
             "settings-nav-connections",
             "settings-nav-appearance",
             "settings-nav-keybindings",
+            "settings-nav-vault",
             "settings-nav-chat",
             "settings-nav-computer-use",
             "settings-nav-providers",
