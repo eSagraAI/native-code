@@ -200,20 +200,10 @@ Settings → General:
 
 ## Capturas
 
-- `docs/screenshots/dock-dark.png` — dock expandido (oscuro), sin marco negro,
-  con hilos, Bots, no leídos y composer.
-- `docs/screenshots/dock-light.png` — dock expandido en tema claro.
-- `docs/screenshots/dock-pill-dark.png` — dock en píldora.
-- `docs/screenshots/dock-composer-dark.png` — composer con foco, texto y botón
-  de envío activo.
-- `docs/screenshots/thread-popup-dark.png` — popup de hilo movido y
-  redimensionado, con conversación, estado y composer.
-- `docs/screenshots/bot-chat-dark.png` y `docs/screenshots/bot-chat-light.png`
-  — conversación de Bot en ventana flotante, con estado y stop.
-- `docs/screenshots/dock-idle-hover-dark.png` — dock idle revelado por hover
-  sobre fondo claro sólido (sin marco negro ni banda).
-- `docs/screenshots/dock-focus-dark.png` — dock expandido con hilos y Bots
-  sobre fondo claro sólido tras la corrección de foco.
+Las capturas de verificación (dock expandido en oscuro y claro, píldora,
+composer con foco, popup de hilo, conversación de Bot, dock idle revelado por
+hover y dock tras la corrección de foco) son locales y no se versionan en el
+repositorio público.
 
 ## Verificación
 

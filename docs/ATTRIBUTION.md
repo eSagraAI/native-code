@@ -11,16 +11,6 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   compartidos.
 - `crates/native-code-gpui/` — shell de escritorio nativo en GPUI.
 - `crates/mobile-link/` — enlace con la app móvil (transporte y empaquetado).
-- `mobile/` — app móvil Expo/React Native recuperada del proyecto original
-  (con su propio `package.json`, lockfile y licencia de plantilla). Depende de
-  `crates/mobile-link`; sus identificadores y textos siguen siendo heredados
-  (pendiente de F4). El README conserva el texto original en inglés con una
-  nota de estado en español.
-- `host/` — instantánea del host remoto Node.js/TypeScript del proyecto
-  original, conservada como fuente para F4. No es autónoma todavía: importa
-  módulos TypeScript de la antigua app web (`../src/`), que no están en este
-  repositorio. Ver [`host/README.md`](../host/README.md) y
-  [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 - `vendor/gpui-pre*` — framework GPUI 0.3.9 fijado y parcheado (Apache-2.0),
   materializado desde `scripts/gpui-fork/` (upstream y parches versionados; ver
   [`GPUI_FORK.md`](GPUI_FORK.md)).
@@ -69,6 +59,10 @@ Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 - La infraestructura de publicación y actualizaciones (feed R2, firma con CLI
   de Tauri, workflows de release) y el script de prueba SSH
   `scripts/test-remote-ssh.py` (se adaptará al recuperar el host en F4).
+- Los componentes heredados aún sin adaptar: la app móvil Expo/React Native
+  (`mobile/`) y el host remoto Node.js/TypeScript (`host/`). Se mantienen fuera
+  del árbol público (`.gitignore`) hasta abordarlos en F4; ver
+  [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
 - Los módulos TypeScript compartidos que necesitaría `host/` para compilar
   (`src/integrations/harness/`, `src/features/connections/model/`, etc.).
 
@@ -105,4 +99,5 @@ F0 completó el rebranding interno según el
 `native-code`, variables `NATIVE_CODE_*` y app id `ai.esagra.nativecode`. Los
 identificadores originales (`monocode-*`, `MONOCODE_*`, `dev.usemono.gpui`, etc.)
 solo permanecen en atribución, historial, compatibilidad explícita y los
-componentes `mobile/`/`host/` pendientes de F4, según la allowlist del ADR 0007.
+componentes `mobile/`/`host/` pendientes de F4 (excluidos del árbol público),
+según la allowlist del ADR 0007.

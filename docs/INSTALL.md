@@ -1,8 +1,8 @@
 # Instalación y compilación (Windows primero)
 
-Native Code todavía no publica binarios propios: el repositorio es privado y no
-tiene pipeline de releases (ver [`ROADMAP.md`](ROADMAP.md), fase F5). Esta guía
-explica cómo compilarlo y ejecutarlo desde el código fuente.
+Native Code todavía no publica binarios propios: no hay pipeline de releases
+(ver [`ROADMAP.md`](ROADMAP.md), fase F5). Esta guía explica cómo compilarlo y
+ejecutarlo desde el código fuente.
 
 > **Plataforma objetivo actual: Windows 10/11 x64.** El desarrollo y la
 > verificación se centran en Windows. Las secciones de macOS y Linux se

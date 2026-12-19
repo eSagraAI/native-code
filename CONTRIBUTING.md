@@ -1,6 +1,6 @@
 # Contribuir a Native Code
 
-Native Code es un proyecto privado en construcción. Esta guía resume las reglas
+Native Code es un proyecto en construcción. Esta guía resume las reglas
 para trabajar en el repositorio sin romper la base nativa ni el flujo de
 integración.
 
@@ -18,8 +18,8 @@ integración.
   local (`npm run check`) y, opcionalmente, el hook `pre-push`. No se añaden
   workflows ni archivos en `.github/workflows/`.
 - **Raíz sin dependencias npm**: `package.json` en la raíz solo contiene scripts
-  Node.js con módulos integrados. `mobile/` tiene su propio proyecto npm y no se
-  instala desde la raíz. `host/` es una fuente heredada pendiente de F4.
+  Node.js con módulos integrados. Los componentes heredados sin adaptar (app
+  móvil y host remoto) quedan fuera de este repositorio hasta F4.
 - **Cambios pequeños y verificables**: mejor varios PRs pequeños que uno grande
   que mezcle fases.
 
@@ -168,11 +168,11 @@ sale de tu máquina y debe quedar registrada en el PR y, cuando corresponda, en
   rebase) y se borra la rama al mergear.
 - Issues activados, wiki desactivada y etiquetas `area:*`, `type:*` e
   `integration`.
-- **Protección de rama**: el repositorio es privado gratuito y GitHub devolvió
-  un `403` al intentar activarla en `main`. Hasta que haya plan de pago o el
-  repo sea público, la protección es procedimental: todo cambio en `main` entra
-  por PR de integración desde `dev` con la plantilla y la verificación
-  registrada.
+- **Protección de rama**: mientras el repositorio era privado gratuito, GitHub
+  devolvió un `403` al intentar activarla en `main`. Al ser público se puede
+  activar desde Settings → Branches; hasta entonces la protección es
+  procedimental: todo cambio en `main` entra por PR de integración desde `dev`
+  con la plantilla y la verificación registrada.
 
 ## Issues
 

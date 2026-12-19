@@ -319,8 +319,8 @@ Driver 0.76.3 (Notepad en background: snapshot UIA + PNG, type con readback,
 click UIA, foco preservado, preview en vivo y parada; modo Bounded), tests de
 capabilities, UI real en Windows (Settings → Computer Use, toggle, instalación
 gestionada verificada, PiP en vivo, Browser hub/pestaña por hilo y Bot, composer
-Tools), fmt, Clippy, `check:fast` y build `native-dev`. Capturas en
-`docs/screenshots/computer-*.png`.
+Tools), fmt, Clippy, `check:fast` y build `native-dev`. Capturas locales no
+versionadas en el repositorio.
 
 ## Limitaciones conocidas
 

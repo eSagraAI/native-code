@@ -108,8 +108,8 @@ El visor ofrece:
   con nombre sugerido) y eliminar con confirmación;
 - actualización en vivo mientras el hilo sigue publicando.
 
-Capturas reales con el fixture aislado:
-`docs/screenshots/artifacts-dark.png` y `docs/screenshots/artifacts-light.png`.
+Capturas reales locales con el fixture aislado (no versionadas en el
+repositorio).
 
 `Esc` cierra el visor. La exportación usa la extensión adecuada (`md`, `rs`,
 `mmd`, `js`, `png`…).

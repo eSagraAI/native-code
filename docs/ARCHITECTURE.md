@@ -49,8 +49,6 @@
 | `crates/native-code-core/` | Motor: transportes de proveedores, persistencia, cuentas, Git/archivos, conexiones remotas y servicios compartidos. Sin dependencia de GPUI ni Tauri. |
 | `crates/native-code-gpui/` | Shell nativo GPUI: composer, transcript, editor, ajustes, terminal, visuales y UI de plataforma. Incluye el workspace Cargo raíz (`Cargo.toml` + `Cargo.lock`). |
 | `crates/mobile-link/` | Transporte/encriptación del enlace con la app móvil; dependencia de `native-code-core`. |
-| `mobile/` | App móvil Expo/React Native heredada que usa `crates/mobile-link`. Tiene su propio proyecto npm; no interviene en el build de escritorio. Estado en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md). |
-| `host/` | Fuente heredada del host remoto Node.js/TypeScript. No es autónoma (importa módulos de la antigua app web) y no forma parte del build de escritorio; se decidirá en F4. |
 | `vendor/gpui-pre/` | Framework GPUI (`gpui-pre` 0.3.9) con parches locales y guardas de dependencias. |
 | `vendor/gpui-pre-apple/`, `-linux/`, `-windows/`, `-macos/` | Backends de plataforma de GPUI fijados a la misma instantánea de Zed. |
 | `assets/branding/` | Identidad visual de Native Code: SVG fuente, iconos ICO/ICNS/PNG, plantilla de barra de menú y entitlements. |
@@ -450,14 +448,10 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
 - El icono Liquid Glass `Assets.car` de macOS 26 se generará cuando se verifique
   el port de macOS (F6); el bundle actual usa el `icon.icns` propio.
 - El aprovisionamiento SSH del host remoto (`crates/native-code-core/src/remote/ssh.rs`)
-  descarga paquetes del host desde los releases del proyecto original. La
-  fuente de `host/` se conserva, pero no es compilable de forma autónoma porque
-  importa módulos TypeScript de la antigua app web; la función remota queda
-  pendiente de desacoplar el host o reescribirlo en Rust (F4).
-- `mobile/` conserva identificadores, copy y configuración heredados
-  (`monocode-mobile`, `com.hardbeat920.monocode-mobile`); su suite de tests
-  apunta a `../tests/mobile/watchFrames.test.ts`, que dependía de `src/` y no se
-  recuperó (F4).
+  descarga paquetes del host desde los releases del proyecto original. El host
+  remoto heredado (`host/`) y la app móvil (`mobile/`) no forman parte de este
+  repositorio público (excluidos en `.gitignore`); la función remota queda
+  pendiente de adaptarlos o reescribirlos en Rust (F4).
 - Los identificadores heredados permitidos tras F0 están acotados en la
   allowlist del [`ADR 0007`](adr/0007-nomenclatura-y-datos-native-code.md).
 - Los bundles del editor y de ajustes se regeneran desde el proyecto Node

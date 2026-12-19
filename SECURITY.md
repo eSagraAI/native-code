@@ -1,6 +1,6 @@
 # Seguridad
 
-Native Code es un proyecto **privado** en desarrollo. Si encuentras una
+Native Code es un proyecto en desarrollo activo. Si encuentras una
 vulnerabilidad o un problema de seguridad:
 
 1. No abras un issue público con detalles explotables.

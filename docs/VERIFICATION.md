@@ -5,6 +5,15 @@ certificación de todas las funciones: las pruebas Rust y de scripts son
 automáticas y reproducibles; lo que no se ha ejecutado se indica como
 **pendiente** o **no ejecutado**.
 
+> **Nota de publicación:** al preparar el repo para hacerse público se
+> sustituyeron por placeholders los identificadores reales de infraestructura
+> (IDs de sandbox/snapshot de Instabox y PIDs del equipo de verificación). Las
+> capturas de prueba (`docs/screenshots/`), la app móvil (`mobile/`) y el host
+> remoto (`host/`) se han excluido del árbol público mediante `.gitignore`; las
+> capturas que mostraban rutas locales (`C:\Users\…`) o estado de ventanas del
+> equipo se retiraron y el resto son locales/no versionadas. Los resultados
+> descritos se mantienen tal cual se ejecutaron.
+
 Última actualización: **2026-12-17**.
 
 ## Servidor MCP externo (`native-code mcp serve`) (2026-12-17)
@@ -65,10 +74,10 @@ identificadores internos (`monos.*`, `mono-roster`, `<datos>/monos/`).
 | Tests GPUI (sandbox) | `cargo test … --bin native-code -- sandbox` | **OK** — 7/7, incluido `sandbox_page_lists_every_provider_with_its_connection_form` y los tints de estado migrados a los tokens semánticos. |
 | Build | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev` | **OK** — binario `crates/native-code-gpui/target/native-dev/native-code.exe`. |
 | Renombrado visible | `grep` de control sobre `mobile/src` y literales de `crates/` | **OK** — no queda ninguna cadena visible con «Mono(s)»; los restantes son identificadores, comentarios, fixtures de tests y la marca «Monocode» (fuera de alcance). `node scripts/check-repo.mjs` **OK** — 4/4, incluidos los 287 enlaces Markdown tras el renombrado a `docs/BOTS.md`. |
-| UI real (oscuro/claro) | Instancia aislada con `NATIVE_CODE_DATA_DIR` temporal + `--dev-data --cwd` sobre un repo Git de demostración, controlada con las tools Computer Use en modo background-only | **OK** — **Computer Use** muestra la nueva jerarquía (tarjeta **Status** con badge de salud + toggle, **Controls**, overrides por hilo/Bot y secciones avanzadas colapsadas) y **Providers** las tarjetas por proveedor con badge **Available**/**Not installed**, en oscuro y en claro (tema cambiado desde Settings → Appearance). Capturas en [`screenshots/settings-computer-use-dark.png`](screenshots/settings-computer-use-dark.png), [`settings-computer-use-light.png`](screenshots/settings-computer-use-light.png), [`settings-providers-dark.png`](screenshots/settings-providers-dark.png) y [`settings-providers-light.png`](screenshots/settings-providers-light.png). |
+| UI real (oscuro/claro) | Instancia aislada con `NATIVE_CODE_DATA_DIR` temporal + `--dev-data --cwd` sobre un repo Git de demostración, controlada con las tools Computer Use en modo background-only | **OK** — **Computer Use** muestra la nueva jerarquía (tarjeta **Status** con badge de salud + toggle, **Controls**, overrides por hilo/Bot y secciones avanzadas colapsadas) y **Providers** las tarjetas por proveedor con badge **Available**/**Not installed**, en oscuro y en claro (tema cambiado desde Settings → Appearance). Capturas locales no versionadas; las capturas de la sección Computer Use se retiraron al publicar el repo porque mostraban rutas locales del equipo de verificación. |
 | Tests host (vitest) | `npx -y vitest run host/git-worktrees.test.ts` | **No ejecutado** — el worktree no tiene `node_modules` ni el árbol `src/` que importan `host/engine.ts` y `host/providers.ts` (imports colgados heredados del repo original, preexistente). Los regex `/^(mc\|nc)\/[a-z0-9]{8}$/` se verificaron manualmente con `node` (aceptan `nc/12345678` y el legado `mc/12345678`, rechazan el resto). Si el árbol `src/` externo se reintegra, `namedWorktreeBranch` debe emitir también el prefijo `nc/`. |
 | Límite de UI | Scroll y atajos de teclado sobre `Zed::Window` en background-only | **No ejecutado** — el driver no entrega rueda ni chords en background sobre ventanas GPUI (limitación ya documentada); para las capturas se redimensionó la ventana aislada por PowerShell (`SetWindowPos`) en lugar de hacer scroll. |
-| Limpieza | `Stop-Process -Id <pid>` (PID propio de la instancia aislada) + borrado del directorio temporal | **OK** — no se tocó ningún proceso `native-code.exe` del usuario (PIDs <eliminados>, del checkout principal, siguen vivos). |
+| Limpieza | `Stop-Process` sobre el PID propio de la instancia aislada + borrado del directorio temporal | **OK** — no se tocó ningún proceso `native-code.exe` del usuario (los del checkout principal siguieron vivos). |
 
 ## Revisión de Bots (Monos) (2026-12-17)
 
@@ -85,13 +94,13 @@ binario se compiló en `native-dev`.
 | Tests GPUI de Bots | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev --bin native-code monos::tests:: -- --test-threads=1` | **OK** — 52/52, incluidos los tres tests nuevos de `monos.*`/diario/tarjetas, límite de sub-agentes y alcance multi-proyecto. |
 | Test UI de Settings | `cargo test ... --bin native-code settings::layout_tests::mono_mascot_is_beside_name_and_sidebar_switch_stays_visible` y `settings::layout_tests::archived_bots_list_in_their_own_settings_group_with_restore` | **OK** — 1/1 y 1/1. |
 | Build | `cargo build --manifest-path crates/native-code-gpui/Cargo.toml --bin native-code --profile native-dev` | **OK**. |
-| UI real (oscuro/claro) | Instancia aislada con `NATIVE_CODE_DATA_DIR` temporal y `--dev-data`; bot creado desde **New bot**, menú contextual del Bot | **OK** — el menú muestra **Archive bot** en oscuro y claro; al pulsarlo el Bot sale del rail y su pestaña deja de estar activa. Capturas reales en [`screenshots/mono-options-dark.png`](screenshots/mono-options-dark.png) y [`screenshots/mono-options-light.png`](screenshots/mono-options-light.png). |
+| UI real (oscuro/claro) | Instancia aislada con `NATIVE_CODE_DATA_DIR` temporal y `--dev-data`; bot creado desde **New bot**, menú contextual del Bot | **OK** — el menú muestra **Archive bot** en oscuro y claro; al pulsarlo el Bot sale del rail y su pestaña deja de estar activa. Capturas reales locales no versionadas. |
 | Límite de UI | Scroll del modal de ajustes del Bot | **No ejecutado en desktop** — el driver en modo background-only no entrega rueda sobre `Zed::Window`; la sección **Tools** y el selector de sub-agentes se verificaron por accesibilidad (AX) y por tests GPUI. |
-| Limpieza | Procesos de la instancia aislada terminados por PID propio y directorio temporal borrado | **OK** — no se tocó el proceso `native-code.exe` del usuario (PID <eliminado>). |
+| Limpieza | Procesos de la instancia aislada terminados por PID propio y directorio temporal borrado | **OK** — no se tocó el proceso `native-code.exe` del usuario. |
 
 ## Resultados de Cloud Sandboxes / Instabox (2026-12-17)
 
-Pasada sobre `mc/native-4245140731174142-1797497990926` (desde `main`
+Pasada sobre un worktree aislado (desde `main`
 `a08d7dd`) con la API real de Instabox y la conexión ya guardada por el usuario
 en Settings (la API key no se leyó, mostró ni pidió; el smoke usó una copia
 temporal de `providers.json` y se borró al terminar). El template por defecto
@@ -123,7 +132,7 @@ usuario se enviaba como `templateId` y la API respondía `unknown template`.
 | Smoke real: borrar | `sandbox delete --json '{"provider":"instabox","id":"m_ejemplo00000000000000000"}'` y `list` posterior | **OK** — `{"provider":"instabox","id":"m_ejemplo00000000000000000","deleted":true,"note":"The sandbox and its disk were removed at the provider."}`; `list` devuelve `{"count":0,"sandboxes":[],"next":"No sandboxes yet: sandbox_create needs a connected provider."}`. |
 | Plantilla inválida | CLI `sandbox create --json '{"provider":"instabox","template":"unknown-template"}'` tras borrar el sandbox | **OK** — rechazado sin crear nada (`exit=1`): `Instabox (400): unknown template "unknown-template"; templates your plan can create from: agent-browser, android, ci, omarchy (GET /v1/templates lists every template this server offers) Creatable templates on this server: agent-browser, android, base, ci, dev, gpu, gpu-inference, gpu-metal, gpu-metal-inference, herdr, macos, mini, minimal, omarchy, orca, t3, universal, windows. Change Default template in Settings -> Sandbox Providers, or pass template.` El `list` posterior sigue en `count: 0`. |
 | CLI sin capability de turno | binario del worktree con `NATIVE_CODE_DATA_DIR=<tmp>` y `NATIVE_CODE_SANDBOX_*` sin definir | **OK** — `sandbox providers/list/create/status/exec/upload/download/stop/delete` funcionan desde terminal leyendo la copia temporal de `providers.json`; nunca se imprimió la API key. |
-| Limpieza | `sandbox delete` + `list` vacío + borrado de `$TEMP/nc-sandbox-smoke` y ficheros temporales de la API | **OK** — sin sandbox de prueba en Instabox y sin copias de `providers.json` en temporales; no se tocó el proceso `native-code.exe` del usuario (PID <eliminado>) ni se cerró ningún hilo. |
+| Limpieza | `sandbox delete` + `list` vacío + borrado de `$TEMP/nc-sandbox-smoke` y ficheros temporales de la API | **OK** — sin sandbox de prueba en Instabox y sin copias de `providers.json` en temporales; no se tocó el proceso `native-code.exe` del usuario ni se cerró ningún hilo. |
 
 Notas de la pasada: el smoke real corrió con el binario `native-dev` del
 worktree; el `list` vacío y el error de plantilla inválida se repitieron con el
@@ -350,17 +359,12 @@ versión reiniciada a `0.1.0`. Resultados observados:
 
 ### Capturas de la UI
 
-Pantalla vacía con la marca nueva en tema oscuro (`empty-session-brand`):
-
-![Pantalla vacía en tema oscuro](screenshots/f1-empty-dark.png)
-
-La misma vista en tema claro tras cambiar el tema en Settings → Appearance:
-
-![Pantalla vacía en tema claro](screenshots/f1-empty-light.png)
-
-En ambas capturas se comprueba que el icono `N_` mantiene contraste sobre las
-dos superficies, que el acento claro no pierde legibilidad y que el layout de
-la pantalla vacía sigue centrando título y composer sin recortes.
+Se verificó la pantalla vacía con la marca nueva en tema oscuro
+(`empty-session-brand`) y en tema claro tras cambiar el tema en
+Settings → Appearance. En ambas capturas se comprueba que el icono `N_`
+mantiene contraste sobre las dos superficies, que el acento claro no pierde
+legibilidad y que el layout de la pantalla vacía sigue centrando título y
+composer sin recortes. Las capturas son locales y no se versionan.
 
 ### Corrección del halo de esquinas
 
@@ -435,7 +439,7 @@ de proyectos:
 | Formato y Clippy | `cargo fmt --check` y `cargo clippy --locked … --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
 | Tests de `native-code-core` | `cargo test --locked … -p native-code-core --profile native-dev` | **OK** — 666 correctos, 0 fallos, 2 ignorados. |
 | Tests GPUI dirigidos | `monos::avatar::tests`, `settings::layout_tests`, `settings::`, `sidebar_list`, `shell::classic_surface_tests` (`--test-threads=1`) | **OK** — 1 + 3 + 26 + 9 + 17 correctos, 0 fallos. |
-| Arranque y UI real (Windows) | binario `native-dev` con datos aislados; captura de la pantalla vacía y del chat de Bot | **OK** — sidebar y ajustes muestran «Bots», «New bot», «Avatar»; el avatar vectorial se dibuja con color propio; la barra inferior de proyectos ya no aparece; el logo de la pantalla vacía no muestra líneas blancas arriba. Captura en [`screenshots/bots-empty-dark.png`](screenshots/bots-empty-dark.png). |
+| Arranque y UI real (Windows) | binario `native-dev` con datos aislados; captura de la pantalla vacía y del chat de Bot | **OK** — sidebar y ajustes muestran «Bots», «New bot», «Avatar»; el avatar vectorial se dibuja con color propio; la barra inferior de proyectos ya no aparece; el logo de la pantalla vacía no muestra líneas blancas arriba. Captura local no versionada. |
 | Suite completa | `npm run check` | **OK** — ~640 s; higiene (80 archivos obligatorios, 218 enlaces en 33 Markdown), deriva de editor y fork GPUI, scripts 14 correctos + 2 omitidos (macOS), `native-code-core` 666 correctos (2 ignorados), `native-code-gpui` 857 correctos + 3 de integración, `cargo fmt --check` y Clippy estricto sin avisos. La primera pasada detectó una expectativa obsoleta del índice de avatar (`project-mascot-3`, ahora `brain`); corregida y reintentada en verde. |
 
 La captura final (`docs/screenshots/bots-empty-dark.png`) corresponde al chat
@@ -455,7 +459,7 @@ las integraciones F0–F6) porque el `dev` local (`6834258`) aún no contenía
 | Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias (también ejecutado tras el último ajuste). |
 | Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos, reejecutado tras el ajuste final de contraste. |
 | Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario actualizado; la app arrancó con `NATIVE_CODE_DATA_DIR` aislado y `--dev-data`. |
-| UI real en Windows (oscuro y claro) | app con datos aislados, tema oscuro por defecto y cambio a claro desde Settings → Appearance | **OK** — atmósfera cian/azul y reflejo superior en la tarjeta, marca `N_` con anillo orbital y rótulo `LOCAL AGENT WORKSPACE`, composer con halo de foco y botón de envío en acento con texto oscuro; en claro, el rótulo usa el acento oscurecido para AA. Capturas en [`screenshots/ui-evolution-dark.png`](screenshots/ui-evolution-dark.png) y [`screenshots/ui-evolution-light.png`](screenshots/ui-evolution-light.png). |
+| UI real en Windows (oscuro y claro) | app con datos aislados, tema oscuro por defecto y cambio a claro desde Settings → Appearance | **OK** — atmósfera cian/azul y reflejo superior en la tarjeta, marca `N_` con anillo orbital y rótulo `LOCAL AGENT WORKSPACE`, composer con halo de foco y botón de envío en acento con texto oscuro; en claro, el rótulo usa el acento oscurecido para AA. Capturas locales no versionadas. |
 | Contraste AA | cálculo WCAG de los pares nuevos | **OK** — acento oscuro `#4DA3F5` sobre tarjeta (6,63:1); acento claro `#0F6FCB` sobre papel (4,67:1); tinta negra sobre acento oscuro (7,87:1); tinta blanca sobre acento claro (5,05:1); rótulo azul/cian oscuro sobre tinta (≈6,6:1) y acento oscurecido en claro sobre la tarjeta (6,07:1). |
 | Tests GPUI dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1 <filtro>` | **OK** — `theme::` (2), `composer_uses_react_surface` (1), `first_submit_moves_the_painted_composer` (1), `ink_field::` (4), `session_mark::` (1), `expanded_user_chunks_paint_one_aligned_bubble` (1), `btw::` (3), `classic_surface_tests` (17), `queue_entrances_slide_above` (1), `combined_picker_paints_effort` (1), `composer_placeholder_stays_still_at_fractional_scale` (1), `focused_navigation_trailing_items` (1) y `title_tabs_draw_their_own_session_marks` (1). |
 | Suite completa | `npm run check` | **OK** — 882,69 s, exit 0 (`[check] Comprobación completa: OK`); `native-code-core` 666 correctos (2 ignorados), `native-code-gpui` 857 correctos + 3 de integración, scripts 14 correctos + 2 omitidos, formato y Clippy sin avisos. Se ejecutó antes del último ajuste cromático del rótulo (`accent_text`); tras ese ajuste se repitieron formato, Clippy estricto, `theme::` (2), `composer_uses_react_surface` (1) y `npm run check:fast`. |
@@ -472,7 +476,7 @@ revisión crítica de las capturas de la primera pasada.
 | Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
 | Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario actualizado en el worktree. |
 | Tests GPUI dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1 <filtro>` | **OK** — `theme::` (2), `composer_motion_tests` (5), `follow_up::` (12/12 de la ejecución completa: 43 correctos + 1 test de shell corregido y reverificado), `btw::` (3) y `shell::tests::new_boxy_layout_runs_the_sidebar_and_workspace_full_height` (1). Se actualizaron los tests que fijaban el radio 12 y el borde antiguo del composer para leer `COMPOSER_RADIUS` y `composer_border(true)`; `btw` comparte ahora el mismo radio. Los filtros `send_morph` y `empty-session` no tienen tests propios. |
-| UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` aislado y `--dev-data`, temas oscuro y claro | **OK** — campo de puntos difuminado tras el hero, anillo único con resplandor y subtítulo, composer con borde neutro en reposo y acento al enfocar, controles fantasma. Capturas actualizadas en [`screenshots/ui-evolution-dark.png`](screenshots/ui-evolution-dark.png) y [`screenshots/ui-evolution-light.png`](screenshots/ui-evolution-light.png). |
+| UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` aislado y `--dev-data`, temas oscuro y claro | **OK** — campo de puntos difuminado tras el hero, anillo único con resplandor y subtítulo, composer con borde neutro en reposo y acento al enfocar, controles fantasma. Capturas actualizadas locales no versionadas. |
 
 ## Resultados del hub del sidebar derecho (2026-12-16)
 
@@ -488,7 +492,7 @@ sidebar de Bots no cambian de flujo.
 | Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario `native-code.exe` actualizado en el worktree. |
 | Tests unitarios y de UI del hub | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev hub -- --test-threads=1` | **OK** — 5 correctos: registro/filtrado del terminal y acciones de pestaña en `hub::tests`; apertura en hub, ida y vuelta con Files/Changes/History, Threads/Terminal/Agent Settings y ausencia de hub en clásico en `shell::hub_tests`. |
 | Tests de módulos tocados | `cargo test ... "shell::"` y `cargo test ... "right_panel::"` | **OK** — `shell::` 243 correctos, 0 fallos (incluye layout rounded/boxy, sidebar clásico, paneles, terminal en panel, atajos, Mono y tabs); `right_panel::` 1 correcto. Se actualizó el umbral de etiqueta de pestaña (nuevo botón Hub de 26px) y la posición del primer control en el corner boxy. |
-| UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` temporal y `--dev-data --cwd` sobre un proyecto Git de demostración | **OK** — el toggle `Ctrl+Shift+B` abre el hub centrado con el rótulo `Workspace tools` y seis acciones (`Open Files`, `Open Changes`, `Open History`, `Open Threads`, `Open Terminal`, `Open Agent Settings`); `Open Files` abre Explorer y el botón de inicio de la barra superior devuelve al hub; tema claro cambiado desde Settings → Appearance. Capturas en [`screenshots/hub-dark.png`](screenshots/hub-dark.png) y [`screenshots/hub-light.png`](screenshots/hub-light.png). |
+| UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` temporal y `--dev-data --cwd` sobre un proyecto Git de demostración | **OK** — el toggle `Ctrl+Shift+B` abre el hub centrado con el rótulo `Workspace tools` y seis acciones (`Open Files`, `Open Changes`, `Open History`, `Open Threads`, `Open Terminal`, `Open Agent Settings`); `Open Files` abre Explorer y el botón de inicio de la barra superior devuelve al hub; tema claro cambiado desde Settings → Appearance. Capturas locales no versionadas. |
 | No ejecutado en esta pasada | `npm run check` completo y `npm run build` (release) | **No ejecutado** — se cubrieron formato, Clippy estricto, `check:fast` y los tests dirigidos de shell/panel/hub; la suite completa y el build release quedan como verificación de integración. |
 ## Resultados del pulido del chat y avisos OMP (2026-12-16)
 
@@ -515,22 +519,10 @@ core/GPUI y las comprobaciones estáticas completas (`fmt`, `clippy` y
 
 ### Capturas de la UI
 
-Antes, con el transcript OMP crudo (fixture `--chat-fixture` en el binario de
-`main` sobre los mismos datos aislados):
-
-![Transcript OMP antes del pulido](screenshots/chat-polish-before-dark.png)
-
-Después, tarjetas semánticas en tema oscuro:
-
-![Transcript OMP con tarjetas semánticas](screenshots/chat-polish-dark.png)
-
-Detalle desplegado (comando multilínea y salida):
-
-![Tarjeta de trabajo en segundo plano desplegada](screenshots/chat-polish-expanded-dark.png)
-
-La misma vista en tema claro:
-
-![Transcript OMP con tarjetas semánticas en tema claro](screenshots/chat-polish-light.png)
+Se comparó el transcript OMP crudo (fixture `--chat-fixture` en el binario de
+`main` sobre los mismos datos aislados) con las tarjetas semánticas en tema
+oscuro, el detalle desplegado (comando multilínea y salida) y la misma vista en
+tema claro. Las capturas son locales y no se versionan.
 
 ## Resultados de Artifacts nativos (2026-12-16)
 
@@ -549,11 +541,8 @@ principal izquierdo y en el riel clásico, no en el hub derecho.
 | Compilación de desarrollo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — binario actualizado tras el último cambio de vista. |
 | UI real en Windows (oscuro y claro) | app del worktree con `NATIVE_CODE_DATA_DIR` aislado y `--artifact-fixture`; cambio a claro desde Settings → Appearance | **OK** — el sidebar izquierdo muestra `Artifacts` con icono, contador `5` y selección activa junto a New/Inbox/Notes/Automations; abre la biblioteca con alcance Project, cabecera `Back` y pestaña `Artifacts`; el visor muestra lista, preview real, versiones, selector Preview/Source, acciones y metadatos sin truncar el título; ambos temas mantienen contraste AA. |
 
-Capturas reales con el fixture aislado:
-
-![Visor de Artifacts nativo en tema oscuro](screenshots/artifacts-dark.png)
-
-![Visor de Artifacts nativo en tema claro](screenshots/artifacts-light.png)
+Capturas reales locales (no versionadas) con el fixture aislado, en tema oscuro
+y claro.
 
 No se ejecutó `npm run check` completo en esta pasada (la suite GPUI tarda
 ~15 min); se ejecutaron los tests dirigidos de core/GPUI, `fmt`, `clippy`
@@ -584,33 +573,12 @@ página fixture servida en `http://127.0.0.1:8765/index.html`.
 
 ### Capturas reales
 
-Sidebar con la fixture renderizada y una interacción completada (tema oscuro):
-
-![Navegador integrado en tema oscuro](screenshots/browser-sidebar-dark.png)
-
-Escritura real en el campo de la página (`Native Code 123`):
-
-![Input de página escribiendo](screenshots/browser-input-dark.png)
-
-Vista flotante en vivo compartiendo el mismo navegador (tema oscuro):
-
-![Vista flotante del navegador en tema oscuro](screenshots/browser-pip-dark.png)
-
-Navegador en sidebar y vista flotante restaurada tras reiniciar (tema claro):
-
-![Navegador en sidebar y vista flotante en tema claro](screenshots/browser-pip-light.png)
-
-Sidebar en tema claro:
-
-![Navegador integrado en tema claro](screenshots/browser-sidebar-light.png)
-
-Selección de región para anotar:
-
-![Overlay de anotación de región](screenshots/browser-annotation-light.png)
-
-Anotación enviada al composer del hilo actual (chip + contexto + foco):
-
-![Anotación adjuntada al composer](screenshots/browser-annotation-sent-light.png)
+Se verificaron en capturas locales (no versionadas): sidebar con la fixture
+renderizada y una interacción completada (oscuro), escritura real en el campo
+de la página (`Native Code 123`), vista flotante en vivo compartiendo el mismo
+navegador (oscuro), navegador en sidebar y vista flotante restaurada tras
+reiniciar (claro), sidebar en claro, selección de región para anotar y anotación
+enviada al composer del hilo actual (chip + contexto + foco).
 
 ## Resultados de To-dos nativos (2026-12-16)
 
@@ -637,9 +605,7 @@ carriles, dos proyectos, tags, prioridades y un hilo vinculado real.
 
 ### Capturas de la UI
 
-![Tablero de To-dos en tema oscuro](screenshots/todos-dark.png)
-
-![Tablero de To-dos en tema claro](screenshots/todos-light.png)
+Capturas locales (no versionadas) del tablero de To-dos en tema oscuro y claro.
 
 ## Resultados de Computer Use y capacidades (2026-12-16)
 
@@ -666,37 +632,21 @@ ventana con una instancia privada de Cua Driver 0.76.3 (`mcp --direct`).
 | Integración real `computer::integration_tests` con `NATIVE_CODE_TEST_CUA_DRIVER=<cua-driver 0.76.3>` | **OK** — `real_driver_background_workflow_preserves_focus_and_streams_preview` (Notepad en background: snapshot UIA + PNG, type con readback, click UIA, verify, screenshot, foco intacto, preview en vivo y descarte de frame en vuelo al cerrar el PiP/terminar el turno) y `real_driver_bounded_mode_only_allows_allowlisted_apps` (Bounded rechaza apps fuera de allowlist). |
 | UI real: Settings → Computer Use, instalación gestionada y doctor | **OK** — con datos aislados vacíos, el driver del sistema 0.22.2 aparece como no soportado; el botón *Update to 0.76.3* descarga el ZIP oficial, verifica checksums, instala en `<datos>/computer/driver/cua-driver.exe` (34 223 440 bytes), pasa a *Repair install* y *Refresh diagnostics* muestra todos los probes `ok` (motor 0.76.3, runtime, sesión interactiva, UI Automation, EnumWindows, telemetría desactivada por entorno). |
 | UI real: toggle global y persistencia | **OK** — activar arranca el runtime privado; al cerrar y relanzar la app con el mismo `NATIVE_CODE_DATA_DIR`, `Enable Computer Use` sigue `selected=true` y el motor gestionado 0.76.3 sigue detectado sin reinstalar. |
-| UI real: Test live preview + PiP | **OK** — el botón *Test live preview (8 s)* abre el PiP con captura viva del escritorio, cabecera *Working*, acción `Preview test` y footer `LIVE`; arrastrar/cerrar y la supresión de foco se cubren además en test GPUI. Capturas en `docs/screenshots/computer-pip-dark.png` y `computer-pip-light.png` (el contenido del escritorio dentro del preview está desenfocado en las copias de documentación por privacidad; en la app se ve nítido). |
-| UI real: temas claro/oscuro | **OK** — `docs/screenshots/computer-settings-dark.png`, `computer-settings-light.png` y `computer-engine-dark.png`. |
+| UI real: Test live preview + PiP | **OK** — el botón *Test live preview (8 s)* abre el PiP con captura viva del escritorio, cabecera *Working*, acción `Preview test` y footer `LIVE`; arrastrar/cerrar y la supresión de foco se cubren además en test GPUI. Las capturas del PiP se retiraron al publicar el repo porque mostraban rutas locales y estado de ventanas del equipo de verificación. |
+| UI real: temas claro/oscuro | **OK** — `docs/screenshots/computer-settings-dark.png` y `computer-settings-light.png`; la captura de diagnóstico del motor se retiró al publicar el repo por mostrar rutas locales del equipo. |
 | UI real: Tools del composer | **OK** — el menú **Thread tools** muestra las secciones Browser y Computer Use con estado efectivo global y opciones Inherit default/On/Off; captura en `docs/screenshots/computer-tools-capabilities.png`. |
 | UI real: panel Browser del Bot | **OK** — cubierto por `monos::tests::bot_browser_surface_follows_capability_and_persists_override` (botón Overview → Browser, `browser-view`, override Off oculta la superficie y persiste en el roster, On la restaura). |
 
 ### Capturas
 
-Settings → Computer Use en tema oscuro (motor gestionado 0.76.3 y toggle activo):
+Se verificaron en capturas locales (no versionadas) Settings → Computer Use en
+tema oscuro (motor gestionado 0.76.3 y toggle activo), en tema claro, y el menú
+Tools del composer con las capacidades Browser y Computer Use del hilo.
 
-![Computer Use en tema oscuro](screenshots/computer-settings-dark.png)
-
-Settings → Computer Use en tema claro:
-
-![Computer Use en tema claro](screenshots/computer-settings-light.png)
-
-Doctor real de Cua Driver con todos los probes en `ok`:
-
-![Diagnóstico de Cua Driver](screenshots/computer-engine-dark.png)
-
-Vista flotante con preview en vivo del escritorio en tema oscuro (contenido del
-escritorio desenfocado en la copia de documentación):
-
-![PiP de Computer Use en tema oscuro](screenshots/computer-pip-dark.png)
-
-Vista flotante con preview en vivo del escritorio en tema claro:
-
-![PiP de Computer Use en tema claro](screenshots/computer-pip-light.png)
-
-Menú Tools del composer con las capacidades Browser y Computer Use del hilo:
-
-![Menú Tools con capacidades](screenshots/computer-tools-capabilities.png)
+El diagnóstico real de Cua Driver (todos los probes en `ok`) y las vistas del
+PiP con preview en vivo se verificaron en su momento; sus capturas se retiraron
+al publicar el repo porque mostraban rutas locales y estado de ventanas del
+equipo de verificación.
 
 ### Fallos preexistentes observados en la suite completa de core
 
@@ -739,14 +689,10 @@ no escribir en el `~/.vibe` del usuario.
 | Initialize real | Sonda JSON-RPC directa a `vibe-acp --help`/initialize/session | **OK** — `agentInfo` `@mistralai/mistral-vibe` 3.2.4, `protocolVersion: 1`, `loadSession`, `sessionCapabilities {resume, load, list, delete, fork, close}`, `authMethods: [browser-auth]`, modos `ask`/`accept-edits`/`auto-approve`, `configOptions` con `mode`/`model`/`thinking` y `thinking_levels` por modelo. |
 | UI real aislada | `NATIVE_CODE_DATA_DIR=<tmp> NATIVE_CODE_MISTRAL_VIBE_BINARY=... native-code.exe --dev-data --cwd <worktree>` | **OK** — Settings → Providers muestra **Mistral Vibe** con icono oficial, insignia `INSTALLED`, pista de login (`vibe --setup`) y botón de detalles con ruta, versión (`python.exe …\vibe-acp 3.2.4`), documentación y ruta editable; el selector de modelos muestra la pestaña `Mistral Vibe` con los modelos reales del CLI. Ventana cerrada tras las capturas sin tocar la app del usuario. |
 
-Capturas:
-
-- Settings → Providers con Mistral Vibe instalado:
-  [`screenshots/mistral-vibe-providers.png`](screenshots/mistral-vibe-providers.png)
-- Detalles del CLI (ruta, versión, login y docs):
-  [`screenshots/mistral-vibe-cli-dialog.png`](screenshots/mistral-vibe-cli-dialog.png)
-- Selector de modelos con la pestaña Mistral Vibe:
-  [`screenshots/mistral-vibe-picker.png`](screenshots/mistral-vibe-picker.png)
+Capturas locales (no versionadas): Settings → Providers con Mistral Vibe
+instalado y selector de modelos con la pestaña Mistral Vibe. Detalles del CLI
+(ruta, versión, login y docs): verificados en vivo; la captura se retiró al
+publicar el repo porque mostraba rutas locales del equipo.
 
 ### No verificado en vivo
 
@@ -813,13 +759,16 @@ fallos ajenos que aparecían en la suite completa de `native-code-core`:
 - El hook global de `commit-check` de esta máquina no forma parte del repo; el
   hook versionado es `.githooks/pre-push` (instalación opcional con
   `npm run hooks:install`).
-- **Protección de rama en GitHub:** el repositorio es privado gratuito y la API
-  devolvió `403 (Upgrade to GitHub Pro or make this repository public)`: no se
-  pudo activar branch protection en `main`. La protección de `main` es
+- **Protección de rama en GitHub:** cuando se hizo esta pasada el repositorio
+  era privado gratuito y la API devolvió
+  `403 (Upgrade to GitHub Pro or make this repository public)`: no se pudo
+  activar branch protection en `main`. La protección de `main` es
   procedimental (PR de integración desde `dev`, revisión de la plantilla y
-  verificación local). En GitHub sí quedaron configurados: Actions
-  desactivadas, solo squash merge, sin merge commits ni rebase, borrar rama al
-  mergear, issues activados, wiki desactivada y las etiquetas del proyecto.
+  verificación local). Al pasar el repositorio a público se puede activar la
+  protección de rama desde Settings → Branches. En GitHub sí quedaron
+  configurados: Actions desactivadas, solo squash merge, sin merge commits ni
+  rebase, borrar rama al mergear, issues activados, wiki desactivada y las
+  etiquetas del proyecto.
 
 ## Cómo actualizar este documento
 

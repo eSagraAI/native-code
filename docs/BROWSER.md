@@ -310,9 +310,8 @@ Ver `docs/VERIFICATION.md` (sección «Resultados del navegador integrado»,
 prueba de integración real contra Edge con fixture HTTP local (navegar, snapshot,
 click, type, upload, download, diálogo, historial, pestañas, zoom/viewport,
 screenshot, anotación, consola, errores y frame de screencast), prueba del
-CLI+puente contra el motor real, capturas de UI en
-`docs/screenshots/browser-*.png` y checks de formato, clippy y
-`npm run check:fast`.
+CLI+puente contra el motor real, capturas de UI locales (no versionadas) y
+checks de formato, clippy y `npm run check:fast`.
 
 ## Limitaciones y trabajo futuro
 

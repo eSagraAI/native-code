@@ -48,8 +48,14 @@ id_rsa*
 id_ed25519*
 *.local
 
+# --- Excluded from the public tree (legacy / local-only) --------------------
+/mobile/
+/host/
+/docs/screenshots/
+
 # --- Editors / OS -----------------------------------------------------------
 .idea/
+.claude/
 .vscode/settings.json
 .vscode/launch.json
 .vscode/tasks.json

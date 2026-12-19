@@ -178,11 +178,8 @@ NATIVE_CODE_DATA_DIR=/tmp/nc-todos cargo run --manifest-path crates/native-code-
 ```
 
 El fixture crea ocho To-dos repartidos en los cuatro carriles, con dos
-proyectos, tags, prioridades y un hilo vinculado real. Capturas reales:
-
-![Tablero de To-dos en tema oscuro](screenshots/todos-dark.png)
-
-![Tablero de To-dos en tema claro](screenshots/todos-light.png)
+proyectos, tags, prioridades y un hilo vinculado real. Las capturas de
+verificación son locales y no se versionan en el repositorio.
 
 ## Limitaciones
 

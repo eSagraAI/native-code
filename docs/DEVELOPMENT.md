@@ -12,10 +12,9 @@ están en [`CONTRIBUTING.md`](../CONTRIBUTING.md); el plan por fases, en
 - **macOS y Linux**: el código de plataforma, los scripts de empaquetado y
   `crates/mobile-link` se conservan, pero se consideran **puertos futuros** para
   cuando la app esté lista. No son objetivo de trabajo ni de verificación ahora.
-- La app móvil (`mobile/`) es un proyecto complementario; en Windows no se puede
-  compilar iOS (requiere Xcode/macOS). Android queda para cuando se aborde F4.
-- `host/` es una instantánea heredada pendiente de F4; no interviene en el
-  build de escritorio.
+- Los componentes heredados aún sin adaptar (app móvil Expo y host remoto
+  TypeScript) **no forman parte de este repositorio público**; se mantienen
+  fuera de Git (`.gitignore`) hasta abordarlos en F4.
 
 ## Entorno de desarrollo (Windows)
 
@@ -189,41 +188,18 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
 - Compilación de la app en modo release ni ejecución interactiva de la UI
   (`npm run build`, `npm run dev`).
 - Empaquetado real (NSIS, firma, instalación) ni actualizaciones.
-- `host/` (no compilable de forma autónoma todavía).
-- `mobile/` (proyecto npm independiente; ver más abajo).
+- Los componentes heredados excluidos de la publicación: app móvil Expo y host
+  remoto TypeScript (pendientes de F4).
 - Pruebas en vivo con proveedores, SSH remoto o dispositivos móviles.
 
-## Trabajar en `mobile/` y `host/`
+## Componentes heredados excluidos (F4)
 
-### App móvil (`mobile/`)
-
-Es un proyecto Expo/React Native independiente con su propio `package.json`,
-`package-lock.json` y scripts. Desde `mobile/`:
-
-```powershell
-npm ci
-npm run android   # requiere Android Studio, emulador/NDK y Rust
-npm run ios       # requiere macOS con Xcode; no disponible en Windows
-```
-
-- Depende de `crates/mobile-link` (se compila como módulo nativo con
-  `scripts/build-native-link.mjs`), que sí forma parte del workspace.
-- Su suite de tests (`vitest.config.ts`) incluye
-  `../tests/mobile/watchFrames.test.ts`, que importaba modelos del escritorio
-  React eliminados; esa prueba no está recuperada y la suite necesita ajuste en
-  F4.
-- No se ejecuta desde el `check` raíz. Los identificadores `monocode-mobile`,
-  `com.hardbeat920.monocode-mobile` y los textos visibles están en la allowlist
-  de F0 y se adaptarán en F4. Ver [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md).
-
-### Host remoto (`host/`)
-
-Instantánea TypeScript del host Node.js original. Sus importaciones
-`../src/...` apuntan a módulos de la antigua app web que no están en este
-repositorio; tampoco están los scripts `host:*` en el `package.json` raíz ni las
-dependencias npm de TypeScript/esbuild/vitest. Por tanto **no compila ni se
-prueba todavía**; se decidirá en F4 si se extrae el *harness* compartido o se
-reescribe en Rust. Ver [`host/README.md`](../host/README.md).
+La app móvil (`mobile/`) y el host remoto (`host/`) son fuentes heredadas de
+Monocode que todavía no están adaptadas ni verificadas. Se han retirado del
+árbol público y están en `.gitignore`; el protocolo de enlace
+(`crates/mobile-link`) sí permanece en el workspace. El plan para recuperarlos
+y adaptarlos está en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y en la fase F4 de
+[`ROADMAP.md`](ROADMAP.md).
 
 ## Bundles, assets y versionado
 

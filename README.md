@@ -13,10 +13,9 @@ lógica vive en **Rust**. No hay webview, React, Tauri ni Node.js en tiempo de
 ejecución.
 
 Native Code parte del motor nativo (Rust + GPUI) de Monocode como base
-independiente y evoluciona en su propio repositorio privado. La aplicación web y
-el shell Tauri del proyecto original **no** forman parte de este repositorio; sí
-se conservan como componentes complementarios la app móvil (`mobile/`) y la
-fuente del host remoto (`host/`), pendientes de adaptar en la fase F4. La
+independiente y evoluciona en su propio repositorio. La aplicación web, el shell
+Tauri y los componentes heredados aún sin adaptar (app móvil y host remoto) **no**
+forman parte de este repositorio público; se abordarán en la fase F4. La
 procedencia y las obligaciones de licencia están documentadas en
 [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md).
 
@@ -81,12 +80,12 @@ procedencia y las obligaciones de licencia están documentadas en
   avatares animados con estados (Idle, Thinking, Working, Waiting, Blocked y
   Done), hábitos programados y delegación en segundo plano.
 - **Inbox, notas, automatizaciones y conexiones remotas**: el cliente SSH está
-  en el motor, pero el host remoto (`host/`) es una fuente heredada que aún no
-  compila de forma autónoma y las conexiones no están operativas; ver
+  en el motor, pero el host remoto heredado no se incluye en este repositorio y
+  las conexiones no están operativas; ver
   [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) y la fase F4.
 - **Enlace móvil**: el protocolo y el transporte TLS viven en
-  `crates/mobile-link`; la app Expo/React Native se conserva en `mobile/` como
-  componente complementario heredado, pendiente de adaptar y verificar en F4.
+  `crates/mobile-link`; la app Expo/React Native no se incluye en este
+  repositorio hasta adaptarla y verificarla en F4.
 
 La arquitectura detallada está en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -94,7 +93,7 @@ La arquitectura detallada está en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md
 
 | Herramienta | Versión | Notas |
 | --- | --- | --- |
-| **Node.js** | 22+ (recomendado 24) | Solo para los scripts de desarrollo, empaquetado y comprobaciones. **No** hace falta `npm install` en la raíz: no tiene dependencias npm. `mobile/` tiene su propio proyecto npm. |
+| **Node.js** | 22+ (recomendado 24) | Solo para los scripts de desarrollo, empaquetado y comprobaciones. **No** hace falta `npm install` en la raíz: no tiene dependencias npm. |
 | **Rust** | Stable reciente (`rustup`) | Imprescindible para compilar y ejecutar la app. Se necesita `cargo`, `rustc`, `rustfmt` y `clippy`. Si `cargo` está en `%USERPROFILE%\.cargo\bin` pero no en `PATH`, los scripts lo detectan; para usarlo a mano, añádelo al `PATH`. |
 | **Al menos un agente** | — | Instala e inicia sesión en un CLI soportado (ver [`docs/PROVIDERS.md`](docs/PROVIDERS.md)). |
 
@@ -274,8 +273,6 @@ de la app.
 │   │                      Git, archivos, cuentas, remoto, inbox, orquestación…)
 │   ├── native-code-gpui/     Shell GPUI + workspace Cargo raíz (Cargo.toml/lock)
 │   └── mobile-link/       Transporte TLS/QUIC del enlace móvil
-├── mobile/                App Expo/React Native heredada (complementaria, F4)
-├── host/                  Fuente TypeScript del host remoto heredado (F4)
 ├── vendor/
 │   ├── gpui-pre/          GPUI 0.3.9 (instantánea de Zed) con parches locales
 │   └── gpui-pre-*/        Backends de plataforma (apple, linux, macos, windows)

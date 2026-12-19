@@ -20,9 +20,8 @@
 - [ ] Enlace móvil (`crates/mobile-link`)
 - [ ] Scripts de desarrollo / empaquetado / CI local
 - [ ] Documentación, plantillas o ADR
-- [ ] `mobile/` (app Expo, complementaria)
-- [ ] `host/` (fuente heredada, F4)
-- [ ] `vendor/gpui-pre*` o assets
+- [ ] Recursos de marca o assets
+- [ ] `vendor/gpui-pre*`
 
 Fase del roadmap (si aplica): <!-- F0 / F1 / F2 / F3 / F4 / F5 / F6 / base -->
 

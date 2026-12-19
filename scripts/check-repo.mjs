@@ -113,8 +113,6 @@ const requiredFiles = [
   "scripts/gpui-fork/patches/gpui-pre-linux.patch",
   "scripts/gpui-fork/patches/gpui-pre-macos.patch",
   "scripts/gpui-fork/patches/gpui-pre-windows.patch",
-  "host/README.md",
-  "mobile/package.json",
 ];
 const missing = requiredFiles.filter((file) => !existsSync(join(root, file)));
 if (missing.length) {
@@ -170,7 +168,7 @@ const markdownFiles = walk(
 ).filter((file) => {
   const parts = display(file).split("/");
   return !parts.some((part) =>
-    [".git", "node_modules", "target", "vendor", "dist", "build", ".expo"].includes(part),
+    [".git", "node_modules", "target", "vendor", "dist", "build", ".expo", "mobile", "host"].includes(part),
   );
 });
 
@@ -247,6 +245,51 @@ for (const file of markdownFiles) {
 }
 if (errors.length === 0) {
   ok(`Enlaces locales en Markdown válidos (${linkCount} enlaces en ${markdownFiles.length} archivos)`);
+}
+
+// 5. Patrones de secretos en archivos de texto versionados ------------------
+// Evita que se publiquen credenciales reales. Solo patrones de alta confianza:
+// los fixtures de tests del repo (p. ej. "ibk_example_…", "sk-1234…") no
+// coinciden con ellos. Se excluyen vendor/ y las licencias de terceros.
+const secretPatterns = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "bloque de clave privada"],
+  [/\bghp_[A-Za-z0-9]{30,}/, "token de GitHub (ghp_)"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}/, "token de GitHub (github_pat_)"],
+  [/\bglpat-[A-Za-z0-9_-]{20,}/, "token de GitLab"],
+  [/\bAKIA[0-9A-Z]{16}/, "clave de acceso AWS"],
+  [/\bAIza[0-9A-Za-z_-]{35}/, "clave de API de Google"],
+  [/\bxox[baprs]-[A-Za-z0-9-]{10,}/, "token de Slack"],
+  [/\bsk-ant-[A-Za-z0-9-]{20,}/, "clave de Anthropic"],
+  [/\bsk-proj-[A-Za-z0-9_-]{20,}/, "clave de OpenAI (proyecto)"],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/, "JWT"],
+];
+const secretScanFiles = walk(".", (file) => {
+  const parts = display(file).split("/");
+  if (parts.some((part) => [".git", "node_modules", "target", "vendor", "dist", "build", "mobile", "host"].includes(part))) return false;
+  if (parts.includes("licenses") || file.endsWith("LICENSE.txt") || file.endsWith("LICENSE")) return false;
+  return /\.(rs|ts|tsx|js|mjs|cjs|json|toml|ya?ml|md|txt|sh|ps1|html|css)$/i.test(file)
+    || ["LICENSE", "NOTICE", "package.json"].includes(parts[parts.length - 1]);
+});
+const secretFindings = [];
+for (const file of secretScanFiles) {
+  let text;
+  try {
+    text = readFileSync(join(root, file), "utf8");
+  } catch {
+    continue; // Binario u otro archivo no legible como UTF-8.
+  }
+  for (const [pattern, label] of secretPatterns) {
+    const match = text.match(pattern);
+    if (match) {
+      const line = text.slice(0, match.index).split("\n").length;
+      secretFindings.push(`${display(file)}:${line} → ${label}`);
+    }
+  }
+}
+if (secretFindings.length) {
+  fail(`Posibles secretos en archivos versionados:\n  ${secretFindings.join("\n  ")}`);
+} else {
+  ok(`Sin patrones de secretos en archivos versionados (${secretScanFiles.length} archivos escaneados)`);
 }
 
 // Resultado ----------------------------------------------------------------

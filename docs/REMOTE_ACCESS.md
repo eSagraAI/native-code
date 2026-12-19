@@ -3,15 +3,15 @@
 Native Code tiene dos vías de acceso complementarias al escritorio:
 
 1. **Conexiones remotas por SSH** hacia una máquina remota donde corre un
-   proceso *host* (`host/` en el proyecto original).
-2. **Enlace móvil** entre el escritorio y la app Expo/React Native
-   (`mobile/`), usando el protocolo y cifrado de `crates/mobile-link`.
+   proceso *host* (fuente heredada no incluida en este repositorio).
+2. **Enlace móvil** entre el escritorio y la app Expo/React Native (no incluida
+   en este repositorio), usando el protocolo y cifrado de `crates/mobile-link`.
 
 > **Estado actual (base inicial, foco Windows).** Ninguna de las dos vías está
 > verificada de extremo a extremo en esta base. El cliente SSH del motor y
-> `crates/mobile-link` se conservan y compilan; la fuente de `host/` y la app
-> `mobile/` se recuperaron del upstream para no perderlas, pero tienen deuda
-> pendiente que se aborda en la fase **F4** de [`ROADMAP.md`](ROADMAP.md).
+> `crates/mobile-link` se conservan y compilan; el host remoto y la app móvil
+> heredados se han excluido del árbol público (`.gitignore`) y su adaptación se
+> aborda en la fase **F4** de [`ROADMAP.md`](ROADMAP.md).
 
 ## 1. Conexiones remotas (SSH + host)
 
@@ -22,9 +22,8 @@ Native Code tiene dos vías de acceso complementarias al escritorio:
   (`remote-machines.json` en el directorio de datos).
 - `crates/native-code-gpui/` y `crates/native-code-core/src/store/remote*`: UI y
   persistencia de conexiones remotas heredadas.
-- `host/`: instantánea completa del host remoto original en TypeScript/Node.js
-  (`cli.ts`, `server.ts`, `engine.ts`, `store.ts`, `providers.ts`, `service.ts`,
-  `bootstrap`, pruebas `*.test.ts`, empaquetado `build.mjs`/`package.mjs`).
+- `host/` (excluido del repositorio público): instantánea completa del host
+  remoto original en TypeScript/Node.js, pendiente de adaptar en F4.
 
 ### Estado real del host
 
@@ -52,8 +51,8 @@ Native Code tiene dos vías de acceso complementarias al escritorio:
   desechable, no se recuperó en la limpieza inicial; hay que adaptarla y
   devolverla en F4.
 
-Detalles del snapshot y de sus dependencias en
-[`host/README.md`](../host/README.md).
+El snapshot del host se conserva fuera del árbol público hasta su adaptación
+en F4.
 
 ### Qué habría que hacer (F4)
 
@@ -80,18 +79,15 @@ En cualquiera de las dos:
 4. Verificar el flujo completo (emparejar, conectar, reconectar, revocar,
    desinstalar) y documentarlo.
 
-## 2. Enlace móvil (`crates/mobile-link` + `mobile/`)
+## 2. Enlace móvil (`crates/mobile-link`)
 
 ### Qué hay en el repositorio
 
 - `crates/mobile-link/`: biblioteca Rust del protocolo de enlace (QUIC y TLS
   1.3 mutuo), transporte, *transcript* y FFI para iOS/Android. Es dependencia de
   `native-code-core` y forma parte del workspace Cargo.
-- `mobile/`: app Expo/React Native (~Expo 57, React Native 0.86) con su propio
-  `package.json`, `package-lock.json`, `app.json`, rutas en `src/app/`, pruebas
-  en `tests/` y módulo nativo local `modules/monocode-link`.
-- `mobile/scripts/build-native-link.mjs`: compila `crates/mobile-link` para iOS
-  (Xcode) y Android (NDK) y copia las librerías al módulo Expo.
+- La app Expo/React Native (`mobile/`) se ha excluido del árbol público
+  (`.gitignore`) porque aún no está adaptada ni verificada; se recuperará en F4.
 - En el escritorio: ajustes y UI de acceso móvil en `crates/native-code-gpui/` y
   `crates/native-code-core/`.
 
@@ -147,9 +143,7 @@ En cualquiera de las dos:
 ## 4. Referencias
 
 - [`ROADMAP.md`](ROADMAP.md) — F4 y criterios de aceptación.
-- [`host/README.md`](../host/README.md) — estado del snapshot del host.
-- [`mobile/README.md`](../mobile/README.md) — guía original de la app móvil
-  (inglés, con nota de estado en español).
+- [`ATTRIBUTION.md`](ATTRIBUTION.md) — procedencia y componentes excluidos.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — ubicación de los módulos.
 - [`LIMITATIONS.md`](LIMITATIONS.md) y [`VERIFICATION.md`](VERIFICATION.md) —
   qué está probado y qué no.
