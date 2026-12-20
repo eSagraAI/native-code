@@ -31,7 +31,7 @@ impl Render for RailTooltip {
 }
 
 /// Every real destination the rail offers, in top-to-bottom order. Settings
-/// rides at the foot, apart from the rest.
+/// lives once, at the foot of the secondary column, not twice.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RailDestination {
     Bots,
@@ -41,7 +41,6 @@ enum RailDestination {
     Todos,
     Artifacts,
     Automations,
-    Settings,
 }
 
 impl RailDestination {
@@ -64,7 +63,6 @@ impl RailDestination {
             Self::Todos => "todos",
             Self::Artifacts => "artifacts",
             Self::Automations => "automations",
-            Self::Settings => "settings",
         }
     }
 
@@ -77,7 +75,6 @@ impl RailDestination {
             Self::Todos => "To-dos",
             Self::Artifacts => "Artifacts",
             Self::Automations => "Automations",
-            Self::Settings => "Settings",
         }
     }
 
@@ -90,7 +87,6 @@ impl RailDestination {
             Self::Todos => AppView::Todos.icon(),
             Self::Artifacts => AppView::Artifacts.icon(),
             Self::Automations => AppView::Automations.icon(),
-            Self::Settings => "settings",
         }
     }
 
@@ -98,7 +94,6 @@ impl RailDestination {
         match self {
             Self::Bots => Some(format!("{MOD}B")),
             Self::Search => Some(format!("{MOD}K")),
-            Self::Settings => Some(format!("{MOD},")),
             _ => None,
         }
     }
@@ -114,7 +109,7 @@ impl RailDestination {
     /// navigation rows honored, so hiding a destination there hides its icon.
     fn visible(self, shell: &Shell) -> bool {
         match self {
-            Self::Bots | Self::Search | Self::Artifacts | Self::Settings => true,
+            Self::Bots | Self::Search | Self::Artifacts => true,
             Self::Inbox => shell.workspace.sidebar_inbox_visible,
             Self::Email => shell.workspace.sidebar_email_visible,
             Self::Todos => {
@@ -167,7 +162,6 @@ impl Shell {
         match destination {
             RailDestination::Bots => self.workspace.sidebar_visible,
             RailDestination::Search => self.app_search.is_some(),
-            RailDestination::Settings => self.settings.is_some(),
             _ => destination
                 .app_view()
                 .is_some_and(|view| self.active_app_view == Some(view)),
@@ -275,9 +269,6 @@ impl Shell {
                         this.focus_search(window, cx);
                     }
                 }
-                RailDestination::Settings => {
-                    this.open_settings(crate::settings::Section::General, window, cx)
-                }
                 _ => {
                     if let Some(view) = destination.app_view() {
                         this.toggle_rail_app_view(view, window, cx);
@@ -341,7 +332,6 @@ impl Shell {
                     .map(|destination| self.rail_button(destination, cx)),
             )
             .child(div().flex_1())
-            .child(self.rail_button(RailDestination::Settings, cx))
             .child(div().h(px(6.)))
             .into_any_element()
     }
