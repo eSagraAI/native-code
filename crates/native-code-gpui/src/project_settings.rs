@@ -389,37 +389,39 @@ impl Render for AppearanceControls {
                     .line_height(px(16.5))
                     .text_color(content(0.5))
                     .child("Avatar")
-                    .child(
-                        div()
-                            .mt_1()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1()
-                            .children(MASCOTS.into_iter().enumerate().map(|(ix, name)| {
-                                let color = self.appearance.color(&self.project);
-                                div()
-                                    .id(("project-mascot", ix))
-                                    .debug_selector(move || format!("project-mascot-{ix}"))
-                                    .role(Role::Button)
-                                    .aria_label(format!("Avatar {name}"))
-                                    .aria_selected(ix == shown)
-                                    .size(px(20.))
-                                    .rounded_md()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(ix == shown, |d| {
-                                        d.bg(content(0.1)).border_1().border_color(content(0.3))
-                                    })
-                                    .hover(|s| s.bg(content(0.08)))
-                                    .child(mascot(name, 14., color))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.appearance.mascot = Some(name.into());
-                                        this.save(cx);
-                                    }))
-                            })),
-                    ),
+                    .child(div().mt_1().flex().flex_col().gap_1().children(
+                        MASCOTS.chunks(8).enumerate().map(|(row, names)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .children(names.iter().enumerate().map(|(col, name)| {
+                                    let ix = row * 8 + col;
+                                    let color = self.appearance.color(&self.project);
+                                    div()
+                                        .id(("project-mascot", ix))
+                                        .debug_selector(move || format!("project-mascot-{ix}"))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Avatar {name}"))
+                                        .aria_selected(ix == shown)
+                                        .size(px(20.))
+                                        .rounded_md()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(ix == shown, |d| {
+                                            d.bg(content(0.1)).border_1().border_color(content(0.3))
+                                        })
+                                        .hover(|s| s.bg(content(0.08)))
+                                        .child(mascot(name, 14., color))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.appearance.mascot = Some((*name).into());
+                                            this.save(cx);
+                                        }))
+                                }))
+                        }),
+                    )),
             )
             .when_some(self.error.clone(), |d, error| {
                 d.child(

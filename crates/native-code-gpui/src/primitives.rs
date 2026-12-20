@@ -1,0 +1,195 @@
+//! Reusable UI primitives for the OpenBot/MausBot-grade surfaces (fase P0):
+//! the MausBot-style option keycap, role chips, loading skeletons and the
+//! plush "working" dots. All of them paint with theme ink (`theme.rs`) or a
+//! caller-passed accent — the bot's own color, the single spark of color in
+//! the monochrome chrome — and every loop holds still under reduced motion
+//! through the shared clock in `pulse.rs`.
+
+use crate::{
+    pulse::{self, Rate},
+    theme::{background_base, content},
+    tokens::{radius, space},
+};
+use gpui::{AnyElement, ElementId, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use std::{f32::consts::TAU, time::Duration};
+
+/// The letter on an option's keycap: A, B, C… for option `index`.
+pub(crate) fn option_keycap(index: usize) -> char {
+    char::from_u32(u32::from(b'A') + index.min(25) as u32).unwrap_or('A')
+}
+
+/// Maps a key to its option index: letters A–Z (either case) pick by their
+/// keycap, and the number keys 1–9 keep working as before.
+pub(crate) fn option_index_for_key(key: &str) -> Option<usize> {
+    let mut chars = key.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    match c {
+        'a'..='z' => Some(c as usize - 'a' as usize),
+        'A'..='Z' => Some(c as usize - 'A' as usize),
+        '1'..='9' => Some(c as usize - '1' as usize),
+        _ => None,
+    }
+}
+
+/// A square keycap leading an option row: a hairline edge, a soft bottom
+/// shadow like a physical key, and a semibold label. `filled` inverts it for
+/// the selected option. The child is usually the option's letter, or a check
+/// icon once a multiple choice is picked.
+pub(crate) fn keycap(child: impl IntoElement, filled: bool) -> AnyElement {
+    let ink = if filled {
+        background_base()
+    } else {
+        content(0.7)
+    };
+    div()
+        .size(px(22.))
+        .flex_shrink_0()
+        .rounded(px(radius::SM))
+        .border_1()
+        .border_color(content(if filled { 0. } else { 0.16 }))
+        .bg(content(if filled { 0.9 } else { 0.05 }))
+        .when(!filled, |d| {
+            d.shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(1.), content(0.12)).blur_radius(px(0.)),
+            ])
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .child(child)
+        .into_any_element()
+}
+
+/// A role chip: quiet muted text on a faint wash, pill-shaped.
+pub(crate) fn chip(label: impl Into<SharedString>) -> AnyElement {
+    div()
+        .h(px(18.))
+        .px(px(space::SM + 2.))
+        .rounded_full()
+        .bg(content(0.06))
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .text_size(px(11.))
+        .text_color(content(0.55))
+        .child(label.into())
+        .into_any_element()
+}
+
+/// A loading skeleton block: a quiet wash that breathes on the shared clock
+/// and holds still under reduced motion.
+pub(crate) fn skeleton(id: impl Into<ElementId>, width: f32, height: f32) -> pulse::Looping {
+    pulse::looping(id, Duration::from_millis(1_600), Rate::Half, move |phase| {
+        let alpha = 0.05 + 0.035 * (0.5 - 0.5 * (phase * TAU).cos());
+        div()
+            .w(px(width))
+            .h(px(height))
+            .rounded(px(radius::SM))
+            .bg(content(alpha))
+    })
+}
+
+/// The plush "working" dots' period, matching the reference streaming dots.
+pub(crate) const DOT_PERIOD: Duration = Duration::from_millis(960);
+/// How much of the period one dot's hop fills; the rest is rest.
+const HOP_WINDOW: f32 = 0.42;
+/// Each dot starts this much of a period after the previous one.
+const HOP_STAGGER: f32 = 0.135;
+
+/// Dot `index`'s hop height at `phase` (0..1 of [`DOT_PERIOD`]), as a
+/// 0..1 fraction: one smooth hop per period, staggered between the three
+/// dots. Phase 0 rests every dot, which is the reduced-motion frame.
+pub(crate) fn dot_hop(phase: f32, index: usize) -> f32 {
+    let local = (phase - index as f32 * HOP_STAGGER).rem_euclid(1.);
+    if local < HOP_WINDOW {
+        (std::f32::consts::PI * local / HOP_WINDOW).sin()
+    } else {
+        0.
+    }
+}
+
+/// The "working" indicator: three plush dots hopping in sequence beside a
+/// streaming reply, in the bot's own color. Under reduced motion the shared
+/// clock holds phase 0, so the dots rest.
+pub(crate) fn working_dots(
+    id: impl Into<ElementId>,
+    color: Hsla,
+    dot: f32,
+    gap: f32,
+) -> pulse::Looping {
+    pulse::looping(id, DOT_PERIOD, Rate::Smooth, move |phase| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(gap))
+            .h(px(dot * 2.))
+            .children((0..3).map(|index| {
+                let hop = dot_hop(phase, index);
+                div()
+                    .size(px(dot))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(color)
+                    .relative()
+                    .bottom(px(hop * dot * 0.85))
+                    .opacity(0.55 + 0.45 * hop)
+            }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keycaps_run_a_to_z_and_clamp() {
+        assert_eq!(option_keycap(0), 'A');
+        assert_eq!(option_keycap(1), 'B');
+        assert_eq!(option_keycap(3), 'D');
+        assert_eq!(option_keycap(25), 'Z');
+        assert_eq!(option_keycap(40), 'Z');
+    }
+
+    #[test]
+    fn letter_and_number_keys_pick_their_option() {
+        assert_eq!(option_index_for_key("a"), Some(0));
+        assert_eq!(option_index_for_key("B"), Some(1));
+        assert_eq!(option_index_for_key("d"), Some(3));
+        assert_eq!(option_index_for_key("1"), Some(0));
+        assert_eq!(option_index_for_key("9"), Some(8));
+        assert_eq!(option_index_for_key("0"), None);
+        assert_eq!(option_index_for_key("enter"), None);
+        assert_eq!(option_index_for_key(""), None);
+        assert_eq!(option_index_for_key("ab"), None);
+    }
+
+    #[test]
+    fn the_dots_hop_in_sequence_and_rest_at_phase_zero() {
+        // Phase 0 is the reduced-motion frame: every dot rests.
+        for index in 0..3 {
+            assert_eq!(dot_hop(0., index), 0., "dot {index} rests at phase 0");
+        }
+        // The first dot peaks a fifth of the way in; each next dot peaks one
+        // stagger later, so the hops read as a wave, not a jump.
+        let peak = HOP_WINDOW / 2.;
+        assert!(dot_hop(peak, 0) > 0.99);
+        assert!(dot_hop(peak + HOP_STAGGER, 1) > 0.99);
+        assert!(dot_hop(peak + 2. * HOP_STAGGER, 2) > 0.99);
+        assert!(dot_hop(peak, 1) < 0.9, "the second dot lags the first");
+        // Outside its window a dot is down.
+        assert_eq!(dot_hop(0.9, 0), 0.);
+        // Hops stay within 0..1 across the whole period.
+        for index in 0..3 {
+            for step in 0..40 {
+                let hop = dot_hop(step as f32 / 40., index);
+                assert!((0. ..=1.).contains(&hop), "dot {index} hop {hop}");
+            }
+        }
+    }
+}

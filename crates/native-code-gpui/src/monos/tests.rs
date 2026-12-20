@@ -2657,13 +2657,15 @@ fn sidebar_right_click_opens_mono_menu_outside_the_mono_and_edits_its_look(
         click_count: 1,
     });
     visual.run_until_parked();
-    // MonoMenu opens beside the pointer with ten mascots and nine presets
-    // plus the custom swatch, all in single rows.
+    // MonoMenu opens beside the pointer with sixteen mascots in two rows of
+    // eight, and nine presets plus the custom swatch in a single row.
     let first = visual
         .debug_bounds("mono-mascot-0")
         .expect("right-click opens the Mono's menu");
-    let last = visual.debug_bounds("mono-mascot-9").unwrap();
-    assert_eq!(first.top(), last.top());
+    let row_end = visual.debug_bounds("mono-mascot-7").unwrap();
+    assert_eq!(first.top(), row_end.top());
+    let second_row = visual.debug_bounds("mono-mascot-8").unwrap();
+    assert!(second_row.top() > first.top());
     assert_eq!(first.size.height, px(32.));
     assert!(first.left() >= at.x);
     let custom = visual.debug_bounds("mono-custom-color").unwrap();

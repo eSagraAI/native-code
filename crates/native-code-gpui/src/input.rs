@@ -26,6 +26,9 @@ const LINE_HEIGHT: f32 = 22.;
 const MIN_HEIGHT: f32 = LINE_HEIGHT * 2.;
 const MAX_HEIGHT: f32 = 140.;
 const FONT_SIZE: f32 = 14.;
+/// The classic session composer's prompt. A Mono chat replaces it with
+/// `Message <Bot>` while its own composer leads (fase P0).
+pub(crate) const SESSION_PLACEHOLDER: &str = "Ask, build, @ for references…";
 actions!(
     composer,
     [
@@ -265,7 +268,7 @@ impl Input {
             secret: false,
             max_chars: None,
             centered: false,
-            placeholder: "Ask, build, @ for references…".into(),
+            placeholder: SESSION_PLACEHOLDER.into(),
             placeholder_alpha: None,
             label: "Message composer".into(),
             font_size: FONT_SIZE,
@@ -741,6 +744,10 @@ impl Input {
     #[cfg(test)]
     pub(crate) fn diagnostic_geometry(&self) -> (Option<Bounds<Pixels>>, Pixels) {
         (self.bounds, self.scroll_y)
+    }
+    #[cfg(test)]
+    pub(crate) fn placeholder_text(&self) -> &str {
+        &self.placeholder
     }
     fn line_height(&self) -> Pixels {
         px(if self.single_line {
