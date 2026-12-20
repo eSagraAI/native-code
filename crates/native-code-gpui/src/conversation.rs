@@ -5615,9 +5615,12 @@ mod menu_tests {
                     let expected = format!("capability:thread:{}:toggle", capability.id());
                     assert_eq!(action.id.as_ref(), expected.as_str());
                     assert!(action.switch && action.keep_open);
-                    // Global defaults: Browser and Cloud Sandboxes on, Computer
-                    // Use and Vault off.
-                    let on = !matches!(capability, Capability::Computer | Capability::Vault);
+                    // Global defaults: Browser and Cloud Sandboxes on; Computer
+                    // Use, Vault and Email off.
+                    let on = !matches!(
+                        capability,
+                        Capability::Computer | Capability::Vault | Capability::Email
+                    );
                     assert_eq!(
                         action.checked, on,
                         "{capability:?} follows the global default"

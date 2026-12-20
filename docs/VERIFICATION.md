@@ -14,7 +14,35 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
- Última actualización: **2026-12-19**.
+ Última actualización: **2026-12-20**.
+
+## Tests preexistentes de GPUI corregidos (2026-12-20)
+
+Se corrigieron los seis fallos deterministas que quedaban documentados en la
+sección «Sidebar principal unificado». Uno de ellos destapó un fallo real: la
+pestaña **Browser** no se contaba en el ancho de la cabecera
+(`right_tab_count`) ni se pintaba en el layout boxy (`classic_corner`), por lo
+que no era accesible en ese layout; ahora se incluye en ambos con aserción de
+regresión. El séptimo fallo (deadlock de `editor_analysis` bajo carga) era el
+interrupt de rquickjs (`WouldBlock`) al agotarse el presupuesto de 1 s por
+64 KiB en builds de test; se amplió a 2 s por 64 KiB (tope 30 s) y la suite
+completa pasa.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --all-targets --profile native-dev` | **OK**. |
+| Clippy estricto (ambos crates) | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests corregidos (dirigidos) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- <filtro>` | **OK** — los 6 en verde: `thread_tools_menu…`, `todo_fixture…`, `project_tabs_abbreviate…`, `terminal_dock…`, `multiline_sends…`, `retained_row_measurements…`. |
+| Suite completa GPUI | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 946 passed, 0 failed (+ 3 passed del segundo binario de tests), 112 s. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 5 comprobaciones, 482 enlaces, 676 archivos sin secretos. |
+| Checks rápidos | `npm run check:fast` | **OK** — 14 pass, 2 skip (macOS). |
+
+Límites: solo se ejecutaron los checks y tests Rust/Node anteriores; sin
+capturas nuevas de la UI. El layout clásico y móvil no cambian; la pestaña
+Browser añadida al layout boxy usa el mismo `RightPanel::tabs()` que el
+redondeado y el test de anchos ajusta el régimen abreviado a 340 px porque
+cuatro pestañas necesitan más sitio.
 
 ## Sidebar principal unificado — Bots globales + proyectos e hilos (2026-12-19)
 

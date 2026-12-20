@@ -443,6 +443,10 @@ impl RightPanel {
         }
         tabs
     }
+    /// Whether the Browser tab is currently offered to the active thread/Bot.
+    pub(crate) fn browser_available(&self) -> bool {
+        self.browser_available
+    }
     /// Adds or removes the Terminal tab; Explorer takes over when it goes.
     /// Browser capability for the active thread/Bot: hides the Browser tab and
     /// the hub's Open Browser row when disabled, and leaves the Browser tab if

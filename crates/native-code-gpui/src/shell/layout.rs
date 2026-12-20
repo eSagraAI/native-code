@@ -596,6 +596,13 @@ impl Shell {
                 ),
             );
         }
+        if self
+            .right_panel
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).browser_available())
+        {
+            tabs.push(("right-panel-browser", "Browser", "globe", RightTab::Browser));
+        }
         let count = tabs.len() + usize::from(hub);
         row.pl_1p5()
             .pr(px(12. + self.window_controls))
@@ -979,6 +986,25 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         for boxy in [false, true] {
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.workspace.new_layout_boxy = boxy;
+                    shell.invalidate_chrome(cx);
+                    cx.notify();
+                })
+                .unwrap();
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            // The Browser tab stays reachable in the rounded and boxy frames.
+            let browser_tab = if boxy {
+                "right-panel-browser"
+            } else {
+                "right-panel-tab-Browser"
+            };
+            assert!(
+                visual.debug_bounds(browser_tab).is_some(),
+                "{browser_tab} is offered in the {boxy} frame"
+            );
             let selectors = if boxy {
                 ["right-panel-explorer", "right-panel-history"]
             } else {
@@ -986,7 +1012,7 @@ mod tests {
             };
             let label_selector = Box::leak(format!("{}-label", selectors[1]).into_boxed_str());
             let mut full_label_width = None;
-            for width in [420., 320., 270., 260., 220., 420.] {
+            for width in [420., 340., 270., 260., 220., 420.] {
                 window
                     .update(visual, |shell, _, cx| {
                         shell.workspace.new_layout_boxy = boxy;
@@ -1019,7 +1045,7 @@ mod tests {
                         assert_eq!(label.size.width, full_width);
                     }
                     full_label_width = Some(label.size.width);
-                } else if width == 320. {
+                } else if width == 340. {
                     let hub = visual.debug_bounds("right-panel-hub").unwrap();
                     assert!(hub.right() <= tabs[0].left());
                     let label = visual.debug_bounds(label_selector).unwrap();
