@@ -49,8 +49,21 @@ enum Progress {
     Installing,
 }
 
+const DEFAULT_UPDATE_ENDPOINT: &str =
+    "https://github.com/eSagraAI/native-code/releases/latest/download/latest.json";
+
 pub(crate) fn version() -> &'static str {
-    option_env!("NATIVE_CODE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+    env!("NATIVE_CODE_VERSION")
+}
+
+fn build_config() -> Result<Config, String> {
+    let endpoint = option_env!("NATIVE_CODE_UPDATER_ENDPOINT")
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(DEFAULT_UPDATE_ENDPOINT);
+    let key = option_env!("NATIVE_CODE_UPDATER_PUBKEY")
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("This build has no embedded update verification key (set NATIVE_CODE_UPDATER_PUBKEY at build time)")?;
+    Config::new(endpoint, key, version())
 }
 pub(crate) fn shared(store: Database, cx: &mut App) -> Entity<Updater> {
     if let Some(shared) = cx.try_global::<Shared>() {
@@ -76,15 +89,7 @@ pub(crate) struct Updater {
 impl EventEmitter<Event> for Updater {}
 impl Updater {
     fn new(store: Database, cx: &mut Context<Self>) -> Self {
-        let setup = (|| {
-            let endpoint = option_env!("NATIVE_CODE_UPDATER_ENDPOINT")
-                .filter(|v| !v.is_empty())
-                .ok_or("Automatic updates aren’t configured for this build")?;
-            let key = option_env!("NATIVE_CODE_UPDATER_PUBKEY")
-                .filter(|v| !v.is_empty())
-                .ok_or("This build has no update verification key")?;
-            Config::new(endpoint, key, version())
-        })();
+        let setup = build_config();
         let (config, message) = match setup {
             Ok(config) => (Some(config), None),
             Err(error) => (None, Some(error)),
@@ -222,7 +227,11 @@ impl Updater {
                     "native-code.installedUpdate",
                     &serde_json::json!({"version": update.version.to_string()}).to_string(),
                 )?;
-                locked(&store)?.save_setting("native-code.nativeReleaseNotes", &serde_json::json!({"version": update.version.to_string(), "body": update.notes}).to_string())?;
+                locked(&store)?.save_setting(
+                    "native-code.nativeReleaseNotes",
+                    &serde_json::json!({"version": update.version.to_string(), "body": update.notes})
+                        .to_string(),
+                )?;
                 update.install(download, &installation)
             })();
             if result.is_err() {
@@ -297,13 +306,28 @@ pub(crate) fn action(entity: &Entity<Updater>, cx: &App) -> Action {
         Phase::Disabled | Phase::Idle | Phase::Current => Action::Check,
     }
 }
-/// A line for Settings' About description: the last check's outcome, if any.
+/// A line for Settings' About description: the current state or last outcome.
 pub(crate) fn status(entity: &Entity<Updater>, cx: &App) -> Option<String> {
     let state = entity.read(cx);
     match state.phase {
+        Phase::Disabled => Some(
+            state
+                .message
+                .clone()
+                .unwrap_or_else(|| "Automatic updates aren’t configured for this build.".into()),
+        ),
+        Phase::Idle => state.message.clone(),
+        Phase::Checking => Some("Checking for updates…".into()),
         Phase::Current => Some("You’re on the latest version.".into()),
-        Phase::Checking => None,
-        _ => state.message.clone(),
+        Phase::Available => Some(format!(
+            "Native Code {} is available.",
+            state.pending_version()
+        )),
+        Phase::Downloading => Some(match state.progress {
+            Some(progress) => format!("Downloading update… {progress}%"),
+            None => "Downloading update…".into(),
+        }),
+        Phase::Installing => Some("Installing update…".into()),
     }
 }
 pub(crate) fn install(entity: &Entity<Updater>, cx: &mut App) {
@@ -436,6 +460,95 @@ mod tests {
         gate.lock().unwrap().installing = false;
         assert!(!cx.update(|cx| defer_quit(cx)));
     }
+    #[test]
+    fn embedded_version_matches_cargo_package() {
+        assert_eq!(version(), env!("CARGO_PKG_VERSION"));
+        match build_config() {
+            Ok(config) => assert_eq!(config.current.to_string(), version()),
+            Err(error) => assert!(!error.is_empty()),
+        }
+    }
+
+    #[gpui::test]
+    fn settings_status_and_actions_reflect_each_updater_phase(cx: &mut TestAppContext) {
+        let store = Arc::new(Mutex::new(
+            native_code_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let updater = cx.update(|cx| shared(store, cx));
+        let update = Update {
+            version: native_code_core::app_update::Version::parse("0.2.0").unwrap(),
+            notes: "Notes".into(),
+            published_at: None,
+            filename: "NativeCode_0.2.0_x64-setup.exe".into(),
+            url: "https://github.com/eSagraAI/native-code/releases/download/v0.2.0/NativeCode_0.2.0_x64-setup.exe".into(),
+            sha256: "0".repeat(64),
+            size: 10,
+            signature: "sig".into(),
+            public_key: "key".into(),
+        };
+        let status_of = |cx: &mut TestAppContext| cx.update(|cx| status(&updater, cx));
+        let action_of = |cx: &mut TestAppContext| cx.update(|cx| action(&updater, cx));
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Disabled;
+            view.message = Some("disabled".into());
+        });
+        assert_eq!(status_of(cx).as_deref(), Some("disabled"));
+        assert!(matches!(action_of(cx), Action::Check));
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Idle;
+            view.message = Some("temporary failure".into());
+        });
+        assert_eq!(status_of(cx).as_deref(), Some("temporary failure"));
+        assert!(matches!(action_of(cx), Action::Check));
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Checking;
+            view.message = None;
+        });
+        assert_eq!(status_of(cx).as_deref(), Some("Checking for updates…"));
+        assert!(matches!(action_of(cx), Action::Busy(label) if label == "Checking…"));
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Current;
+            view.message = None;
+            view.pending = None;
+        });
+        assert_eq!(
+            status_of(cx).as_deref(),
+            Some("You’re on the latest version.")
+        );
+        assert!(matches!(action_of(cx), Action::Check));
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Available;
+            view.message = None;
+            view.pending = Some(update.clone());
+            view.progress = None;
+        });
+        assert_eq!(
+            status_of(cx).as_deref(),
+            Some("Native Code 0.2.0 is available.")
+        );
+        assert!(matches!(action_of(cx), Action::Install(version) if version == "0.2.0"));
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Downloading;
+            view.progress = Some(42);
+            view.message = None;
+        });
+        assert_eq!(status_of(cx).as_deref(), Some("Downloading update… 42%"));
+        assert!(matches!(action_of(cx), Action::Busy(label) if label == "Downloading 42%"));
+
+        updater.update(cx, |view, _| {
+            view.phase = Phase::Installing;
+            view.message = None;
+        });
+        assert_eq!(status_of(cx).as_deref(), Some("Installing update…"));
+        assert!(matches!(action_of(cx), Action::Busy(label) if label == "Installing…"));
+    }
+
     #[gpui::test]
     fn windows_share_one_updater_and_busy_operations_cannot_start_again(cx: &mut TestAppContext) {
         let store = Arc::new(Mutex::new(

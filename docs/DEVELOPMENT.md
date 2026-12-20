@@ -64,14 +64,25 @@ Ejecuta siempre desde la raíz del repositorio, salvo que se indique lo contrari
 | `npm run check` | Comprobación completa: higiene, pruebas Node.js y Rust (`fmt`, `clippy` y tests). |
 | `npm run check:fast` | Higiene + pruebas Node.js, sin Rust. |
 | `npm run check:scripts` | Solo pruebas Node.js. |
-| `npm run check:repo` | Solo higiene del repositorio. |
+| `npm run check:repo` | Solo higiene del repositorio (incluye sincronía de versión). |
+| `npm run version:check` | Comprueba que `package.json`, Cargo y `Cargo.lock` comparten versión. |
+| `npm run version:set -- X.Y.Z` | Actualiza la versión en `package.json`, Cargo y `Cargo.lock`/móvil. |
+| `npm run release -- --dry-run` | Genera y verifica artefactos de release Windows sin publicar. Ver [`RELEASES.md`](RELEASES.md). |
+| `npm run release` | Publica la release actual con `gh release create` (requiere clave de firma y `makensis`). |
+| `npm run update:keygen` | Genera la clave privada Ed25519 propia fuera del repo e imprime la pública. |
 | `npm run hooks:install` | Activa `.githooks/pre-push` como hook local de Git. |
 
 Scripts adicionales:
 
 - `node scripts/package-native.mjs windows <exe> <salida>` genera el instalador
-  NSIS (requiere `makensis` y `NATIVE_CODE_VERSION`). Detalle en
-  [`INSTALL.md`](INSTALL.md).
+  NSIS por usuario (requiere `makensis` en `PATH`; la versión se lee de
+  `package.json` o de `NATIVE_CODE_VERSION`). El instalador, la firma
+  Authenticode opcional, las claves y el feed están en
+  [`RELEASES.md`](RELEASES.md).
+- `scripts/release-native.mjs` (`npm run release`) orquesta build release,
+  empaquetado, firma, checksums, feed `latest.json` firmado, verificación con el
+  cliente Rust y publicación con `gh release create`; `--dry-run` hace todo
+  salvo publicar. Detalle en [`RELEASES.md`](RELEASES.md).
 - `scripts/perf/` contiene utilidades heredadas de perfilado orientadas a macOS;
   su portada a Windows está pendiente (F6). Ver
   [`scripts/perf/README.md`](../scripts/perf/README.md).
@@ -180,6 +191,9 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
 - `scripts/bundle-native-macos.test.mjs`: empaquetado de macOS (se omite en
   Windows o sin bash).
 - `scripts/package-native.test.mjs`: empaquetador multiplataforma.
+- `scripts/native-update.test.mjs`: versiones, sincronía de versión, parser de
+  CHANGELOG, feed/firma Ed25519-Minisign (acepta y rechaza manipulación),
+  checksums, plantilla NSIS, Authenticode y argumentos de publicación.
 - `scripts/native-dependencies.test.mjs`: guarda que prohíbe `zed-scap` y
   captura de pantalla en GPUI; usa `cargo`/`rustc` reales y se omite si faltan.
 
@@ -187,7 +201,11 @@ de verificación, en [`VERIFICATION.md`](VERIFICATION.md).
 
 - Compilación de la app en modo release ni ejecución interactiva de la UI
   (`npm run build`, `npm run dev`).
-- Empaquetado real (NSIS, firma, instalación) ni actualizaciones.
+- Empaquetado real con Authenticode (requiere certificado) ni publicación real
+  de una release en GitHub; el flujo se ensaya con `npm run release -- --dry-run`
+  y el instalador NSIS se prueba localmente en Windows.
+- Actualizaciones contra el feed real publicado; la verificación de firma,
+  hash, versión y feed está cubierta por tests y por el ejemplo offline.
 - Los componentes heredados excluidos de la publicación: app móvil Expo y host
   remoto TypeScript (pendientes de F4).
 - Pruebas en vivo con proveedores, SSH remoto o dispositivos móviles.
@@ -225,34 +243,52 @@ y adaptarlos está en [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) y en la fase F4 de
   SVG (requiere Edge/Chrome). `crates/native-code-gpui/build.rs` incrusta
   `assets/branding/icon.ico` en el `.exe` de Windows. Ver
   [`BRANDING.md`](BRANDING.md).
-- **Versión**: `package.json` (raíz) y el workspace Cargo usan `0.1.0`, el
-  primer número propio de Native Code (la base importada partía de `0.16.0`).
-  El updater y `--version` dependen de
-  `NATIVE_CODE_VERSION` en tiempo de compilación y de los encabezados de
-  [`CHANGELOG.md`](../CHANGELOG.md) (`## [versión]`).
-- **Actualizaciones**: solo se activan si el build define
-  `NATIVE_CODE_UPDATER_ENDPOINT` y `NATIVE_CODE_UPDATER_PUBKEY`; las
-  builds locales quedan sin updater. La estrategia propia es F5.
+- **Versión**: `package.json` (raíz) es la fuente única (`0.2.0` es la próxima
+  versión). `npm run version:set -- <versión>` sincroniza
+  `crates/native-code-gpui/Cargo.toml`, `crates/mobile-link/Cargo.toml` y
+  `Cargo.lock`, y `node scripts/check-repo.mjs` rechaza derivas. El `build.rs`
+  de `native-code-gpui` lee `package.json`, comprueba que coincide con Cargo y
+  define `NATIVE_CODE_VERSION`; `--version`, Ajustes y el updater usan ese
+  valor. Los encabezados de [`CHANGELOG.md`](../CHANGELOG.md)
+  (`## [versión]`) alimentan «What's new» y las notas del feed.
+- **Empaquetado y releases**: [`RELEASES.md`](RELEASES.md) describe el
+  instalador NSIS por usuario, los metadatos del ejecutable, la firma
+  Authenticode opcional, las claves Ed25519 propias, el feed `latest.json`
+  firmado y el proceso `npm run release` (con `--dry-run`) sin GitHub Actions.
+- **Actualizaciones**: el updater solo se activa en builds que incrustan
+  `NATIVE_CODE_UPDATER_PUBKEY` (y usan `NATIVE_CODE_UPDATER_ENDPOINT`, por
+  defecto el `latest.json` de la última release de GitHub); las builds locales
+  sin clave quedan sin updater. Verifica la firma del feed, la firma del
+  instalador, su SHA-256 y su tamaño antes de aplicar el instalador NSIS
+  silencioso con `/UPDATEPID`.
 
 ## Releases
 
-Cada release pública se documenta y verifica antes de publicarla:
+El proceso local, reproducible y propio (sin GitHub Actions ni Tauri) está
+detallado en [`RELEASES.md`](RELEASES.md):
 
 1. **CHANGELOG**: pasar `## [Unreleased]` a `## [x.y.z] - YYYY-MM-DD` (Keep a
-   Changelog) con los cambios de usuario; dejar `## [Unreleased]` vacío para la
-   siguiente versión.
-2. **Versión**: alinear `package.json`, `Cargo.toml`/`Cargo.lock` y
-   `docs/DEVELOPMENT.md`; comprobar `native-code --version`.
+   Changelog) con los cambios de usuario; dejar `## [Unreleased]` vacío.
+2. **Versión única**: `npm run version:set -- x.y.z` (sincroniza `package.json`,
+   Cargo y `Cargo.lock`); comprobar con `npm run version:check` y
+   `native-code --version`.
 3. **Verificación**: registrar los checks reales de la pasada en
    [`VERIFICATION.md`](VERIFICATION.md) (fmt, Clippy estricto, tests dirigidos,
    `npm run check:fast`, build `release`).
-4. **Build y artefactos**: `npm run build`; renombrar el binario a
-   `native-code-X.Y.Z-windows-x64.exe` y generar `SHA256SUMS.txt`.
-5. **Publicar**: commit + tag `vX.Y.Z` y `gh release create vX.Y.Z <exe>
-   <SHA256SUMS.txt> --title "Native Code X.Y.Z" --notes-file ... --latest`.
-   Las notas incluyen descarga, checksum, requisitos y aviso de build sin firma.
-6. **Comprobar**: URL del asset accesible, SHA-256 correcto, release no draft y
-   `dev` sincronizado con `main`.
+4. **Build y artefactos**: `npm run release -- --dry-run` compila release,
+   incrusta la clave pública, genera el portable, el instalador NSIS
+   `NativeCode_<versión>_x64-setup.exe`, `SHA256SUMS.txt`, `latest.json` firmado
+   y `RELEASE_NOTES.md`, y verifica el conjunto con el verificador Rust. Con
+   `NATIVE_CODE_UPDATE_SIGNING_KEY` la firma es la definitiva; sin clave en
+   seco se usa una clave efímera no publicable. La firma Authenticode se aplica
+   si hay variables `NATIVE_CODE_AUTHENTICODE_*`.
+5. **Publicar**: commit + push y `npm run release` (invoca
+   `gh release create vX.Y.Z` con el portable, el instalador, checksums, feed,
+   notas, `--target` y `--latest`). Requiere `makensis`, `gh` autenticado y la
+   clave privada fuera del repositorio.
+6. **Comprobar**: URL de los assets accesible, SHA-256 correcto, `latest.json`
+   en `releases/latest/download/latest.json`, instalación/actualización real en
+   Windows y `dev` sincronizado con `main`.
 
 ## Fork GPUI (`vendor/gpui-pre*`)
 

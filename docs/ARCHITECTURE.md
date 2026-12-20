@@ -54,7 +54,7 @@
 | `vendor/gpui-pre-apple/`, `-linux/`, `-windows/`, `-macos/` | Backends de plataforma de GPUI fijados a la misma instantánea de Zed. |
 | `assets/branding/` | Identidad visual de Native Code: SVG fuente, iconos ICO/ICNS/PNG, plantilla de barra de menú y entitlements. |
 | `crates/native-code-gpui/assets/` | Iconos, paletas, bundles JS embebidos (editor, formateo, arcade), ejemplos de visuales y sus licencias. |
-| `scripts/` | `dev-native.mjs`, `build-native.mjs`, `bundle-native-macos.sh`, `package-native.mjs`, `native-installer.nsi`, `perf/` y pruebas de scripts. |
+| `scripts/` | `dev-native.mjs`, `build-native.mjs`, `bundle-native-macos.sh`, `package-native.mjs`, `native-installer.nsi`, `native-update-lib.mjs`, `version.mjs`, `update-key.mjs`, `release-native.mjs`, `perf/` y pruebas de scripts. |
 | `scripts/editor-tools/` | Proyecto Node.js separado (npm ci propio) que regenera `native-editor.js`, `native-format.js`, `editor-palettes.json`, `settings-arcade.js` y `native-editor.LICENSE.txt`; su manifiesto `sources.lock.json` permite detectar deriva sin dependencias npm. |
 | `scripts/gpui-fork/` | Instantánea upstream fijada (`upstream.lock.json`), parches locales (`patches/*.patch`), manifiesto `local.lock.json` y materializador `sync.mjs` del fork GPUI. |
 | `docs/` | Documentación del proyecto, ADR, licencias y guías. |
@@ -72,15 +72,49 @@
     `npm run dev`, `clippy` y las pruebas.
   - `release`: build optimizada que usan `npm run build` y el empaquetado.
 - `crates/native-code-gpui/build.rs`:
-  - Expone la versión y configuración del updater vía variables de entorno en
-    tiempo de compilación (`NATIVE_CODE_VERSION`,
-    `NATIVE_CODE_UPDATER_ENDPOINT`, `NATIVE_CODE_UPDATER_PUBKEY`).
-  - En Windows incrusta `assets/branding/icon.ico` (9 resoluciones) como recurso
-    del ejecutable.
+  - Lee `package.json` (fuente única de versión), comprueba que coincide con
+    `CARGO_PKG_VERSION` y expone `NATIVE_CODE_VERSION`; los endpoints y la
+    clave pública del updater (`NATIVE_CODE_UPDATER_ENDPOINT`,
+    `NATIVE_CODE_UPDATER_PUBKEY`) se leen en tiempo de compilación y sin clave
+    el updater queda desactivado.
+  - En Windows incrusta `assets/branding/icon.ico` (9 resoluciones) y un
+    recurso `VERSIONINFO` (producto, descripción, versión y copyright) como
+    recursos del ejecutable.
   - Ejecuta `dependency_guard::check`, que rechaza cualquier aparición de
     `zed-scap` (captura de pantalla) en el lockfile.
 - `vendor/gpui-pre/build.rs` rechaza la feature `screen-capture` antes de
   compilar su implementación.
+
+## Instalador y auto-update propio (F5)
+
+- **Empaquetado Windows:** `scripts/package-native.mjs` renderiza
+  `scripts/native-installer.nsi` y ejecuta `makensis`; genera
+  `NativeCode_<versión>_x64-setup.exe` (instalación por usuario en
+  `%LOCALAPPDATA%\Programs\Native Code`, accesos directos, desinstalador y
+  registro de versión, sin borrar datos salvo solicitud explícita). Firma
+  Authenticode opcional con `signtool` si hay certificado en variables de
+  entorno. El portable y los checksums los produce `scripts/release-native.mjs`.
+- **Feed y claves propias:** `latest.json` es un feed JSON versionado con
+  `schema`, `app_id`, `channel`, `version`, `notes`, `targets` (URL HTTPS,
+  archivo, SHA-256, tamaño y firma) y firma superior sobre JSON canónico. La
+  firma es Ed25519 en formato Minisign prehashed con una clave propia de Native
+  Code; la pública se incrusta en el binario y la privada queda fuera del repo.
+  `scripts/native-update-lib.mjs` implementa firma/verificación en Node con
+  criptografía nativa y `crates/native-code-core/src/app_update` la verificación
+  en Rust (`minisign-verify`, `sha2`, `semver`). Detalle en
+  [`RELEASES.md`](RELEASES.md).
+- **Updater:** `crates/native-code-core/src/app_update` descarga con progreso,
+  verifica firma, SHA-256 y tamaño, guarda el paquete en un temporal y lo
+  re-verifica antes de instalar. En Windows lanza el instalador NSIS con
+  `/S /UPDATEPID=<pid> /D=<carpeta>` y la app se cierra para que el instalador
+  intercambie el ejecutable con rollback y la relance. `native-code-gpui` expone
+  el estado en Ajustes, comprueba al arrancar y cada 4 h (sin avisos molestos
+  si falla) y muestra un aviso discreto en el pie de la barra lateral.
+- **Releases:** `scripts/release-native.mjs` (`npm run release`) compila
+  release con la clave pública, empaqueta, firma, calcula `SHA256SUMS.txt`,
+  escribe `latest.json`, verifica con el ejemplo Rust `verify_native_update` y
+  publica con `gh release create` (`--dry-run` omite solo la publicación). No
+  usa GitHub Actions.
 
 ## Sidebar principal unificado
 

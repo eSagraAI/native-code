@@ -164,8 +164,12 @@ npm run dev -- --cwd /ruta/al/proyecto
 Scripts de empaquetado y rendimiento:
 
 - `node scripts/package-native.mjs <macos|linux|windows> <binario> <salida> [arch]`
-  empaqueta un binario ya compilado (requiere `NATIVE_CODE_VERSION` con una
-  versión `x.y.z-preview.N`). Ver [`docs/INSTALL.md`](docs/INSTALL.md).
+  empaqueta un binario ya compilado (en Windows requiere `makensis`; la versión
+  sale de `package.json` o de `NATIVE_CODE_VERSION`). El flujo de release
+  propio, la firma y el updater están en [`docs/RELEASES.md`](docs/RELEASES.md).
+- `npm run release -- --dry-run` genera y verifica portable, instalador NSIS,
+  checksums y feed firmado sin publicar; `npm run release` publica con
+  `gh release create`.
 - `scripts/perf/` contiene utilidades para medir frames y CPU durante streaming
   (ver [`scripts/perf/README.md`](scripts/perf/README.md)).
 
