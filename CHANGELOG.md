@@ -9,6 +9,29 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Memoria de Bots: estructura, índice FTS5, ranking, consolidación y tools**
+  (`nc/native-5769236755063674-1797730172396`):
+  - `MEMORY.md` sigue siendo Markdown plano con metadatos `@key:value`
+    opcionales (compatible con archivos y ediciones manuales): `kind` (fact,
+    preference, decision, project, procedure), `scope` (bot, project, topic),
+    `source` (user, bot, file, web, email, system), `tags`, `importance` 0–10,
+    `pin` y `created`/`until`; ids derivados estables y historial de líneas
+    tachadas.
+  - Pipeline de escritura: neutraliza tags forjados, rechaza instrucciones
+    embebidas de fuentes no confiables, redacta secretos y normaliza espacios;
+    detección de duplicados/contradicciones por similitud; `memory.add`/
+    `replace` admiten metadatos, `memory.pin` alterna fijado, `memory.remove`
+    y `memory.fit` compactan al presupuesto (200 líneas / 24 KiB con archivo
+    de consolidación acotado).
+  - Índice SQLite FTS5 derivado (no fuente de verdad): búsqueda híbrida
+    ordenada por texto + recencia + importancia + tags, límite configurable
+    (1–50), `last_used` solo en el índice; borrar el índice no pierde datos.
+  - Contexto de prompt estable para caché (sin reloj en `within_budget`),
+    diario y memoria revisados; tools/guía de los Bots actualizadas
+    (`mono/api.rs`, `mono/bridge.rs`, `tool/presentation.rs`) y host GPUI
+    (`monos/host.rs`) con validación estricta de campos; tests nuevos en
+    `mono/memory/{meta,index}.rs`, `mono/tests_memory.rs` y `monos/tests.rs`.
+
 - **UI/UX OpenBot/MausBot-grade — fase P0: fundación visual, mascotas plush,
   keycaps y composer con personalidad** (`nc/native-1111977377332999-…`):
   chrome estrictamente monocromo negro/gris/blanco (sin cambios en la

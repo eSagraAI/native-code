@@ -1,3 +1,4 @@
+use super::memory::{Kind, Scope, Source};
 use serde_json::Value;
 /// Reject misspelled fields and ambiguous types before any app mutation.
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
@@ -25,10 +26,12 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "artifacts.write" => "id kind title body summary",
         "soul.update" => "text expectedHash",
         "memory.read" => "topic",
-        "memory.search" => "query since",
-        "memory.add" => "fact topic until",
-        "memory.replace" => "find fact topic until",
+        "memory.search" => "query since limit",
+        "memory.add" => "fact topic until kind tags pin importance source scope",
+        "memory.replace" => "find fact topic until kind tags pin importance source scope",
         "memory.remove" => "find topic",
+        "memory.pin" => "find topic pin",
+        "memory.fit" => "topic",
         "habits.add" => "name instructions schedule",
         "habits.update" => "id name instructions schedule enabled",
         "habits.run" | "habits.remove" => "id",
@@ -57,6 +60,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "includeArchived",
             "showStartedSessionsInSidebar",
             "useSidebarFolders",
+            "pin",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -71,6 +75,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "number",
             "heartbeatMinutes",
             "maxActiveSessions",
+            "importance",
         ]
         .contains(&key.as_str())
             && value.as_u64().is_none()
@@ -102,6 +107,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "includeArchived",
             "showStartedSessionsInSidebar",
             "useSidebarFolders",
+            "pin",
             "before",
             "limit",
             "offset",
@@ -110,6 +116,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "number",
             "heartbeatMinutes",
             "maxActiveSessions",
+            "importance",
             "id",
             "sessionId",
             "besideSessionId",
@@ -195,6 +202,33 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             .is_none_or(|text| text.trim().is_empty() || text.chars().count() > 1000)
     {
         return Err("text must contain 1–1000 characters".into());
+    }
+    if matches!(action, "memory.add" | "memory.replace") {
+        if let Some(kind) = input.get("kind").and_then(Value::as_str) {
+            if Kind::parse(kind).is_none() {
+                return Err("kind must be fact, preference, decision, project or procedure".into());
+            }
+        }
+        if let Some(scope) = input.get("scope").and_then(Value::as_str) {
+            if Scope::parse(scope).is_none() {
+                return Err("scope must be bot, project or topic".into());
+            }
+        }
+        if let Some(source) = input.get("source").and_then(Value::as_str) {
+            if Source::parse(source).is_none() {
+                return Err("source must be user, bot, file, web, email or system".into());
+            }
+        }
+        if input
+            .get("importance")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 10)
+        {
+            return Err("importance must be from 0 to 10".into());
+        }
+    }
+    if action == "memory.pin" && input.get("pin").and_then(Value::as_bool).is_none() {
+        return Err("pin must be true or false".into());
     }
     if input.get("modelSettings").is_some_and(|value| {
         value

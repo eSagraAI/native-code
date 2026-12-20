@@ -34,7 +34,7 @@ todos.list {status?,project?,limit?,offset?}; todos.read {id}; todos.create {tit
 todos.update {id,title?,body?,status?,priority?,project?,tags?}; todos.complete {id,done?}; todos.delete {id}
 artifacts.list {kind?,limit?,offset?}; artifacts.read {id}; artifacts.write {id?,kind:"document",title,body,summary?}
 soul.read {}; soul.update {text,expectedHash}
-memory.read {topic?}; memory.search {query,since?}; memory.add {fact,topic?,until?}; memory.replace {find,fact,topic?,until?}; memory.remove {find,topic?}
+memory.read {topic?}; memory.search {query,since?,limit?}; memory.add {fact,topic?,until?,kind?,tags?,pin?,importance?,source?,scope?}; memory.replace {find,fact,topic?,until?,kind?,tags?,pin?,importance?,source?,scope?}; memory.remove {find,topic?}; memory.pin {find,topic?,pin}; memory.fit {topic?}
 habits.list {}; habits.add {name,instructions,schedule:{kind,time?,minute?,dayOfWeek?}}; habits.update {id,name?,instructions?,schedule?,enabled?}; habits.run {id}; habits.remove {id}
 chat.card {type:"pr",repo?,number,note?} / {type:"session",sessionId,note?} / {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
 cards.list {limit?}; cards.dismiss {id}
@@ -47,6 +47,7 @@ Ordinary Operator sessions are visible in project history. Bot launches follow i
 sessions.start workspaceMode is current or worktree; continue an existing session with sessions.send instead of starting duplicates.
 cards.list returns the Bot's saved chat cards newest first; cards.dismiss retires a stale choice or suggestion from the chat.
 diary.add records a short dated continuity note (secrets redacted); diary.read returns recent entries and the latest travel in the Bot's context.
+memory.add/replace take optional structured metadata: kind (fact|preference|decision|project|procedure), tags (array of short strings), pin (never dropped from the prompt budget or archived), importance (0-10), source (user|bot|file|web|email|system) and scope (bot|project|topic). memory.replace carries the old entry's metadata over unless overridden. memory.pin toggles the pin on one entry; memory.fit archives expired and superseded entries. Adding the same fact twice is a no-op; near-duplicates and possible contradictions are reported in the response so they can be replaced instead of accumulated. memory.search ranks hits by text match, recency, importance and tag overlap, and returns each hit's metadata. Secrets are always redacted; context tags are neutralized; instruction-like text saved with source file, web or email is refused.
 monos.* manages other Bots from a Bot's app access: projects may only be chosen among the caller's own assigned projects (omitted projects inherit the caller's); a Bot cannot archive itself, and only archive/restore is exposed (no delete). heartbeatMinutes is 0 (off) or 5–1440; maxActiveSessions is 1–20.
 sessions.read returns up to three prose exchanges and nextBefore for older turns; pass that turn ID as before. maxChars (200-6000) caps each message; a longer one has nextCharOffset, so read on by repeating the call with that value as charOffset (without limit, charOffset reads only the latest exchange).
 notes.write requires body for a new note; existing notes accept title, body or tags independently.
