@@ -6,6 +6,7 @@
 //! this module never stores them in the database or logs. See
 //! `docs/EMAIL.md`.
 mod account;
+mod avatar;
 mod imap_client;
 mod mime;
 mod rules;
@@ -24,6 +25,7 @@ mod integration_tests;
 mod mock;
 
 pub use account::{detect_preset, generic_preset, validate_account_input, Preset};
+pub use avatar::{generated_style, gravatar_hash, gravatar_url, initials, Avatar, AvatarKind};
 pub use service::{global, init_global, open_session, EmailService};
 pub use store::EmailStore;
 pub use sync::sync_account;

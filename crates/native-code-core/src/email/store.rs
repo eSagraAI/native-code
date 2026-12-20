@@ -9,6 +9,7 @@ use super::types::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
+use std::sync::Arc;
 
 pub const DB_FILE: &str = "email.db";
 
@@ -56,6 +57,11 @@ pub struct NewAttachment {
 
 pub struct EmailStore {
     conn: Connection,
+    /// Parsed render models keyed by message id, so repeat reads of the same
+    /// message never re-parse `body_doc_json`. Invalidated on body writes.
+    /// `RefCell` is safe: the service serializes all store access with a
+    /// mutex, so the store is only ever touched from one thread at a time.
+    doc_cache: std::cell::RefCell<std::collections::HashMap<i64, Arc<RenderDoc>>>,
 }
 
 impl EmailStore {
@@ -68,7 +74,10 @@ impl EmailStore {
             .map_err(|error| error.to_string())?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
             .map_err(|error| error.to_string())?;
-        let store = Self { conn };
+        let store = Self {
+            conn,
+            doc_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+        };
         store.ensure_schema()?;
         Ok(store)
     }
@@ -77,7 +86,10 @@ impl EmailStore {
     #[cfg(test)]
     pub fn open_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|error| error.to_string())?;
-        let store = Self { conn };
+        let store = Self {
+            conn,
+            doc_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+        };
         store.ensure_schema()?;
         Ok(store)
     }
@@ -657,35 +669,42 @@ impl EmailStore {
             .optional())
     }
 
-    /// The full reading-pane detail. `body_doc_json` is parsed into the
-    /// render model when present.
+    /// The full reading-pane detail in one round trip: summary columns and
+    /// body columns come from a single JOINed query, attachments from a
+    /// second. The parsed `RenderDoc` is cached per message id so repeat
+    /// opens never re-parse the JSON.
     pub fn get_detail(&self, id: i64) -> Result<Option<MessageDetail>, String> {
-        let Some(summary) = self.get_summary(id)? else {
-            return Ok(None);
-        };
         let row = sql(self
             .conn
             .query_row(
-                "SELECT cc_json, message_id, in_reply_to, references_json, body_text,
-                        body_html, body_doc_json, body_fetched, has_remote_images
-                 FROM email_messages WHERE id=?1",
+                &format!(
+                    "SELECT {}, m.cc_json, m.message_id, m.in_reply_to, m.references_json,
+                            m.body_text, m.body_html, m.body_doc_json, m.body_fetched,
+                            m.has_remote_images
+                     FROM email_messages m JOIN email_folders f ON f.id=m.folder_id
+                     WHERE m.id=?1",
+                    Self::SUMMARY_COLS
+                ),
                 [id],
                 |row| {
+                    let summary = Self::read_summary(row)?;
                     Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, Option<String>>(6)?,
-                        row.get::<_, i64>(7)?,
-                        row.get::<_, i64>(8)?,
+                        summary,
+                        row.get::<_, String>(16)?,
+                        row.get::<_, String>(17)?,
+                        row.get::<_, Option<String>>(18)?,
+                        row.get::<_, String>(19)?,
+                        row.get::<_, Option<String>>(20)?,
+                        row.get::<_, Option<String>>(21)?,
+                        row.get::<_, Option<String>>(22)?,
+                        row.get::<_, i64>(23)?,
+                        row.get::<_, i64>(24)?,
                     ))
                 },
             )
             .optional())?;
         let Some((
+            summary,
             cc_json,
             message_id,
             in_reply_to,
@@ -699,9 +718,24 @@ impl EmailStore {
         else {
             return Ok(None);
         };
-        let body_doc = body_doc_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<RenderDoc>(raw).ok());
+        let body_doc = body_doc_json.as_deref().and_then(|raw| {
+            let mut cache = self.doc_cache.borrow_mut();
+            // Bound the cache: evict everything when it grows past 256
+            // entries (a reading session rarely revisits that many).
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+            if let Some(cached) = cache.get(&id) {
+                return Some(cached.clone());
+            }
+            let parsed = serde_json::from_str::<RenderDoc>(raw).ok().map(Arc::new)?;
+            cache.insert(id, parsed.clone());
+            Some(parsed)
+        });
+        // Drop the cache entry when the stored JSON changed under us.
+        if body_doc.is_none() {
+            self.doc_cache.borrow_mut().remove(&id);
+        }
         let attachments = self.list_attachments(id)?;
         Ok(Some(MessageDetail {
             summary,
@@ -711,7 +745,7 @@ impl EmailStore {
             references: serde_json::from_str(&references_json).unwrap_or_default(),
             body_text,
             body_html,
-            body_doc,
+            body_doc: body_doc.map(|doc| (*doc).clone()),
             body_pending: body_fetched == 0,
             has_remote_images: has_remote_images != 0,
             attachments,
@@ -755,6 +789,12 @@ impl EmailStore {
                body_fetched=1, has_remote_images=?5 WHERE id=?1",
             params![id, body_text, body_html, doc_json, has_remote_images],
         ))?;
+        self.doc_cache.borrow_mut().remove(&id);
+        if let Some(doc) = body_doc {
+            self.doc_cache
+                .borrow_mut()
+                .insert(id, Arc::new(doc.clone()));
+        }
         Ok(())
     }
 
@@ -773,6 +813,9 @@ impl EmailStore {
             "UPDATE email_messages SET body_doc_json=?2 WHERE id=?1",
             params![id, doc_json],
         ))?;
+        self.doc_cache
+            .borrow_mut()
+            .insert(id, Arc::new(doc.clone()));
         Ok(())
     }
 
@@ -844,6 +887,7 @@ impl EmailStore {
         sql(self
             .conn
             .execute("DELETE FROM email_messages WHERE id=?1", [id]))?;
+        self.doc_cache.borrow_mut().remove(&id);
         Ok(())
     }
 
@@ -1080,37 +1124,86 @@ impl EmailStore {
         .map(|opt| opt.flatten())
     }
 
-    /// Account rows plus runtime status for the UI.
+    /// Batch meta read for keys that share a prefix (e.g. all
+    /// `show_images:<account>:` entries at once).
+    pub fn get_meta_by_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>, String> {
+        let pattern = format!("{}%", escape_like(prefix));
+        let mut stmt = sql(self
+            .conn
+            .prepare("SELECT key, value FROM email_meta WHERE key LIKE ?1 ESCAPE '\\'"))?;
+        let rows = sql(stmt.query_map([pattern], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(sql(row)?);
+        }
+        Ok(out)
+    }
+
+    /// Account rows plus runtime status for the UI. Batched: one query for
+    /// accounts, one for per-account unread totals, one for all meta rows —
+    /// no per-account round trips.
     pub fn account_statuses(
         &self,
         syncing: &std::collections::HashMap<String, bool>,
     ) -> Result<Vec<AccountStatus>, String> {
         let accounts = self.list_accounts()?;
-        let mut out = Vec::new();
-        for account in accounts {
-            let folders = self.list_folders(&account.id)?;
-            let unread_total: i64 = folders
-                .iter()
-                .filter(|folder| {
-                    !matches!(
-                        folder.special,
-                        SpecialFolder::Trash | SpecialFolder::Spam | SpecialFolder::Drafts
-                    )
-                })
-                .map(|folder| folder.unread)
-                .sum();
-            let last_sync_ms = self
-                .get_meta(&format!("last_sync:{}", account.id))?
-                .and_then(|value| value.parse::<i64>().ok());
-            let last_error = self.get_meta(&format!("last_error:{}", account.id))?;
-            out.push(AccountStatus {
-                syncing: syncing.get(&account.id).copied().unwrap_or(false),
-                account,
-                unread_total,
-                last_sync_ms,
-                last_error,
-            });
+        if accounts.is_empty() {
+            return Ok(Vec::new());
         }
+        // One grouped query for unread totals across all accounts, excluding
+        // trash/spam/drafts folders like the old per-account loop did.
+        let mut unread_by_account: std::collections::HashMap<String, i64> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = sql(self.conn.prepare(
+                "SELECT f.account_id, COALESCE(SUM(f.unread), 0)
+                 FROM email_folders f
+                 WHERE f.special NOT IN ('trash', 'spam', 'drafts')
+                 GROUP BY f.account_id",
+            ))?;
+            let rows = sql(stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            }))?;
+            for row in rows {
+                let (account_id, total) = sql(row)?;
+                unread_by_account.insert(account_id, total);
+            }
+        }
+        // One query for every meta row the statuses need.
+        let mut meta: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        {
+            let mut stmt = sql(self
+                .conn
+                .prepare("SELECT key, value FROM email_meta WHERE key LIKE 'last!_%' ESCAPE '!'"))?;
+            let rows = sql(stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            }))?;
+            for row in rows {
+                let (key, value) = sql(row)?;
+                meta.insert(key, value);
+            }
+        }
+        let out = accounts
+            .into_iter()
+            .map(|account| {
+                let last_sync_ms = meta
+                    .get(&format!("last_sync:{}", account.id))
+                    .and_then(|value| value.parse::<i64>().ok());
+                let last_error = meta
+                    .get(&format!("last_error:{}", account.id))
+                    .filter(|value| !value.is_empty())
+                    .cloned();
+                AccountStatus {
+                    syncing: syncing.get(&account.id).copied().unwrap_or(false),
+                    unread_total: unread_by_account.get(&account.id).copied().unwrap_or(0),
+                    account,
+                    last_sync_ms,
+                    last_error,
+                }
+            })
+            .collect();
         Ok(out)
     }
 }
@@ -1435,5 +1528,135 @@ mod tests {
             0
         );
         assert!(store.list_attachments(id).expect("attachments").is_empty());
+    }
+
+    /// Performance probe: seeds a realistic mailbox and times the hot paths
+    /// the UI hits on every open. Run with `-- --nocapture` to see numbers.
+    /// The assertions are generous ceilings that catch order-of-magnitude
+    /// regressions (N+1 queries, per-call JSON re-parsing) without being
+    /// flaky on slow CI machines.
+    #[test]
+    fn perf_probe_hot_paths() {
+        use std::time::Instant;
+
+        let store = EmailStore::open_memory().expect("store");
+        // 5 accounts × 8 folders × 200 messages = 8000 rows.
+        for a in 0..5 {
+            let account_id = format!("a{a}");
+            store
+                .upsert_account(&account(&account_id))
+                .expect("account");
+            for f in 0..8 {
+                let folder_id = store
+                    .upsert_folder(
+                        &account_id,
+                        &format!("Folder{f}"),
+                        &format!("Folder{f}"),
+                        "/",
+                        if f == 0 {
+                            SpecialFolder::Inbox
+                        } else {
+                            SpecialFolder::Custom
+                        },
+                        true,
+                    )
+                    .expect("folder");
+                for m in 0..200u32 {
+                    let mut msg =
+                        message(&account_id, folder_id, m + 1, &format!("Subject {m}"), 0);
+                    msg.date_ms = 1_000 + i64::from(m);
+                    store.upsert_message(&msg).expect("msg");
+                }
+                store.refresh_folder_counters(folder_id).expect("counters");
+            }
+            let _ = store.set_meta(&format!("last_sync:{account_id}"), "1700000000000");
+            let _ = store.set_meta(&format!("last_error:{account_id}"), "");
+        }
+
+        // account_statuses: batched into 3 queries regardless of account count.
+        let syncing = std::collections::HashMap::new();
+        let start = Instant::now();
+        for _ in 0..20 {
+            let statuses = store.account_statuses(&syncing).expect("statuses");
+            assert_eq!(statuses.len(), 5);
+        }
+        let per_call = start.elapsed() / 20;
+        println!("account_statuses (5 accounts): {:?} per call", per_call);
+        assert!(
+            per_call.as_millis() < 50,
+            "account_statuses too slow: {per_call:?}"
+        );
+
+        // get_detail: one JOINed query + cached RenderDoc on repeat reads.
+        let folders = store.list_folders("a0").expect("folders");
+        let messages = store
+            .list_messages(&MessageQuery {
+                account_id: Some("a0".into()),
+                folder_id: Some(folders[0].id),
+                limit: 1,
+                ..Default::default()
+            })
+            .expect("messages");
+        let message_id = messages[0].id;
+        // Store a body with a render doc so the cache path is exercised.
+        let doc = RenderDoc {
+            blocks: (0..50)
+                .map(|i| crate::email::types::RenderBlock::Paragraph {
+                    inlines: vec![crate::email::types::RenderInline::text(format!(
+                        "Paragraph {i} with some body text"
+                    ))],
+                })
+                .collect(),
+        };
+        store
+            .set_body(
+                message_id,
+                Some("body"),
+                Some("<p>body</p>"),
+                Some(&doc),
+                false,
+            )
+            .expect("body");
+
+        // First read parses the JSON; repeat reads hit the cache.
+        let start = Instant::now();
+        let _ = store.get_detail(message_id).expect("detail");
+        let first_read = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..50 {
+            let detail = store
+                .get_detail(message_id)
+                .expect("detail")
+                .expect("present");
+            assert!(detail.body_doc.is_some());
+        }
+        let cached_read = start.elapsed() / 50;
+        println!("get_detail first read: {first_read:?}, cached read: {cached_read:?}");
+        assert!(
+            cached_read.as_micros() < 5_000,
+            "cached get_detail too slow: {cached_read:?}"
+        );
+
+        // list_messages page: indexed query over 8000 rows (1600 for a0).
+        let start = Instant::now();
+        let mut pages = 0;
+        for offset in (0..1600).step_by(50) {
+            let page = store
+                .list_messages(&MessageQuery {
+                    account_id: Some("a0".into()),
+                    limit: 50,
+                    offset,
+                    ..Default::default()
+                })
+                .expect("page");
+            assert_eq!(page.len(), 50);
+            pages += 1;
+        }
+        let per_page = start.elapsed() / pages;
+        println!("list_messages page (50 rows): {per_page:?}");
+        assert!(
+            per_page.as_millis() < 20,
+            "list_messages page too slow: {per_page:?}"
+        );
     }
 }

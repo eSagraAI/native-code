@@ -8,8 +8,71 @@ use gpui::{
     Role, SharedString, Stateful, StrikethroughStyle, StyledText, UnderlineStyle, div, img,
     prelude::*, px,
 };
-use native_code_core::email::{RenderBlock, RenderDoc, RenderInline};
+use native_code_core::email::{AvatarKind, RenderBlock, RenderDoc, RenderInline};
 use std::ops::Range;
+
+/// Draws a sender avatar: the cached photo when one exists, otherwise the
+/// generated initials over a deterministic monochrome fill. `size` is the
+/// circle diameter in px.
+fn avatar_element(avatar: Option<&Avatar>, name: &str, address: &str, size: f32) -> AnyElement {
+    let diameter = px(size);
+    match avatar.map(|a| &a.kind) {
+        Some(AvatarKind::Photo(path)) => img(ImageSource::Resource(Resource::Path(
+            std::path::PathBuf::from(path).into(),
+        )))
+        .size(diameter)
+        .rounded_full()
+        .object_fit(gpui::ObjectFit::Cover)
+        .into_any_element(),
+        Some(AvatarKind::Generated {
+            initials,
+            lightness,
+            hue,
+        }) => {
+            // Monochrome fill: the hash picks a grey step; the hue tint is
+            // clamped to a barely-perceptible saturation so the dark theme
+            // stays strictly black/grey/white.
+            let saturation = 0.04;
+            let fill = gpui::hsla(hue / 360.0, saturation, *lightness, 1.0);
+            let text_color = if *lightness > 0.22 {
+                content(0.9)
+            } else {
+                content(0.75)
+            };
+            div()
+                .size(diameter)
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(fill)
+                .border_1()
+                .border_color(content(0.12))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(size * 0.40))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text_color)
+                .child(initials.clone())
+                .into_any_element()
+        }
+        None => {
+            // No resolved avatar yet: neutral placeholder with the initial.
+            div()
+                .size(diameter)
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(content(0.08))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(size * 0.40))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(content(0.5))
+                .child(model::initial(name, address))
+                .into_any_element()
+        }
+    }
+}
 
 impl gpui::Render for Email {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -109,17 +172,86 @@ fn caption(text: &'static str) -> Div {
         .child(text)
 }
 
-fn empty_state(text: impl Into<SharedString>) -> AnyElement {
+/// A centered empty state with an icon, a title and an optional hint.
+fn empty_state(
+    icon_glyph: &'static str,
+    title: impl Into<SharedString>,
+    hint: Option<&'static str>,
+) -> AnyElement {
     div()
         .size_full()
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
+        .gap(px(8.))
         .p(px(24.))
-        .text_size(px(13.))
-        .line_height(px(20.))
-        .text_color(content(0.4))
-        .child(text.into())
+        .child(
+            div()
+                .size(px(40.))
+                .rounded_full()
+                .bg(content(0.05))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(icon_glyph, 18.).text_color(content(0.3))),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(content(0.55))
+                .child(title.into()),
+        )
+        .when_some(hint, |d, hint| {
+            d.child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(content(0.35))
+                    .text_center()
+                    .max_w(px(280.))
+                    .child(hint),
+            )
+        })
+        .into_any_element()
+}
+
+/// A skeleton row that pulses while the message list loads.
+fn skeleton_row() -> AnyElement {
+    div()
+        .w_full()
+        .px(px(12.))
+        .py(px(10.))
+        .flex()
+        .items_start()
+        .gap(px(10.))
+        .border_b_1()
+        .border_color(content(0.04))
+        .child(div().size(px(32.)).rounded_full().bg(content(0.06)))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .pt(px(2.))
+                .child(
+                    div()
+                        .h(px(12.))
+                        .w(px(140.))
+                        .rounded(px(4.))
+                        .bg(content(0.06)),
+                )
+                .child(div().h(px(10.)).w_full().rounded(px(4.)).bg(content(0.04)))
+                .child(
+                    div()
+                        .h(px(10.))
+                        .w(px(200.))
+                        .rounded(px(4.))
+                        .bg(content(0.04)),
+                ),
+        )
         .into_any_element()
 }
 
@@ -391,9 +523,15 @@ impl Email {
         let search = self.search.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
         if self.loading && self.messages.is_empty() {
-            rows.push(empty_state("Loading…"));
+            for _ in 0..6 {
+                rows.push(skeleton_row());
+            }
         } else if self.messages.is_empty() {
-            rows.push(empty_state("No messages here."));
+            rows.push(empty_state(
+                "inbox",
+                "No messages here.",
+                Some("New mail arrives on the next sync."),
+            ));
         } else {
             for message in &self.messages {
                 rows.push(self.message_row(message, cx));
@@ -475,6 +613,7 @@ impl Email {
         } else {
             message.subject.clone()
         };
+        let avatar = self.avatar_cached(&message.from_addr);
         div()
             .id(SharedString::from(format!("email-message-{id}")))
             .role(Role::Button)
@@ -482,7 +621,7 @@ impl Email {
             .aria_selected(selected)
             .w_full()
             .px(px(12.))
-            .py(px(8.))
+            .py(px(10.))
             .flex()
             .items_start()
             .gap(px(10.))
@@ -492,27 +631,19 @@ impl Email {
             .cursor_pointer()
             .hover(|s| s.bg(content(0.05)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
-            .child(
-                div()
-                    .size(px(28.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(content(if unread { 0.16 } else { 0.08 }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(if unread { 0.9 } else { 0.5 }))
-                    .child(model::initial(&message.from_name, &message.from_addr)),
-            )
+            .child(avatar_element(
+                avatar.as_ref(),
+                &message.from_name,
+                &message.from_addr,
+                32.,
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(3.))
                     .child(
                         div()
                             .flex()
@@ -545,7 +676,12 @@ impl Email {
                             .min_w_0()
                             .truncate()
                             .text_size(px(12.))
-                            .text_color(content(if unread { 0.85 } else { 0.6 }))
+                            .font_weight(if unread {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(content(if unread { 0.85 } else { 0.55 }))
                             .child(subject),
                     )
                     .when(!message.preview.is_empty(), |d| {
@@ -554,7 +690,8 @@ impl Email {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(11.))
-                                .text_color(content(0.4))
+                                .line_height(px(15.))
+                                .text_color(content(0.38))
                                 .child(message.preview.clone()),
                         )
                     }),
@@ -565,7 +702,8 @@ impl Email {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(5.))
+                    .pt(px(2.))
                     .when(message.is_flagged(), |d| {
                         d.child(icon("star-filled", 12.).text_color(accent_color()))
                     })
@@ -573,7 +711,7 @@ impl Email {
                         d.child(icon("mono-attach", 12.).text_color(content(0.4)))
                     })
                     .when(unread, |d| {
-                        d.child(div().size(px(6.)).rounded_full().bg(accent_color()))
+                        d.child(div().size(px(7.)).rounded_full().bg(accent_color()))
                     }),
             )
             .into_any_element()
@@ -584,10 +722,14 @@ impl Email {
             return self.rules_panel(cx);
         }
         if self.detail_loading && self.detail.is_none() {
-            return empty_state("Loading message…");
+            return empty_state("mail", "Loading message…", None);
         }
         let Some(detail) = self.detail.clone() else {
-            return empty_state("Select a message to read.");
+            return empty_state(
+                "message-square",
+                "Select a message to read.",
+                Some("Pick a message from the list, or press j/k to move."),
+            );
         };
         let id = detail.summary.id;
         let show_images = self.show_images.contains(&id);
@@ -600,7 +742,7 @@ impl Email {
         };
         let mut body_rows: Vec<AnyElement> = Vec::new();
         if self.body_loading {
-            body_rows.push(empty_state("Downloading the message…"));
+            body_rows.push(empty_state("refresh-cw", "Downloading the message…", None));
         } else if let Some(doc) = &detail.body_doc {
             body_rows.extend(render_doc(doc, show_images, id));
         } else if let Some(text) = &detail.body_text {
@@ -614,8 +756,9 @@ impl Email {
                     .into_any_element(),
             );
         } else {
-            body_rows.push(empty_state("This message has no body."));
+            body_rows.push(empty_state("file", "This message has no body.", None));
         }
+        let header_avatar = self.avatar_cached(&summary.from_addr);
         div()
             .relative()
             .size_full()
@@ -649,30 +792,26 @@ impl Email {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .size(px(28.))
-                                    .rounded_full()
-                                    .bg(content(0.1))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(12.))
-                                    .text_color(content(0.6))
-                                    .child(model::initial(&summary.from_name, &summary.from_addr)),
-                            )
+                            .gap(px(10.))
+                            .child(avatar_element(
+                                header_avatar.as_ref(),
+                                &summary.from_name,
+                                &summary.from_addr,
+                                36.,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
+                                    .gap(px(1.))
                                     .child(
                                         div()
                                             .min_w_0()
                                             .truncate()
                                             .text_size(px(13.))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(content(0.9))
                                             .child(sender),
                                     )
@@ -840,30 +979,85 @@ impl Email {
                             .when(detail.has_remote_images && !show_images, |d| {
                                 d.child(
                                     div()
-                                        .id("email-show-images")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .id("email-show-images")
+                                                .role(Role::Button)
+                                                .aria_label("Show images")
+                                                .self_start()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .rounded(px(6.))
+                                                .border_1()
+                                                .border_color(content(0.12))
+                                                .px(px(10.))
+                                                .py(px(5.))
+                                                .text_size(px(12.))
+                                                .text_color(content(0.7))
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(content(0.06)))
+                                                .child(icon("eye", 13.))
+                                                .child(if images_loading {
+                                                    "Loading images…"
+                                                } else {
+                                                    "Show images"
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.show_remote_images(cx)
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("email-trust-sender")
+                                                .role(Role::Button)
+                                                .aria_label("Always show images from this sender")
+                                                .self_start()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .rounded(px(6.))
+                                                .px(px(10.))
+                                                .py(px(5.))
+                                                .text_size(px(12.))
+                                                .text_color(content(0.45))
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(content(0.06)).text_color(content(0.8))
+                                                })
+                                                .child(icon("shield", 13.))
+                                                .child("Always for this sender")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.trust_sender_images(cx)
+                                                })),
+                                        ),
+                                )
+                            })
+                            // When images are shown, offer a way to hide them again.
+                            .when(detail.has_remote_images && show_images, |d| {
+                                d.child(
+                                    div()
+                                        .id("email-hide-images")
                                         .role(Role::Button)
-                                        .aria_label("Show images")
+                                        .aria_label("Hide images")
                                         .self_start()
                                         .flex()
                                         .items_center()
                                         .gap(px(6.))
                                         .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(content(0.12))
                                         .px(px(10.))
                                         .py(px(5.))
                                         .text_size(px(12.))
-                                        .text_color(content(0.7))
+                                        .text_color(content(0.45))
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(content(0.06)))
-                                        .child(icon("eye", 13.))
-                                        .child(if images_loading {
-                                            "Loading images…"
-                                        } else {
-                                            "Show images"
-                                        })
+                                        .hover(|s| s.bg(content(0.06)).text_color(content(0.8)))
+                                        .child(icon("bell-off", 13.))
+                                        .child("Hide images")
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.show_remote_images(cx)
+                                            this.hide_remote_images(cx)
                                         })),
                                 )
                             })
@@ -952,7 +1146,11 @@ impl Email {
                 .into_any_element(),
         );
         if self.rules.is_empty() {
-            rows.push(empty_state("No rules yet."));
+            rows.push(empty_state(
+                "filter",
+                "No rules yet.",
+                Some("Create rules in Settings → Email to filter incoming mail."),
+            ));
         } else {
             for rule in &self.rules {
                 let mut actions: Vec<String> = Vec::new();
