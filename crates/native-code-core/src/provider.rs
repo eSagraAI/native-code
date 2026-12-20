@@ -49,9 +49,13 @@ pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Pat
         opencode::forget_session(provider_id, account_id, cwd);
     }
 }
+#[cfg(test)]
+mod perf_probes;
 mod questions;
 mod rewind;
 mod tasks;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
 #[cfg(all(test, unix))]
 mod text_tests;
@@ -1452,36 +1456,15 @@ fn run_process(
     run_operation(request, cancel, controls, probe, false, false, emit)
 }
 
-fn run_operation(
-    request: Request,
-    cancel: Arc<AtomicBool>,
-    controls: Option<mpsc::Receiver<Control>>,
+/// Ensambla el comando de lanzamiento del proveedor. Solo se ejecuta en un
+/// arranque en frio: con un proceso reutilizado del pool parked no hay spawn
+/// y todo este trabajo (cuenta, bridges, system prompt, mcp-config) se evita.
+fn launch_command(
+    request: &Request,
     probe: bool,
-    compact: bool,
     command_probe: bool,
-    mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
-) -> Result<Option<Value>, String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Stopped".into());
-    }
-    if request.kind == Kind::OpenCode {
-        return opencode::run(request, cancel, controls, probe, compact, emit);
-    }
-    let claude_new_session = (request.kind == Kind::Claude
-        && request.provider_id.is_none()
-        && !request.settings.text_only)
-        .then(lifecycle::claude_session_id);
-    #[cfg(unix)]
-    if std::env::var_os("NATIVE_CODE_NATIVE_TRACE").is_some() {
-        unsafe {
-            let mut signals = std::mem::zeroed();
-            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut signals);
-            eprintln!(
-                "provider-launch sigchld_blocked={}",
-                libc::sigismember(&signals, libc::SIGCHLD)
-            );
-        }
-    }
+    claude_new_session: Option<&str>,
+) -> Result<Command, String> {
     let mut command = Command::new(&request.binary);
     crate::scm::shell::apply_gui_env(&mut command);
     command.envs(&request.settings.environment);
@@ -1673,7 +1656,7 @@ fn run_operation(
             }
             if let Some(id) = &request.provider_id {
                 command.args(["--resume", id]);
-            } else if let Some(id) = &claude_new_session {
+            } else if let Some(id) = claude_new_session {
                 command.args(["--session-id", id]);
             }
             if let Some(model) = &request.model {
@@ -1690,8 +1673,8 @@ fn run_operation(
                 command.args(["--model", &model]);
             }
         }
-        kind if kind.is_pi() => pi::configure(&mut command, &request, probe || command_probe),
-        _ => acp::configure(&mut command, &request)?,
+        kind if kind.is_pi() => pi::configure(&mut command, request, probe || command_probe),
+        _ => acp::configure(&mut command, request)?,
     }
     command
         .current_dir(if request.kind == Kind::Antigravity {
@@ -1703,10 +1686,46 @@ fn run_operation(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     process::isolate(&mut command);
+    Ok(command)
+}
+
+fn run_operation(
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: Option<mpsc::Receiver<Control>>,
+    probe: bool,
+    compact: bool,
+    command_probe: bool,
+    mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+) -> Result<Option<Value>, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
+    if request.kind == Kind::OpenCode {
+        return opencode::run(request, cancel, controls, probe, compact, emit);
+    }
+    let claude_new_session = (request.kind == Kind::Claude
+        && request.provider_id.is_none()
+        && !request.settings.text_only)
+        .then(lifecycle::claude_session_id);
+    #[cfg(unix)]
+    if std::env::var_os("NATIVE_CODE_NATIVE_TRACE").is_some() {
+        unsafe {
+            let mut signals = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut signals);
+            eprintln!(
+                "provider-launch sigchld_blocked={}",
+                libc::sigismember(&signals, libc::SIGCHLD)
+            );
+        }
+    }
     let eligible = !probe && !command_probe && !request.settings.text_only;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Stopped".into());
+    }
+    // El pool se consulta antes de ensamblar el comando de lanzamiento: en un
+    // warm hit todo ese trabajo (cuenta, bridges, system prompt, mcp-config)
+    // se construia solo para tirarlo.
     let cached = eligible
         .then(|| parked::take(&parked::key(&request)))
         .flatten();
@@ -1721,6 +1740,15 @@ fn run_operation(
             // A new process supersedes older warm launch configurations and
             // any cancelled process still draining for this provider binding.
             parked::discard_session(&request);
+        }
+        let mut command = launch_command(
+            &request,
+            probe,
+            command_probe,
+            claude_new_session.as_deref(),
+        )?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Stopped".into());
         }
         (
             parked::Wire::spawn(&mut command, &request)?,
@@ -1773,6 +1801,10 @@ fn run_operation(
         }
         let mut pending_bytes = 0;
         let mut last_emit = Instant::now();
+        // El primer texto del turno se emite sin esperar al siguiente tick de
+        // recepcion: ese timeout puede bloquear decenas de ms en Windows por la
+        // resolucion del timer del sistema, y es pura latencia de TTFT.
+        let mut first_text_sent = false;
         let started = Instant::now();
         let mut ready_emitted = false;
         let mut interrupted = false;
@@ -1922,6 +1954,16 @@ fn run_operation(
                         }
                         pending.push(event);
                     }
+                    if !first_text_sent
+                        && pending
+                            .iter()
+                            .any(|event| matches!(event, Event::Text(_) | Event::Reasoning(_)))
+                    {
+                        first_text_sent = true;
+                        emit(std::mem::take(&mut pending))?;
+                        pending_bytes = 0;
+                        last_emit = Instant::now();
+                    }
                 }
                 Ok(Err(error)) => return Err(error),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1938,6 +1980,12 @@ fn run_operation(
             if !pending.is_empty()
                 && (last_emit.elapsed() >= TICK || pending_bytes >= BATCH_BYTES || protocol.done)
             {
+                if pending
+                    .iter()
+                    .any(|event| matches!(event, Event::Text(_) | Event::Reasoning(_)))
+                {
+                    first_text_sent = true;
+                }
                 emit(std::mem::take(&mut pending))?;
                 pending_bytes = 0;
                 last_emit = Instant::now();

@@ -45,6 +45,7 @@ pub mod time;
 pub mod todos;
 pub mod tool;
 pub mod transcript;
+pub(crate) mod turn_hub;
 pub mod usage;
 pub mod user_links;
 pub mod vault;
