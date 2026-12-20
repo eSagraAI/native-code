@@ -605,11 +605,9 @@ impl Shell {
                                             Err(e) => Err(e),
                                             Ok(prompt) => {
                                                 view.update(cx, |v, cx| {
-                                                    v.install_transfer(
-                                                        v.settings.clone(),
-                                                        Some(prompt),
-                                                        cx,
-                                                    )
+                                                    let mut settings = v.settings.clone();
+                                                    settings.attachments.clear();
+                                                    v.install_transfer(settings, Some(prompt), cx)
                                                 });
                                                 Ok(json!({"sessionId":id,"submitted":true}))
                                             }

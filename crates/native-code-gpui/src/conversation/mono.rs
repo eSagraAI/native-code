@@ -159,7 +159,10 @@ impl Conversation {
             if draft {
                 self.input.update(cx, |i, cx| i.set_text(prompt, cx));
             } else {
-                self.install_transfer(self.settings.clone(), Some(prompt), cx);
+                let mut settings = self.settings.clone();
+                // External sends carry text only; never leak a prior turn's images.
+                settings.attachments.clear();
+                self.install_transfer(settings, Some(prompt), cx);
             }
         }
     }
@@ -290,7 +293,13 @@ impl Conversation {
             ),
             None => message.text.clone(),
         };
+        // A Bot turn owns only its queued message. The user's unsent composer
+        // attachments stay in the composer, and the transport-only snapshot is
+        // cleared once launch_prompt cloned it into the worker.
+        let composer_attachments = std::mem::take(&mut self.attachments);
         self.launch_prompt(prompt, cx);
+        self.attachments = composer_attachments;
+        self.settings.attachments.clear();
         true
     }
     pub(crate) fn mono_rows<'a>(&self, cx: &'a App) -> &'a [native_code_core::transcript::Row] {

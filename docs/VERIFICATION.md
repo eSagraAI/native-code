@@ -79,6 +79,67 @@ repitieron formato, compilación, Clippy y los tests dirigidos de Marketplace,
 Settings, rail y hub sobre el árbol final; no se repitió la suite completa de
 1052 pruebas.
 
+## Imágenes adjuntas en todos los transportes (2026-12-21)
+
+Sobre `dev` (`a56a849`) en la rama `nc/chat-image-attachments`, Windows x64,
+Rust 1.100.1. Reproducción y verificación sin credenciales del usuario: los
+frames de proveedor se capturaron con mocks Python locales (stdin/stdout
+NDJSON, HTTP parts de OpenCode) y el pool `parked` se aisló en un subproceso.
+
+**Causa raíz.**
+- `composer::image_mime` solo reconocía `png/jpg/jpeg/gif/webp`. En Windows el
+  portapapeles entrega las capturas/recortes como `CF_DIB` → `ImageFormat::Bmp`
+  (`.bmp`), y en macOS/Linux pueden llegar TIFF/ICO. `prepare_prompt` los
+  trataba como archivos binarios (solo bloque `Attached file: <ruta>`) y los
+  transportes filtraban `image_mime(...).is_some()`, por lo que Claude, ACP,
+  Pi/omp, OpenCode y Codex nunca recibían el bloque nativo de imagen. El fallo
+  afectaba por igual a mensaje nuevo, follow-up/steer, chats de Bot y turnos
+  tras `parked`.
+- Hallazgos adicionales corregidos: el quick composer llamaba a `send()` antes
+  de que terminara la validación asíncrona de sus adjuntos (se perdía el primer
+  envío con archivos); `mono_dispatch` dejaba `settings.attachments` sucio y
+  `launch_prompt` podía robar los adjuntos borrador del composer para un turno
+  de Bot/delegación; un handoff fallido antes de `Ready` conservaba el texto del
+  mensaje pero no sus imágenes; `sessions.send`/`draft` podían heredar adjuntos
+  obsoletos de `settings`.
+
+**Cambios.**
+- **Core (`composer.rs`, `provider/attachments.rs`, `provider.rs`,
+  `provider/follow_up.rs`, `provider/opencode/client.rs`, `agent.rs`,
+  `Cargo.toml`):** `image_mime` reconoce también `bmp`, `tif/tiff` e `ico`;
+  `image_payload` devuelve `(mime, base64)` con `image/png` y base64 estándar
+  sin prefijo `data:` para formatos convertidos (BMP/TIFF/ICO), y deja intactos
+  `png/jpg/gif/webp`; `image_path` cachea por SHA-256 el PNG convertido para
+  Codex `localImage`; se valida el límite de 20 MB/20 adjuntos; todos los
+  transportes usan el payload normalizado. OpenCode envía `file:` para formatos
+  nativos y `data:image/png;base64,...` para convertidos. `Handoff.attachments`
+  transporta imágenes de un mensaje no aceptado hasta el siguiente turno.
+- **GPUI (`runtime.rs`, `runtime/remote.rs`, `conversation.rs`,
+  `conversation/mono.rs`, `shell/app_commands.rs`, `shell/external_commands.rs`):**
+  quick composer instala adjuntos ya validados síncronamente; `mono_dispatch`
+  conserva los adjuntos borrador del usuario y limpia el snapshot de
+  transporte; los envíos externos de sesión limpian adjuntos heredados; el
+  handoff fusiona `Handoff.attachments` antes de `prepare_prompt` y los adjunta
+  al brief cuando el proveedor no acepta el turno; `attachment_type` remoto usa
+  la misma detección de imágenes.
+- **Docs:** `CHANGELOG.md` `[Unreleased]` y `docs/ARCHITECTURE.md`
+  (Proveedores y transporte).
+
+**Comprobaciones ejecutadas.**
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0, 53.42 s). |
+| Build nativo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** (1m 24s; la instancia dev en ejecución conservaba el binario anterior, se renombró su enlace y el build generó uno nuevo sin detenerla). |
+| Core dirigido | `cargo test … -p native-code-core --profile native-dev -- provider::attachments::tests composer:: provider::opencode::client::tests provider::follow_up::tests provider::commands::tests` | **OK** — 21 passed, 0 failed: 6 de adjuntos (frames mock Codex/Claude/ACP/Pi/omp con BMP, steer/reintento Codex, fallback de resume, parked reuse en subproceso), 6 de composer (límites 20 MB/20 adjuntos, base64 sin `data:`, mime), 1 de OpenCode parts, 2 de follow-up y 6 de comandos. |
+| GPUI dirigido | ejecutable de tests `--test-threads=1` | **OK** — `runtime::attachment_tests`: 2 passed (chat de Bot con imagen nativa; handoff fallido → siguiente turno con imagen y handoff limpiado); `conversation::submission_tests`: 6 passed (quick composer con adjunto lanza el turno; Bot conserva adjunto borrador y limpia snapshot); `conversation::follow_up::tests`: 14 passed; `runtime::remote::tests`: 11 passed. |
+
+**Límites.** No se ejecutó la suite completa ni se lanzaron proveedores reales
+con credenciales del usuario; los frames se verifican con mocks locales. HEIC,
+SVG rasterizado y PDF como imagen no se convierten (siguen enviándose como
+archivo/texto si el composer los acepta). La instancia dev que estaba en
+ejecución mantiene el binario anterior en memoria hasta reiniciarla.
+
 ## Bots: workspace propio y delegación visible entre Bots (2026-12-20)
 
 Sobre `dev` (`e6c4a88`, rebasado) en `nc/native-5902039478491282-1797796109007`,

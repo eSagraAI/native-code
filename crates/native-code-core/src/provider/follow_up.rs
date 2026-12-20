@@ -57,7 +57,7 @@ impl Protocol {
         match request.kind {
             Kind::Codex => write_json(
                 stdin,
-                json!({"id":wire,"method":"turn/steer","params":{"threadId":self.request.provider_id,"expectedTurnId":self.active_turn,"input":request.codex_input()}}),
+                json!({"id":wire,"method":"turn/steer","params":{"threadId":self.request.provider_id,"expectedTurnId":self.active_turn,"input":request.codex_input()?}}),
             )?,
             Kind::Claude => {
                 let prompt = if request.settings.effort.as_deref() == Some("ultrathink") {

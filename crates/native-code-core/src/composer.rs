@@ -166,24 +166,139 @@ pub fn validate_attachments(paths: &[PathBuf]) -> Result<(), String> {
     }
     Ok(())
 }
+/// Recognized image files, including desktop/clipboard formats providers do
+/// not accept directly (BMP, TIFF and ICO are re-encoded as PNG on the wire).
 pub fn image_mime(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
         "gif" => Some("image/gif"),
         "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "tif" | "tiff" => Some("image/tiff"),
+        "ico" => Some("image/x-icon"),
         _ => None,
     }
 }
-pub fn image_data(path: &Path) -> Result<String, String> {
-    use base64::Engine;
+/// Image formats model APIs accept as-is; everything else is normalized.
+pub fn direct_image_mime(path: &Path) -> Option<&'static str> {
+    image_mime(path).filter(|mime| {
+        matches!(
+            *mime,
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        )
+    })
+}
+fn image_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(MAX_EMBED_BYTES + 1).read_to_end(&mut data))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     if data.len() as u64 > MAX_EMBED_BYTES {
         return Err("Image is larger than 20 MB.".into());
     }
+    Ok(data)
+}
+fn direct_format_mime(format: image::ImageFormat) -> Option<&'static str> {
+    match format {
+        image::ImageFormat::Png => Some("image/png"),
+        image::ImageFormat::Jpeg => Some("image/jpeg"),
+        image::ImageFormat::Gif => Some("image/gif"),
+        image::ImageFormat::WebP => Some("image/webp"),
+        _ => None,
+    }
+}
+fn needs_png(bytes: &[u8]) -> bool {
+    image::guess_format(bytes).is_ok_and(|format| {
+        matches!(
+            format,
+            image::ImageFormat::Bmp | image::ImageFormat::Tiff | image::ImageFormat::Ico
+        )
+    })
+}
+fn normalized_png(path: &Path) -> Result<Vec<u8>, String> {
+    let data = image_bytes(path)?;
+    let format = image::guess_format(&data).map_err(|e| format!("{}: {e}", path.display()))?;
+    let image = image::load_from_memory_with_format(&data, format)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    if png.len() as u64 > MAX_EMBED_BYTES {
+        return Err("Image is larger than 20 MB.".into());
+    }
+    Ok(png)
+}
+/// Provider-safe image bytes and MIME. Model formats pass through untouched;
+/// BMP/TIFF/ICO (Windows clipboard DIB screenshots, macOS/Linux clipboard
+/// images, picked files) are decoded and re-encoded as PNG. The base64 never
+/// carries a `data:` prefix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImagePayload {
+    pub mime: &'static str,
+    pub base64: String,
+}
+pub fn image_payload(path: &Path) -> Result<Option<ImagePayload>, String> {
+    use base64::Engine;
+    let Some(mime) = image_mime(path) else {
+        return Ok(None);
+    };
+    if direct_image_mime(path).is_some() {
+        let data = image_bytes(path)?;
+        if needs_png(&data) {
+            let png = normalized_png(path)?;
+            return Ok(Some(ImagePayload {
+                mime: "image/png",
+                base64: base64::engine::general_purpose::STANDARD.encode(png),
+            }));
+        }
+        let sniffed = image::guess_format(&data)
+            .ok()
+            .and_then(direct_format_mime)
+            .unwrap_or(mime);
+        return Ok(Some(ImagePayload {
+            mime: sniffed,
+            base64: base64::engine::general_purpose::STANDARD.encode(data),
+        }));
+    }
+    let png = normalized_png(path)?;
+    Ok(Some(ImagePayload {
+        mime: "image/png",
+        base64: base64::engine::general_purpose::STANDARD.encode(png),
+    }))
+}
+/// Local path for transports that reference files (Codex `localImage`).
+/// Direct formats keep the original path; converted ones become a cached PNG.
+pub fn image_path(path: &Path) -> Result<Option<PathBuf>, String> {
+    if image_mime(path).is_none() {
+        return Ok(None);
+    }
+    if direct_image_mime(path).is_some() {
+        return Ok(Some(path.to_path_buf()));
+    }
+    let png = normalized_png(path)?;
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(&png);
+    let dir = std::env::temp_dir().join("native-code-images");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let target = dir.join(format!("{name}.png"));
+    if !target.is_file() {
+        let temporary = dir.join(format!(".{}.tmp", crate::mono::new_id()));
+        std::fs::write(&temporary, &png).map_err(|e| e.to_string())?;
+        if std::fs::rename(&temporary, &target).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            if !target.is_file() {
+                return Err("Could not cache the converted image.".into());
+            }
+        }
+    }
+    Ok(Some(target))
+}
+pub fn image_data(path: &Path) -> Result<String, String> {
+    use base64::Engine;
+    let data = image_bytes(path)?;
     Ok(base64::engine::general_purpose::STANDARD.encode(data))
 }
 /// Decode a saved desktop image attachment off the UI thread.
@@ -444,5 +559,32 @@ mod tests {
         assert!(prompt.contains("Inspect before edits."));
         assert!(prompt.contains("useful context"));
         assert!(prompt.ends_with("/native-test-skill do it"));
+    }
+    #[test]
+    fn image_mime_and_limits_keep_base64_plain_and_reject_oversized_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let jpeg = temp.path().join("photo.jpeg");
+        std::fs::write(&jpeg, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        let payload = image_payload(&jpeg).unwrap().unwrap();
+        assert_eq!(payload.mime, "image/jpeg");
+        assert_eq!(payload.base64, "/9j/4A==");
+        assert!(!payload.base64.starts_with("data:"));
+        let huge = temp.path().join("huge.png");
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(MAX_EMBED_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            validate_attachments(std::slice::from_ref(&huge)).unwrap_err(),
+            "Attachments must total 20 MB or less."
+        );
+        assert_eq!(
+            image_payload(&huge).unwrap_err(),
+            "Image is larger than 20 MB."
+        );
+        assert_eq!(
+            validate_attachments(&vec![jpeg; MAX_ATTACHMENTS + 1]).unwrap_err(),
+            format!("Attach up to {MAX_ATTACHMENTS} files at a time.")
+        );
     }
 }

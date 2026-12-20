@@ -1036,9 +1036,17 @@ impl Conversation {
         self.composer_anchor.get()
     }
     /// The quick composer's files, sent with its prompt.
+    /// The quick composer already validated and adopted these files; install
+    /// them synchronously so the turn submitted right after them sees them.
     pub(crate) fn quick_attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
-        if !paths.is_empty() {
-            self.add_attachments(paths, cx);
+        for path in paths {
+            if !self.attachments.contains(&path) {
+                self.attachments.push(path);
+            }
+        }
+        if !self.attachments.is_empty() {
+            self.attachment_error = None;
+            cx.notify();
         }
     }
     pub(crate) fn quick_submit(
@@ -2630,6 +2638,7 @@ impl Conversation {
                         brief: native_code_core::response::handoff(
                             self.transcript.read(cx).source_rows(),
                         ),
+                        ..Default::default()
                     });
                 }
             }

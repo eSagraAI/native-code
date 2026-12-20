@@ -190,10 +190,15 @@ impl TurnInfo {
         self.duration_known || self.duration_ms > 0
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Handoff {
     pub from: String,
     pub brief: String,
+    /// Attachments from a message the incoming provider never accepted; they
+    /// travel with the next turn until the handoff is accepted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<std::path::PathBuf>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

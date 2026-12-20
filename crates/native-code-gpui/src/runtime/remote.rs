@@ -209,6 +209,9 @@ const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 const ATTACHMENT_CHUNK_BYTES: usize = 512 * 1024;
 
 fn attachment_type(path: &std::path::Path) -> (&'static str, &'static str) {
+    if let Some(mime) = native_code_core::composer::image_mime(path) {
+        return (mime, "image");
+    }
     match path
         .extension()
         .and_then(|s| s.to_str())
@@ -216,10 +219,6 @@ fn attachment_type(path: &std::path::Path) -> (&'static str, &'static str) {
         .to_ascii_lowercase()
         .as_str()
     {
-        "png" => ("image/png", "image"),
-        "jpg" | "jpeg" => ("image/jpeg", "image"),
-        "webp" => ("image/webp", "image"),
-        "gif" => ("image/gif", "image"),
         "wav" => ("audio/wav", "audio"),
         "mp3" => ("audio/mpeg", "audio"),
         "m4a" => ("audio/mp4", "audio"),

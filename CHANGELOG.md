@@ -254,6 +254,39 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Imágenes adjuntas que no llegaban a los modelos/proveedores**
+  (`crates/native-code-core/src/composer.rs`, `provider/attachments.rs`,
+  `provider/opencode/client.rs`, `agent.rs`,
+  `crates/native-code-gpui/src/runtime.rs`, `conversation.rs`,
+  `conversation/mono.rs`, `shell/app_commands.rs`, `shell/external_commands.rs`):
+  - **Causa raíz:** `composer::image_mime` solo reconocía `png/jpg/gif/webp`.
+    En Windows el portapapeles entrega los recortes/capturas como DIB (`CF_DIB`
+    → `.bmp`), y macOS/Linux pueden entregar TIFF/ICO; `prepare_prompt` los
+    trataba como archivos binarios (solo texto `Attached file: <ruta>`) y todos
+    los transportes filtraban `image_mime(...).is_some()`, así que el bloque
+    nativo de imagen nunca se enviaba. Ahora BMP/TIFF/ICO se detectan y se
+    decodifican a PNG (mime `image/png`, base64 sin prefijo `data:`) para
+    Claude, ACP (Cursor/Grok/Mistral Vibe/Hermes/Devin/Antigravity/fx), Pi/omp
+    y OpenCode (data URL solo para formatos convertidos); Codex recibe un PNG
+    cacheado por hash en `localImage`. Los formatos nativos siguen pasando sin
+    recodificar. Límite de 20 MB y 20 adjuntos validado antes de codificar, y
+    el texto `Attached file:` acompaña al bloque nativo sin sustituirlo.
+  - **Rutas y persistencia:** follow-up/steer y reintentos conservan los
+    adjuntos del mensaje (`decision::Steer`, rechazo de `turn/steer`, fallback
+    de reanudación de Codex); el pool `parked` sigue reutilizando el proceso
+    con la nueva petición (cada turno con sus propias imágenes); un handoff de
+    proveedor que falla antes de `Ready` conserva los adjuntos en
+    `Handoff.attachments` y los reenvía con el siguiente turno aceptado; los
+    chats de Bot (`mono_dispatch`) envían sus imágenes sin quedarse con
+    adjuntos borrador del composer ni dejar adjuntos obsoletos en
+    `settings.attachments`; `sessions.send`/`sessions.draft` limpian adjuntos
+    heredados; el quick composer instala sus adjuntos ya validados de forma
+    síncrona para no perder el primer envío.
+  - **Tests:** frames mock reales (Codex/Claude/ACP/Pi/omp + OpenCode parts)
+    con BMP, steer/reintento Codex, fallback de resume, reutilización de
+    proceso parked en subproceso aislado, chat de Bot y handoff fallido,
+    adjuntos del quick composer y del composer de Bot.
+
 - **Navegador integrado bloqueado por un Edge headless huérfano**
   (`native-code-core/src/browser/launch.rs`): tras un cierre abrupto de la app o
   de los tests, el motor headless quedaba vivo reteniendo el perfil aislado y

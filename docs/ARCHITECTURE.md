@@ -525,6 +525,21 @@ modelos y Mistral Vibe su política de aprobación (`session/set_mode`), niveles
 de pensamiento (`configOptions.thinking`), elicitación de formulario para
 `ask_user_question` y reanudación con `mcpServers` en `session/resume`.
 
+**Adjuntos de imagen.** `composer.rs` valida hasta 20 adjuntos / 20 MB y
+normaliza las imágenes antes del transporte: `png/jpg/gif/webp` pasan tal cual
+(base64 estándar sin prefijo `data:`); `bmp`, `tiff/tif` e `ico` —incluido el
+DIB que el portapapeles de Windows entrega como `.bmp`— se decodifican y
+recodifican como PNG (`image/png`). `provider/attachments.rs` traduce el mismo
+`composer::image_payload`/`image_path` a cada protocolo: Codex
+`localImage` (ruta original o PNG cacheado por hash para formatos
+convertidos), Claude `image` base64, ACP `{type:"image", mimeType, data}`, Pi/omp
+`images`, y OpenCode `file` parts (URL `file:` para formatos nativos, `data:`
+PNG para convertidos). `prepare_prompt` conserva el bloque de texto
+`Attached file: <ruta>` además del bloque nativo. La misma normalización aplica
+a mensajes nuevos, follow-up/steer, reintentos, procesos `parked`, chats de Bot
+y handoff de proveedor (`Handoff.attachments` reenvía imágenes de un mensaje
+que el proveedor entrante no llegó a aceptar).
+
 ## Presentación del transcript
 
 - **Fase P3 (UI OpenBot/MausBot-grade — avatares Bloub)**: los avatares de
