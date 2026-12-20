@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkVersionSync } from "./version.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
@@ -60,6 +61,7 @@ const requiredFiles = [
   "docs/PROVIDERS.md",
   "docs/REMOTE_ACCESS.md",
   "docs/ROADMAP.md",
+  "docs/RELEASES.md",
   "docs/VERIFICATION.md",
   "docs/VISUALS.md",
   "docs/licenses/LICENSE-CUA-DRIVER-MIT",
@@ -101,6 +103,12 @@ const requiredFiles = [
   "crates/native-code-gpui/src/monos/bloub_assets.rs",
   "crates/native-code-gpui/assets/bloub/nexo-body.webp",
   "docs/GPUI_FORK.md",
+  "scripts/native-installer.nsi",
+  "scripts/native-update-lib.mjs",
+  "scripts/package-native.mjs",
+  "scripts/release-native.mjs",
+  "scripts/update-key.mjs",
+  "scripts/version.mjs",
   "scripts/gpui-fork/upstream.lock.json",
   "scripts/gpui-fork/local.lock.json",
   "scripts/gpui-fork/sync.mjs",
@@ -116,6 +124,13 @@ if (missing.length) {
   fail(`Faltan archivos obligatorios: ${missing.join(", ")}`);
 } else {
   ok(`Archivos obligatorios presentes (${requiredFiles.length})`);
+}
+
+const versionSync = checkVersionSync(root);
+if (versionSync.errors.length) {
+  fail(`Versiones desincronizadas: ${versionSync.errors.join("; ")}`);
+} else {
+  ok(`Versión única sincronizada (${versionSync.version})`);
 }
 
 // 2. Sin workflows de GitHub Actions --------------------------------------
@@ -250,6 +265,7 @@ if (errors.length === 0) {
 // coinciden con ellos. Se excluyen vendor/ y las licencias de terceros.
 const secretPatterns = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "bloque de clave privada"],
+  [/\bMC4CAQAwBQYDK2VwBCIE[A-Za-z0-9+/]{20,}/, "clave privada Ed25519 (PKCS#8)"],
   [/\bghp_[A-Za-z0-9]{30,}/, "token de GitHub (ghp_)"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}/, "token de GitHub (github_pat_)"],
   [/\bglpat-[A-Za-z0-9_-]{20,}/, "token de GitLab"],

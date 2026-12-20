@@ -58,7 +58,7 @@ aceptación y riesgos, y se trabaja en ramas cortas con PRs hacia `dev`.
 | **F2** | Tooling del editor | Recuperar la regeneración de bundles JS/paletas del editor. | Completada (2026-12-15) |
 | **F3** | Fork GPUI gestionado | Documentar y automatizar parches y actualizaciones de `vendor/gpui-pre*`. | Completada (2026-12-15) |
 | **F4** | Remoto, host, móvil y proveedores | Decidir y hacer operativo el host, adaptar el móvil y verificar proveedores en vivo. | Siguiente |
-| **F5** | Releases y updater sin Tauri | Empaquetado, firma, instalador y actualizaciones propias en Windows. | Planificada |
+| **F5** | Releases y updater sin Tauri | Empaquetado, firma, instalador y actualizaciones propias en Windows. | Completada (2026-12-20; ver [`RELEASES.md`](RELEASES.md)) |
 | **F6** | Calidad, rendimiento y ports | Estabilizar Windows, rendimiento, accesibilidad y ports futuros macOS/Linux. | Planificada |
 
 ---
@@ -346,6 +346,17 @@ Windows.
 ---
 
 ## F5 — Releases y updater sin Tauri
+
+**Estado:** Completada el 2026-12-20. Proceso e interfaz documentados en
+[`RELEASES.md`](RELEASES.md): versión única en `package.json` (`0.2.0` como
+próxima), empaquetado reproducible con `scripts/package-native.mjs` + NSIS
+por usuario, metadatos del ejecutable, Authenticode opcional, feed `latest.json`
+firmado con clave Ed25519/Minisign propia, verificación de firma/SHA-256/tamaño,
+updater nativo con estados en Ajustes y aviso discreto, y `npm run release`
+(con `--dry-run`) que publica con `gh release create`. La primera publicación
+real firmada y con certificado Authenticode del mantenedor queda pendiente de
+ejecutar el proceso con las claves fuera del repositorio; no se publicaron
+releases desde esta rama.
 
 **Objetivo:** distribuir Native Code en Windows con un proceso propio de
 empaquetado, firma y actualizaciones, sin Tauri ni GitHub Actions.

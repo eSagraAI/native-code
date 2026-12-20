@@ -12,23 +12,35 @@ import {
 } from "node:fs/promises";
 import { join, resolve, dirname, basename } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseVersion, readPackageVersion } from "./version.mjs";
+import { signAuthenticode } from "./native-update-lib.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-export function previewVersion(version) {
-  const match =
-    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-preview\.(0|[1-9]\d*)$/.exec(
-      version,
-    );
-  if (!match || match.slice(1).some((n) => Number(n) > 65535))
-    throw new Error(
-      "Expected a native preview version such as 0.1.0-preview.1",
-    );
-  return {
-    version,
-    base: match.slice(1, 4).join("."),
-    sequence: match[4],
-    windows: match.slice(1).join("."),
-  };
+export function parseNativeVersion(version) {
+  return parseVersion(version);
+}
+// Kept as an alias for existing callers; both stable and x.y.z-preview.N are accepted.
+export const previewVersion = parseNativeVersion;
+
+/** Substitute the packaging placeholders in the NSIS template. */
+export function renderWindowsInstaller({
+  template,
+  stage,
+  outfile,
+  icon,
+  version,
+  windowsVersion,
+}) {
+  const quote = (value) =>
+    String(value)
+      .replaceAll("$", () => "$$")
+      .replaceAll('"', () => '$\\"');
+  return template
+    .replaceAll("@STAGE@", () => quote(stage))
+    .replaceAll("@OUTFILE@", () => quote(outfile))
+    .replaceAll("@ICON@", () => quote(icon))
+    .replaceAll("@VERSION@", () => String(version))
+    .replaceAll("@WINDOWS_VERSION@", () => String(windowsVersion));
 }
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -133,17 +145,17 @@ export async function packageNative({
   kind,
   binary,
   out,
-  version,
+  version = readPackageVersion(),
   arch = "x86_64",
 }) {
-  const parsed = previewVersion(version);
+  const parsed = parseNativeVersion(version);
   binary = resolve(binary);
   out = resolve(out);
   const embedded = run(binary, ["--version"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "inherit"],
   }).stdout.trim();
-  if (embedded !== `Native Code ${version}`)
+  if (embedded !== `Native Code ${parsed.raw}`)
     throw new Error(`Native executable version does not match ${version}`);
   await mkdir(out, { recursive: true });
   const work = join(out, "work");
@@ -305,9 +317,12 @@ export async function packageNative({
     const tree = join(top, "SOURCES/tree");
     await linuxTree(tree, binary, "rpm");
     const spec = join(top, "SPECS/native-code.spec");
+    const rpmRelease = parsed.isPrerelease
+      ? `0.preview.${parsed.preview}%{?dist}`
+      : `1%{?dist}`;
     await writeFile(
       spec,
-      `Name: native-code\nVersion: ${parsed.base}\nRelease: 0.preview.${parsed.sequence}%{?dist}\nSummary: Native Code experimental preview\nLicense: MIT AND Apache-2.0\nBuildArch: x86_64\nRequires: polkit\n%description\nNative Code experimental preview.\n%install\nmkdir -p %{buildroot}\ncp -a %{_sourcedir}/tree/. %{buildroot}/\n%files\n/usr/bin/native-code\n/usr/lib/native-code\n/usr/share/applications/native-code.desktop\n/usr/share/icons/hicolor/256x256/apps/native-code.png\n`,
+      `Name: native-code\nVersion: ${parsed.base}\nRelease: ${rpmRelease}\nSummary: Native Code experimental preview\nLicense: MIT AND Apache-2.0\nBuildArch: x86_64\nRequires: polkit\n%description\nNative Code experimental preview.\n%install\nmkdir -p %{buildroot}\ncp -a %{_sourcedir}/tree/. %{buildroot}/\n%files\n/usr/bin/native-code\n/usr/lib/native-code\n/usr/share/applications/native-code.desktop\n/usr/share/icons/hicolor/256x256/apps/native-code.png\n`,
     );
     run("rpmbuild", [
       "--define",
@@ -334,28 +349,36 @@ export async function packageNative({
     await cp(binary, join(stage, "native-code.exe"));
     await writeFile(
       join(stage, "native-install.json"),
-      JSON.stringify({ app_id: "ai.esagra.nativecode", kind: "nsis" }),
+      JSON.stringify({
+        app_id: "ai.esagra.nativecode",
+        kind: "nsis",
+        version: parsed.raw,
+      }),
     );
     await notices(join(stage, "licenses"));
     const installer = add(
-      `NativeCode_${version}_x64-setup.exe`,
+      `NativeCode_${parsed.raw}_x64-setup.exe`,
       "windows-x86_64-nsis",
     );
-    const quote = (value) =>
-      value.replaceAll("$", "$$").replaceAll('"', '$\\"');
+    // Optional Authenticode signing: sign the bundled executable before the
+    // installer packs it, then sign the installer itself.
+    await signAuthenticode(join(stage, "native-code.exe"));
     const template = await readFile(
       join(root, "scripts/native-installer.nsi"),
       "utf8",
     );
-    const script = template
-      .replaceAll("@STAGE@", quote(stage))
-      .replaceAll("@OUTFILE@", quote(installer))
-      .replaceAll("@ICON@", quote(join(root, "assets/branding/icon.ico")))
-      .replaceAll("@VERSION@", version)
-      .replaceAll("@WINDOWS_VERSION@", parsed.windows);
+    const script = renderWindowsInstaller({
+      template,
+      stage,
+      outfile: installer,
+      icon: join(root, "assets/branding/icon.ico"),
+      version: parsed.raw,
+      windowsVersion: parsed.windows,
+    });
     const nsi = join(work, "installer.nsi");
     await writeFile(nsi, script);
     run("makensis", [nsi]);
+    await signAuthenticode(installer);
   } else throw new Error(`Unknown native package kind: ${kind}`);
   await writeFile(
     join(out, `artifacts-${kind}-${arch}.json`),
@@ -374,6 +397,6 @@ if (
     binary,
     out,
     arch,
-    version: process.env.NATIVE_CODE_VERSION,
+    version: process.env.NATIVE_CODE_VERSION || readPackageVersion(),
   });
 }
