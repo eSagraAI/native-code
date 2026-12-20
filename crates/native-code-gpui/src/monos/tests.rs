@@ -3671,3 +3671,238 @@ fn memory_actions_carry_metadata_pin_fit_and_ranked_search(cx: &mut TestAppConte
         });
     });
 }
+
+#[gpui::test]
+fn opening_a_bot_brings_its_chat_home_from_a_floating_panel(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| {
+        s.manager
+            .update(cx, |m, cx| m.open_floating(s.id.clone(), true, cx))
+    });
+    cx.run_until_parked();
+    cx.update(|cx| assert!(s.manager.read(cx).floating_shows(&s.id, cx)));
+    // Opening the Bot from its card takes the chat back into the workspace,
+    // where the real conversation draws instead of the floating placeholder.
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| m.open(&s.id, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        assert!(
+            !m.floating_shows(&s.id, cx),
+            "the floating panel gave the chat back"
+        );
+        assert_eq!(m.active.as_deref(), Some(s.id.as_str()));
+        assert!(m.chats.contains_key(&s.id), "the real conversation is open");
+    });
+}
+
+#[gpui::test]
+fn a_dock_send_lands_in_the_bots_conversation(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    // Block the provider so the send queues without starting a real run.
+    cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            m.chats[&s.id].update(cx, |chat, _| {
+                chat.settings.usage_limit = Some(Default::default());
+            });
+            m.close(cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| assert!(s.manager.read(cx).active.is_none()));
+    s.window
+        .update(cx, |shell, _, cx| {
+            shell.dock_send_bot(&s.id, "Hello Bot".into(), cx).unwrap();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        assert_eq!(
+            m.active.as_deref(),
+            Some(s.id.as_str()),
+            "the dock send lands in the Bot's conversation"
+        );
+        assert!(m.chats.contains_key(&s.id));
+        assert!(
+            m.roster
+                .get(&s.id)
+                .unwrap()
+                .outbox
+                .iter()
+                .any(|message| message.text == "Hello Bot"),
+            "the message is queued in the Bot's outbox"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_bots_work_never_counts_as_a_plain_working_thread(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    // A session the Bot launched, installed in the shell as sessions.start does.
+    let started = call(
+        &s,
+        "thread-launch",
+        "sessions.start",
+        json!({"project": s.project, "prompt": "Review quietly", "title": "Quiet review", "draft": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let child = started["sessionId"].as_i64().unwrap();
+    let owner = cx.update(|cx| s.manager.read(cx).owner.upgrade().unwrap());
+    cx.run_until_parked();
+    cx.update(|cx| {
+        // Simulate the launch still running.
+        let view = owner
+            .read(cx)
+            .mono_session_entity(child)
+            .expect("the launch is loaded");
+        view.update(cx, |view, _| view.busy = true);
+    });
+    cx.update(|cx| {
+        let shell = owner.read(cx);
+        let manager = s.manager.read(cx);
+        assert!(manager.owns_session(child), "the launch belongs to the Bot");
+        assert!(
+            manager.owns_session(s.session),
+            "the Bot's own chat belongs to it"
+        );
+        assert!(
+            !manager.owns_session(child + 1_000_000),
+            "a stranger session is no Bot's"
+        );
+        // The working-threads list never shows the Bot's running launch...
+        assert!(
+            !shell.live_agents(cx).iter().any(|agent| agent.id == child),
+            "a Bot's running launch is not a plain working thread"
+        );
+        // ...and the dock attributes the work to the Bot instead, so the
+        // headline reads "1 Bot working", never "1 thread working".
+        let bot = shell
+            .dock_bots(cx)
+            .into_iter()
+            .find(|bot| bot.id == s.id)
+            .expect("the Bot lists in the dock");
+        assert_eq!(bot.state, "working", "the Bot carries its launch's work");
+    });
+}
+
+#[gpui::test]
+fn the_profile_opens_over_the_bots_chat_and_edits_name_and_role(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.dismiss_settings(window, cx);
+                m.open_profile(&s.id, window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        let (id, _, _) = m.profile.as_ref().expect("the profile is open");
+        assert_eq!(id, &s.id);
+        assert_eq!(
+            m.active.as_deref(),
+            Some(s.id.as_str()),
+            "the profile sits over the Bot's own chat"
+        );
+    });
+    // The profile popover draws over the conversation.
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(
+        visual.debug_bounds("mono-profile").is_some(),
+        "the profile popover renders"
+    );
+    // Editing the name and role writes through to the roster and the store.
+    cx.update(|cx| {
+        let editor = s.manager.read(cx).profile.as_ref().unwrap().1.clone();
+        editor.update(cx, |editor, cx| {
+            editor
+                .name
+                .update(cx, |field, cx| field.set_text("Reviewer".into(), cx));
+            editor.role.update(cx, |field, cx| {
+                field.set_text("Reviews pull requests".into(), cx)
+            });
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let mono = s.manager.read(cx).roster.get(&s.id).unwrap();
+        assert_eq!(mono.name, "Reviewer");
+        assert_eq!(mono.role, "Reviews pull requests");
+    });
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    let mono = saved.get(&s.id).unwrap();
+    assert_eq!(mono.name, "Reviewer");
+    assert_eq!(mono.role, "Reviews pull requests");
+}
+
+#[gpui::test]
+fn the_bots_history_is_complete_after_a_restart(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    // Two exchanges in the Bot's chat, written like its turns do.
+    cx.update(|cx| {
+        let chat = s.manager.read(cx).chats[&s.id].clone();
+        chat.update(cx, |chat, cx| {
+            chat.mono_post("user", "What is left to review?".into(), cx)
+                .unwrap();
+            chat.mono_post("assistant", "The release checklist.".into(), cx)
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    // A fresh app over the same store reopens the Bot with its whole history.
+    let summaries = locked(&s.store).unwrap().sessions().unwrap();
+    let store = s.store.clone();
+    let project = s.project.clone();
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| Shell::new(store, summaries, project, None, cx))
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+    let manager = window
+        .update(cx, |shell, _, _| shell.mono_manager())
+        .unwrap();
+    let id = s.id.clone();
+    window
+        .update(cx, |_, window, cx| {
+            manager.update(cx, |m, cx| m.open(&id, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = manager.read(cx);
+        let chat = m.chats[&id].read(cx);
+        let texts: Vec<String> = chat
+            .mono_rows(cx)
+            .iter()
+            .map(|row| row.text.clone())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("What is left to review?")),
+            "the user's message survived the restart: {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.contains("The release checklist.")),
+            "the Bot's answer survived the restart: {texts:?}"
+        );
+    });
+}

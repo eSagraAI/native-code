@@ -37,6 +37,8 @@ pub const DEFAULT_SOUL: &str =
 pub const DEFAULT_MAX_ACTIVE_SESSIONS: u32 = 6;
 /// Upper bound accepted for a Bot's concurrent sub-agents.
 pub const MAX_ACTIVE_SESSIONS: u32 = 20;
+/// Upper bound for a Bot's role/description text.
+pub const MAX_ROLE_CHARS: usize = 120;
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
@@ -50,6 +52,10 @@ pub struct Mono {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable_session: Option<String>,
     pub name: String,
+    /// A short description of what this Bot does, shown on its card, its
+    /// profile and its empty chat. Optional; empty means no role is shown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
     pub mascot: String,
     pub color: u32,
     pub projects: Vec<String>,
@@ -138,6 +144,7 @@ impl Default for Mono {
             session_id: None,
             unavailable_session: None,
             name: String::new(),
+            role: String::new(),
             mascot: MASCOTS[0].into(),
             color: COLORS_MONO[0],
             projects: Vec::new(),
@@ -223,6 +230,7 @@ impl Mono {
     }
     pub fn normalize(&mut self) {
         self.name = self.name.trim().chars().take(40).collect();
+        self.role = self.role.trim().chars().take(MAX_ROLE_CHARS).collect();
         self.mascot = crate::project_appearance::resolve_mascot_id(&self.mascot)
             .unwrap_or_else(|| MASCOTS[0].into());
         if self.color > 0xffffff {

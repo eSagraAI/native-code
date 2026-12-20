@@ -333,6 +333,7 @@ impl Monos {
                 self.settings = None;
                 self.menu = None;
                 self.picker = None;
+                self.profile = None;
             }
             // Close any workspace tab for the archived Bot so it cannot be
             // reopened as an inert pane.

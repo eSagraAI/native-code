@@ -10,8 +10,8 @@ const EMERALD: u32 = 0x34d399;
 
 /// One working or just-finished thread. The top dock lists the same rows the
 /// sidebar's card does, so both read this one shape.
-pub(super) struct LiveAgent {
-    pub(super) id: i64,
+pub(crate) struct LiveAgent {
+    pub(crate) id: i64,
     pub(super) cwd: String,
     pub(super) provider: String,
     pub(super) title: String,
@@ -54,17 +54,18 @@ pub(super) fn next_label_change(ms: u64) -> u64 {
 }
 
 impl Shell {
-    pub(super) fn live_agents(&self, cx: &App) -> Vec<LiveAgent> {
+    pub(crate) fn live_agents(&self, cx: &App) -> Vec<LiveAgent> {
         let mut agents: Vec<_> = self
             .order
             .iter()
             .filter_map(|id| {
-                // A Bot's own chat belongs to its Bot state, never to the
-                // working-threads list.
+                // A Bot's own chat and the sessions it launched belong to its
+                // Bot state, never to the working-threads list: a busy Bot
+                // reads "1 Bot working", not "1 thread working".
                 if self
                     .monos
                     .as_ref()
-                    .is_some_and(|m| m.read(cx).is_mono_session(*id))
+                    .is_some_and(|m| m.read(cx).owns_session(*id))
                 {
                     return None;
                 }

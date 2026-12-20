@@ -9,6 +9,39 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Bots: conversación de primera clase y perfil** (`nc/native-3158682883181696-…`):
+  - **El chat del Bot es una conversación real**: al abrir un Bot desde el
+    dock, el rail, el popup flotante o la tarjeta del sidebar se aterriza en su
+    conversación del workspace (`Monos::open` oculta antes el panel flotante
+    si lo hubiera), con historial completo tras reiniciar (test
+    `the_bots_history_is_complete_after_a_restart`) y un estado de carga/error
+    que nunca deja el panel en blanco (`Monos::chat_pending`: avatar + nombre,
+    skeletons mientras carga y «Try again» si falla).
+  - **Enviar desde el dock aterriza en el chat**: `Shell::dock_send_bot`
+    encola el mensaje y llama a `dock_land_bot` (trae la ventana al frente,
+    abre la conversación del Bot y refresca el chrome) para ver el mensaje y
+    su respuesta en streaming; ya no abre el panel flotante sin foco.
+  - **Un Bot nunca cuenta como «1 thread working»**: nuevo `Monos::owns_session`
+    (chat propio, runs de hábitos y sesiones lanzadas) usado por
+    `Shell::live_agents`; el trabajo del Bot se lee en su estado
+    (`bot_state`: Thinking/Working/Waiting) en el dock y la tarjeta.
+  - **Perfil del Bot** (`monos/profile.rs`, popover `mono-profile`): avatar
+    Bloub grande con punto de estado, nombre editable en vivo, rol editable,
+    proyectos asignados (con quitar), modelo y harness, memoria, actividad
+    reciente y acciones (abrir ajustes del Bot, archivar); se abre desde la
+    barra superior del chat (`mono-profile-button`) o el menú de la tarjeta,
+    se cierra con `Escape` y se aplica al roster al momento.
+  - **Rol del Bot** (`Mono.role`, `MAX_ROLE_CHARS = 120`): campo opcional en
+    `monos.create`/`monos.update` (CLI/app), en el perfil y en la vista
+    `mono_view`; se muestra bajo el nombre en la cabecera del chat, en la
+    tarjeta del rail y en el saludo del chat vacío.
+  - **Chat vacío con sugerencias**: chips (`mono-greeting-suggestion-…`)
+    generados a partir de los proyectos del Bot (`greeting_suggestions`) que
+    rellenan el composer y le dan foco al pulsarlos.
+  - Tests: `monos::` 8 nuevos (aterrizaje desde flotante, dock send en la
+    conversación, `owns_session`, perfil y edición de nombre/rol, historial
+    tras reinicio), `conversation::mono` sugerencias, core `mono::` validación
+    de `role` y `api`.
 - **GenUI nativa en el chat** (`nc/native-4601147708568017-…`): catálogo
   ampliado de componentes interactivos para los visuales de los agentes
   (secciones y grupos plegables, Markdown acotado, tabla ordenable y

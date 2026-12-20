@@ -59,6 +59,8 @@ use terminal_panes::terminal_drag_ghost;
 // parity without widening the module itself.
 #[cfg(test)]
 pub(crate) use top_dock::bot_state_color;
+// Shared with the Bot profile's state line.
+pub(crate) use top_dock::bot_word;
 mod title_tabs;
 #[cfg(test)]
 mod todos_tests;

@@ -35,6 +35,26 @@ Campos relevantes de `Mono`:
   cuando no elige otros.
 - `capabilities`: overrides de Browser, Computer Use y Cloud Sandboxes
   (`inherit`/`on`/`off`). La resolución efectiva es hilo → Bot → global.
+- `role` (opcional, hasta 120 caracteres): qué hace el Bot. Lo aceptan
+  `monos.create`/`monos.update`, se edita en el perfil y se muestra bajo el
+  nombre en la cabecera del chat, la tarjeta del rail y el saludo vacío.
+
+## Perfil y conversación
+
+- **Abrir un Bot** aterriza siempre en su conversación del workspace (desde el
+  rail, la tarjeta, el dock o el popup flotante, que se oculta si estaba
+  abierto), con el historial completo restaurado tras reiniciar. Mientras
+  carga se ve avatar + nombre con skeletons, y si falla un botón «Try again».
+- **Enviar desde el dock** encola el mensaje y trae la ventana al frente con
+  la conversación del Bot abierta, para ver el mensaje y la respuesta en
+  streaming. El trabajo de un Bot (chat propio, hábitos y sesiones lanzadas)
+  no cuenta como «thread working» en el dock: se lee en el estado del Bot.
+- **Perfil** (`mono-profile-button` en la barra superior del chat o menú de la
+  tarjeta): avatar Bloub grande con estado, nombre y rol editables en vivo,
+  proyectos asignados (con quitar), modelo/harness, memoria, actividad
+  reciente y accesos a los ajustes o archivar. Se cierra con `Escape`.
+- **Chat vacío**: chips de sugerencias según los proyectos del Bot que
+  rellenan el composer y le dan foco.
 
 ## Ciclo de vida
 
