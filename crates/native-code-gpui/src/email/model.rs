@@ -2,7 +2,8 @@
 //! entries and real folders), the message queries they map to, and the date
 //! and avatar helpers the three panes draw with.
 use chrono::Datelike;
-use native_code_core::email::{FolderView, MessageQuery, SpecialFolder};
+use native_code_core::email::{FolderView, MessageQuery, RenderBlock, RenderInline, SpecialFolder};
+use std::path::PathBuf;
 
 /// The smart entries above the account's own folders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,5 +148,41 @@ pub(crate) fn size_label(bytes: i64) -> String {
         format!("{:.0} KB", bytes as f64 / 1024.)
     } else {
         format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
+    }
+}
+
+/// Patches `local_path` on every image inline whose URL was downloaded,
+/// walking one render block. Used to update the open message in place after
+/// `fetch_remote_images` without re-reading it from SQLite.
+pub(crate) fn patch_image_paths_block(block: &mut RenderBlock, mapping: &[(String, PathBuf)]) {
+    fn fix(inlines: &mut [RenderInline], mapping: &[(String, PathBuf)]) {
+        for inline in inlines.iter_mut() {
+            match inline {
+                RenderInline::Image {
+                    url, local_path, ..
+                } => {
+                    if let Some((_, path)) = mapping.iter().find(|(found, _)| found == url) {
+                        *local_path = Some(path.to_string_lossy().into_owned());
+                    }
+                }
+                RenderInline::Bold { inlines }
+                | RenderInline::Italic { inlines }
+                | RenderInline::Underline { inlines }
+                | RenderInline::Strike { inlines }
+                | RenderInline::Link { inlines, .. } => fix(inlines, mapping),
+                _ => {}
+            }
+        }
+    }
+    match block {
+        RenderBlock::Paragraph { inlines }
+        | RenderBlock::Heading { inlines, .. }
+        | RenderBlock::Quote { inlines } => fix(inlines, mapping),
+        RenderBlock::List { items, .. } => {
+            for item in items.iter_mut() {
+                fix(item, mapping);
+            }
+        }
+        _ => {}
     }
 }

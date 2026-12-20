@@ -18,9 +18,10 @@ use gpui::{
     Subscription, Window,
 };
 use native_code_core::email::{
-    self, AccountStatus, EmailService, FLAG_FLAGGED, FLAG_SEEN, FolderView, MessageDetail,
+    self, AccountStatus, Avatar, EmailService, FLAG_FLAGGED, FLAG_SEEN, FolderView, MessageDetail,
     MessageSummary, Rule, SpecialFolder,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(crate) enum Event {
@@ -53,9 +54,15 @@ pub(crate) struct Email {
     generation: u64,
     detail_generation: u64,
     active: bool,
-    /// Messages whose remote images the user asked to see.
+    /// Messages whose remote images the user asked to see (persisted via the
+    /// service; this set mirrors the persisted state for the open session).
     show_images: std::collections::HashSet<i64>,
     images_loading: std::collections::HashSet<i64>,
+    /// Resolved avatars keyed by sender address, so list renders never
+    /// re-derive initials/colors or re-check the disk cache per frame.
+    avatars: HashMap<String, Avatar>,
+    /// Senders whose avatar photo download is in flight.
+    avatar_loading: std::collections::HashSet<String>,
     compose: Option<compose::Compose>,
     move_menu_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -106,6 +113,8 @@ impl Email {
             active: false,
             show_images: Default::default(),
             images_loading: Default::default(),
+            avatars: HashMap::new(),
+            avatar_loading: Default::default(),
             compose: None,
             move_menu_open: false,
             _subscriptions: subscriptions,
@@ -127,6 +136,61 @@ impl Email {
 
     fn service(&self) -> Option<Arc<EmailService>> {
         self.service.clone()
+    }
+
+    /// Pre-resolves avatars for every visible message so list renders never
+    /// touch the disk cache or re-derive colors mid-frame. Also kicks off
+    /// background photo downloads for senders not yet cached.
+    fn prefetch_avatars(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = self.service() else {
+            return;
+        };
+        let Some(account_id) = self.account_id.clone() else {
+            return;
+        };
+        let mut to_download: Vec<(String, String)> = Vec::new(); // (address, url)
+        for message in &self.messages {
+            let key = message.from_addr.to_ascii_lowercase();
+            if self.avatars.contains_key(&key) {
+                continue;
+            }
+            let avatar =
+                service.resolve_avatar(&account_id, &message.from_name, &message.from_addr);
+            if let Some(url) = avatar.photo_url.clone()
+                && !self.avatar_loading.contains(&key)
+            {
+                self.avatar_loading.insert(key.clone());
+                to_download.push((message.from_addr.clone(), url));
+            }
+            self.avatars.insert(key, avatar);
+        }
+        for (address, url) in to_download {
+            let key = address.to_ascii_lowercase();
+            let service = service.clone();
+            let task = cx
+                .background_executor()
+                .spawn(async move { service.fetch_avatar(&address, &url) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.avatar_loading.remove(&key);
+                    if result.is_ok() {
+                        // Drop the cached entry so the next prefetch picks up
+                        // the now-cached photo from disk.
+                        this.avatars.remove(&key);
+                        this.prefetch_avatars(cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// The cached avatar for a sender, or a generated fallback. Cheap: only
+    /// reads the pre-resolved map, never the disk.
+    fn avatar_cached(&self, address: &str) -> Option<Avatar> {
+        self.avatars.get(&address.to_ascii_lowercase()).cloned()
     }
 
     fn selected_summary(&self) -> Option<MessageSummary> {
@@ -190,6 +254,7 @@ impl Email {
                             this.selected = None;
                             this.detail = None;
                             this.detail_error = None;
+                            this.avatars.clear();
                         }
                         this.accounts = accounts;
                         this.account_id = account_id;
@@ -202,6 +267,7 @@ impl Email {
                             this.selected = None;
                             this.detail = None;
                         }
+                        this.prefetch_avatars(cx);
                     }
                     Err(error) => this.error = Some(error),
                 }
@@ -252,6 +318,7 @@ impl Email {
                             this.selected = None;
                             this.detail = None;
                         }
+                        this.prefetch_avatars(cx);
                     }
                     Err(error) => this.error = Some(error),
                 }
@@ -287,7 +354,9 @@ impl Email {
     }
 
     /// Opens a message in the reading pane, fetching its body when the
-    /// headers-only sync left it pending.
+    /// headers-only sync left it pending. Honors the persisted image
+    /// preferences (per-message, per-sender, per-account) so images load
+    /// automatically when the user allowed them.
     fn select(&mut self, id: i64, cx: &mut Context<Self>) {
         if self.selected == Some(id) {
             return;
@@ -303,6 +372,13 @@ impl Email {
             self.detail_loading = false;
             return;
         };
+        // Restore the persisted per-message image choice into the session set.
+        if service.images_allowed_for_message(id) {
+            self.show_images.insert(id);
+        } else {
+            self.show_images.remove(&id);
+        }
+        let auto_show = service.should_auto_show_images(id);
         let task = cx
             .background_executor()
             .spawn(async move { service.message(id) });
@@ -316,11 +392,17 @@ impl Email {
                 match result {
                     Ok(Some(detail)) => {
                         let pending = detail.body_pending;
+                        let has_remote = detail.has_remote_images;
                         this.detail = Some(detail);
                         if pending {
                             this.fetch_body(id, cx);
                         } else {
                             this.mark_seen(id, cx);
+                            // Auto-load images when the user allowed them.
+                            if auto_show && has_remote && !this.show_images.contains(&id) {
+                                this.show_images.insert(id);
+                                this.show_remote_images(cx);
+                            }
                         }
                     }
                     Ok(None) => {
@@ -343,6 +425,7 @@ impl Email {
         self.detail_generation += 1;
         let generation = self.detail_generation;
         self.body_loading = true;
+        let auto_show = service.should_auto_show_images(id);
         let task = cx
             .background_executor()
             .spawn(async move { service.fetch_body(id) });
@@ -355,8 +438,13 @@ impl Email {
                 this.body_loading = false;
                 match result {
                     Ok(detail) => {
+                        let has_remote = detail.has_remote_images;
                         this.detail = Some(detail);
                         this.mark_seen(id, cx);
+                        if auto_show && has_remote && !this.show_images.contains(&id) {
+                            this.show_images.insert(id);
+                            this.show_remote_images(cx);
+                        }
                     }
                     Err(error) => this.detail_error = Some(error),
                 }
@@ -635,8 +723,10 @@ impl Email {
         cx.notify();
     }
 
-    /// Downloads the remote images of the open message and reloads it so
-    /// the render model carries the local paths.
+    /// Downloads the remote images of the open message and patches the local
+    /// render model with the returned url → path mapping (no DB round trip).
+    /// The choice is persisted so the message keeps showing images after a
+    /// restart.
     fn show_remote_images(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else {
             return;
@@ -648,6 +738,8 @@ impl Email {
             return;
         };
         self.images_loading.insert(id);
+        // Persist the per-message choice immediately.
+        let _ = service.set_images_allowed_for_message(id, true);
         let task = cx
             .background_executor()
             .spawn(async move { service.fetch_remote_images(id) });
@@ -656,31 +748,18 @@ impl Email {
             let _ = this.update(cx, |this, cx| {
                 this.images_loading.remove(&id);
                 match result {
-                    Ok(_) => {
+                    Ok(mapping) => {
                         this.show_images.insert(id);
-                        // Reload the detail so the doc carries local paths.
-                        this.detail_generation += 1;
-                        let generation = this.detail_generation;
-                        let Some(service) = this.service() else {
-                            return;
-                        };
-                        let task = cx
-                            .background_executor()
-                            .spawn(async move { service.message(id) });
-                        cx.spawn(async move |this, cx| {
-                            let result = task.await;
-                            let _ = this.update(cx, |this, cx| {
-                                if this.detail_generation != generation || this.selected != Some(id)
-                                {
-                                    return;
-                                }
-                                if let Ok(Some(detail)) = result {
-                                    this.detail = Some(detail);
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .detach();
+                        // Patch the local doc with the resolved paths instead
+                        // of re-reading the message from SQLite.
+                        if let Some(detail) = this.detail.as_mut()
+                            && detail.summary.id == id
+                            && let Some(doc) = detail.body_doc.as_mut()
+                        {
+                            for block in doc.blocks.iter_mut() {
+                                model::patch_image_paths_block(block, &mapping);
+                            }
+                        }
                     }
                     Err(error) => this.detail_error = Some(error),
                 }
@@ -688,6 +767,42 @@ impl Email {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Hides remote images for the open message and persists the opt-out.
+    fn hide_remote_images(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else {
+            return;
+        };
+        self.show_images.remove(&id);
+        if let Some(service) = self.service() {
+            let _ = service.set_images_allowed_for_message(id, false);
+        }
+        cx.notify();
+    }
+
+    /// Trusts the current sender: their images load automatically from now
+    /// on (persisted per account + sender address).
+    fn trust_sender_images(&mut self, cx: &mut Context<Self>) {
+        let Some(message) = self.selected_summary() else {
+            return;
+        };
+        let Some(service) = self.service() else {
+            return;
+        };
+        let _ =
+            service.set_images_allowed_for_sender(&message.account_id, &message.from_addr, true);
+        self.notice = Some(format!(
+            "Images from {} will load automatically.",
+            message.from_addr
+        ));
+        // Also show images for the currently open message right away.
+        if let Some(id) = self.selected {
+            self.show_images.insert(id);
+            let _ = service.set_images_allowed_for_message(id, true);
+            self.show_remote_images(cx);
+        }
         cx.notify();
     }
 

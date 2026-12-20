@@ -62,6 +62,32 @@ envían correo sin confirmación explícita del usuario**.
   `Re:`/`Fwd:`).
 - Refresco manual por cuenta desde la vista (botón refrescar) y sync al abrir;
   no se usa IDLE IMAP (polling desde la UI, ver límites).
+- **Pool de conexiones IMAP**: `EmailService::with_session` reutiliza la sesión
+  autenticada por cuenta (verificada con NOOP antes de reusar, reap a los 5
+  minutos de inactividad). `fetch_body`, `set_flags`, `move_message`,
+  `delete_message` y `download_attachment` evitan así el handshake
+  TCP+TLS+LOGIN en cada operación; solo la sync completa abre su propia
+  sesión dedicada.
+- **Lecturas optimizadas**: `account_statuses` se resuelve en 3 queries
+  batched (cuentas + unread agrupado por cuenta + meta) en lugar de 3N+1;
+  `get_detail` usa una sola query JOINada y cachea el `RenderDoc` parseado
+  (invalidado al escribir el cuerpo o borrar el mensaje); la lista de
+  mensajes pagina con `LIMIT/OFFSET` sobre el índice
+  `(account_id, folder_id, date_ms DESC)`.
+
+## Avatares
+
+- Cada remitente tiene avatar en la lista y en el panel de lectura, resuelto
+  por `email/avatar.rs`: foto real de **gravatar** (MD5 del email normalizado
+  en minúsculas) con fallback al **favicon del dominio** (Google S2), y si no
+  hay foto, avatar **generado determinista**: iniciales sobre un gris derivado
+  del hash SHA-256 de la dirección (8 pasos de lightness, tinte de hue con
+  saturación ≤ 4% para no romper el tema monocromo).
+- Las fotos se cachean en `<data dir>/email/avatar-cache/<md5>.<ext>`; la UI
+  hace prefetch de los avatares al cargar la lista y descarga las fotos en
+  background. Las fotos remotas solo se piden cuando la cuenta permite
+  imágenes remotas (el mismo switch de privacidad que las imágenes del
+  cuerpo): sin ese permiso solo se dibujan los avatares generados, sin red.
 
 ## Lectura segura
 
@@ -76,7 +102,18 @@ envían correo sin confirmación explícita del usuario**.
   (`RenderInline::Image`) en el modelo de render y solo se descargan
   (`fetch_remote_images`, caché en `<data dir>/email/image-cache/`, máximo 25 MB
   y solo `Content-Type: image/*`) cuando el usuario pulsa «Mostrar imágenes» en
-  ese mensaje. Las imágenes `cid:` se resuelven contra los adjuntos inline.
+  ese mensaje. Tres fuentes de imagen se resuelven: URLs http(s) (descarga de
+  red), referencias `cid:` (contra los adjuntos inline del mensaje, con sus
+  bytes MIME) y data URIs raster seguros (`data:image/png|jpeg|gif|webp`,
+  decodificados a caché; `svg` y `text/html` siguen bloqueados por ser
+  portadores de script).
+- **La preferencia de imágenes persiste**: «Mostrar imágenes» guarda la elección
+  por mensaje (`show_images:msg:<id>` en `email_meta`), «Always for this sender»
+  guarda el remitente de confianza (`show_images:sender:<cuenta>:<addr>`) y
+  Settings → Email puede permitir imágenes por cuenta (`images_allowed:<cuenta>`).
+  Al abrir un mensaje, `should_auto_show_images` combina las tres y carga las
+  imágenes automáticamente cuando el usuario las permitió. «Hide images» revoca
+  la elección del mensaje actual.
 - Fallback de texto plano siempre disponible; los enlaces externos se abren en
   el navegador del sistema (`cx.open_url`); los adjuntos se listan con descarga
   a `<data dir>/email/attachments/<cuenta>/<mensaje>/` (nombres sanitizados).

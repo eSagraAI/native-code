@@ -16,6 +16,61 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Email: rendimiento, imágenes, avatares y diseño (2026-12-20)
+
+Optimización a fondo del módulo de Email (`crates/native-code-core/src/email/`
++ `crates/native-code-gpui/src/email/`) en la rama `nc/email-perf-images-avatars-design`.
+
+**Cambios de rendimiento.** Pool de conexiones IMAP en `EmailService`
+(`with_session`): la primera operación por cuenta paga TCP+TLS+LOGIN; las
+siguientes reutilizan la sesión (verificada con NOOP, reap a los 5 min idle).
+`fetch_body`, `set_flags`, `move_message`, `delete_message` y
+`download_attachment` pasan por el pool. `account_statuses` batched: 3 queries
+totales (cuentas + unread agrupado + meta) en lugar de 3N+1. `get_detail` en
+una query JOINada + caché del `RenderDoc` parseado (RefCell acotado a 256
+entradas, invalidado en `set_body`/`set_body_doc`/`delete_message`).
+`show_remote_images` parcha el doc local con el mapping url→path sin re-leer de
+SQLite. Prefetch de avatares al cargar la lista.
+
+**Benchmark** (`email::store::tests::perf_probe_hot_paths`, 5 cuentas × 8
+carpetas × 200 mensajes = 8000 filas, `-- --nocapture`):
+
+| Operación | Tiempo |
+| --- | --- |
+| `account_statuses` (5 cuentas) | 69 µs / llamada |
+| `get_detail` primera lectura | 121 µs |
+| `get_detail` lectura cacheada | 35 µs (≈3.5× más rápido) |
+| `list_messages` página de 50 | 1.2 ms |
+
+**Imágenes.** `cid:` resueltas contra adjuntos inline (antes fallaban: iban a
+`remote_images()` pero `download_image` rechazaba el scheme). Data URIs raster
+seguros (png/jpeg/gif/webp) decodados a caché; svg y text/html siguen
+bloqueados. Preferencia «Mostrar imágenes» persistida en `email_meta` por
+mensaje (`show_images:msg:<id>`), por remitente
+(`show_images:sender:<account>:<addr>`) y por cuenta (`images_allowed:<account>`),
+con `should_auto_show_images` que las combina al abrir. Botones «Show images»,
+«Always for this sender» y «Hide images».
+
+**Avatares.** Nuevo `email/avatar.rs`: gravatar (MD5 del email en minúsculas),
+favicon de dominio vía Google S2 como fallback, y avatar generado determinista
+(iniciales + gris derivado de SHA-256, saturación ≤ 4%). Caché en
+`<data>/email/avatar-cache/` keyed por hash MD5 del email. Las fotos remotas
+solo se piden cuando la cuenta permite imágenes remotas.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** — 35,08 s. (Nota: el árbol externo `imap-proto 0.10.2` emite un aviso `future-incompat`, no bloqueante.) |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests core email | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev -- email` | **OK** — 68 passed, 0 failed (incluye `avatar.rs` y el benchmark `perf_probe_hot_paths`). |
+| Tests GPUI dirigidos | `cargo test --locked ... -p native-code-gpui --profile native-dev -- shell::sidebar_list` y `-- email` | **OK** — 11 passed + 1 passed, 0 failed. |
+| Suite completa GPUI | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 946 passed, 0 failed (112,71 s) + 3 passed del segundo binario. |
+
+Límites: la verificación de la UI (avatares renderizados, skeletons, botones de
+imágenes) es por compilación + tests existentes; no hay capturas nuevas. La
+descarga real de gravatar/favicon y de imágenes remotas/cid:/data: no se ejerció
+contra red real (los tests usan mocks TCP locales y cachés en `tempdir`).
+
 ## Tests preexistentes de GPUI corregidos (2026-12-20)
 
 Se corrigieron los seis fallos deterministas que quedaban documentados en la
