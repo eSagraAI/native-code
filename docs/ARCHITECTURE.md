@@ -442,11 +442,14 @@
   `<data dir>/connectors`.
 - `crates/native-code-gpui/src/settings/pages/connectors.rs` (Settings →
   Connectors) muestra el interruptor global, el campo de API key de Composio
-  (guardada en el Vault, nunca en claro), el panel de detección directa, el
-  buscador/filtro por categoría y las tarjetas de apps con estado (Connected via
-  Composio / Connected (MCP direct) / Not connected), selector de backend
-  Auto/Direct MCP/Composio y acciones Conectar/Desconectar/Probar. El detalle de
-  APIs, fuentes, seguridad y límites está en
+  (guardada en el Vault, nunca en claro; incluye Forget key y estado
+  validado), el panel de detección directa con explicación de modos Auto/Direct
+  MCP/Composio y un catálogo de apps con cabecera hero, búsqueda redondeada en
+  vivo, chips/secciones por categoría con contador y See all, rejilla
+  responsive de 1–2 columnas con logos de marca embebidos
+  (`crates/native-code-gpui/assets/connectors/*.svg`) o monograma neutro, CTA
+  Connect/Connected y popover por app con Test, Disconnect y selector de
+  backend. El detalle de APIs, fuentes, seguridad y límites está en
   [`CONNECTORS.md`](CONNECTORS.md).
 
 ## Proveedores y transporte

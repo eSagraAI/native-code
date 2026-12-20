@@ -16,6 +16,66 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Revamp visual y UX de Settings → Connectors (2026-12-20)
+
+Sobre `dev` (`565213b`) en `nc/native-7757769107275308-1797793570434`, Windows
+10/11 x64, Rust 1.100.1, Node 24.22.3. Sin tocar el perfil real del usuario:
+todos los tests usan directorios temporales y la verificación visual usó una
+instancia aislada con `NATIVE_CODE_DATA_DIR` temporal y un PID propio detenido
+al terminar.
+
+**Cambios.**
+- **UI (`crates/native-code-gpui/src/settings/pages/connectors.rs`,
+  `settings/widgets.rs`, `settings/mod.rs`):** cabecera hero; catálogo con
+  búsqueda redondeada en vivo y botón **Add custom** → Settings → MCP; chips y
+  secciones por categoría con contador real y **See all ›**; vista previa de 4
+  tarjetas por categoría y rejilla responsive 2 columnas / 1 columna medida con
+  sonda de layout; tarjetas con logos de marca embebidos o monograma neutro con
+  inicial, descripción truncada, CTA **+ Connect** / **✓ Connected** con cuenta
+  y backend, estados busy/error, popover por app con Test, Disconnect y backend
+  Auto/Direct MCP/Composio, skeleton inicial, vacío por búsqueda, error de
+  snapshot con reintento, foco/teclado accesible (Enter/Espacio, roles, aria,
+  tooltips) y animaciones con reduced motion (`pulse`/`cx.reduce_motion()`).
+- **Composio y detección directa:** botón **Forget key** y estado Validated /
+  Validated · N toolkits tras Probar, aviso de Vault con acceso directo a
+  Settings → Vault y explicación breve de Auto / Direct MCP / Composio.
+- **Core (`crates/native-code-core/src/connectors/service.rs`):**
+  `ConnectorsService::forget_composio_key` borra la entrada del Vault y limpia
+  la referencia local sin red; tests de idempotencia y Vault bloqueado.
+- **Assets y docs:** 34 SVG de marca en
+  `crates/native-code-gpui/assets/connectors/` registrados en `assets.rs`;
+  [`CONNECTORS.md`](CONNECTORS.md) (nota práctica de `GMAIL_FETCH_EMAILS` con
+  `verbose: false`, `include_payload: false` y `max_results` 5–10 para no
+  superar el límite de 64 KiB del bridge, y nueva sección de Settings),
+  [`ARCHITECTURE.md`](ARCHITECTURE.md) y `CHANGELOG.md`.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.1, Node 24.22.3; comandos
+con `--manifest-path crates/native-code-gpui/Cargo.toml`):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --all -- --check` | **OK** (exit 0). |
+| Compilación | `cargo check --locked -p native-code-core -p native-code-gpui --all-targets` | **OK** (core + gpui, todos los targets). |
+| Clippy estricto | `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets -- -D warnings` | **OK** (exit 0, sin avisos). |
+| Tests core conectores | `cargo test --locked -p native-code-core connectors` | **OK** — 31 passed, 0 failed (incluye `forget_composio_key`: borra Vault y referencia, no deja rastro en `connectors.json`, idempotente y error accionable con Vault bloqueado). |
+| Tests unitarios de la página | `cargo test --locked -p native-code-gpui settings::pages::connectors -- --test-threads=1` | **OK** — 6 passed: logos de marca para las 34 apps y fallback desconocido, agrupación en orden de catálogo con contadores reales, categorías futuras al final, búsqueda/filtro por campos y categoría, normalización de categoría y lectura de `toolkits` desde el mensaje de validación. |
+| Tests GPUI de Settings | `cargo test --locked -p native-code-gpui settings::layout_tests -- --test-threads=1` | **OK** — 9 passed. 4 de Connectors: toggle/clave/detección/tarjetas y popover de acciones; estados conectado/desconectado, backend y OAuth; agrupación, contadores, chips, See all, filtro en vivo, vacío y limpieza; skeleton inicial, busy/error por tarjeta, error de snapshot con reintento, rejilla 2→1 columnas y Add custom → MCP. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones (84 archivos obligatorios, versión, sin workflows, 240 includes, 532 enlaces Markdown y sin secretos en 699 archivos). |
+| Build de desarrollo | `cargo build --locked -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario del worktree actualizado. |
+| Verificación visual aislada | `native-code.exe --dev-data --fixture` con `NATIVE_CODE_DATA_DIR` temporal propio; PID propio detenido y directorio temporal eliminado; perfil real y app del usuario intactos | **OK** — Settings → Connectors mostró la cabecera hero, toggle global, tarjeta de Composio con aviso de Vault/Open Vault y campo enmascarado con Save/Test/Forget, detección directa con GitHub `Ready` (vía `gh auth token` local, sin mostrar secretos) y Google `Not detected` más las tarjetas Auto/Direct MCP/Composio, barra de búsqueda redondeada + Add custom, chips con contadores reales, secciones con contador/See all › y rejilla de 2 columnas con logos de marca renderizados y CTAs + Connect. Capturas locales no versionadas (tema oscuro). No se abrió OAuth ni se ejecutaron acciones reales. |
+
+**No ejecutado / límites.**
+- No se ejecutó la suite GPUI completa ni `npm run check` completo; se
+  ejecutaron los checks estáticos, los tests dirigidos anteriores y el
+  build/UI real aislada.
+- No se repitieron llamadas reales a Composio, GitHub ni Gmail en esta pasada:
+  la nota de `GMAIL_FETCH_EMAILS` en `CONNECTORS.md` documenta la observación
+  de un smoke test real previo; la UI se verificó con `--fixture` y detección
+  directa local sin credenciales de Composio.
+- La verificación visual real se hizo en tema oscuro; el tema claro usa los
+  mismos tokens semánticos y el contraste de las etiquetas verdes propias
+  (`ok_ink`) se eligió para AA, pero no se capturó en vivo.
+
 ## Conectores (apps conectadas) (2026-12-20)
 
 Sobre `dev` (`f88965c`) en `nc/native-7136910797608742-1797790445857`, Windows
