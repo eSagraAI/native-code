@@ -163,6 +163,21 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   disponible junto a su ancla y hacen scroll interno en lugar de salirse de
   la ventana.
 
+### Corregido
+
+- **Tests preexistentes de GPUI en verde**: se corrigieron las seis pruebas
+  que fallaban de forma determinista en `main`: el menú Thread tools ahora
+  espera Email desactivado por defecto; el fixture de To-dos espera 7 tarjetas
+  y compara el proyecto `orbit-web` con separadores nativos de plataforma;
+  `terminal_dock` incluye la pestaña Browser; la burbuja multilínea y su burst
+  usan el radio 16 del rediseño (el test buscaba 12 y el burst seguía pintando
+  12); la medición de filas retenidas suma el hairline superior de la tarjeta
+  de respuesta al desaparecer el primer párrafo; y el test de pestañas del
+  panel derecho usa anchos acordes a cuatro pestañas. Además, la pestaña
+  **Browser** ahora cuenta para el ancho de la cabecera (`right_tab_count`) y
+  se muestra en el layout boxy (`classic_corner`), donde antes no era
+  accesible, con su aserción de regresión en ambos frames.
+
 ## [0.1.0] - 2026-12-19
 
 Primera release pública de Native Code para Windows 10/11 x64 (portable

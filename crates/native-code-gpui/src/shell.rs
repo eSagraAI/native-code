@@ -6027,11 +6027,17 @@ impl Shell {
                 crate::right_panel::tabs_width(self.right_tab_count(cx)),
             )
     }
-    /// Explorer and History, Terminal when it lives in the panel, and the
-    /// Hub button leading the focused layout's tabs. Changes opens from the
-    /// diff stat instead.
+    /// Explorer and History, the Browser tab when the active thread allows it,
+    /// Terminal when it lives in the panel, and the Hub button leading the
+    /// focused layout's tabs. Changes opens from the diff stat instead.
     fn right_tab_count(&self, cx: &App) -> usize {
-        2 + usize::from(self.terminal_in_panel(cx)) + usize::from(!self.workspace.classic_layout)
+        let browser = self
+            .right_panel
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).browser_available());
+        2 + usize::from(browser)
+            + usize::from(self.terminal_in_panel(cx))
+            + usize::from(!self.workspace.classic_layout)
     }
     /// The toggle's room at the end of the strip: `pl-1.5`, the button, `pr-3`.
     fn toggle_room(&self, cx: &App) -> f32 {
@@ -11954,7 +11960,14 @@ mod tests {
             let explorer = visual.debug_bounds("right-panel-explorer").unwrap();
             assert!(visual.debug_bounds("right-panel-changes").is_none());
             let history = visual.debug_bounds("right-panel-history").unwrap();
-            assert_eq!(hub.left(), main.right() + px(6.));
+            if width > crate::right_panel::WIDTH_MIN {
+                assert_eq!(hub.left(), main.right() + px(6.));
+            } else {
+                // Four tabs (Explorer, History, Browser and the hub) need
+                // more room than the narrowest panel, so the corner extends
+                // left over the title strip without overlapping it.
+                assert!(hub.left() <= main.right() + px(6.));
+            }
             assert_eq!(hub.center().y, closed_corner.center().y);
             assert!(hub.right() <= explorer.left());
             assert_eq!(explorer.center().y, closed_corner.center().y);

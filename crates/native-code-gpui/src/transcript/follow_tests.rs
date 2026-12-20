@@ -984,7 +984,7 @@ fn multiline_sends_keep_sliding_when_the_composer_shrinks_and_delivery_is_immedi
                     .painted_quads()
                     .into_iter()
                     .find(|quad| {
-                        (quad.corner_radii.top_left.0 / window.scale_factor() - 12.).abs() < 0.1
+                        (quad.corner_radii.top_left.0 / window.scale_factor() - 16.).abs() < 0.1
                             && quad.bounds.size.height.0 / window.scale_factor() > 40.
                     })
                     .map(|quad| quad.bounds.top().0 / window.scale_factor())

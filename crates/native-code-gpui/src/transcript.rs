@@ -5503,7 +5503,7 @@ impl TranscriptView {
                                 let radius = if last && bounds.size.height <= px(37.) {
                                     f32::from(bounds.size.height) * 0.5
                                 } else {
-                                    12.
+                                    16.
                                 };
                                 let bottom = px(if last { radius } else { 0. });
                                 let corners = gpui::Corners {
