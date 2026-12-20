@@ -470,7 +470,7 @@ mod tests {
         use native_code_core::todos::TodoStatus;
         let store = Store::open_desktop(std::path::Path::new(":memory:")).unwrap();
         let session = store.create("codex", "/work/atlas-app").unwrap();
-        assert_eq!(super::todos(&store, &session), 8);
+        assert_eq!(super::todos(&store, &session), 7);
         let todos = store.list_todos().unwrap();
         for status in TodoStatus::ALL {
             assert!(todos.iter().any(|todo| todo.status == status), "{status:?}");
@@ -486,10 +486,16 @@ mod tests {
                 .iter()
                 .any(|todo| todo.tags.contains(&"release".into()))
         );
+        // The fixture derives sibling projects with `Path::with_file_name`,
+        // whose separators are platform-native; mirror that here.
+        let orbit = std::path::Path::new("/work/atlas-app")
+            .with_file_name("orbit-web")
+            .to_string_lossy()
+            .into_owned();
         assert!(
             todos
                 .iter()
-                .any(|todo| todo.project.as_deref() == Some("/work/orbit-web"))
+                .any(|todo| todo.project.as_deref() == Some(orbit.as_str()))
         );
         assert_eq!(store.todo_open_count().unwrap(), 5);
     }

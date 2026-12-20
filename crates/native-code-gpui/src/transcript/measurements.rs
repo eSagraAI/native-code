@@ -957,7 +957,12 @@ mod tests {
             view.animate_frame(cx);
             view.begin_measurements(window, cx);
             let before = view.measurements.fresh;
-            assert_eq!(view.measure_row_height(indices[0], window, cx), long);
+            // With the first paragraph gone, the remaining row opens the
+            // assistant reply card and gains its 1px top hairline.
+            assert_eq!(
+                view.measure_row_height(indices[0], window, cx),
+                long + px(1.)
+            );
             assert_eq!(view.measurements.fresh, before + 1);
         });
     }
