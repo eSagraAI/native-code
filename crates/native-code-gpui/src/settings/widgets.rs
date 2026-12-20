@@ -25,6 +25,31 @@ pub(super) fn accent(alpha: f32) -> Hsla {
     color
 }
 
+/// The catalog-style hero header used by Connectors: a larger title and a
+/// roomier subtitle, keeping the same anchor as [`page_header`].
+pub(super) fn page_header_hero(title: &'static str, description: &'static str) -> Div {
+    div()
+        .debug_selector(|| "settings-page-header".into())
+        .pb_5()
+        .child(
+            div()
+                .text_size(px(26.))
+                .line_height(px(32.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(1.))
+                .child(title),
+        )
+        .child(
+            div()
+                .mt(px(6.))
+                .max_w(px(640.))
+                .text_size(px(13.5))
+                .line_height(px(21.))
+                .text_color(content(0.48))
+                .child(description),
+        )
+}
+
 /// PageHeader: the page's title and what it is for.
 pub(super) fn page_header(title: &'static str, description: &'static str) -> Div {
     div()

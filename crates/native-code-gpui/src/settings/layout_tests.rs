@@ -5,12 +5,25 @@ use gpui::{
 };
 
 fn window(section: Section, cx: &mut TestAppContext) -> WindowHandle<SettingsView> {
+    window_sized(section, 1200., 800., cx)
+}
+
+fn tall_window(section: Section, cx: &mut TestAppContext) -> WindowHandle<SettingsView> {
+    window_sized(section, 1200., 3600., cx)
+}
+
+fn window_sized(
+    section: Section,
+    width: f32,
+    height: f32,
+    cx: &mut TestAppContext,
+) -> WindowHandle<SettingsView> {
     let window = cx.update(|cx| {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     point(px(0.), px(0.)),
-                    size(px(1200.), px(800.)),
+                    size(px(width), px(height)),
                 ))),
                 ..Default::default()
             },
@@ -33,6 +46,14 @@ fn window(section: Section, cx: &mut TestAppContext) -> WindowHandle<SettingsVie
     cx.refresh().unwrap();
     cx.run_until_parked();
     window
+}
+
+fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
+    let bounds = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} should be rendered"));
+    visual.simulate_click(bounds.center(), Default::default());
+    visual.run_until_parked();
 }
 
 #[gpui::test]
@@ -239,7 +260,7 @@ fn sandbox_page_lists_every_provider_with_its_connection_form(cx: &mut TestAppCo
 
 #[gpui::test]
 fn connectors_page_shows_toggle_key_field_detection_and_app_cards(cx: &mut TestAppContext) {
-    let window = window(Section::Connectors, cx);
+    let window = tall_window(Section::Connectors, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     assert!(visual.debug_bounds("settings-page-header").is_some());
@@ -248,30 +269,70 @@ fn connectors_page_shows_toggle_key_field_detection_and_app_cards(cx: &mut TestA
         "settings-connectors-composio-key",
         "settings-connectors-save",
         "settings-connectors-test",
+        "settings-connectors-forget",
         "settings-connectors-direct-github",
         "settings-connectors-direct-google",
         "settings-connectors-filter",
+        "settings-connectors-add-custom",
+        "settings-connectors-category-all",
+        "settings-connectors-category-google",
+        "settings-connectors-section-developer",
+        "settings-connectors-count-developer",
         "settings-connectors-app-github",
         "settings-connectors-status-github",
         "settings-connectors-connect-github",
-        "settings-connectors-backend-github-auto",
-        "settings-connectors-backend-github-direct",
-        "settings-connectors-backend-github-composio",
+        "settings-connectors-menu-github",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
             "{selector} should be rendered on the Connectors page"
         );
     }
+    // Card actions live in the card's popover until it is opened.
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-test-github")
+            .is_none()
+    );
+    click_selector(visual, "settings-connectors-menu-github");
+    for selector in [
+        "settings-connectors-test-github",
+        "settings-connectors-backend-github-auto",
+        "settings-connectors-backend-github-direct",
+        "settings-connectors-backend-github-composio",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered in the GitHub card menu"
+        );
+    }
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-disconnect-github")
+            .is_none()
+    );
     // Apps without a direct backend do not offer a backend selector.
+    window
+        .update(visual, |view, _, cx| {
+            view.connectors.open_menu = Some("slack".into());
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-test-slack")
+            .is_some()
+    );
     assert!(
         visual
             .debug_bounds("settings-connectors-backend-slack-auto")
             .is_none()
     );
-    // The search field filters the cards.
+    // The search field filters the cards live.
     window
         .update(visual, |view, _, cx| {
+            view.connectors.open_menu = None;
             view.connectors.query = "gmail".into();
             cx.notify();
         })
@@ -287,6 +348,23 @@ fn connectors_page_shows_toggle_key_field_detection_and_app_cards(cx: &mut TestA
             .debug_bounds("settings-connectors-app-github")
             .is_none()
     );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-section-developer")
+            .is_none()
+    );
+    // Clearing the search from its inline button restores the full catalog.
+    click_selector(visual, "settings-connectors-clear-search");
+    window
+        .update(visual, |view, _, _| {
+            assert!(view.connectors.query.is_empty());
+        })
+        .unwrap();
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-github")
+            .is_some()
+    );
 }
 
 #[gpui::test]
@@ -294,7 +372,7 @@ fn connectors_cards_show_status_backend_and_actions(cx: &mut TestAppContext) {
     use native_code_core::connectors::{
         AppView, Backend, BackendPreference, ConnectorsService, Snapshot,
     };
-    let window = window(Section::Connectors, cx);
+    let window = tall_window(Section::Connectors, cx);
     let mut snapshot = ConnectorsService::default_snapshot();
     for app in &mut snapshot.apps {
         if app.id == "github" {
@@ -328,12 +406,8 @@ fn connectors_cards_show_status_backend_and_actions(cx: &mut TestAppContext) {
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    // Connected direct app: test action, no Connect/Disconnect button.
-    assert!(
-        visual
-            .debug_bounds("settings-connectors-test-github")
-            .is_some()
-    );
+    // Connected direct app: no Connect button and no overflow menu before opening
+    // the status pill; its actions are behind the connected status.
     assert!(
         visual
             .debug_bounds("settings-connectors-connect-github")
@@ -341,10 +415,58 @@ fn connectors_cards_show_status_backend_and_actions(cx: &mut TestAppContext) {
     );
     assert!(
         visual
+            .debug_bounds("settings-connectors-menu-github")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-test-github")
+            .is_none()
+    );
+    // Connected via Composio and disconnected apps keep their respective CTAs.
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-connect-slack")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-connect-notion")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-open-oauth")
+            .is_some()
+    );
+    // Clicking the connected status opens the actions popover.
+    click_selector(visual, "settings-connectors-status-github");
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-test-github")
+            .is_some()
+    );
+    assert!(
+        visual
             .debug_bounds("settings-connectors-disconnect-github")
             .is_none()
     );
-    // Connected via Composio: disconnect + test actions, no Connect button.
+    // Backend selector keeps all three preferences on direct-capable apps.
+    for selector in [
+        "settings-connectors-backend-github-auto",
+        "settings-connectors-backend-github-direct",
+        "settings-connectors-backend-github-composio",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some());
+    }
+    // Slack has no direct backend; connected via Composio it offers Disconnect.
+    window
+        .update(visual, |view, _, cx| {
+            view.connectors.open_menu = Some("slack".into());
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
     assert!(
         visual
             .debug_bounds("settings-connectors-test-slack")
@@ -357,35 +479,297 @@ fn connectors_cards_show_status_backend_and_actions(cx: &mut TestAppContext) {
     );
     assert!(
         visual
-            .debug_bounds("settings-connectors-connect-slack")
-            .is_none()
-    );
-    // Not connected app still offers Connect.
-    assert!(
-        visual
-            .debug_bounds("settings-connectors-connect-notion")
-            .is_some()
-    );
-    // The OAuth link fallback is rendered.
-    assert!(
-        visual
-            .debug_bounds("settings-connectors-open-oauth")
-            .is_some()
-    );
-    // Backend selector keeps all three preferences on direct-capable apps.
-    for selector in [
-        "settings-connectors-backend-github-auto",
-        "settings-connectors-backend-github-direct",
-        "settings-connectors-backend-github-composio",
-    ] {
-        assert!(visual.debug_bounds(selector).is_some());
-    }
-    // Slack has no direct backend.
-    assert!(
-        visual
             .debug_bounds("settings-connectors-backend-slack-auto")
             .is_none()
     );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-connect-slack")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn connectors_catalog_groups_sections_and_filters_live(cx: &mut TestAppContext) {
+    let window = tall_window(Section::Connectors, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    // Sections are grouped in catalog order with their preview cards.
+    for (section, count, see_all) in [
+        (
+            "settings-connectors-section-developer",
+            "settings-connectors-count-developer",
+            "settings-connectors-see-all-developer",
+        ),
+        (
+            "settings-connectors-section-google",
+            "settings-connectors-count-google",
+            "settings-connectors-see-all-google",
+        ),
+        (
+            "settings-connectors-section-communication",
+            "settings-connectors-count-communication",
+            "settings-connectors-see-all-communication",
+        ),
+        (
+            "settings-connectors-section-productivity",
+            "settings-connectors-count-productivity",
+            "settings-connectors-see-all-productivity",
+        ),
+        (
+            "settings-connectors-section-project",
+            "settings-connectors-count-project",
+            "settings-connectors-see-all-project",
+        ),
+        (
+            "settings-connectors-section-design",
+            "settings-connectors-count-design",
+            "settings-connectors-see-all-design",
+        ),
+        (
+            "settings-connectors-section-storage",
+            "settings-connectors-count-storage",
+            "settings-connectors-see-all-storage",
+        ),
+        (
+            "settings-connectors-section-crm",
+            "settings-connectors-count-crm",
+            "settings-connectors-see-all-crm",
+        ),
+        (
+            "settings-connectors-section-support",
+            "settings-connectors-count-support",
+            "settings-connectors-see-all-support",
+        ),
+        (
+            "settings-connectors-section-finance",
+            "settings-connectors-count-finance",
+            "settings-connectors-see-all-finance",
+        ),
+    ] {
+        assert!(visual.debug_bounds(section).is_some(), "missing {section}");
+        assert!(visual.debug_bounds(count).is_some(), "missing {count}");
+        assert!(visual.debug_bounds(see_all).is_some(), "missing {see_all}");
+    }
+    // Long categories preview four cards until "See all" is used.
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-microsoft_365")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-airtable")
+            .is_none()
+    );
+    click_selector(visual, "settings-connectors-see-all-productivity");
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-airtable")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-calendly")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-section-developer")
+            .is_none()
+    );
+    assert!(visual.debug_bounds("settings-connectors-summary").is_some());
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.connectors.category, "productivity");
+        })
+        .unwrap();
+    // Clicking the active section's link returns to the full catalog.
+    click_selector(visual, "settings-connectors-see-all-productivity");
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-section-developer")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-airtable")
+            .is_none()
+    );
+    // Category chips filter without the old select.
+    click_selector(visual, "settings-connectors-category-google");
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-googlesheets")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-section-developer")
+            .is_none()
+    );
+    click_selector(visual, "settings-connectors-category-all");
+    // A query that matches one section hides the other chips and shows the section.
+    window
+        .update(visual, |view, _, cx| {
+            view.connectors.query = "slack".into();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-slack")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-section-communication")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-section-google")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-category-all")
+            .is_none()
+    );
+    // No matches leaves a clean empty state with a clear action.
+    window
+        .update(visual, |view, _, cx| {
+            view.connectors.query = "zzz-no-such-app".into();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-connectors-empty").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-section-developer")
+            .is_none()
+    );
+    click_selector(visual, "settings-connectors-clear-filters");
+    window
+        .update(visual, |view, _, _| {
+            assert!(view.connectors.query.is_empty());
+            assert!(view.connectors.category.is_empty());
+        })
+        .unwrap();
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-app-github")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn connectors_cards_cover_loading_busy_error_and_grid_columns(cx: &mut TestAppContext) {
+    let window = tall_window(Section::Connectors, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    // Wide Settings: two columns inside a category section.
+    let github = visual
+        .debug_bounds("settings-connectors-app-github")
+        .unwrap();
+    let bitbucket = visual
+        .debug_bounds("settings-connectors-app-bitbucket")
+        .unwrap();
+    assert!(github.left() < bitbucket.left());
+    assert!((github.top() - bitbucket.top()).abs() < px(2.));
+    // Narrow Settings: the same cards stack in one column.
+    visual.simulate_resize(size(px(680.), px(3600.)));
+    visual.run_until_parked();
+    for _ in 0..2 {
+        visual.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        visual.run_until_parked();
+    }
+    let github = visual
+        .debug_bounds("settings-connectors-app-github")
+        .unwrap();
+    let bitbucket = visual
+        .debug_bounds("settings-connectors-app-bitbucket")
+        .unwrap();
+    assert_eq!(github.left(), bitbucket.left());
+    assert!(bitbucket.top() > github.bottom());
+    // Busy card: spinner/disabled connect CTA replaces the overflow menu.
+    window
+        .update(visual, |view, _, cx| {
+            view.connectors.busy = Some("Starting the connection for github…".into());
+            view.connectors.busy_app = Some("github".into());
+            view.connectors.card_error = Some(("slack".into(), "Composio timed out.".into()));
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-connectors-busy").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-connect-github")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-menu-github")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-error-slack")
+            .is_some()
+    );
+    // Snapshot error banner with retry; initial load shows the skeleton instead of sections.
+    window
+        .update(visual, |view, _, cx| {
+            view.connectors.busy = None;
+            view.connectors.busy_app = None;
+            view.connectors.error = Some("Could not read connectors.json".into());
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-snapshot-error")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("settings-connectors-retry").is_some());
+    window
+        .update(visual, |view, _, cx| {
+            view.connectors.error = None;
+            view.connectors.snapshot = None;
+            view.connectors.loading = true;
+            view.connectors.loaded = false;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-connectors-loading").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-connectors-section-developer")
+            .is_none()
+    );
+    // The subtle "Add custom" action leads to the MCP settings page.
+    window
+        .update(visual, |view, _, cx| {
+            view.connectors.loading = false;
+            view.connectors.snapshot =
+                Some(native_code_core::connectors::ConnectorsService::default_snapshot());
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    click_selector(visual, "settings-connectors-add-custom");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.section, Section::Mcp);
+        })
+        .unwrap();
 }
 
 #[gpui::test]
