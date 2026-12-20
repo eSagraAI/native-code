@@ -5,6 +5,39 @@ un overlay dentro del workspace: aparece siempre encima de las demás ventanas
 en la parte superior central de la pantalla y sigue visible cuando Native Code
 se oculta a la bandeja o pierde el foco.
 
+## Estética OpenBot (fase P4)
+
+El dock se rediseñó con la estética **OpenBot** (dark-first, chrome monocromo y
+color solo en los avatares Bloub de los Bots como chispa), manteniendo todas
+sus funciones:
+
+- **Escala generosa**: ancho máximo 740 px (antes 640), radio de tarjeta 28
+  (antes 20), cabecera de 56 px, filas de hilo de 60 px (antes 42) y píldora de
+  460×56 (antes 420×46). Elevación en capas: sombra ambiental amplia + sombra
+  de contacto + hairline, sobre la placa translúcida de siempre.
+- **Cabecera limpia**: marca con punto live + titular en lenguaje natural
+  (`2 threads · 1 Bot working`) a 15 px semibold y una segunda línea quieta a
+  12 px (`3 Bots · 1 new reply`, `dock_subline`). Sin chips LIVE ni de no
+  leídos: el estado se lee en el texto y en los badges de los avatares.
+- **Hilos como tarjetas táctiles**: tile de proyecto de 34 px, título a 14.5 px
+  semibold, segunda línea a 12 px con punto de estado (pulso suave mientras
+  trabaja —`dock_working_dot` sobre el reloj `pulse`, que bajo `reduce_motion`
+  se queda fijo—; ámbar fijo cuando necesita aprobación), chip de tiempo con
+  números tabulares y acciones circulares de 28 px que se iluminan al hover de
+  la fila (`group_hover` por hilo).
+- **Bots protagonistas**: chips de 46 px con avatares Bloub de 36 px (antes 26),
+  anillo de selección de 2 px, badge de no leídos y punto de estado; el nombre
+  debajo a 11.5 px.
+- **Composer tipo píldora**: radio 22, fila `TO` con avatar de 30 px, campo de
+  46 px con texto a 14.5 px y botón circular de 38 px: enviar (acento con
+  texto) o **stop** mientras el Bot genera (`working`/`thinking`), que llama al
+  nuevo `Shell::dock_stop_bot`.
+- **Píldora colapsada**: burbuja de 56 px totalmente redondeada con hasta 4
+  mascotas de 34 px, titular a 14.5 px y detalle a 12 px; clic para expandir.
+  La expansión es el redimensionado de ventana (instantáneo en GPUI); las
+  animaciones decorativas (avatares, punto de trabajo) respetan
+  `reduce_motion` a través del reloj `pulse`.
+
 ## Qué muestra
 
 - **Hilos activos**: los mismos agentes vivos del sidebar (trabajo en curso,
@@ -18,10 +51,11 @@ se oculta a la bandeja o pierde el foco.
   avatar selecciona el Bot del composer; la fila `TO` del composer muestra
   avatar, nombre, estado (`Thinking`, `Working`, `Needs you`, `Blocked`, `Done`,
   `Idle`), respuestas nuevas y el botón **Open chat**.
-- **Modo píldora**: botón para colapsar/expandir; en píldora muestra el resumen
-  de hilos y Bots, avatares con punto de no leídos y un clic para volver a abrir.
-- **Tema**: respeta los tokens de la app (oscuro/claro), radio 20, borde con
-  acento suave, sombra y glass coherente con popovers/PiP.
+- **Modo píldora**: botón para colapsar/expandir; en píldora (burbuja de 56 px)
+  muestra el resumen de hilos y Bots, hasta 4 avatares de 34 px con punto de no
+  leídos y un clic para volver a abrir.
+- **Tema**: respeta los tokens de la app (oscuro/claro), radio 28, borde con
+  acento suave, sombra en capas y glass coherente con popovers/PiP.
 
 ## Hilos y Bots no se mezclan
 
@@ -63,8 +97,11 @@ La acción de popup de una fila abre `ThreadPopupView`
 
 ## Conversación de Bot
 
-- El composer del dock envía con **Enter** o con el botón de envío (acento
-  cuando hay texto, apagado cuando está vacío). El placeholder es
+- El composer del dock envía con **Enter** o con el botón circular de envío
+  (acento cuando hay texto, apagado cuando está vacío). Mientras el Bot destino
+  está generando (`working`/`thinking`) el botón se convierte en **stop** y
+  cancela el turno mediante `Shell::dock_stop_bot`; en `waiting`/`blocked` sigue
+  siendo enviar, porque esos estados necesitan al usuario. El placeholder es
   `Ask <Bot>…`; el foco ilumina el borde y la sombra del composer.
 - Al enviar desde el dock, `Monos::dock_send` encola el mensaje en la
   conversación real del Bot y **abre su ventana flotante automáticamente sin
@@ -108,7 +145,7 @@ La acción de popup de una fila abre `ThreadPopupView`
   (`DWMWA_BORDER_COLOR = NONE`), el redondeo DWM y el render no cliente.
 - La tarjeta mide su contenido real con `on_children_prepainted` y ajusta la
   ventana a esa altura: no queda banda transparente muerta arriba/abajo ni se
-  recorta la tarjeta. En píldora la ventana mide 46 px de alto; en reposo con
+  recorta la tarjeta. En píldora la ventana mide 56 px de alto; en reposo con
   auto-hide queda en la zona invisible de 12 px.
 - Se abre en la parte superior central del monitor primario (`visible_bounds`),
   se reposiciona/redimensiona según el contenido y se arrastra desde la
@@ -163,7 +200,8 @@ Settings → General:
 
 | Acción | Cómo |
 | --- | --- |
-| Enviar mensaje rápido a un Bot | Escribir en el composer del dock y pulsar **Enter** o el botón de envío. |
+| Enviar mensaje rápido a un Bot | Escribir en el composer del dock y pulsar **Enter** o el botón circular de envío. |
+| Parar la respuesta de un Bot | Con el Bot generando, el botón circular del composer se vuelve **stop**. |
 | Elegir Bot destinatario | Clic en su avatar del rail; la fila `TO` confirma nombre, estado y no leídos. |
 | Abrir la conversación de un Bot | **Open chat** en el composer (enfoca la ventana flotante del Bot). |
 | Desacoplar un hilo | Botón `maximize-2` en la fila del hilo (abre/enfoca su popup). |

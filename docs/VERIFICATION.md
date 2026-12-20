@@ -16,6 +16,48 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## UI/UX OpenBot — fase P4: rediseño del dock superior (2026-12-20)
+
+Sobre `dev` (`ec7b855`, con P1–P3 integradas): el dock superior flotante se
+rediseña con la estética OpenBot (dark-first, chrome monocromo, color solo en
+los avatares Bloub) manteniendo todo su comportamiento (hot zone de 12 px,
+auto-hide con gracia de 350 ms, siempre-encima sin robar foco, parar hilo,
+popup de hilo, abrir en app, chat de Bot, bandeja y ajustes).
+
+**Cambios.**
+- `crates/native-code-gpui/src/shell/top_dock.rs` (único archivo de código):
+  escala OpenBot (ancho máx. 740, radio 28, cabecera 56, filas de hilo 60,
+  píldora 460×56), cabecera limpia con titular en lenguaje natural y sublínea
+  (`dock_subline`, sin chips LIVE/no-leídos), tarjetas de hilo con tile de 34 px,
+  punto de estado pulsante (`dock_working_dot` sobre el reloj `pulse`, fijo
+  bajo `reduce_motion`; ámbar fijo si necesita aprobación), chip de tiempo con
+  números tabulares y acciones circulares que se iluminan al hover
+  (`group_hover` por hilo); rail de Bots con chips de 46 px y avatares Bloub de
+  36 px; composer tipo píldora (radio 22, fila TO con avatar de 30 px, botón
+  circular de 38 px que es enviar o **stop** mientras el Bot genera, vía el
+  nuevo `Shell::dock_stop_bot`); píldora colapsada de 56 px con hasta 4
+  mascotas de 34 px; superficie con elevación en capas.
+- Tests nuevos en `top_dock.rs`: sublínea de cabecera, coherencia de las
+  métricas OpenBot y stop del Bot desde el composer (gpui::test).
+- `docs/DOCK_TRAY.md` y `CHANGELOG.md` actualizados.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.1, profile `native-dev`):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --check` | **OK**. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (44 s, caché compartida del repo principal). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0; una primera pasada detectó `clippy::assertions_on_constants` en el test de métricas, corregido pasando los asserts por un helper no-const). |
+| Tests dirigidos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- top_dock tray --test-threads=1` | **OK** — 10 passed, 0 failed (8 de `top_dock` —5 previos + 3 nuevos— y 2 de `tray`). |
+| Verificación visual real | Binario del worktree (`cargo build --profile native-dev --bin native-code`) lanzado con `NATIVE_CODE_DATA_DIR=<temp> --dev-data --dock-fixture` (base aislada) + capturas reales de la zona superior central con `CopyFromScreen` | **OK** — tres capturas locales (no versionadas, en `%TEMP%\dock-shots`): tarjeta expandida (cabecera «2 threads · 1 Bot working» + sublínea «3 Bots · 1 new reply», dos tarjetas de hilo de 60 px con punto de estado, chip tabular «45s»→«1m 22s» en vivo y tres acciones circulares; rail BOTS con avatares Bloub de 36 px, anillo de selección y badge; composer píldora con fila TO, «Ask Atlas…» y botón circular en modo **stop** porque Atlas trabaja), píldora colapsada de 56 px (marca, «2 working», detalle, 3 mascotas de 34 px y chevron) y re-expansión al clic en la píldora (ida y vuelta verificada con clics reales por `mouse_event`). |
+
+La suite GPUI completa no se ejecutó en esta pasada (varias sesiones
+compartían la caché de build de la máquina); los checks dirigidos cubren el
+archivo modificado y la bandeja. La expansión de la píldora es el
+redimensionado instantáneo de la ventana GPUI (no hay animación de ventana);
+las animaciones decorativas (avatares Bloub, punto de trabajo) respetan
+`reduce_motion` a través del reloj `pulse`.
+
 ## UI/UX OpenBot/MausBot-grade — fase P3: avatares Bloub (2026-12-20)
 
 Sobre `dev` (`fe68f3f`, con P0–P2 integradas): los avatares de Bots pasan a
