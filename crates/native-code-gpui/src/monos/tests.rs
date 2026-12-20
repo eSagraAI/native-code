@@ -4630,4 +4630,3 @@ fn delegation_chain_hops_are_bounded(cx: &mut TestAppContext) {
     .unwrap();
     assert!(unknown.unwrap_err().contains("thread not found"));
 }
-}
