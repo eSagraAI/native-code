@@ -12,7 +12,9 @@
 **Native Code** is a fully native agent development environment (ADE, _Agent
 Development Environment_): the interface is drawn with **GPUI** and all the
 logic lives in **Rust**. There is no webview, React, Tauri or Node.js at
-runtime.
+runtime. Since 0.2.0 it is a **bot-focused** ADE: resident agents with
+identity, history and memory take center stage, with a built-in email client
+and encrypted vault — everything you need in one native app.
 
 Native Code starts from Monocode's native engine (Rust + GPUI) as an independent
 base and evolves in its own repository. The web app, the Tauri shell and the
@@ -68,8 +70,8 @@ and license obligations are documented in
   for parallel tasks.
 - **Built-in terminal** and file finder.
 - **Markdown, Mermaid and interactive visuals**: `mermaid` diagrams are
-  rendered in Rust and agents can publish interactive visuals (charts,
-  tables, controls, 3D scenes) inside the conversation.
+  rendered in Rust and agents can publish interactive visuals (native GenUI: charts,
+  sortable tables, controls, diagrams, 3D scenes) inside the conversation.
 - **Computer Use (Windows) and built-in browser with per-thread and per-Bot
   capabilities**: native Computer Use on Cua Driver 0.76.3 (MIT) with a non-intrusive
   background mode by default, settings with status/doctor/verified installation,
@@ -78,9 +80,25 @@ and license obligations are documented in
   capability model and surface (hub/tab and Bot panel). See
   [`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md) and
   [`docs/BROWSER.md`](docs/BROWSER.md).
-- **Bots**: resident agents that work across projects, with memory,
-  animated avatars with states (Idle, Thinking, Working, Waiting, Blocked and
-  Done), scheduled habits and background delegation.
+- **Bots front and center**: resident agents with their own identity that
+  work across projects. Their chat is a first-class conversation, with full
+  history after restart, an editable profile (name, role, projects, model and
+  harness), persistent memory with an FTS5 index, animated avatars with states
+  (Idle, Thinking, Working, Waiting, Blocked and Done), scheduled habits and
+  background delegation. See [`docs/BOTS.md`](docs/BOTS.md).
+- **Native email**: a real IMAP/SMTP client in Rust, with no MCP or connector
+  dependency: multiple accounts with TLS, local SQLite cache, sanitized HTML
+  reading, and tools for Bots to read and draft mail, never sending without
+  your explicit confirmation. Credentials live in the vault. See
+  [`docs/EMAIL.md`](docs/EMAIL.md).
+- **Built-in encrypted vault**: secrets encrypted at rest with AES-256-GCM,
+  master key protected by Windows DPAPI or a passphrase. Agents can use a
+  secret with your explicit approval without ever seeing its value. See
+  [`docs/VAULT.md`](docs/VAULT.md).
+- **Installer and auto-update**: per-user NSIS installer, no administrator
+  needed, and automatic updates from a signed feed (Ed25519/Minisign) with
+  hash and signature verification before installing. See
+  [`docs/RELEASES.md`](docs/RELEASES.md).
 - **Inbox, notes, automations and remote connections**: the SSH client is
   in the engine, but the legacy remote host is not included in this repository and
   the connections are not operational; see
@@ -111,10 +129,11 @@ Dependencies per operating system (details in [`docs/INSTALL.md`](docs/INSTALL.m
 
 ## Quick start
 
-**Windows 10/11 x64 binary**: download the latest build from
+**Windows 10/11 x64**: download the installer from
 [GitHub Releases](https://github.com/eSagraAI/native-code/releases/latest)
-(`native-code-0.1.0-windows-x64.exe`). The build is preliminary and not code-signed,
-so Windows may show a SmartScreen warning.
+(`NativeCode_0.2.0_x64-setup.exe`, per-user NSIS, no administrator needed).
+The app updates itself from a signed feed. The installer is not yet
+Authenticode-signed, so Windows may show a SmartScreen warning.
 
 You can also build it from the repository root:
 
@@ -325,7 +344,11 @@ The full rules, templates and conventions are in
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Environment, commands, branch workflow, local CI, tests and conventions. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | F0–F6 phase plan with scope, acceptance criteria and PR strategy. |
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Honest record of what is verified and what is pending, with the real results of the last run. |
-| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | Installation and access for the 11 agent providers. |
+| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | Installation and access for the 12 agent providers. |
+| [`docs/BOTS.md`](docs/BOTS.md) | Bots: identity, memory, habits, heartbeat and delegation. |
+| [`docs/EMAIL.md`](docs/EMAIL.md) | Native IMAP/SMTP email client and agent tools. |
+| [`docs/VAULT.md`](docs/VAULT.md) | Encrypted vault: secrets agents use without seeing. |
+| [`docs/RELEASES.md`](docs/RELEASES.md) | NSIS installer, signed feed and auto-update. |
 | [`docs/INSTALL.md`](docs/INSTALL.md) | Building and installing from source per operating system. |
 | [`docs/TODOS.md`](docs/TODOS.md) | Native to-dos: model, board, `todos.*` actions, linked threads, Notes migration and screenshots. |
 | [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | Native artifacts: types, publishing from threads, cards, viewer, versions and limits. |
@@ -334,7 +357,6 @@ The full rules, templates and conventions are in
 | [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) | Known limitations of the imported base. |
 | [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Status of the SSH/host connections and the mobile link; debt and F4 plan. |
 | [`docs/VISUALS.md`](docs/VISUALS.md) | Interactive visuals API for agents and interpreter limits. |
-| [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | Native artifacts: types, publishing from threads, chat cards, viewer, versions and limits. |
 | [`docs/MERMAID.md`](docs/MERMAID.md) | Native rendering of Mermaid diagrams and its limits. |
 | [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md) | Code origin, what is kept and license commitments. |
 | [`docs/adr/`](docs/adr/) | Architecture decision records (ADR 0001–0007). |

@@ -12,7 +12,10 @@
 **Native Code** es un entorno de desarrollo para agentes (ADE, _Agent Development
 Environment_) completamente nativo: la interfaz se dibuja con **GPUI** y toda la
 lógica vive en **Rust**. No hay webview, React, Tauri ni Node.js en tiempo de
-ejecución.
+ejecución. Desde la 0.2.0 es un ADE **enfocado en bots**: agentes residentes
+con identidad, historial y memoria son los protagonistas, con cliente de
+correo y vault cifrado integrados; todo lo que necesitas en una sola app
+nativa.
 
 Native Code parte del motor nativo (Rust + GPUI) de Monocode como base
 independiente y evoluciona en su propio repositorio. La aplicación web, el shell
@@ -68,8 +71,8 @@ procedencia y las obligaciones de licencia están documentadas en
   para tareas en paralelo.
 - **Terminal integrado** y buscador de archivos.
 - **Markdown, Mermaid y visuales interactivos**: los diagramas `mermaid` se
-  renderizan en Rust y los agentes pueden publicar visuales interactivos (charts,
-  tablas, controles, escenas 3D) dentro de la conversación.
+  renderizan en Rust y los agentes pueden publicar visuales interactivos (GenUI nativa: charts,
+  tablas ordenables, controles, diagramas, escenas 3D) dentro de la conversación.
 - **Computer Use (Windows) y navegador integrado con capacidades por hilo y
   Bot**: Computer Use nativo sobre Cua Driver 0.76.3 (MIT) con modo background
   no intrusivo por defecto, settings con estado/doctor/instalación verificada,
@@ -78,9 +81,26 @@ procedencia y las obligaciones de licencia están documentadas en
   modelo de capacidades y superficie (hub/pestaña y panel de Bot). Ver
   [`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md) y
   [`docs/BROWSER.md`](docs/BROWSER.md).
-- **Bots**: agentes residentes que trabajan entre proyectos, con memoria,
-  avatares animados con estados (Idle, Thinking, Working, Waiting, Blocked y
-  Done), hábitos programados y delegación en segundo plano.
+- **Bots protagonistas**: agentes residentes con identidad propia que
+  trabajan entre proyectos. Su chat es una conversación de primera clase, con
+  historial completo tras reiniciar, perfil editable (nombre, rol, proyectos,
+  modelo y harness), memoria persistente con índice FTS5, avatares animados
+  con estados (Idle, Thinking, Working, Waiting, Blocked y Done), hábitos
+  programados y delegación en segundo plano. Ver
+  [`docs/BOTS.md`](docs/BOTS.md).
+- **Correo nativo (Email)**: cliente IMAP/SMTP real en Rust, sin depender de
+  MCP ni conectores: cuentas múltiples con TLS, caché local SQLite, lectura
+  HTML sanitizada y tools para que los bots lean y redacten correo, sin enviar
+  nunca sin tu confirmación explícita. Las credenciales viven en el vault.
+  Ver [`docs/EMAIL.md`](docs/EMAIL.md).
+- **Vault cifrado interno**: secretos cifrados en reposo con AES-256-GCM y
+  clave maestra protegida con DPAPI de Windows o passphrase. Los agentes
+  pueden usar un secreto con tu aprobación explícita sin ver nunca su valor.
+  Ver [`docs/VAULT.md`](docs/VAULT.md).
+- **Instalador y auto-update**: instalador NSIS por usuario, sin administrador,
+  y actualización automática con feed firmado (Ed25519/Minisign) y verificación
+  de hash y firma antes de instalar. Ver
+  [`docs/RELEASES.md`](docs/RELEASES.md).
 - **Inbox, notas, automatizaciones y conexiones remotas**: el cliente SSH está
   en el motor, pero el host remoto heredado no se incluye en este repositorio y
   las conexiones no están operativas; ver
@@ -111,10 +131,11 @@ Dependencias por sistema operativo (detalle en [`docs/INSTALL.md`](docs/INSTALL.
 
 ## Inicio rápido
 
-**Binario para Windows 10/11 x64**: descarga la última build desde
+**Windows 10/11 x64**: descarga el instalador desde
 [GitHub Releases](https://github.com/eSagraAI/native-code/releases/latest)
-(`native-code-0.1.0-windows-x64.exe`). La build es preliminar y no está firmada
-con certificado de código, así que Windows puede mostrar un aviso de SmartScreen.
+(`NativeCode_0.2.0_x64-setup.exe`, NSIS por usuario, sin administrador). La app
+se actualiza sola con un feed firmado. El instalador aún no lleva firma
+Authenticode, así que Windows puede mostrar un aviso de SmartScreen.
 
 También puedes compilarlo desde la raíz del repositorio:
 
@@ -329,7 +350,11 @@ Las reglas completas, plantillas y convenciones están en
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Entorno, comandos, flujo de ramas, CI local, pruebas y convenciones. |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Plan por fases F0–F6 con alcance, criterios de aceptación y estrategia de PRs. |
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | Registro honesto de lo verificado y lo pendiente, con los resultados reales de la última ejecución. |
-| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | Instalación y acceso de los 11 proveedores de agentes. |
+| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | Instalación y acceso de los 12 proveedores de agentes. |
+| [`docs/BOTS.md`](docs/BOTS.md) | Bots: identidad, memoria, hábitos, heartbeat y delegación. |
+| [`docs/EMAIL.md`](docs/EMAIL.md) | Cliente de correo IMAP/SMTP nativo y tools de agente. |
+| [`docs/VAULT.md`](docs/VAULT.md) | Vault cifrado: secretos que los agentes usan sin ver. |
+| [`docs/RELEASES.md`](docs/RELEASES.md) | Instalador NSIS, feed firmado y auto-update. |
 | [`docs/INSTALL.md`](docs/INSTALL.md) | Compilación e instalación desde código fuente por sistema operativo. |
 | [`docs/TODOS.md`](docs/TODOS.md) | To-dos nativos: modelo, tablero, acciones `todos.*`, hilos vinculados, migración de Notes y capturas. |
 | [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | Artifacts nativos: tipos, publicación desde hilos, tarjetas, visor, versiones y límites. |
@@ -338,7 +363,6 @@ Las reglas completas, plantillas y convenciones están en
 | [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) | Limitaciones conocidas de la base importada. |
 | [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | Estado de las conexiones SSH/host y del enlace móvil; deuda y plan F4. |
 | [`docs/VISUALS.md`](docs/VISUALS.md) | API de visuales interactivos para agentes y límites del intérprete. |
-| [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | Artifacts nativos: tipos, publicación desde hilos, tarjetas del chat, visor, versiones y límites. |
 | [`docs/MERMAID.md`](docs/MERMAID.md) | Renderizado nativo de diagramas Mermaid y sus límites. |
 | [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md) | Origen del código, qué se conserva y compromisos de licencia. |
 | [`docs/adr/`](docs/adr/) | Registros de decisiones de arquitectura (ADR 0001–0007). |

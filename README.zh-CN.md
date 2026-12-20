@@ -12,7 +12,9 @@
 **Native Code** 是一个完全原生的智能体开发环境（ADE，_Agent Development
 Environment_）：界面由 **GPUI** 绘制，全部逻辑都位于
 **Rust** 中。运行时没有 webview、React、Tauri，
-也没有 Node.js。
+也没有 Node.js。自 0.2.0 起，它是一个**以 Bots 为核心**的 ADE：
+具有身份、历史和记忆的常驻智能体是主角，并内置邮件客户端和
+加密 vault——你需要的一切都在一个原生应用中。
 
 Native Code 以 Monocode 的原生引擎（Rust + GPUI）为独立基础，
 并在其自己的仓库中演进。Web 应用、Tauri
@@ -68,8 +70,8 @@ shell 以及尚未适配的遗留组件（移动应用和远程主机）**不**
   并行任务的 worktrees。
 - **集成终端**和文件搜索器。
 - **Markdown、Mermaid 与交互式可视化**：`mermaid` 图表
-  在 Rust 中渲染，智能体可以在对话中发布交互式可视化（charts、
-  表格、控件、3D 场景）。
+  在 Rust 中渲染，智能体可以在对话中发布交互式可视化（原生 GenUI：charts、
+  可排序表格、控件、图表、3D 场景）。
 - **Computer Use (Windows) 与按线程和 Bot 配置能力的**
   **集成浏览器**：基于 Cua Driver 0.76.3 (MIT) 的原生 Computer Use，默认采用非侵入式
   background 模式，settings 提供状态/doctor/已验证安装，
@@ -78,9 +80,22 @@ shell 以及尚未适配的遗留组件（移动应用和远程主机）**不**
   能力模型和界面（hub/标签页与 Bot 面板）。见
   [`docs/COMPUTER_USE.md`](docs/COMPUTER_USE.md) 和
   [`docs/BROWSER.md`](docs/BROWSER.md)。
-- **Bots**：跨项目工作的常驻智能体，具有记忆、
-  带状态的动画头像（Idle、Thinking、Working、Waiting、Blocked 和
-  Done）、计划习惯和后台委派。
+- **Bots 为主角**：具有自身身份、跨项目工作的常驻智能体。
+  它们的聊天是一等对话，重启后保留完整历史，具有可编辑的
+  个人资料（名称、角色、项目、模型和 harness）、带 FTS5 索引的
+  持久记忆、带状态的动画头像（Idle、Thinking、Working、Waiting、
+  Blocked 和 Done）、计划习惯和后台委派。见
+  [`docs/BOTS.md`](docs/BOTS.md)。
+- **原生邮件**：用 Rust 编写的真正 IMAP/SMTP 客户端，不依赖 MCP
+  或连接器：多账户 TLS、本地 SQLite 缓存、净化的 HTML 阅读，
+  以及供 Bots 读取和起草邮件的 tools，未经你明确确认绝不发送。
+  凭据保存在 vault 中。见 [`docs/EMAIL.md`](docs/EMAIL.md)。
+- **内置加密 vault**：秘密以 AES-256-GCM 静态加密，主密钥由
+  Windows DPAPI 或 passphrase 保护。智能体经你明确批准可以使用
+  秘密，而永远看不到其值。见 [`docs/VAULT.md`](docs/VAULT.md)。
+- **安装程序与自动更新**：按用户安装的 NSIS 安装程序，无需
+  管理员权限；通过签名 feed（Ed25519/Minisign）自动更新，
+  安装前验证哈希和签名。见 [`docs/RELEASES.md`](docs/RELEASES.md)。
 - **Inbox、笔记、自动化与远程连接**：SSH 客户端位于
   引擎中，但遗留远程主机不包含在此仓库中，
   连接尚不可用；见
@@ -111,10 +126,11 @@ shell 以及尚未适配的遗留组件（移动应用和远程主机）**不**
 
 ## 快速开始
 
-**Windows 10/11 x64 二进制文件**：从
+**Windows 10/11 x64**：从
 [GitHub Releases](https://github.com/eSagraAI/native-code/releases/latest)
-下载最新构建（`native-code-0.1.0-windows-x64.exe`）。该构建为初步版本，未做代码签名，
-因此 Windows 可能会显示 SmartScreen 警告。
+下载安装程序（`NativeCode_0.2.0_x64-setup.exe`，按用户安装的 NSIS，
+无需管理员权限）。应用通过签名 feed 自动更新。安装程序尚未做
+Authenticode 签名，因此 Windows 可能会显示 SmartScreen 警告。
 
 你也可以从仓库根目录自行编译：
 
@@ -325,7 +341,11 @@ allowlist 位于
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | 环境、命令、分支流程、本地 CI、测试和约定。 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | F0–F6 分阶段计划，含范围、验收标准和 PR 策略。 |
 | [`docs/VERIFICATION.md`](docs/VERIFICATION.md) | 已验证和待处理事项的如实记录，含最近一次运行的真实结果。 |
-| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | 11 个智能体提供商的安装与访问。 |
+| [`docs/PROVIDERS.md`](docs/PROVIDERS.md) | 12 个智能体提供商的安装与访问。 |
+| [`docs/BOTS.md`](docs/BOTS.md) | Bots：身份、记忆、习惯、heartbeat 与委派。 |
+| [`docs/EMAIL.md`](docs/EMAIL.md) | 原生 IMAP/SMTP 邮件客户端与智能体 tools。 |
+| [`docs/VAULT.md`](docs/VAULT.md) | 加密 vault：智能体使用却看不到的秘密。 |
+| [`docs/RELEASES.md`](docs/RELEASES.md) | NSIS 安装程序、签名 feed 与自动更新。 |
 | [`docs/INSTALL.md`](docs/INSTALL.md) | 按操作系统从源代码编译和安装。 |
 | [`docs/TODOS.md`](docs/TODOS.md) | 原生 To-dos：模型、看板、`todos.*` 动作、关联线程、Notes 迁移和截图。 |
 | [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | 原生 Artifacts：类型、从线程发布、卡片、查看器、版本和限制。 |
@@ -334,7 +354,6 @@ allowlist 位于
 | [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) | 导入基础的已知限制。 |
 | [`docs/REMOTE_ACCESS.md`](docs/REMOTE_ACCESS.md) | SSH/host 连接和移动链接的状态；技术债和 F4 计划。 |
 | [`docs/VISUALS.md`](docs/VISUALS.md) | 面向智能体的交互式可视化 API 和解释器限制。 |
-| [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | 原生 Artifacts：类型、从线程发布、聊天卡片、查看器、版本和限制。 |
 | [`docs/MERMAID.md`](docs/MERMAID.md) | Mermaid 图表的原生渲染及其限制。 |
 | [`docs/ATTRIBUTION.md`](docs/ATTRIBUTION.md) | 代码来源、保留内容和许可证承诺。 |
 | [`docs/adr/`](docs/adr/) | 架构决策记录（ADR 0001–0007）。 |
