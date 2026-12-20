@@ -14,15 +14,17 @@ pub enum Capability {
     Sandbox,
     Vault,
     Email,
+    Connectors,
 }
 
 impl Capability {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Browser,
         Self::Computer,
         Self::Sandbox,
         Self::Vault,
         Self::Email,
+        Self::Connectors,
     ];
 
     pub fn id(self) -> &'static str {
@@ -32,6 +34,7 @@ impl Capability {
             Self::Sandbox => "sandbox",
             Self::Vault => "vault",
             Self::Email => "email",
+            Self::Connectors => "connectors",
         }
     }
 
@@ -42,6 +45,7 @@ impl Capability {
             Self::Sandbox => "Cloud Sandboxes",
             Self::Vault => "Vault",
             Self::Email => "Email",
+            Self::Connectors => "Connectors",
         }
     }
 
@@ -52,6 +56,7 @@ impl Capability {
             "sandbox" => Some(Self::Sandbox),
             "vault" => Some(Self::Vault),
             "email" => Some(Self::Email),
+            "connectors" => Some(Self::Connectors),
             _ => None,
         }
     }
@@ -121,6 +126,8 @@ pub struct CapabilityOverrides {
     pub vault: CapabilityOverride,
     #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
     pub email: CapabilityOverride,
+    #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
+    pub connectors: CapabilityOverride,
 }
 
 impl CapabilityOverrides {
@@ -131,6 +138,7 @@ impl CapabilityOverrides {
             Capability::Sandbox => self.sandbox,
             Capability::Vault => self.vault,
             Capability::Email => self.email,
+            Capability::Connectors => self.connectors,
         }
     }
 
@@ -141,6 +149,7 @@ impl CapabilityOverrides {
             Capability::Sandbox => self.sandbox = value,
             Capability::Vault => self.vault = value,
             Capability::Email => self.email = value,
+            Capability::Connectors => self.connectors = value,
         }
     }
 
@@ -163,6 +172,10 @@ pub struct GlobalCapabilities {
     /// Opt-in: the email tools read the user's mail cache and save drafts, so
     /// it stays off until the user enables it in Settings -> Email.
     pub email: bool,
+    /// Opt-in: connectors reach the user's external apps (GitHub, Google
+    /// Workspace, Slack...), so they stay off until the user enables them in
+    /// Settings -> Connectors.
+    pub connectors: bool,
 }
 
 impl Default for GlobalCapabilities {
@@ -173,6 +186,7 @@ impl Default for GlobalCapabilities {
             sandbox: true,
             vault: false,
             email: false,
+            connectors: false,
         }
     }
 }
@@ -202,11 +216,13 @@ pub struct EffectiveCapabilities {
     pub sandbox: bool,
     pub vault: bool,
     pub email: bool,
+    pub connectors: bool,
     pub browser_source: CapabilitySource,
     pub computer_source: CapabilitySource,
     pub sandbox_source: CapabilitySource,
     pub vault_source: CapabilitySource,
     pub email_source: CapabilitySource,
+    pub connectors_source: CapabilitySource,
 }
 
 impl EffectiveCapabilities {
@@ -217,6 +233,7 @@ impl EffectiveCapabilities {
             Capability::Sandbox => self.sandbox,
             Capability::Vault => self.vault,
             Capability::Email => self.email,
+            Capability::Connectors => self.connectors,
         }
     }
 
@@ -227,6 +244,7 @@ impl EffectiveCapabilities {
             Capability::Sandbox => self.sandbox_source,
             Capability::Vault => self.vault_source,
             Capability::Email => self.email_source,
+            Capability::Connectors => self.connectors_source,
         }
     }
 }
@@ -260,17 +278,21 @@ pub fn resolve(
     let (sandbox, sandbox_source) = resolve_one(Capability::Sandbox, global.sandbox, thread, bot);
     let (vault, vault_source) = resolve_one(Capability::Vault, global.vault, thread, bot);
     let (email, email_source) = resolve_one(Capability::Email, global.email, thread, bot);
+    let (connectors, connectors_source) =
+        resolve_one(Capability::Connectors, global.connectors, thread, bot);
     EffectiveCapabilities {
         browser,
         computer,
         sandbox,
         vault,
         email,
+        connectors,
         browser_source,
         computer_source,
         sandbox_source,
         vault_source,
         email_source,
+        connectors_source,
     }
 }
 
@@ -354,6 +376,7 @@ mod tests {
             sandbox: true,
             vault: false,
             email: false,
+            connectors: false,
         };
         let inherit = CapabilityOverrides::default();
         let resolved = resolve(global, inherit, None);
@@ -393,7 +416,11 @@ mod tests {
         assert_eq!(Capability::from_id("sandbox"), Some(Capability::Sandbox));
         assert_eq!(Capability::from_id("vault"), Some(Capability::Vault));
         assert_eq!(Capability::from_id("email"), Some(Capability::Email));
-        assert_eq!(Capability::ALL.len(), 5);
+        assert_eq!(
+            Capability::from_id("connectors"),
+            Some(Capability::Connectors)
+        );
+        assert_eq!(Capability::ALL.len(), 6);
         // Vault is opt-in globally and resolvable per thread.
         assert!(!resolved.vault);
         let mut caps = CapabilityOverrides::default();
@@ -408,6 +435,13 @@ mod tests {
         let resolved = resolve(global, caps, None);
         assert!(resolved.email);
         assert_eq!(resolved.email_source, CapabilitySource::Thread);
+        // Connectors are opt-in globally and resolvable per thread.
+        assert!(!resolved.connectors);
+        let mut caps = CapabilityOverrides::default();
+        caps.set(Capability::Connectors, CapabilityOverride::On);
+        let resolved = resolve(global, caps, None);
+        assert!(resolved.connectors);
+        assert_eq!(resolved.connectors_source, CapabilitySource::Thread);
     }
 
     #[test]

@@ -7,6 +7,38 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Conectores nativos (apps conectadas)** (`crates/native-code-core/src/connectors/`,
+  `connectors_bridge.rs`, `crates/native-code-gpui/src/settings/pages/connectors.rs`):
+  - **Catálogo y backends:** apps como GitHub, Google Workspace (Gmail,
+    Calendar, Drive, Docs, Sheets), Slack, Notion, Linear, Jira, Microsoft 365,
+    Discord, Figma, Dropbox, Stripe, Trello, Asana, HubSpot, Salesforce, Zoom,
+    etc. Composio REST v3.1 como agregador por defecto (toolkits, connected
+    accounts, Connect Link OAuth por sesión de tool-router, búsqueda y
+    ejecución de tools) con capa HTTP aislada y mockeable; MCP directo para
+    GitHub (servidor oficial remoto con `gh auth token`/token de entorno) y
+    Google Workspace (`workspace-mcp` con cliente OAuth de Google Cloud y
+    detección de ADC/`gcloud`), con fallback automático a Composio.
+  - **Vault y Settings → Connectors:** API key de Composio guardada en el Vault
+    cifrado (entrada `Composio API key`, nunca mostrada en claro ni escrita en
+    logs/config); página nueva con interruptor global, panel de detección
+    directa, buscador/filtro por categoría, tarjetas de apps con estado
+    (Connected via Composio / Connected (MCP direct) / Not connected), elección
+    de backend Auto/Direct MCP/Composio y acciones Conectar/Desconectar/Probar.
+  - **Agentes (hilos y Bots):** capability `Connectors` opt-in con overrides
+    por hilo y Bot; bridge MCP `native_code_connectors` (`connectors-mcp`) +
+    CLI `native-code connectors ...` + guía `connectors docs` con
+    `connectors_list/search/execute/connect/test/set_backend`; búsqueda acotada
+    (8 por defecto, máximo 20), confirmación obligatoria para acciones de
+    escritura/envío/borrado, contenido de apps tratado como no confiable y
+    redacción de secretos. Inyección por turno de los servidores MCP directos en
+    Claude, Codex y ACP, y `cli_hint` en transportes sin MCP por turno.
+  - **Docs y tests:** [`docs/CONNECTORS.md`](docs/CONNECTORS.md) con fuentes y
+    límites; tests unitarios/mocks de catálogo, detección directa con binarios
+    y entorno falsos, cliente Composio (mocks + loopback), servicio/Vault,
+    bridge/inyección y UI de Settings; ARCHITECTURE y VERIFICATION actualizados.
+
 ### Corregido
 
 - **Navegador integrado bloqueado por un Edge headless huérfano**

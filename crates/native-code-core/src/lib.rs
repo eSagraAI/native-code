@@ -14,6 +14,8 @@ pub mod catalog;
 pub mod checkpoint;
 pub mod computer;
 pub mod computer_bridge;
+pub mod connectors;
+pub mod connectors_bridge;
 pub mod context;
 pub mod desktop_preferences;
 pub mod diff;

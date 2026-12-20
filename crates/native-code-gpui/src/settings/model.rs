@@ -16,6 +16,7 @@ pub(crate) enum Section {
     Providers,
     Sandbox,
     Mcp,
+    Connectors,
     Skills,
     Monos,
     Inbox,
@@ -43,6 +44,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Providers,
             Section::Sandbox,
             Section::Mcp,
+            Section::Connectors,
             Section::Skills,
             Section::Monos,
         ],
@@ -59,7 +61,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 16] = [
+    pub(crate) const ALL: [Section; 17] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -70,6 +72,7 @@ impl Section {
         Section::Providers,
         Section::Sandbox,
         Section::Mcp,
+        Section::Connectors,
         Section::Skills,
         Section::Monos,
         Section::Inbox,
@@ -89,6 +92,7 @@ impl Section {
             Section::Providers => "providers",
             Section::Sandbox => "sandbox",
             Section::Mcp => "mcp",
+            Section::Connectors => "connectors",
             Section::Skills => "skills",
             Section::Monos => "monos",
             Section::Inbox => "inbox",
@@ -109,6 +113,7 @@ impl Section {
             Section::Providers => "Providers",
             Section::Sandbox => "Sandbox Providers",
             Section::Mcp => "MCP",
+            Section::Connectors => "Connectors",
             Section::Skills => "Skills",
             Section::Monos => "Bots",
             Section::Inbox => "Inbox",
@@ -145,6 +150,9 @@ impl Section {
                 "Cloud sandboxes your agents can create, run commands in and move files through, with the keys kept on this machine."
             }
             Section::Mcp => "Find MCP servers across providers and manage their connections.",
+            Section::Connectors => {
+                "Connected apps for agents: GitHub, Google Workspace, Slack, Notion, Linear, Jira, Microsoft 365 and more through Composio or direct MCP."
+            }
             Section::Skills => {
                 "Discover and manage file skills from project, personal, and harness folders."
             }
@@ -185,6 +193,9 @@ impl Section {
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
             }
+            Section::Connectors => {
+                "connectors connected apps composio mcp direct github gmail google workspace calendar drive docs sheets slack notion linear jira microsoft 365 discord figma dropbox stripe trello oauth api key"
+            }
             Section::Skills => "skill instructions prompt",
             Section::Monos => "bot resident agent avatar claim project title bar",
             Section::Inbox => {
@@ -210,6 +221,7 @@ impl Section {
             Section::Providers => "bot",
             Section::Sandbox => "cloud-upload",
             Section::Mcp => "globe",
+            Section::Connectors => "share",
             Section::Skills => "sparkles",
             Section::Monos => "bot",
             Section::Inbox => "inbox-hi",
@@ -245,6 +257,24 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Mcp,
         "MCP servers",
         "claude tools connections oauth authenticate login add remove",
+    ),
+    (
+        "connectors-apps",
+        Section::Connectors,
+        "Connected apps",
+        "connectors composio mcp direct github gmail google calendar drive docs sheets slack notion linear jira microsoft 365 discord figma dropbox stripe trello oauth",
+    ),
+    (
+        "connectors-composio-key",
+        Section::Connectors,
+        "Composio API key",
+        "composio api key vault oauth backend aggregator",
+    ),
+    (
+        "connectors-direct",
+        Section::Connectors,
+        "Direct MCP detection",
+        "github gh auth token google cloud workspace-mcp uvx adc gcloud",
     ),
     (
         "monos-enabled",

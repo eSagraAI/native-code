@@ -5872,10 +5872,13 @@ mod menu_tests {
                     assert_eq!(action.id.as_ref(), expected.as_str());
                     assert!(action.switch && action.keep_open);
                     // Global defaults: Browser and Cloud Sandboxes on; Computer
-                    // Use, Vault and Email off.
+                    // Use, Vault, Email and Connectors off.
                     let on = !matches!(
                         capability,
-                        Capability::Computer | Capability::Vault | Capability::Email
+                        Capability::Computer
+                            | Capability::Vault
+                            | Capability::Email
+                            | Capability::Connectors
                     );
                     assert_eq!(
                         action.checked, on,

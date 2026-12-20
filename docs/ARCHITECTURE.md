@@ -413,6 +413,42 @@
   completo, los tests con servidores mock TCP y los límites están en
   [`EMAIL.md`](EMAIL.md).
 
+## Conectores (apps conectadas)
+
+- `crates/native-code-core/src/connectors/` es el motor: `catalog.rs` (catálogo
+  curado de apps con categoría, slug de Composio y soporte directo), `types.rs`
+  (vistas, preferencias de backend, acciones y descriptores MCP directos sin
+  secretos), `direct.rs` (detección local testeable de GitHub `gh auth
+  token`/entorno y Google Workspace OAuth/ADC/`uvx`), `http.rs` (transporte
+  `ureq` acotado tras un trait mockeable), `composio.rs` (cliente REST v3.1
+  aislado: toolkits, connected_accounts, Connect Link por sesión de
+  tool-router, búsqueda y ejecución de tools), `service.rs`
+  (`ConnectorsService` global con la API key de Composio en el Vault, snapshot,
+  connect/disconnect/test/search/execute y fallback automático a Composio) y
+  `tools.rs`/`tool_spec.rs` (tools `connectors_*` y guía).
+- `crates/native-code-core/src/connectors_bridge.rs` expone por turno el
+  servidor MCP stdio `connectors-mcp` (`native_code_connectors`) y el CLI
+  `native-code connectors ...` con el patrón de capability efímera; además
+  inyecta en el entorno del turno los descriptores de los servidores MCP
+  directos detectados (`github` remoto oficial y `google_workspace` vía
+  `uvx workspace-mcp`) y los expande a la configuración de Claude (`${VAR}` en
+  `--mcp-config`), Codex (`-c mcp_servers.*` con `bearer_token_env_var` /
+  `env_vars`) y ACP (`mcpServers` HTTP/stdio). Los transportes sin MCP por turno
+  reciben `cli_hint`.
+- `crates/native-code-core/src/capabilities.rs` suma `Connectors` al modelo
+  único (override hilo → Bot → global; **opt-in**: `connectors_enabled=false`
+  por defecto). El runtime arranca el bridge solo si la capacidad efectiva está
+  activa y hay servicio global inicializado en `shell.rs` bajo
+  `<data dir>/connectors`.
+- `crates/native-code-gpui/src/settings/pages/connectors.rs` (Settings →
+  Connectors) muestra el interruptor global, el campo de API key de Composio
+  (guardada en el Vault, nunca en claro), el panel de detección directa, el
+  buscador/filtro por categoría y las tarjetas de apps con estado (Connected via
+  Composio / Connected (MCP direct) / Not connected), selector de backend
+  Auto/Direct MCP/Composio y acciones Conectar/Desconectar/Probar. El detalle de
+  APIs, fuentes, seguridad y límites está en
+  [`CONNECTORS.md`](CONNECTORS.md).
+
 ## Proveedores y transporte
 
 Los transportes viven en `crates/native-code-core/src/provider/` y reutilizan la

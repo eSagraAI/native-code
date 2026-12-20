@@ -961,6 +961,12 @@ impl Shell {
         if let Err(error) = native_code_core::vault::init_global(remote_dir.join("vault")) {
             log::warn!("The vault is unavailable: {error}");
         }
+        // Connected apps: the service keeps the Composio key in the vault and
+        // detects direct MCP credentials; shared by Settings and the bridge.
+        if let Err(error) = native_code_core::connectors::init_global(remote_dir.join("connectors"))
+        {
+            log::warn!("Connectors are unavailable: {error}");
+        }
         // The email client lives beside the app data; the service is shared by
         // the Email view, Settings and the agent's email tools. Credentials
         // stay in the vault, so the email service needs it initialized first.

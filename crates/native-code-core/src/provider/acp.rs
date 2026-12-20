@@ -128,6 +128,11 @@ impl Protocol {
             {
                 list.extend(email.iter().cloned());
             }
+            if let Some(connectors) =
+                crate::connectors_bridge::acp_servers(&settings.environment).as_array()
+            {
+                list.extend(connectors.iter().cloned());
+            }
         }
         if let (Some(list), Some(app)) = (
             servers.as_array_mut(),
