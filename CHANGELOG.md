@@ -9,6 +9,37 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **UI/UX OpenBot — fase P4: rediseño del DOCK SUPERIOR** (`nc/native-6326066588187784-…`):
+  - **Escala y jerarquía OpenBot** (`shell/top_dock.rs`): ancho máximo 740 px
+    (antes 640), radio de tarjeta 28 (antes 20), cabecera de 56 px, filas de
+    hilo de 60 px (antes 42) y píldora de 460×56 totalmente redondeada (antes
+    420×46). Elevación en capas (sombra ambiental amplia + contacto + hairline)
+    sobre la placa translúcida; tipografía más clara (titulares 14.5–15 px
+    semibold, secundario 12 px, chip de tiempo con números tabulares).
+  - **Cabecera limpia**: marca con punto live + titular en lenguaje natural
+    (`2 threads · 1 Bot working`) y segunda línea quieta (`dock_subline`:
+    `3 Bots · 1 new reply`); se retiran los chips LIVE y de no leídos (el
+    estado se lee en el texto y en los badges de los avatares).
+  - **Hilos como tarjetas táctiles**: tile de proyecto de 34 px, punto de
+    estado en la segunda línea (`dock_working_dot`: pulso suave sobre el reloj
+    `pulse`, fijo bajo `reduce_motion`; ámbar fijo cuando necesita aprobación)
+    y acciones circulares de 28 px (parar/popup/abrir) que se iluminan al hover
+    de la fila con `group_hover` por hilo.
+  - **Bots protagonistas**: chips de 46 px con avatares Bloub de 36 px (antes
+    26), anillo de selección de 2 px, badge de no leídos y nombre a 11.5 px;
+    la píldora colapsada muestra hasta 4 mascotas de 34 px.
+  - **Composer tipo píldora OpenBot**: radio 22, fila `TO` con avatar de 30 px,
+    campo de 46 px (texto 14.5 px) y botón circular de 38 px que es **enviar**
+    (acento con texto) o **stop** mientras el Bot genera (`working`/`thinking`)
+    mediante el nuevo `Shell::dock_stop_bot`.
+  - **Comportamiento intacto**: hot zone de 12 px, auto-hide con gracia de
+    350 ms, siempre-encima sin robar foco, parar hilo, popup de hilo, abrir en
+    app, chat de Bot, multi-instancia, bandeja y ajustes del dock.
+  - Tests: `top_dock` 8/8 (nuevos: subline de cabecera, coherencia de métricas
+    OpenBot y stop del Bot desde el composer); `cargo fmt --check`,
+    `cargo check --all-targets` y Clippy `-D warnings` en verde (ver
+    `docs/VERIFICATION.md`).
+
 - **UI/UX OpenBot/MausBot-grade — fase P3: mascotas Bloub-grade (plush +
   planas) para los Bots** (`nc/native-6584049995024791-…`):
   - **Port nativo de Bloub** (MIT; Copyright (c) 2026 Jérémy Perret / MeowSora;
