@@ -81,10 +81,12 @@ Settings, rail y hub sobre el árbol final; no se repitió la suite completa de
 
 ## Imágenes adjuntas en todos los transportes (2026-12-21)
 
-Sobre `dev` (`a56a849`) en la rama `nc/chat-image-attachments`, Windows x64,
-Rust 1.100.1. Reproducción y verificación sin credenciales del usuario: los
-frames de proveedor se capturaron con mocks Python locales (stdin/stdout
-NDJSON, HTTP parts de OpenCode) y el pool `parked` se aisló en un subproceso.
+Sobre `dev` (`82e308e`, rebasado; base inicial `a56a849`) en la rama
+`nc/chat-image-attachments`, Windows x64, Rust 1.100.1. Reproducción y
+verificación sin credenciales del usuario: los frames de proveedor se
+capturaron con mocks Python locales (stdin/stdout NDJSON, HTTP parts de
+OpenCode) y el pool `parked` se aisló en un subproceso. Las comprobaciones
+siguientes se repitieron sobre el árbol rebasado con `origin/dev` (`82e308e`).
 
 **Causa raíz.**
 - `composer::image_mime` solo reconocía `png/jpg/jpeg/gif/webp`. En Windows el
@@ -129,10 +131,10 @@ NDJSON, HTTP parts de OpenCode) y el pool `parked` se aisló en un subproceso.
 | Comprobación | Comando | Resultado |
 | --- | --- | --- |
 | Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
-| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0, 53.42 s). |
-| Build nativo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** (1m 24s; la instancia dev en ejecución conservaba el binario anterior, se renombró su enlace y el build generó uno nuevo sin detenerla). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** tras rebase (exit 0). |
+| Build nativo | `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** tras rebase (1m 35s; la instancia dev en ejecución conservaba el binario anterior, se renombró su enlace y el build generó uno nuevo sin detenerla). |
 | Core dirigido | `cargo test … -p native-code-core --profile native-dev -- provider::attachments::tests composer:: provider::opencode::client::tests provider::follow_up::tests provider::commands::tests` | **OK** — 21 passed, 0 failed: 6 de adjuntos (frames mock Codex/Claude/ACP/Pi/omp con BMP, steer/reintento Codex, fallback de resume, parked reuse en subproceso), 6 de composer (límites 20 MB/20 adjuntos, base64 sin `data:`, mime), 1 de OpenCode parts, 2 de follow-up y 6 de comandos. |
-| GPUI dirigido | ejecutable de tests `--test-threads=1` | **OK** — `runtime::attachment_tests`: 2 passed (chat de Bot con imagen nativa; handoff fallido → siguiente turno con imagen y handoff limpiado); `conversation::submission_tests`: 6 passed (quick composer con adjunto lanza el turno; Bot conserva adjunto borrador y limpia snapshot); `conversation::follow_up::tests`: 14 passed; `runtime::remote::tests`: 11 passed. |
+| GPUI dirigido | ejecutable de tests `--test-threads=1` | **OK** — 39 passed, 0 failed: `runtime::attachment_tests` 2 (chat de Bot con imagen nativa; handoff fallido → siguiente turno con imagen y handoff limpiado), `conversation::submission_tests` 6 (quick composer con adjunto lanza el turno; Bot conserva adjunto borrador y limpia snapshot), `conversation::follow_up::tests` 14, `runtime::remote::tests` 11 y `shell::external_commands` 6. |
 
 **Límites.** No se ejecutó la suite completa ni se lanzaron proveedores reales
 con credenciales del usuario; los frames se verifican con mocks locales. HEIC,
