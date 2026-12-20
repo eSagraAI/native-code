@@ -1,11 +1,21 @@
 //! Permission requests use the queued-message shelf and its upward reveal.
+//! MausBot-grade: each decision button leads with its keycap (A allow once,
+//! S allow for this session, D deny), the card takes the keyboard only when
+//! the composer is idle and hands it back when resolved, and every control
+//! paints with the shared tokens and primitives.
 use super::*;
+use crate::{
+    primitives::keycap,
+    tokens::{control, radius, space},
+};
 use std::cell::RefCell;
 
 #[derive(Default)]
 pub(super) struct State {
     current: RefCell<Option<String>>,
     motion: composer_shelf::Motion,
+    /// The card's keyboard focus, created lazily on first render.
+    focus: RefCell<Option<gpui::FocusHandle>>,
 }
 
 impl State {
@@ -22,6 +32,41 @@ impl State {
 }
 
 impl Conversation {
+    /// The card's keyboard focus, created lazily on first render.
+    fn approval_focus(&self, cx: &mut Context<Self>) -> gpui::FocusHandle {
+        self.approval_ui
+            .focus
+            .borrow_mut()
+            .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    /// Keyboard focus follows the approval queue: a new request takes the
+    /// keyboard only when the composer is idle (typing is never interrupted),
+    /// and a resolved card hands it back. Runs in render, where the window is
+    /// mutable; the shelf itself only paints.
+    pub(super) fn sync_approval_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.approvals.front().map(|approval| approval.id.as_str());
+        let previous = self.approval_ui.current.borrow().clone();
+        if front == previous.as_deref() {
+            return;
+        }
+        let focus = self.approval_focus(cx);
+        match front {
+            Some(_) => {
+                if !self.input.focus_handle(cx).is_focused(window) {
+                    window.focus(&focus, cx);
+                }
+            }
+            None => {
+                if focus.is_focused(window) {
+                    let input = self.input.focus_handle(cx);
+                    window.focus(&input, cx);
+                }
+            }
+        }
+    }
+
     pub(super) fn approval_shelf(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let width = self.composer_anchor.get().map(|bounds| bounds.size.width);
         self.approval_ui.sync(
@@ -40,39 +85,73 @@ impl Conversation {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(space::SM))
             .child(
-                approval_button("approval-deny", "Deny")
+                approval_button("approval-deny", "Deny", 'D', false)
                     .text_color(content(0.5))
                     .hover(|s| s.bg(content(0.08)).text_color(content(0.9)))
+                    .active(|s| s.bg(content(0.12)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.decide_notification_request(&deny_id, Decision::Deny, cx);
                     })),
             )
             .when(approval.can_remember, |d| {
                 d.child(
-                    approval_button("approval-session", "Allow for this session")
+                    approval_button("approval-session", "Allow for this session", 'S', false)
                         .bg(content(0.06))
                         .hover(|s| s.bg(content(0.1)))
+                        .active(|s| s.bg(content(0.14)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.decide_notification_request(&session_id, Decision::Session, cx);
                         })),
                 )
             })
             .child(
-                approval_button("approval-allow", "Allow once")
+                approval_button("approval-allow", "Allow once", 'A', true)
                     .bg(content(1.))
                     .text_color(ink)
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .hover(move |s| s.bg(content(0.85)).text_color(ink))
+                    .active(move |s| s.bg(content(0.8)).text_color(ink))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.decide_notification_request(&allow_id, Decision::Allow, cx);
                     })),
             );
+        // The card owns the keyboard while it holds focus: A allows once, S
+        // allows for the session, D denies, Escape returns to the composer.
+        let focus = self.approval_focus(cx);
+        let focused = focus.is_focused(window);
+        let key_id = approval.id.clone();
+        let can_remember = approval.can_remember;
         // The question and its answers share one row; any detail follows below.
         let card = composer_shelf::card("approval-request", self.classic_layout)
             .role(Role::Group)
             .aria_label(approval.title.clone())
+            .track_focus(&focus)
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    let modifiers = &event.keystroke.modifiers;
+                    if modifiers.platform || modifiers.control || modifiers.alt {
+                        return;
+                    }
+                    let decision = match event.keystroke.key.as_str() {
+                        "a" | "A" => Decision::Allow,
+                        "s" | "S" if can_remember => Decision::Session,
+                        "d" | "D" => Decision::Deny,
+                        "escape" => {
+                            let input = this.input.focus_handle(cx);
+                            window.focus(&input, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    this.decide_notification_request(&key_id, decision, cx);
+                }),
+            )
+            // A visible monochrome ring while the card holds the keyboard.
+            .when(focused, |d| d.border_color(content(0.3)))
             .child(
                 div()
                     .debug_selector(|| "approval-header".into())
@@ -80,7 +159,7 @@ impl Conversation {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(icon("square-lock", 14.).text_color(gpui::rgb(0xfbbf24)))
+                    .child(icon("square-lock", 14.).text_color(status_warn()))
                     .child(
                         div()
                             .min_w_0()
@@ -117,7 +196,12 @@ impl Conversation {
     }
 }
 
-fn approval_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+fn approval_button(
+    id: &'static str,
+    label: &'static str,
+    key: char,
+    filled: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -125,12 +209,18 @@ fn approval_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui
         .aria_label(label)
         .cursor_pointer()
         .flex_shrink_0()
-        .h(px(26.))
-        .px(px(10.))
-        .rounded_md()
+        .h(px(control::SM))
+        .px(px(space::SM + 2.))
+        .gap(px(space::SM))
+        .rounded(px(radius::SM))
         .flex()
         .items_center()
         .text_size(px(12.))
+        .child(
+            div()
+                .debug_selector(move || format!("{id}-keycap"))
+                .child(keycap(div().child(key.to_string()), filled)),
+        )
         .child(label)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
@@ -298,6 +388,163 @@ mod tests {
         assert!(visual.debug_bounds("approval-shelf").is_none());
         window
             .read_with(visual, |view, _| assert!(view.approvals.is_empty()))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn approval_buttons_lead_with_their_keycap(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        window
+            .update(cx, |view, _, cx| {
+                view.approvals.push_back(request("keycaps", true));
+                cx.notify();
+            })
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        for keycap in [
+            "approval-deny-keycap",
+            "approval-session-keycap",
+            "approval-allow-keycap",
+        ] {
+            assert!(
+                visual.debug_bounds(keycap).is_some(),
+                "{keycap} leads its button"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn approval_keys_decide_when_the_card_holds_the_keyboard(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (send, receive) = std::sync::mpsc::channel();
+        window
+            .update(cx, |view, window, cx| {
+                view.controls = Some(send);
+                // An idle composer: focus rests away from the input, so the
+                // new card takes the keyboard on its own.
+                let elsewhere = cx.focus_handle();
+                window.focus(&elsewhere, cx);
+                view.approvals.push_back(request("keys", true));
+                cx.notify();
+            })
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        // The composer is idle, so the new card took the keyboard…
+        window
+            .update(visual, |view, window, cx| {
+                assert!(view.approval_focus(cx).is_focused(window));
+            })
+            .unwrap();
+        cx.simulate_keystrokes(window.into(), "a");
+        cx.run_until_parked();
+        let control = receive.try_recv().unwrap();
+        assert_eq!(control.id, "keys");
+        assert!(matches!(control.decision, Decision::Allow));
+
+        // Each keycap maps to its decision once the card holds focus again.
+        for (key, id) in [("d", "deny-key"), ("s", "session-key")] {
+            window
+                .update(visual, |view, window, cx| {
+                    view.approvals.push_back(request(id, true));
+                    let focus = view.approval_focus(cx);
+                    window.focus(&focus, cx);
+                    cx.notify();
+                })
+                .unwrap();
+            visual.refresh().unwrap();
+            cx.simulate_keystrokes(window.into(), key);
+            cx.run_until_parked();
+            let control = receive.try_recv().unwrap();
+            assert_eq!(control.id, id);
+            match key {
+                "d" => assert!(matches!(control.decision, Decision::Deny)),
+                _ => assert!(matches!(control.decision, Decision::Session)),
+            }
+        }
+
+        // Escape returns to the composer without deciding anything.
+        window
+            .update(visual, |view, window, cx| {
+                view.approvals.push_back(request("escape-key", true));
+                let focus = view.approval_focus(cx);
+                window.focus(&focus, cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        cx.simulate_keystrokes(window.into(), "escape");
+        cx.run_until_parked();
+        assert!(receive.try_recv().is_err(), "escape decides nothing");
+        window
+            .update(visual, |view, window, cx| {
+                assert!(view.input.focus_handle(cx).is_focused(window));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn the_card_takes_the_keyboard_only_when_the_composer_is_idle(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (send, _receive) = std::sync::mpsc::channel();
+        window
+            .update(cx, |view, _, cx| {
+                // A live provider channel, so deciding actually resolves.
+                view.controls = Some(send);
+                cx.notify();
+            })
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+
+        // Typing in the composer keeps the keyboard when a request arrives.
+        window
+            .update(visual, |view, window, cx| {
+                let input = view.input.focus_handle(cx);
+                window.focus(&input, cx);
+                view.approvals.push_back(request("typing", true));
+                cx.notify();
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        window
+            .update(visual, |view, window, cx| {
+                assert!(view.input.focus_handle(cx).is_focused(window));
+                assert!(!view.approval_focus(cx).is_focused(window));
+            })
+            .unwrap();
+
+        // An idle composer lets the card take the keyboard…
+        window
+            .update(visual, |view, window, cx| {
+                view.approvals.clear();
+                let elsewhere = cx.focus_handle();
+                window.focus(&elsewhere, cx);
+                view.approvals.push_back(request("idle", true));
+                cx.notify();
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        window
+            .update(visual, |view, window, cx| {
+                assert!(view.approval_focus(cx).is_focused(window));
+                assert!(!view.input.focus_handle(cx).is_focused(window));
+            })
+            .unwrap();
+
+        // …and resolving hands it back to the composer.
+        let allow = visual.debug_bounds("approval-allow").unwrap();
+        visual.simulate_click(allow.center(), Default::default());
+        visual.refresh().unwrap();
+        window
+            .update(visual, |view, window, cx| {
+                assert!(view.input.focus_handle(cx).is_focused(window));
+                assert!(view.approvals.is_empty());
+            })
             .unwrap();
     }
 }

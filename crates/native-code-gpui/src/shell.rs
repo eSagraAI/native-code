@@ -3091,15 +3091,49 @@ impl Shell {
                     .rounded_full()
                     .when(focused, |d| d.bg(accent_color())),
             )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(content(1.))
-                    .child(title),
-            )
+            .child({
+                // A Mono pane wears its Bot as a pill: the plush mascot and
+                // its name, the same mark the title tabs paint.
+                use crate::tokens::space;
+                match self.mono_pane_mark(id, cx) {
+                    Some(mark) => div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(space::SM))
+                                .rounded_full()
+                                .bg(content(0.06))
+                                .pl(px(space::SM))
+                                .pr(px(space::MD))
+                                .py(px(space::XS))
+                                .child(self.pane_mark(&mark, focused))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(content(0.9))
+                                        .child(title),
+                                ),
+                        )
+                        .into_any_element(),
+                    None => div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(content(1.))
+                        .child(title)
+                        .into_any_element(),
+                }
+            })
             .children(
                 [
                     (SplitDir::Right, "split-right", "Split right"),

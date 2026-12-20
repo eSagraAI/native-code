@@ -173,6 +173,8 @@ enum Body {
         group: usize,
         icon: &'static str,
         active: bool,
+        /// Reasoning and tool rows folded under this header.
+        steps: usize,
     },
     WorkLine {
         turn: usize,
@@ -3539,6 +3541,7 @@ impl TranscriptView {
                         group: group.start,
                         icon,
                         active,
+                        steps: group.steps,
                     },
                     message,
                     first: false,
@@ -5097,6 +5100,7 @@ impl TranscriptView {
                 group,
                 icon: glyph,
                 active,
+                steps,
             } => {
                 let open = self
                     .phases
@@ -5160,6 +5164,14 @@ impl TranscriptView {
                             div().child(title).into_any_element()
                         },
                     ))
+                    // A compact count of the folded steps beside the summary.
+                    .when(steps > 1, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "phase-steps".into())
+                                .child(crate::primitives::chip(format!("{steps} steps"))),
+                        )
+                    })
                     .hover(|s| s.text_color(content(0.8)))
                     .on_hover({
                         let tile = phase_tile.clone();
@@ -5688,6 +5700,11 @@ impl TranscriptView {
                 None
             })
             .children(if first {
+                self.day_separator(message_start)
+            } else {
+                None
+            })
+            .children(if first {
                 self.provider_separator(message_start)
             } else {
                 None
@@ -6107,6 +6124,38 @@ impl Render for TranscriptView {
                 .pt(px(TOP_INSET))
                 .size_full(),
             )
+            .when(self.history_loading, |d| {
+                // Older pages breathe in as skeletons at the top edge while
+                // they load; the shared clock holds them still under reduced
+                // motion, and the bars never take the pointer.
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .debug_selector(|| "history-skeletons".into())
+                                .w_full()
+                                .max_w(px(COLUMN))
+                                .px(px(COLUMN_PAD))
+                                .pt(px(TOP_INSET))
+                                .flex()
+                                .flex_col()
+                                .gap(px(crate::tokens::space::MD))
+                                .child(crate::primitives::skeleton("history-skeleton-a", 320., 12.))
+                                .child(crate::primitives::skeleton("history-skeleton-b", 240., 12.))
+                                .child(crate::primitives::skeleton(
+                                    "history-skeleton-c",
+                                    280.,
+                                    12.,
+                                )),
+                        ),
+                )
+            })
             .child(
                 canvas(
                     move |_, _, cx| {

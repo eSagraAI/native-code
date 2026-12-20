@@ -9,6 +9,52 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **UI/UX OpenBot/MausBot-grade — fase P1: el chat aplica la fundación P0**
+  (`nc/native-3330068428681804-…`): la columna centrada de 832 px
+  (`theme::COLUMN`, compartida por transcript y composer), la burbuja de
+  usuario a la derecha, la tarjeta continua del asistente, las tarjetas
+  multimedia de adjuntos, los bloques de código pulidos, el composer en
+  píldora con halo de foco monocromo, el botón de envío circular en reposo,
+  el placeholder `Message <Bot>`, la pill de modelo/effort, los estados de
+  streaming con `working_dots` en la firma de turno y las fases plegables con
+  chevron ya existían; P1 cierra las brechas restantes:
+  - **Separadores de día en transcripts clásicos** (`transcript/dates.rs`):
+    la píldora de día (antes solo en chats Mono) marca ahora cada día nuevo
+    sobre el primer prompt de usuario que lo abre, con espaciado de tokens;
+    el selector pasa a `day-separator`. Mono conserva su propio sellado y los
+    documentos no llevan insignias.
+  - **Chip «N steps» en las cabeceras de fase** (`transcript.rs`): `Body::Phase`
+    lleva el conteo de pasos plegados y la cabecera muestra un chip compacto
+    junto al resumen, con el chevron y la animación que ya existían; un paso
+    solitario no muestra conteo y no hay «Show more» duplicado.
+  - **Tarjetas de aprobación MausBot** (`conversation/approvals.rs`): cada
+    botón lidera con su keycap (A permitir una vez, S permitir en la sesión,
+    D denegar) usando la primitiva `keycap`; la tarjeta toma el teclado solo
+    cuando el composer está libre (nunca interrumpe al que escribe) y lo
+    devuelve al resolverse; Escape vuelve al composer sin decidir; anillo de
+    foco monocromo visible; icono con el token semántico `status_warn`;
+    alturas, radios y espaciados de tokens; feedback de presión por
+    luminancia (`.active()`).
+  - **PRESS_SCALE real en el botón de envío** (`send_morph.rs`): el botón
+    mantener encoge su superficie pintada a `tokens::motion::PRESS_SCALE`
+    alrededor de su centro con la duración `motion::FAST` y vuelve al soltar;
+    la caja de layout no se mueve (sin saltos) y reduced-motion salta sin
+    animar. Primera adopción de `PRESS_SCALE`: los divs del fork GPUI no
+    tienen transform, así que los botones de div usan luminancia.
+  - **Skeletons al cargar historial** (`transcript.rs`): mientras llega una
+    página antigua, tres barras `skeleton` respiran en el borde superior de la
+    columna (quietas con reduced-motion y sin capturar el puntero).
+  - **Pill de Bot en la cabecera de pane** (`shell.rs::split_header`): los
+    panes Mono muestran la mascota plush + nombre en una píldora, reutilizando
+    `pane_mark` (la misma marca de las pestañas de título).
+  - Tests nuevos: press-scale de `send_morph` (2), aprobaciones (3: keycaps,
+    teclado A/S/D/Escape, foco solo con composer libre), separadores de día
+    clásicos (2), chip de pasos (1) y skeletons de historial (1).
+  - Límites documentados: no existe modo incógnito/privacidad ni acción de
+    buscar en la cabecera del chat (no se inventaron en una fase de UI); no
+    hay vista de varios Bots en un hilo (cada Bot tiene su propia
+    `Conversation`), así que el coworking de P1.8 no aplica.
+
 - **Rendimiento y consumo: hub de bridges estable, TTFT, autocompact y coste**
   (`nc/native-6601369335883396-1797730157180`):
   - **Turn hub por proceso** (`turn_hub.rs`): un único listener loopback y
