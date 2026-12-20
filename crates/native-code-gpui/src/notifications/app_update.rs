@@ -148,11 +148,13 @@ struct ReleaseNotes {
     markdown: String,
 }
 fn release_notes(version: &str) -> Option<ReleaseNotes> {
+    release_notes_in(include_str!("../../../../CHANGELOG.md"), version)
+}
+fn release_notes_in(source: &str, version: &str) -> Option<ReleaseNotes> {
     let version = version.trim();
     if version.is_empty() || version == "Unreleased" {
         return None;
     }
-    let source = include_str!("../../../../CHANGELOG.md");
     let heading = format!("## [{version}]");
     let mut found = false;
     let mut date = None;
@@ -348,6 +350,50 @@ impl Render for WhatsNew {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn release_notes_parse_keep_a_changelog_sections() {
+        let fixture = "# Changelog
+
+## [Unreleased]
+
+### Añadido
+
+- Next work.
+
+## [1.2.3] - 2026-01-02
+
+### Corregido
+
+- Fixed thing.
+- Second line.
+
+## [1.2.2] - 2025-12-31
+
+- Older.
+";
+        let notes = release_notes_in(fixture, "1.2.3").unwrap();
+        assert_eq!(notes.date.as_deref(), Some("2 Jan 2026"));
+        assert_eq!(
+            notes.markdown,
+            "### Corregido\n\n- Fixed thing.\n- Second line."
+        );
+        let notes = release_notes_in(fixture, "1.2.2").unwrap();
+        assert_eq!(notes.date.as_deref(), Some("31 Dec 2025"));
+        assert_eq!(notes.markdown, "- Older.");
+        assert!(release_notes_in(fixture, "1.2.1").is_none());
+        assert!(release_notes_in(fixture, "Unreleased").is_none());
+        // A heading prefix such as [1.2.30] must not match [1.2.3].
+        assert!(release_notes_in("## [1.2.30] - 2026-01-02\n- Nope\n", "1.2.3").is_none());
+        // Malformed dates are not headings.
+        assert!(release_notes_in("## [1.2.3] - soon\n- Nope\n", "1.2.3").is_none());
+
+        // The bundled CHANGELOG keeps the shipped 0.1.0 notes parseable.
+        let shipped = release_notes("0.1.0").expect("0.1.0 notes are bundled");
+        assert_eq!(shipped.date.as_deref(), Some("19 Dec 2026"));
+        assert!(shipped.markdown.contains("Servidor MCP externo"));
+        assert!(release_notes("9.9.9").is_none());
+    }
+
     #[test]
     fn installed_notice_requires_the_running_version_and_is_consumed_once() {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();

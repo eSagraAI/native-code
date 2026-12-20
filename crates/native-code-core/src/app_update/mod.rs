@@ -1,14 +1,17 @@
-//! Native app updates. Uses the same Minisign keys and package signatures as
-//! Tauri. The native feed is additionally signed, binding version, channel and
-//! platform to the package; it cannot dispatch a production Tauri update.
+//! Native app updates for Native Code. The feed is a versioned JSON document
+//! signed with Native Code's own Ed25519 key (prehashed Minisign format); each
+//! installer is independently signed and matched against the SHA-256 and size
+//! declared by the signed feed. No Tauri feed or key is accepted.
 mod install;
 #[cfg(test)]
 mod tests;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use minisign_verify::{PublicKey, Signature};
-use semver::Version;
+pub use semver::Version;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -18,7 +21,8 @@ use std::{
 };
 
 pub const APP_ID: &str = "ai.esagra.nativecode";
-pub const CHANNEL: &str = "native-preview";
+pub const CHANNEL: &str = "stable";
+pub const FEED_SCHEMA: u32 = 1;
 const MAX_FEED: u64 = 2 * 1024 * 1024;
 const MAX_PACKAGE: u64 = 1024 * 1024 * 1024;
 
@@ -131,49 +135,62 @@ pub struct Config {
     pub public_key: String,
     pub current: Version,
 }
+
 impl Config {
     pub fn new(endpoint: &str, public_key: &str, current: &str) -> Result<Self, String> {
+        let endpoint = endpoint.trim();
         https_url(endpoint)?;
-        decode_key(public_key)?;
+        decode_public_key(public_key)?;
         Ok(Self {
             endpoint: endpoint.into(),
-            public_key: public_key.into(),
+            public_key: public_key.trim().into(),
             current: Version::parse(current).map_err(|e| e.to_string())?,
         })
     }
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Artifact {
+    filename: String,
     url: String,
+    sha256: String,
+    size: u64,
     signature: String,
 }
-#[derive(Deserialize)]
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Manifest {
+    schema: u32,
     app_id: String,
     channel: String,
     version: Version,
     #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
     notes: String,
-    platforms: BTreeMap<String, Artifact>,
-}
-#[derive(Deserialize)]
-struct Envelope {
-    payload: String,
-    signature: String,
+    targets: BTreeMap<String, Artifact>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Update {
     pub version: Version,
     pub notes: String,
-    artifact: Artifact,
-    public_key: String,
+    pub published_at: Option<String>,
+    pub filename: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    pub signature: String,
+    pub public_key: String,
 }
+
 pub struct Download {
     _directory: tempfile::TempDir,
     path: PathBuf,
 }
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Installed {
     Relaunch(PathBuf),
@@ -195,7 +212,10 @@ pub fn schedule_relaunch(executable: &Path) -> Result<(), String> {
         #[cfg(target_os = "macos")]
         let (script, path) = (
             "pid=$1; app=$2; shift 2; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -n \"$app\" --args \"$@\"",
-            executable.ancestors().nth(3).ok_or("Cannot locate the updated app bundle")?,
+            executable
+                .ancestors()
+                .nth(3)
+                .ok_or("Cannot locate the updated app bundle")?,
         );
         #[cfg(not(target_os = "macos"))]
         let (script, path) = (
@@ -237,22 +257,105 @@ fn https_url(value: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
 fn decoded(value: &str) -> Result<String, String> {
     String::from_utf8(STANDARD.decode(value.trim()).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())
 }
-fn decode_key(value: &str) -> Result<PublicKey, String> {
-    PublicKey::decode(&decoded(value)?).map_err(|e| format!("Invalid update public key: {e}"))
+
+fn decode_public_key(value: &str) -> Result<PublicKey, String> {
+    PublicKey::from_base64(value.trim()).map_err(|e| format!("Invalid update public key: {e}"))
 }
-fn verify(bytes: &[u8], signature: &str, key: &str) -> Result<(), String> {
-    let signature = Signature::decode(&decoded(signature)?)
-        .map_err(|e| format!("Invalid update signature: {e}"))?;
-    decode_key(key)?
-        .verify(bytes, &signature, true)
+
+fn decode_signature(value: &str) -> Result<Signature, String> {
+    let text = decoded(value).map_err(|e| format!("Invalid update signature: {e}"))?;
+    Signature::decode(&text).map_err(|e| format!("Invalid update signature: {e}"))
+}
+
+fn verify_signature(bytes: &[u8], signature: &str, key: &str) -> Result<(), String> {
+    let signature = decode_signature(signature)?;
+    // Native Code releases are always prehashed; legacy unhashed signatures
+    // are rejected.
+    decode_public_key(key)?
+        .verify(bytes, &signature, false)
         .map_err(|e| format!("Update signature verification failed: {e}"))
 }
 
+fn canonical_json(value: &Value, out: &mut String) -> Result<(), String> {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+        Value::Number(number) => out.push_str(&number.to_string()),
+        Value::String(text) => {
+            out.push_str(&serde_json::to_string(text).map_err(|e| e.to_string())?)
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                canonical_json(item, out)?;
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).map_err(|e| e.to_string())?);
+                out.push(':');
+                canonical_json(&map[key], out)?;
+            }
+            out.push('}');
+        }
+    }
+    Ok(())
+}
+
+fn canonical_bytes(value: &Value) -> Result<Vec<u8>, String> {
+    let mut out = String::new();
+    canonical_json(value, &mut out)?;
+    Ok(out.into_bytes())
+}
+
+fn validate_artifact(artifact: &Artifact) -> Result<(), String> {
+    if artifact.filename.is_empty()
+        || artifact.filename == "."
+        || artifact.filename == ".."
+        || Path::new(&artifact.filename)
+            .file_name()
+            .and_then(|name| name.to_str())
+            != Some(artifact.filename.as_str())
+    {
+        return Err("The update feed contains an invalid package filename".into());
+    }
+    https_url(&artifact.url)?;
+    let url = url::Url::parse(&artifact.url).map_err(|e| e.to_string())?;
+    if url.path().rsplit('/').next() != Some(artifact.filename.as_str()) {
+        return Err("The update package URL does not match its filename".into());
+    }
+    if artifact.sha256.len() != 64 || !artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("The update feed contains an invalid SHA-256 digest".into());
+    }
+    if artifact.size == 0 || artifact.size > MAX_PACKAGE {
+        return Err("The update package size is out of range".into());
+    }
+    decode_signature(&artifact.signature)?;
+    Ok(())
+}
+
 fn select(manifest: Manifest, config: &Config, target: &str) -> Result<Option<Update>, String> {
+    if manifest.schema != FEED_SCHEMA {
+        return Err(format!(
+            "Unsupported native update feed schema: {}",
+            manifest.schema
+        ));
+    }
     if manifest.app_id != APP_ID || manifest.channel != CHANNEL {
         return Err("The update feed belongs to a different application or release channel".into());
     }
@@ -260,33 +363,41 @@ fn select(manifest: Manifest, config: &Config, target: &str) -> Result<Option<Up
         return Ok(None);
     }
     let artifact = manifest
-        .platforms
+        .targets
         .get(target)
-        .ok_or_else(|| format!("No native update package is available for {target}"))?
-        .clone();
-    https_url(&artifact.url)?;
-    Signature::decode(&decoded(&artifact.signature)?)
-        .map_err(|e| format!("Invalid package signature: {e}"))?;
+        .cloned()
+        .ok_or_else(|| format!("No native update package is available for {target}"))?;
+    validate_artifact(&artifact)?;
     Ok(Some(Update {
         version: manifest.version,
         notes: manifest.notes,
-        artifact,
+        published_at: manifest.published_at,
+        filename: artifact.filename,
+        url: artifact.url,
+        sha256: artifact.sha256.to_ascii_lowercase(),
+        size: artifact.size,
+        signature: artifact.signature,
         public_key: config.public_key.clone(),
     }))
 }
 
 pub fn verify_feed(bytes: &[u8], config: &Config, target: &str) -> Result<Option<Update>, String> {
-    let envelope: Envelope =
+    let mut value: Value =
         serde_json::from_slice(bytes).map_err(|e| format!("Invalid native update feed: {e}"))?;
-    let payload = STANDARD
-        .decode(envelope.payload)
-        .map_err(|e| e.to_string())?;
-    verify(&payload, &envelope.signature, &config.public_key)?;
-    select(
-        serde_json::from_slice(&payload).map_err(|e| e.to_string())?,
-        config,
-        target,
-    )
+    let signature = {
+        let object = value
+            .as_object_mut()
+            .ok_or("Invalid native update feed: expected a JSON object")?;
+        object
+            .remove("signature")
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .ok_or("Invalid native update feed: missing signature")?
+    };
+    let canonical = canonical_bytes(&value)?;
+    verify_signature(&canonical, &signature, &config.public_key)?;
+    let manifest: Manifest =
+        serde_json::from_value(value).map_err(|e| format!("Invalid native update feed: {e}"))?;
+    select(manifest, config, target)
 }
 
 fn request(url: &str) -> Result<ureq::Response, String> {
@@ -321,14 +432,32 @@ pub fn check(config: &Config, installation: &Installation) -> Result<Option<Upda
     verify_feed(&bytes, config, &installation.target()?)
 }
 
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
 impl Update {
     pub fn download(&self, mut progress: impl FnMut(u64, Option<u64>)) -> Result<Download, String> {
-        let response = request(&self.artifact.url)?;
-        let total = response
+        let response = request(&self.url)?;
+        if let Some(total) = response
             .header("Content-Length")
-            .and_then(|n| n.parse::<u64>().ok());
-        if total.is_some_and(|n| n > MAX_PACKAGE) {
-            return Err("Update package exceeds its size limit".into());
+            .and_then(|n| n.parse::<u64>().ok())
+        {
+            if total > MAX_PACKAGE {
+                return Err("Update package exceeds its size limit".into());
+            }
+            if total != self.size {
+                return Err(format!(
+                    "Update download size does not match the signed feed: expected {} bytes, got {total}",
+                    self.size
+                ));
+            }
         }
         let directory = tempfile::Builder::new()
             .prefix("native-code-update-")
@@ -337,7 +466,7 @@ impl Update {
         let path = directory.path().join("package");
         let mut file = File::create(&path).map_err(|e| e.to_string())?;
         let mut reader = response.into_reader();
-        let mut downloaded = 0;
+        let mut downloaded = 0u64;
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
@@ -349,10 +478,13 @@ impl Update {
                 return Err("Update package exceeds its size limit".into());
             }
             file.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
-            progress(downloaded, total);
+            progress(downloaded, Some(self.size));
         }
-        if total.is_some_and(|n| n != downloaded) {
-            return Err("Update download was incomplete".into());
+        if downloaded != self.size {
+            return Err(format!(
+                "Update download size does not match the signed feed: expected {} bytes, got {downloaded}",
+                self.size
+            ));
         }
         file.sync_all().map_err(|e| e.to_string())?;
         let download = Download {
@@ -362,26 +494,47 @@ impl Update {
         self.verify_file(&download.path)?;
         Ok(download)
     }
+
     pub fn verify_file(&self, path: &Path) -> Result<(), String> {
-        let signature =
-            Signature::decode(&decoded(&self.artifact.signature)?).map_err(|e| e.to_string())?;
-        let key = decode_key(&self.public_key)?;
-        // Tauri's signer emits prehashed Minisign signatures, allowing bounded
-        // memory verification even for large app bundles.
-        let mut verifier = key.verify_stream(&signature).map_err(|e| e.to_string())?;
+        let signature = decode_signature(&self.signature)?;
+        let key = decode_public_key(&self.public_key)?;
+        let mut verifier = key
+            .verify_stream(&signature)
+            .map_err(|e| format!("Update signature verification failed: {e}"))?;
         let mut file = File::open(path).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
         let mut buffer = [0u8; 64 * 1024];
         loop {
             let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
             if n == 0 {
                 break;
             }
+            total += n as u64;
+            if total > MAX_PACKAGE {
+                return Err("Update package exceeds its size limit".into());
+            }
+            hasher.update(&buffer[..n]);
             verifier.update(&buffer[..n]);
+        }
+        if total != self.size {
+            return Err(format!(
+                "Update package size mismatch: expected {} bytes, got {total}",
+                self.size
+            ));
+        }
+        let digest = hex(&hasher.finalize());
+        if digest != self.sha256 {
+            return Err(format!(
+                "Update package SHA-256 mismatch: expected {}, got {digest}",
+                self.sha256
+            ));
         }
         verifier
             .finalize()
             .map_err(|e| format!("Update signature verification failed: {e}"))
     }
+
     pub fn install(
         &self,
         download: Download,

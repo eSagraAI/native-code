@@ -25,9 +25,12 @@ resume el estado real; el registro de verificaciones está en
   instantánea `gpui-pre*` 0.3.9 fijada (ver [`GPUI_FORK.md`](GPUI_FORK.md)). Los
   parches de macOS/Linux se conservan y compilan cuando se aborden esos ports,
   pero no se ejecutan en Windows.
-- **Sin GitHub Actions ni releases propias**: las Actions están desactivadas y
-  no hay feed de actualizaciones ni publicación de binarios. Está planificado en
-  F5. La CI es local (`npm run check`).
+- **Sin GitHub Actions**: la CI es local (`npm run check`). El proceso de
+  release es local y reproducible (`npm run release`, con `--dry-run`), con feed
+  `latest.json` firmado con clave propia y updater nativo. La primera release
+  firmada real (con clave privada y, si procede, certificado Authenticode del
+  mantenedor) queda pendiente de ejecutar el proceso; ver
+  [`RELEASES.md`](RELEASES.md).
 - **Regeneración de bundles del editor**: `native-editor.js`, `native-format.js`,
   `editor-palettes.json`, `settings-arcade.js` y su licencia se regeneran con
   `npm run editor:build` desde `scripts/editor-tools/` (F2). Para regenerarlos
@@ -133,13 +136,17 @@ Advertencias:
 
 - **Windows 10/11 x64** es el objetivo activo de desarrollo y verificación.
   Estado actual de la suite, Clippy y formateo en [`VERIFICATION.md`](VERIFICATION.md).
-  Sigue pendiente: compilación release e instalador NSIS probados de extremo a
-  extremo, prueba interactiva con datos reales, lectura de preferencias WebView2
-  con un perfil real de Windows (solo hay cobertura con fixtures sintéticos),
-  cierre a la bandeja (close-to-tray) y pruebas manuales de la UI más allá de
-  las cubiertas por la suite. En Windows los paneles HTML usan un fallback de
-  texto y la entrega de notificaciones nativas no está disponible; el alojamiento
-  de medios necesita soporte de plataforma.
+  Se sigue pendiente: firma Authenticode con un certificado real del mantenedor
+  (el flujo está implementado y probado con herramientas simuladas), primera
+  publicación real del feed firmado (no se publican releases desde el repo de
+  desarrollo) y prueba interactiva con datos reales; la instalación,
+  actualización y desinstalación silenciosa del instalador NSIS sí se prueba
+  localmente. Quedan pendientes la lectura de preferencias WebView2 con un
+  perfil real de Windows (solo hay cobertura con fixtures sintéticos), el cierre
+  a la bandeja (close-to-tray) y pruebas manuales de la UI más allá de las
+  cubiertas por la suite. En Windows los paneles HTML usan un fallback de texto
+  y la entrega de notificaciones nativas no está disponible; el alojamiento de
+  medios necesita soporte de plataforma.
 - **macOS (puerto futuro)**: fue la plataforma de referencia histórica del
   proyecto original, pero en esta etapa no es objetivo de trabajo ni de
   verificación. Quedan pendientes: accesibilidad, IME, perfilado de scroll,
@@ -159,10 +166,15 @@ Advertencias:
   escritorio original. Las bases nuevas (`native-code.db`) no leen esas
   preferencias; las preferencias nativas editadas se guardan en su sidecar
   `*.gpui.sqlite3`.
-- **Distribución**: no hay binarios oficiales de Native Code, ni notarización, ni
-  actualizaciones automáticas configuradas. Las builds locales quedan con el
-  updater desactivado salvo que se definan `NATIVE_CODE_UPDATER_ENDPOINT` y
-  `NATIVE_CODE_UPDATER_PUBKEY`.
+- **Distribución**: la release pública existente es `v0.1.0` (portable sin
+  firma). El empaquetado propio (instalador NSIS por usuario, portable,
+  checksums y feed `latest.json` firmado con clave Ed25519 propia) y el proceso
+  local `npm run release` están implementados; la primera release firmada real
+  queda pendiente de ejecutarse con las claves/certificado del mantenedor. Las
+  builds locales sin `NATIVE_CODE_UPDATER_PUBKEY` quedan con el updater
+  desactivado; las que la incrustan usan `NATIVE_CODE_UPDATER_ENDPOINT` (por
+  defecto el feed de la última release de GitHub). Ver
+  [`RELEASES.md`](RELEASES.md).
 
 ## Limitaciones de funciones integradas
 

@@ -1,10 +1,14 @@
 # Instalación y compilación (Windows primero)
 
 Las builds para Windows 10/11 x64 se publican en
-[GitHub Releases](https://github.com/eSagraAI/native-code/releases/latest)
-(`native-code-0.1.0-windows-x64.exe`). Son builds preliminares sin firma de
-código, por lo que Windows puede mostrar un aviso de SmartScreen. Esta guía
-explica también cómo compilarlo y ejecutarlo desde el código fuente.
+[GitHub Releases](https://github.com/eSagraAI/native-code/releases/latest). La
+release pública actual es `v0.1.0` (portable
+`native-code-0.1.0-windows-x64.exe`), sin firma de código, por lo que Windows
+puede mostrar un aviso de SmartScreen. El proceso de release propio —instalador
+NSIS `NativeCode_<versión>_x64-setup.exe`, portable, `SHA256SUMS.txt`, feed
+`latest.json` firmado y updater— está documentado en
+[`RELEASES.md`](RELEASES.md); la próxima versión es `0.2.0`. Esta guía explica
+también cómo compilarlo y ejecutarlo desde el código fuente.
 
 > **Plataforma objetivo actual: Windows 10/11 x64.** El desarrollo y la
 > verificación se centran en Windows. Las secciones de macOS y Linux se
@@ -79,7 +83,8 @@ npm run build   # perfil release; en Windows no abre la app
   `stable-x86_64-pc-windows-msvc` de Rust y **Visual Studio Build Tools** con
   la carga de trabajo «Desarrollo para escritorio con C++» (enlazador
   `link.exe` y compilador de recursos `rc.exe`). El `build.rs` de
-  `native-code-gpui` incrusta `assets/branding/icon.ico` como recurso del
+  `native-code-gpui` incrusta `assets/branding/icon.ico` y un recurso
+  `VERSIONINFO` (producto, descripción y versión desde `package.json`) en el
   ejecutable.
 - **Compilación y ejecución**:
 
@@ -92,18 +97,33 @@ npm run build   # perfil release; en Windows no abre la app
 - **Terminal integrada**: prefiere PowerShell 7 (`pwsh.exe`), luego Windows
   PowerShell (`powershell.exe`) y por último `cmd.exe`; puede sobrescribirse con
   `SHELL` apuntando a un ejecutable nativo instalado.
-- **Instalador NSIS (opcional)**: requiere `makensis` instalado y una versión con
-  formato `x.y.z-preview.N` en `NATIVE_CODE_VERSION`:
+- **Instalador NSIS (opcional para desarrollo)**: requiere `makensis` en
+  `PATH` (NSIS 3.x; por ejemplo `winget install --id NSIS.NSIS --exact` y
+  añadir `C:\Program Files (x86)\NSIS` al `PATH`). El paquete acepta versiones
+  `x.y.z` o `x.y.z-preview.N`:
 
   ```powershell
-  $env:NATIVE_CODE_VERSION = "0.1.0-preview.1"
+  $env:Path = "C:\Program Files (x86)\NSIS;$env:Path"
   node scripts/package-native.mjs windows crates/native-code-gpui/target/release/native-code.exe dist
+  # opcional: $env:NATIVE_CODE_VERSION = "0.2.0-preview.1" para un preview local
   ```
 
-  Genera `NativeCode_<versión>_x64-setup.exe` a partir de
-  `scripts/native-installer.nsi`, con instalación por usuario en
-  `%LOCALAPPDATA%\Programs\Native Code`. El proceso de release, firma y updater
-  propio se definirá en F5.
+  Genera `NativeCode_<versión>_x64-setup.exe` desde
+  `scripts/native-installer.nsi`: instalación **por usuario** (sin
+  administrador) en `%LOCALAPPDATA%\Programs\Native Code`, accesos directos en
+  menú Inicio y escritorio, desinstalador y registro de versión. Al
+  desinstalar conserva los datos del usuario salvo que se pida borrarlos
+  (`/DELETEUSERDATA=1` en modo silencioso o respuesta afirmativa al aviso
+  interactivo). Si defines las variables `NATIVE_CODE_AUTHENTICODE_*` y hay
+  `signtool`, firma el ejecutable y el instalador; sin ellas la build local
+  queda sin firma. El feed propio, las claves, el updater y el proceso de
+  release están en [`RELEASES.md`](RELEASES.md).
+- **Actualizaciones automáticas**: solo se activan en builds que incrustan una
+  clave pública propia (`NATIVE_CODE_UPDATER_PUBKEY` en tiempo de compilación)
+  y apuntan al feed HTTPS (`NATIVE_CODE_UPDATER_ENDPOINT`; por defecto
+  `releases/latest/download/latest.json`). El updater verifica la firma del
+  feed y del instalador, su SHA-256 y su tamaño; detalles y variables en
+  [`RELEASES.md`](RELEASES.md).
 - **Estado de las pruebas**: la suite Rust se ejecuta en Windows con
   `npm run check`; los resultados reales y limitaciones conocidas están en
   [`VERIFICATION.md`](VERIFICATION.md) y [`LIMITATIONS.md`](LIMITATIONS.md). La

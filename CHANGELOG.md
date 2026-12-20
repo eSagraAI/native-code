@@ -9,6 +9,46 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **F5 — instalador NSIS propio, feed firmado y auto-update nativo**
+  (`scripts/release-native.mjs`, `native-update-lib.mjs`, `version.mjs`,
+  `update-key.mjs`, `native-installer.nsi`, `native-code-core/src/app_update`,
+  `notifications/updater.rs`):
+  - **Versión única y metadatos:** `package.json` es la fuente de versión
+    (`0.2.0` como próxima); `npm run version:set -- X.Y.Z` sincroniza Cargo y
+    `Cargo.lock`, `npm run version:check` (incluido en `check-repo`) rechaza
+    derivas y `build.rs` incrusta versión, `VERSIONINFO` (producto,
+    descripción, versión, copyright) e icono en el `.exe` de Windows.
+  - **Instalador NSIS por usuario:** `NativeCode_<versión>_x64-setup.exe` en
+    `%LOCALAPPDATA%\Programs\Native Code` sin administrador, accesos directos en
+    menú Inicio y escritorio, desinstalador y registro de versión; conserva los
+    datos del usuario al desinstalar salvo `/DELETEUSERDATA=1` o confirmación
+    interactiva; actualización con rollback y relanzamiento; firma Authenticode
+    opcional con `signtool` y variables `NATIVE_CODE_AUTHENTICODE_*` (builds
+    locales sin firma).
+  - **Feed y firma propios:** `latest.json` versionado (`schema: 1`) con
+    versión, notas, URL HTTPS, tamaño, SHA-256 y firma del instalador, más firma
+    Ed25519/Minisign prehashed sobre el JSON canónico del feed. Clave pública
+    incrustada al compilar con `NATIVE_CODE_UPDATER_PUBKEY` (endpoint por
+    defecto `releases/latest/download/latest.json`, sobrescribible con
+    `NATIVE_CODE_UPDATER_ENDPOINT`); clave privada fuera del repositorio
+    (`npm run update:keygen`). Se rechazan feed, firma, hash, tamaño o paquete
+    manipulados, y el formato/claves heredados de Tauri.
+  - **Updater:** comprueba al arrancar, cada 4 h y bajo demanda; estado en
+    Ajustes (comprobando, al día, versión disponible, descarga con porcentaje,
+    instalación o error) y aviso discreto en el pie de la barra lateral; descarga
+    y verificación en segundo plano, instalación silenciosa con `/UPDATEPID` y
+    aviso «Updated to X» una sola vez. Se conserva el parser de `CHANGELOG.md`
+    para «What's new» y las notas guardadas del feed.
+  - **Release local:** `npm run release -- --dry-run` compila release, empaqueta,
+    firma (o usa clave efímera en seco), genera `SHA256SUMS.txt`, `latest.json`
+    y `RELEASE_NOTES.md`, y verifica con el ejemplo Rust
+    `verify_native_update`; `npm run release` publica con `gh release create`
+    sin workflows.
+  - **Docs y tests:** [`docs/RELEASES.md`](docs/RELEASES.md), INSTALL,
+    DEVELOPMENT, ARCHITECTURE y LIMITATIONS actualizados; tests Rust de
+    feed/firma/hash/versionado/parser de CHANGELOG/estados del updater y tests
+    Node de versiones, firma, canonicalización, checksums, plantilla NSIS y
+    Authenticode.
 - **Bots: conversación de primera clase y perfil** (`nc/native-3158682883181696-…`):
   - **El chat del Bot es una conversación real**: al abrir un Bot desde el
     dock, el rail, el popup flotante o la tarjeta del sidebar se aterriza en su

@@ -16,6 +16,74 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## F5 — Releases, instalador NSIS y auto-update propio (2026-12-20)
+
+Sobre `dev` (`c81b61c`) en `nc/native-4808703632506515-1797777330782`, Windows
+10/11 x64, Rust 1.100.1, Node 24.22.3, NSIS 3.13 (instalado con
+`winget install --id NSIS.NSIS --exact` y añadido al `PATH` para la prueba).
+
+**Cambios.**
+- **Versión única:** `package.json` es la fuente (`0.2.0`, sincronizado con
+  `crates/native-code-gpui/Cargo.toml`, `crates/mobile-link/Cargo.toml` y
+  `Cargo.lock` mediante `scripts/version.mjs`; `check-repo` rechaza derivas).
+  `build.rs` lee `package.json`, valida contra Cargo y expone
+  `NATIVE_CODE_VERSION`.
+- **Empaquetado Windows:** `scripts/package-native.mjs` acepta versiones
+  estables y preview, renderiza la plantilla NSIS escapando `$`/comillas
+  correctamente y ejecuta `makensis`; `scripts/native-installer.nsi` instala por
+  usuario en `%LOCALAPPDATA%\Programs\Native Code` con accesos directos,
+  desinstalador, registro, actualización con rollback/relanzamiento y
+  conservación de datos salvo `/DELETEUSERDATA=1` o confirmación interactiva.
+  Metadatos `VERSIONINFO`/icono en el `.exe` y en el instalador; Authenticode
+  opcional con `signtool`.
+- **Feed y firmas propias:** `scripts/native-update-lib.mjs` (Node cripto
+  nativo) y `crates/native-code-core/src/app_update` implementan el feed
+  `latest.json` versionado (`schema: 1`, `app_id`, `channel`, `targets` con URL,
+  archivo, SHA-256, tamaño y firma) con firma Ed25519/Minisign prehashed sobre
+  JSON canónico y firma independiente del instalador. Clave pública incrustada
+  con `NATIVE_CODE_UPDATER_PUBKEY`; clave privada fuera del repo
+  (`scripts/update-key.mjs`). Se eliminan las claves/feed heredados de Tauri y
+  los tests cubren aceptación y rechazo de manipulación de feed, firma, hash,
+  tamaño, identidad, canal, esquema, URL y nombre.
+- **Updater GPUI:** estados y acciones en Ajustes para todas las fases, aviso
+  discreto existente en el pie, comprobación al arrancar/cada 4 h/bajo demanda,
+  descarga y verificación en segundo plano, instalación NSIS silenciosa con
+  `/UPDATEPID`, marcador «Updated to X» y parser de CHANGELOG con tests nuevos.
+- **Release local:** `scripts/release-native.mjs` (`npm run release`) y helpers
+  de checksums/notas/gh; `docs/RELEASES.md` y actualizaciones en INSTALL,
+  DEVELOPMENT, ARCHITECTURE, LIMITATIONS, ROADMAP, README y CHANGELOG.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.1, `native-dev`):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (2m 10s con `CARGO_BUILD_JOBS=8`). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0; corregido `type_complexity` en tests). |
+| Tests core dirigidos | `cargo test --locked … -p native-code-core --profile native-dev -- app_update` | **OK** — 9 passed, 0 failed (feed/firma/hash/tamaño/identidad/versión + swap/rollback). |
+| Tests GPUI dirigidos | `cargo test --locked … -p native-code-gpui --profile native-dev -- --test-threads=1 notifications::updater notifications::app_update::tests` | **OK** — 6 passed, 0 failed (parser CHANGELOG, aviso instalado, estados/acciones, versión, gate). |
+| Tests Node nuevos | `node --test scripts/native-update.test.mjs` | **OK** — 9 passed, 0 failed (versiones, sincronía, CHANGELOG, canonicalización, firma/feed/manipulación, metadata, checksums, NSIS, Authenticode, gh args). |
+| Higiene + scripts | `node scripts/check.mjs --fast` | **OK** — 23 passed, 2 skipped (pruebas exclusivas de macOS), incluidas derivas de editor/GPUI, versión y `check-repo`. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones. |
+| Tests core completos | `cargo test --locked … -p native-code-core --profile native-dev` | **993 passed, 1 failed, 2 ignored** — el fallo (`browser_bridge::tests::capability_routes_tools_and_rejects_wrong_session_or_token`, «expression is required») es ajeno y pasa en aislamiento (1 passed, 0.00 s). |
+| Suite GPUI completa | `cargo test --locked … -p native-code-gpui --profile native-dev -- --test-threads=1` | **Parcial** — 735 tests en verde, 0 fallos, antes de detener la ejecución por tiempo (la suite completa tarda ~25 min en este entorno); los módulos tocados quedan cubiertos por los 6 tests dirigidos. |
+| Release en seco con clave de prueba | `NATIVE_CODE_UPDATE_SIGNING_KEY=%TEMP%\native-code-test-update-key.json node scripts/release-native.mjs --dry-run` | **OK** — build release + NSIS 3.13 + `SHA256SUMS.txt` + `latest.json` firmado + `RELEASE_NOTES.md`; verificador Rust offline: «Verified signed feed and package NativeCode_0.2.0_x64-setup.exe (Native Code 0.2.0) for windows-x86_64-nsis». Portable `03906338…0bf70ab` (110 304 768 bytes), instalador `cb92a320…cbba274` (24 213 318 bytes tras corregir el chequeo `$1`/`$2` de `.onInit`). El binario `--version` devuelve `Native Code 0.2.0` y PowerShell `VersionInfo` muestra ProductName/FileDescription `Native Code`, FileVersion/ProductVersion `0.2.0`, CompanyName `Native Code`, OriginalFilename `native-code.exe`; el instalador muestra los mismos metadatos y `Get-AuthenticodeSignature` = `NotSigned` (sin certificado configurado). Sin tag ni release publicados. |
+| Release en seco sin clave | `npm run release -- --dry-run --skip-build --out-dir %TEMP%\native-code-release-ephemeral` | **OK** — usa clave efímera de prueba, avisa de que no es publicable y verifica feed/instalador con el ejemplo Rust. |
+| Instalación silenciosa | `NativeCode_0.2.0_x64-setup.exe /S /D=%TEMP%\Native Code Install Test` | **OK** (exit 0) — `native-code.exe`, `native-install.json`, `Uninstall.exe`, licencias; accesos directos en Inicio y escritorio; registro `DisplayName=Native Code`, `DisplayVersion=0.2.0`, `Publisher=Native Code`, `QuietUninstallString=…\Uninstall.exe /S`, `InstallLocation`; el ejecutable instalado responde `Native Code 0.2.0`. |
+| Actualización con espera y relanzamiento | instalador `/S /UPDATEPID=<pid de un proceso de 3 s> /D=…` | **OK** (exit 0) — espera al proceso, intercambia el ejecutable sin dejar `.previous`/`.next`, relanza la app instalada (proceso observado y detenido por la prueba; `Start-Process -Wait` esperó a que terminara el proceso relanzado). |
+| Desinstalación silenciosa conserva datos | `Uninstall.exe /S` con marcador de prueba en `%APPDATA%\ai.esagra.nativecode` | **OK** (exit 0) — elimina carpeta de instalación, accesos directos y claves de registro; el marcador de datos sigue presente. |
+| Desinstalación con borrado explícito | `Uninstall.exe /S /DELETEUSERDATA=1` | **OK** (exit 0) — elimina el directorio de datos de prueba creado para el test (no existía antes) además de archivos/registro. |
+
+**No ejecutado / límites:** no hay certificado Authenticode real, por lo que la
+firma `signtool` solo está cubierta por tests con configuración/runner
+simulados y el flujo real queda `NotSigned`; no se ejecutó `gh release create`
+ni se creó tag/release (prohibido en esta tarea); no hubo actualización contra
+un feed HTTPS publicado real (se verificó el feed firmado offline con el
+verificador Rust del cliente y la instalación/actualización NSIS local); no se
+probaron paquetes macOS/Linux (puertos futuros). La suite GPUI completa se
+detuvo por tiempo tras 735 tests en verde sin fallos; los módulos modificados
+pasan sus tests dirigidos.
+
 ## Bots — conversación de primera clase y perfil (2026-12-20)
 
 Sobre `main` (`78f169d`) en `nc/native-3158682883181696-…` (el hilo se cortó

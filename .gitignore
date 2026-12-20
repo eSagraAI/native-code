@@ -31,10 +31,12 @@ logs/
 *.log
 
 # --- Secrets / local configuration -----------------------------------------
+secrets/
 .env
 .env.*
 *.key
 *.key.pub
+*.key.json
 *.pem
 *.p8
 *.p12
