@@ -412,3 +412,120 @@ fn width_changes_emit_row_remeasure_events(cx: &mut TestAppContext) {
         "Responsive width changes must also remeasure the transcript row"
     );
 }
+
+#[gpui::test]
+fn replayed_events_restore_the_users_choices_and_stay_seeded(cx: &mut TestAppContext) {
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                VisualView::with_replay(
+                    document(
+                        r#"
+        const state = visual.state({tab: 0});
+        return () => visual.column([
+            visual.text(String(state.tab)),
+            visual.tabs(['First', 'Second', 'Third'], state.tab, value => { state.tab = value; })
+        ]);
+    "#,
+                    ),
+                    vec![("root/1".into(), serde_json::json!(2))],
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            assert!(view.error.is_none(), "{:?}", view.error);
+            assert_eq!(first_text(&view.tree), "2");
+            // The replayed prefix stays in the log so the next change adds to it.
+            assert_eq!(
+                view.events(),
+                &[("root/1".to_string(), serde_json::json!(2))]
+            );
+        })
+        .unwrap();
+    // A stale tail stops replaying; the accepted prefix is kept.
+    window
+        .update(visual, |view, _, cx| {
+            *view = VisualView::with_replay(
+                document(
+                    r#"
+        const state = visual.state({tab: 0});
+        return () => visual.column([
+            visual.text(String(state.tab)),
+            visual.tabs(['First', 'Second', 'Third'], state.tab, value => { state.tab = value; })
+        ]);
+    "#,
+                ),
+                vec![
+                    ("root/1".into(), serde_json::json!(1)),
+                    ("root/9".into(), serde_json::json!(null)),
+                ],
+                cx,
+            );
+        })
+        .unwrap();
+    window
+        .update(visual, |view, _, _| {
+            assert!(view.error.is_none(), "{:?}", view.error);
+            assert_eq!(first_text(&view.tree), "1");
+            assert_eq!(
+                view.events(),
+                &[("root/1".to_string(), serde_json::json!(1))]
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn send_control_confirms_before_emitting_to_the_chat(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                VisualView::new(
+                    document(
+                        r#"
+        return () => visual.column([
+            visual.text('Settings'),
+            visual.send('Apply', 'Use dark mode', () => {})
+        ]);
+    "#,
+                    ),
+                    cx,
+                )
+            })
+        })
+        .unwrap()
+    });
+    let view = window.update(cx, |_, _, cx| cx.entity()).unwrap();
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let received = sent.clone();
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&view, move |_, send: &VisualSend, _| {
+            received.borrow_mut().push(send.0.clone())
+        })
+    });
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let button = visual
+        .debug_bounds("visual-send-root/1")
+        .expect("send control must be present");
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+    assert!(
+        sent.borrow().is_empty(),
+        "nothing is sent before confirming"
+    );
+    let confirm = visual
+        .debug_bounds("visual-send-confirm-yes")
+        .expect("the confirmation must appear");
+    visual.simulate_click(confirm.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(&*sent.borrow(), &["Use dark mode".to_string()]);
+    assert!(visual.debug_bounds("visual-send-confirm-yes").is_none());
+}

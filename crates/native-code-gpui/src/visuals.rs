@@ -257,17 +257,21 @@ impl VisualView {
             .validate()
             .and_then(|()| VisualRuntime::new(&self.document.source))
             .and_then(|mut runtime| {
-                // Replay recovers the state the user chose before a reload.
-                let tree = if replay.is_empty() {
-                    runtime.render()?
+                // Replay recovers the state the user chose before a reload;
+                // only the events the current program still accepts stay in
+                // the log, so a later change never extends a stale prefix.
+                if replay.is_empty() {
+                    let tree = runtime.render()?;
+                    Ok((runtime, tree, 0))
                 } else {
-                    runtime.replay(&replay)?
-                };
-                Ok((runtime, tree))
+                    let (tree, applied) = runtime.replay(&replay)?;
+                    Ok((runtime, tree, applied))
+                }
             }) {
-            Ok((runtime, tree)) => {
+            Ok((runtime, tree, applied)) => {
                 self.runtime = Some(runtime);
                 self.tree = Some(tree);
+                self.events = replay.into_iter().take(applied).collect();
             }
             Err(error) => self.error = Some(error),
         }
@@ -501,10 +505,8 @@ impl VisualView {
                 let mut visible: Vec<&Vec<String>> = rows.iter().collect();
                 if !state.filter.is_empty() {
                     let needle = state.filter.to_lowercase();
-                    visible.retain(|row| {
-                        row.iter()
-                            .any(|cell| cell.to_lowercase().contains(&needle))
-                    });
+                    visible
+                        .retain(|row| row.iter().any(|cell| cell.to_lowercase().contains(&needle)));
                 }
                 if let Some((column, ascending)) = state.sort
                     && column < columns.len()
@@ -560,9 +562,8 @@ impl VisualView {
                     }
                     let slot = self.filters.get(&key).unwrap();
                     if slot.input.read(cx).content.as_ref() != state.filter {
-                        slot.input.update(cx, |input, cx| {
-                            input.set_text(state.filter.clone(), cx)
-                        });
+                        slot.input
+                            .update(cx, |input, cx| input.set_text(state.filter.clone(), cx));
                     }
                     table = table.child(
                         div()
@@ -611,6 +612,7 @@ impl VisualView {
                         .child(format!("{column}{marker}"));
                     header = if *sortable {
                         let sort_key = key.clone();
+                        let sort_key_down = sort_key.clone();
                         header.child(
                             div()
                                 .id(SharedString::from(format!("visual-sort-{key}-{i}")))
@@ -638,7 +640,7 @@ impl VisualView {
                                 .on_key_down(cx.listener(move |this, event, _, cx| {
                                     if activated(event) {
                                         let entry =
-                                            this.tables.entry(sort_key.clone()).or_default();
+                                            this.tables.entry(sort_key_down.clone()).or_default();
                                         entry.sort = match entry.sort {
                                             Some((column, true)) if column == i => {
                                                 Some((column, false))
@@ -755,11 +757,9 @@ impl VisualView {
                             ),
                     )
                     .child(label.clone())
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.dispatch(&event_key, &handler, json!(next), cx)
-                        }),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.dispatch(&event_key, &handler, json!(next), cx)
+                    }))
                     .on_key_down(cx.listener(move |this, event, _, cx| {
                         if activated(event) {
                             this.dispatch(&keyboard_key, &keyboard, json!(next), cx);
@@ -893,35 +893,34 @@ impl VisualView {
                     let keyboard = handler.clone();
                     let event_key = key.clone();
                     let keyboard_key = key.clone();
-                    tabs =
-                        tabs.child(
-                            tab_button(
-                                SharedString::from(format!("visual-tab-{key}-{i}")),
-                                i == *selected,
-                            )
-                            .debug_selector({
-                                let key = key.clone();
-                                move || format!("visual-tab-{key}-{i}")
-                            })
-                            .aria_label(label.clone())
-                            .aria_toggled(if i == *selected {
-                                gpui::Toggled::True
-                            } else {
-                                gpui::Toggled::False
-                            })
-                            .child(label.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.dispatch(&event_key, &handler, json!(i), cx)
-                            }))
-                            .on_key_down(cx.listener(
-                                move |this, event, _, cx| {
-                                    if activated(event) {
-                                        this.dispatch(&keyboard_key, &keyboard, json!(i), cx);
-                                        cx.stop_propagation();
-                                    }
-                                },
-                            )),
-                        );
+                    tabs = tabs.child(
+                        tab_button(
+                            SharedString::from(format!("visual-tab-{key}-{i}")),
+                            i == *selected,
+                        )
+                        .debug_selector({
+                            let key = key.clone();
+                            move || format!("visual-tab-{key}-{i}")
+                        })
+                        .aria_label(label.clone())
+                        .aria_toggled(if i == *selected {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                        .child(label.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dispatch(&event_key, &handler, json!(i), cx)
+                        }))
+                        .on_key_down(cx.listener(
+                            move |this, event, _, cx| {
+                                if activated(event) {
+                                    this.dispatch(&keyboard_key, &keyboard, json!(i), cx);
+                                    cx.stop_propagation();
+                                }
+                            },
+                        )),
+                    );
                 }
                 tabs.into_any_element()
             }
@@ -1124,11 +1123,11 @@ impl VisualView {
                             .child(title.clone()),
                     );
                 for (i, child) in children.iter().enumerate() {
-                    column = column.child(
-                        div()
-                            .min_w_0()
-                            .child(self.node(child, format!("{key}/{i}"), cx)),
-                    );
+                    column = column.child(div().min_w_0().child(self.node(
+                        child,
+                        format!("{key}/{i}"),
+                        cx,
+                    )));
                 }
                 column.into_any_element()
             }
@@ -1140,6 +1139,7 @@ impl VisualView {
             } => {
                 let effective = self.disclosures.get(&key).copied().unwrap_or(*open);
                 let toggle_key = key.clone();
+                let toggle_key_down = toggle_key.clone();
                 let header = div()
                     .id(SharedString::from(format!("visual-collapsible-{key}")))
                     .debug_selector({
@@ -1171,7 +1171,7 @@ impl VisualView {
                     }))
                     .on_key_down(cx.listener(move |this, event, _, cx| {
                         if activated(event) {
-                            this.disclosures.insert(toggle_key.clone(), !effective);
+                            this.disclosures.insert(toggle_key_down.clone(), !effective);
                             this.changed(cx);
                             cx.stop_propagation();
                         }
@@ -1180,11 +1180,11 @@ impl VisualView {
                 if effective {
                     let mut body = div().flex().flex_col().gap(px(*gap)).pt_2().min_w_0();
                     for (i, child) in children.iter().enumerate() {
-                        body = body.child(
-                            div()
-                                .min_w_0()
-                                .child(self.node(child, format!("{key}/{i}"), cx)),
-                        );
+                        body = body.child(div().min_w_0().child(self.node(
+                            child,
+                            format!("{key}/{i}"),
+                            cx,
+                        )));
                     }
                     column = column.child(body);
                 }
@@ -1263,7 +1263,11 @@ impl VisualView {
                     })
                     .role(Role::CheckBox)
                     .aria_label(label.clone())
-                    .aria_toggled(if *value { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .aria_toggled(if *value {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
                     .focusable()
                     .tab_stop(true)
                     .flex()
@@ -1340,7 +1344,11 @@ impl VisualView {
                             })
                             .role(Role::RadioButton)
                             .aria_label(option.clone())
-                            .aria_toggled(if chosen { gpui::Toggled::True } else { gpui::Toggled::False })
+                            .aria_toggled(if chosen {
+                                gpui::Toggled::True
+                            } else {
+                                gpui::Toggled::False
+                            })
                             .focusable()
                             .tab_stop(true)
                             .flex()
@@ -1364,10 +1372,7 @@ impl VisualView {
                                     .justify_center()
                                     .when(chosen, |d| {
                                         d.child(
-                                            div()
-                                                .size(px(8.))
-                                                .rounded_full()
-                                                .bg(accent_color()),
+                                            div().size(px(8.)).rounded_full().bg(accent_color()),
                                         )
                                     }),
                             )
@@ -1393,11 +1398,11 @@ impl VisualView {
             } => {
                 let mut body = div().flex().flex_col().gap(px(*gap)).p_3().min_w_0();
                 for (i, child) in children.iter().enumerate() {
-                    body = body.child(
-                        div()
-                            .min_w_0()
-                            .child(self.node(child, format!("{key}/{i}"), cx)),
-                    );
+                    body = body.child(div().min_w_0().child(self.node(
+                        child,
+                        format!("{key}/{i}"),
+                        cx,
+                    )));
                 }
                 if matches!(variant, MockupKind::Terminal) {
                     body = div()
@@ -1406,9 +1411,9 @@ impl VisualView {
                         .child(body);
                 }
                 let dots = || {
-                    div().flex().gap_1().children((0..3).map(|_| {
-                        div().size(px(8.)).rounded_full().bg(content(0.18))
-                    }))
+                    div().flex().gap_1().children(
+                        (0..3).map(|_| div().size(px(8.)).rounded_full().bg(content(0.18))),
+                    )
                 };
                 let caption = |text: Option<String>| {
                     div()
@@ -1589,12 +1594,11 @@ impl VisualView {
                         .text_color(content(0.6))
                         .child(label.clone())
                 }))
-                .child(
-                    div()
-                        .h(px(56.))
-                        .w_full()
-                        .child(charts::trend(values.clone(), color(token), self.motion)),
-                )
+                .child(div().h(px(56.)).w_full().child(charts::trend(
+                    values.clone(),
+                    color(token),
+                    self.motion,
+                )))
                 .into_any_element(),
             Node::Scatter { series, height } => charts::scatter(
                 series.clone(),
@@ -1903,98 +1907,92 @@ impl VisualView {
                                 px((bounds.size.width.as_f32() - total_w * scale) / 2.),
                                 px((bounds.size.height.as_f32() - total_h * scale) / 2.),
                             );
-                        window.with_content_mask(
-                            Some(gpui::ContentMask { bounds }),
-                            |window| {
-                                // Edges first, under the boxes.
-                                for edge in &edges {
-                                    let (Some(&from), Some(&to)) = (
-                                        index.get(edge.from.as_str()),
-                                        index.get(edge.to.as_str()),
-                                    ) else {
-                                        continue;
-                                    };
-                                    let a = positions[from];
-                                    let b = positions[to];
-                                    let (x1, y1) = (a[0] + BOX_W, a[1] + BOX_H / 2.);
-                                    let (x2, y2) = (b[0], b[1] + BOX_H / 2.);
-                                    let mid = (x1 + x2) / 2.;
-                                    let tint = content(0.35);
-                                    paint_path(
-                                        &[[x1, y1], [mid, y1], [mid, y2], [x2 - 6., y2]],
-                                        origin,
-                                        scale,
-                                        1.2,
-                                        false,
-                                        tint,
-                                        window,
-                                    );
-                                    // Arrowhead.
-                                    paint_path(
-                                        &[[x2 - 6., y2 - 3.], [x2, y2], [x2 - 6., y2 + 3.]],
-                                        origin,
-                                        scale,
-                                        1.2,
-                                        false,
-                                        tint,
-                                        window,
-                                    );
-                                    if let Some(label) = &edge.label {
-                                        let text: String =
-                                            label.chars().take(18).collect();
-                                        paint_label(
-                                            text,
-                                            origin + point(px(mid * scale), px((y1 - 6.) * scale)),
-                                            &ThemeColor::Muted,
-                                            10. * scale.max(0.7),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }
-                                for (i, node) in nodes.iter().enumerate() {
-                                    let [x, y] = positions[i];
-                                    let mut wash = color(&node.color);
-                                    wash.a = 0.10;
-                                    let mut border = color(&node.color);
-                                    border.a = 0.45;
-                                    let rect = Bounds::new(
-                                        origin + point(px(x * scale), px(y * scale)),
-                                        size(px(BOX_W * scale), px(BOX_H * scale)),
-                                    );
-                                    window.paint_quad(fill(rect, wash));
-                                    // A one-pixel frame around the fill.
-                                    for edge in [
-                                        Bounds::new(rect.origin, size(rect.size.width, px(1.))),
-                                        Bounds::new(
-                                            rect.origin + point(px(0.), rect.size.height - px(1.)),
-                                            size(rect.size.width, px(1.)),
-                                        ),
-                                        Bounds::new(rect.origin, size(px(1.), rect.size.height)),
-                                        Bounds::new(
-                                            rect.origin + point(rect.size.width - px(1.), px(0.)),
-                                            size(px(1.), rect.size.height),
-                                        ),
-                                    ] {
-                                        window.paint_quad(fill(edge, border));
-                                    }
-                                    let text: String =
-                                        node.label.chars().take(20).collect();
+                        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                            // Edges first, under the boxes.
+                            for edge in &edges {
+                                let (Some(&from), Some(&to)) =
+                                    (index.get(edge.from.as_str()), index.get(edge.to.as_str()))
+                                else {
+                                    continue;
+                                };
+                                let a = positions[from];
+                                let b = positions[to];
+                                let (x1, y1) = (a[0] + BOX_W, a[1] + BOX_H / 2.);
+                                let (x2, y2) = (b[0], b[1] + BOX_H / 2.);
+                                let mid = (x1 + x2) / 2.;
+                                let tint = content(0.35);
+                                paint_path(
+                                    &[[x1, y1], [mid, y1], [mid, y2], [x2 - 6., y2]],
+                                    origin,
+                                    scale,
+                                    1.2,
+                                    false,
+                                    tint,
+                                    window,
+                                );
+                                // Arrowhead.
+                                paint_path(
+                                    &[[x2 - 6., y2 - 3.], [x2, y2], [x2 - 6., y2 + 3.]],
+                                    origin,
+                                    scale,
+                                    1.2,
+                                    false,
+                                    tint,
+                                    window,
+                                );
+                                if let Some(label) = &edge.label {
+                                    let text: String = label.chars().take(18).collect();
                                     paint_label(
                                         text,
-                                        origin
-                                            + point(
-                                                px((x + 8.) * scale),
-                                                px((y + BOX_H / 2. + 4.) * scale),
-                                            ),
-                                        &ThemeColor::Ink,
-                                        12. * scale.max(0.7),
+                                        origin + point(px(mid * scale), px((y1 - 6.) * scale)),
+                                        &ThemeColor::Muted,
+                                        10. * scale.max(0.7),
                                         window,
                                         cx,
                                     );
                                 }
-                            },
-                        );
+                            }
+                            for (i, node) in nodes.iter().enumerate() {
+                                let [x, y] = positions[i];
+                                let mut wash = color(&node.color);
+                                wash.a = 0.10;
+                                let mut border = color(&node.color);
+                                border.a = 0.45;
+                                let rect = Bounds::new(
+                                    origin + point(px(x * scale), px(y * scale)),
+                                    size(px(BOX_W * scale), px(BOX_H * scale)),
+                                );
+                                window.paint_quad(fill(rect, wash));
+                                // A one-pixel frame around the fill.
+                                for edge in [
+                                    Bounds::new(rect.origin, size(rect.size.width, px(1.))),
+                                    Bounds::new(
+                                        rect.origin + point(px(0.), rect.size.height - px(1.)),
+                                        size(rect.size.width, px(1.)),
+                                    ),
+                                    Bounds::new(rect.origin, size(px(1.), rect.size.height)),
+                                    Bounds::new(
+                                        rect.origin + point(rect.size.width - px(1.), px(0.)),
+                                        size(px(1.), rect.size.height),
+                                    ),
+                                ] {
+                                    window.paint_quad(fill(edge, border));
+                                }
+                                let text: String = node.label.chars().take(20).collect();
+                                paint_label(
+                                    text,
+                                    origin
+                                        + point(
+                                            px((x + 8.) * scale),
+                                            px((y + BOX_H / 2. + 4.) * scale),
+                                        ),
+                                    &ThemeColor::Ink,
+                                    12. * scale.max(0.7),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        });
                     },
                 )
                 .size_full(),
@@ -2237,7 +2235,9 @@ fn decode_data_image(src: &str) -> Option<Arc<gpui::Image>> {
         "gif" => ImageFormat::Gif,
         _ => return None,
     };
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
     if bytes.is_empty() || bytes.len() > 384 * 1024 {
         return None;
     }
@@ -2316,7 +2316,8 @@ fn markdown_text(text: &str) -> AnyElement {
         if !paragraph.is_empty() {
             let text = paragraph.join(" ");
             paragraph.clear();
-            *blocks = std::mem::replace(blocks, div()).child(markdown_line(&text, 14., content(0.85)));
+            *blocks =
+                std::mem::replace(blocks, div()).child(markdown_line(&text, 14., content(0.85)));
         }
     };
     for line in text.lines() {
@@ -2368,7 +2369,11 @@ fn markdown_text(text: &str) -> AnyElement {
                     .gap_2()
                     .min_w_0()
                     .child(div().text_color(content(0.4)).child("•"))
-                    .child(div().min_w_0().child(markdown_line(item, 14., content(0.85)))),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(markdown_line(item, 14., content(0.85))),
+                    ),
             );
         } else if let Some(quote) = trimmed.strip_prefix("> ") {
             flush(&mut blocks, &mut paragraph);
@@ -2401,7 +2406,12 @@ fn markdown_text(text: &str) -> AnyElement {
 
 /// One markdown line with `code` and **bold** spans.
 fn markdown_line(text: &str, size: f32, tint: Hsla) -> AnyElement {
-    let mut row = div().flex().flex_wrap().min_w_0().text_size(px(size)).text_color(tint);
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .text_size(px(size))
+        .text_color(tint);
     let mut rest = text;
     while !rest.is_empty() {
         let code_at = rest.find('`');
@@ -2433,7 +2443,9 @@ fn markdown_line(text: &str, size: f32, tint: Hsla) -> AnyElement {
                 .bg(content(0.07))
                 .child(span.to_owned())
         } else {
-            div().font_weight(FontWeight::SEMIBOLD).child(span.to_owned())
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(span.to_owned())
         });
         rest = &after[end + marker.len()..];
     }

@@ -16,6 +16,41 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## GenUI — visuales interactivos ampliados (2026-12-20)
+
+Sobre `main` (`7566d3d`) en `nc/native-4601147708568017-…`.
+
+**Cambios.**
+- **Catálogo de componentes** (`visual/model.rs`, `sdk.js`, `visuals.rs` y
+  `visuals/charts.rs`): `section`, `collapsible`, `markdown`, `sparkline`,
+  `scatter`, `timeline`, `flow`, `image` (data URL), `mockup`
+  (app/browser/mobile/terminal), `terminal`, `diff`, `checkbox`, `radio` y
+  `send`; `table` con `sortable`/`filterable`; `chart` admite `stacked-bar`.
+- **Herramientas** (`visual_bridge.rs`): `visual_update` (exige `id`) y
+  `visual_remove` (tombstone); `check` devuelve un resumen compacto.
+- **Host** (`transcript.rs`, `transcript/visuals.rs`, visuales GPUI): solo se
+  renderiza la publicación más reciente de cada `id` (ninguna si hay
+  tombstone), reconstruyendo desde la fila más antigua afectada; el estado de
+  los controles se guarda por conversación en memoria y se reproduce al
+  recrear la vista (`VisualRuntime::replay` devuelve los eventos aplicados y
+  solo ese prefijo se reaplica); `VisualSend` llega a la conversación como
+  `ResponseRequest::SendText` y se envía como mensaje de seguimiento.
+- **Docs**: `docs/VISUALS.md` actualizado (nuevos componentes, actualizar y
+  retirar, estado de controles y `visual.send`).
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.0):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0). |
+| Tests core de visuales | `cargo test … -p native-code-core --profile native-dev -- visual` | **OK** — 38 passed, 0 failed. |
+| Tests GPUI de visuales | `cargo test … -p native-code-gpui --profile native-dev -- visual` | **OK** — 32 passed, 0 failed. |
+| Tests GPUI completos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 1009 passed + 3 passed, 0 failed (162,51 s). |
+
+No se ejecutó la suite completa de `native-code-core` en esta pasada ni una
+prueba visual de la ventana real del catálogo nuevo.
+
 ## Sidebar OpenBot — tarjetas de Bot grandes y «Projects & threads» aparte (2026-12-20)
 
 Sobre `main` (`7566d3d`) en `nc/native-5163387381740477-…`.

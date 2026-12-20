@@ -355,7 +355,7 @@ fn genui_components_render_and_reject_invalid_data() {
     assert!(summary.handlers >= 3);
     assert_eq!(summary.kinds.get("section"), Some(&1));
     assert_eq!(summary.kinds.get("stacked-bar"), None);
-    assert!(summary.kinds.get("chart").is_some());
+    assert!(summary.kinds.contains_key("chart"));
     for source in [
         "return () => visual.image('https://example.test/x.png');",
         "return () => visual.image('data:image/svg+xml;base64,AAA');",
@@ -431,7 +431,9 @@ fn rendered(vm: &mut VisualRuntime) -> Node {
 
 #[test]
 fn summaries_are_compact_and_tombstones_need_no_program() {
-    let tree = check("return () => visual.column([visual.text('a'), visual.button('Go', () => {})]);").unwrap();
+    let tree =
+        check("return () => visual.column([visual.text('a'), visual.button('Go', () => {})]);")
+            .unwrap();
     let summary = summarize(&tree);
     assert_eq!(summary.nodes, 3);
     assert_eq!(summary.depth, 2);

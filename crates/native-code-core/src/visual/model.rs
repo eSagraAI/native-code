@@ -771,9 +771,7 @@ impl Node {
                 bounded(*max, 1e-9, 1e12, "progress max")?;
                 bounded(*value, 0., *max, "progress value")?;
             }
-            Self::Table {
-                columns, rows, ..
-            } => {
+            Self::Table { columns, rows, .. } => {
                 if columns.is_empty() || columns.len() > 24 || rows.len() > 250 {
                     return Err("Table needs 1–24 columns and at most 250 rows".into());
                 }

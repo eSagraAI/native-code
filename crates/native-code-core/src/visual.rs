@@ -96,18 +96,25 @@ impl VisualRuntime {
     /// path ("root/2/0"), not by handler id, because handlers are re-registered
     /// on every render. Each event is validated against the current tree like a
     /// live one; a stale log simply stops replaying.
-    pub fn replay(&mut self, events: &[(String, serde_json::Value)]) -> Result<Node, String> {
+    pub fn replay(
+        &mut self,
+        events: &[(String, serde_json::Value)],
+    ) -> Result<(Node, usize), String> {
         let mut tree = self.render()?;
+        let mut applied = 0;
         for (path, value) in events.iter().take(64) {
             let Some(handler) = handler_at(&tree, path).map(str::to_owned) else {
                 break;
             };
             match self.dispatch(&handler, value.clone()) {
-                Ok(next) => tree = next,
+                Ok(next) => {
+                    tree = next;
+                    applied += 1;
+                }
                 Err(_) => break,
             }
         }
-        Ok(tree)
+        Ok((tree, applied))
     }
 
     fn call(&mut self, method: &str, event: Option<(&str, &str)>) -> Result<Node, String> {

@@ -330,6 +330,9 @@ fn notice(rows: &[Row], at: usize, end: usize) -> Option<Value> {
             let document = serde_json::from_str::<native_code_core::visual::VisualDocument>(&text)
                 .ok()
                 .filter(|document| document.validate().is_ok());
+            if document.as_ref().is_some_and(|document| document.removed) {
+                return None;
+            }
             // Drawn inline on the phone from its first render; its source and
             // its handlers stay here.
             if let Some(document) = &document

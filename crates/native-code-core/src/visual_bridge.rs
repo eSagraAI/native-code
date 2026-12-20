@@ -875,7 +875,8 @@ pub fn client(args: &[String]) -> Result<Value, String> {
     }
     if !matches!(action.as_str(), "check" | "show" | "update" | "remove") {
         return Err(
-            "Expected visual docs, visual check, visual show, visual update or visual remove".into(),
+            "Expected visual docs, visual check, visual show, visual update or visual remove"
+                .into(),
         );
     }
     let mut input = None;
@@ -1608,7 +1609,9 @@ mod tests {
 
     #[test]
     fn check_returns_a_compact_summary_instead_of_the_tree() {
-        let result = check("return () => visual.column([visual.text('a'), visual.button('Go', () => {})]);").unwrap();
+        let result =
+            check("return () => visual.column([visual.text('a'), visual.button('Go', () => {})]);")
+                .unwrap();
         assert_eq!(result["ok"], true);
         assert_eq!(result["summary"]["nodes"], 3);
         assert_eq!(result["summary"]["handlers"], 1);
@@ -1665,10 +1668,7 @@ mod tests {
 
         let child = environment.clone();
         let worker = std::thread::spawn(move || {
-            remove_with_environment(
-                json!({"id": "chart-1", "requestId": "remove-1"}),
-                &child,
-            )
+            remove_with_environment(json!({"id": "chart-1", "requestId": "remove-1"}), &child)
         });
         let publication = server
             .publications

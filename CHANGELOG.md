@@ -9,6 +9,16 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **GenUI nativa en el chat** (`nc/native-4601147708568017-…`): catálogo
+  ampliado de componentes interactivos para los visuales de los agentes
+  (secciones y grupos plegables, Markdown acotado, tabla ordenable y
+  filtrable, gráfico `stacked-bar`, `scatter`, `sparkline`, timeline, diagrama
+  de flujo, mockups de app/navegador/móvil/terminal, `diff`, imágenes
+  `data:` embebidas, checkbox, radio y `visual.send`); herramientas
+  `visual_update` y `visual_remove` con tombstones (solo se dibuja la
+  publicación más reciente de cada id); el estado de los controles se recuerda
+  por conversación y se reproduce al recargar el transcript; `visual.send`
+  envía texto al chat como mensaje de seguimiento tras confirmación.
 - **UI/UX OpenBot — fase P4: rediseño del DOCK SUPERIOR** (`nc/native-6326066588187784-…`):
   - **Escala y jerarquía OpenBot** (`shell/top_dock.rs`): ancho máximo 740 px
     (antes 640), radio de tarjeta 28 (antes 20), cabecera de 56 px, filas de
