@@ -74,7 +74,7 @@ procedência e as obrigações de licença estão documentadas em
   renderizados em Rust e os agentes podem publicar visuais interativos (GenUI nativa: charts,
   tabelas ordenáveis, controles, diagramas, cenas 3D) dentro da conversa.
 - **Computer Use (Windows) e navegador integrado com capacidades por thread e
-  Bot**: Computer Use nativo sobre o Cua Driver 0.76.3 (MIT) com modo background
+  Bot**: Computer Use nativo sobre o Cua Driver 0.81.1 (MIT) com modo background
   não intrusivo por padrão, settings com estado/doctor/instalação verificada,
   tools `computer_*` por MCP/CLI, PiP de stream ao vivo e controles
   `Inherit/On/Off` por thread e por Bot; o navegador integrado compartilha o mesmo

@@ -285,7 +285,7 @@
 ## Computer Use y capacidades unificadas (Windows)
 
 - `crates/native-code-core/src/computer/` implementa Computer Use nativo sobre
-  **Cua Driver 0.76.3** (MIT, verificado por SHA-256): descubrimiento/versión,
+  **Cua Driver 0.81.1** (MIT, verificado por SHA-256): descubrimiento/versión,
   `doctor --json`, instalación gestionada bajo `<datos>/computer/driver`,
   runtime privado `cua-driver mcp --direct` por stdio, modo de permisos
   `standard`/`bounded` con manifiesto generado, cliente MCP con timeouts,

@@ -1789,6 +1789,45 @@ real: un Edge headless huérfano de un arranque anterior retenía
 | Módulo `browser` de core (`cargo test -p native-code-core -- browser`) | **OK** — 26/26. |
 | Prueba real: matar Edge huérfanos y `browser navigate https://es.wikipedia.org/` | **OK** — navega; `browser snapshot` y `browser tabs` responden. |
 
+## Resultados de Computer Use con Cua Driver 0.81.1 (2026-12-20)
+
+Rama `nc/cua-0.81.1` (worktree `NativeCode-worktrees/nc-cua-0.81.1`, base `dev`
+`a56a849`), Windows 11 Pro 10.0.26300 x64. Sin tocar la app abierta en `main`
+ni archivos de UI sidebar/settings; las pruebas reales usaron directorios de
+datos temporales aislados y solo terminaron PIDs de Notepad lanzados por las
+propias pruebas.
+
+Motor: **Cua Driver 0.81.1** (release `cua-driver-rs-v0.81.1`, publicada el
+2026-12-20T19:16:42Z; etiqueta GitHub pre-release según la política del
+monorepo, SemVer estable según sus notas). Asset Windows x64
+`cua-driver-rs-0.81.1-windows-x86_64-binary.zip` (34 385 760 bytes), SHA-256
+`32e385fdd8c4ec0af95bb87bf5f1a4552f5d0d98214fb6f6663124b466641471`
+(coincide con `checksums.txt` y `SHA256SUMS` de la release); `cua-driver.exe`
+extraído (36 015 440 bytes) SHA-256
+`97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481` (coincide
+con `sha256sum` y con `build.exe_sha256` de `doctor --json`). Build:
+`git_sha feb50f0db82006a4253d083696acafbe4ed3af5b`.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cua-driver.exe --version` (0.81.1 extraído) | **OK** — `cua-driver 0.81.1`. |
+| `cua-driver doctor --json` (0.81.1 extraído) | **OK** — `ok=true`, `build.version=0.81.1`, `build.exe_sha256=97e38f…`, `build.git_sha=feb50f0db820…`; probes `binary`, `install dir`, `home dir`, `telemetry` (disabled via environment), `interactive session`, `UI Automation` y `EnumWindows`. En la primera invocación directa `UI Automation` devolvió `warn` (el probe excedió 4000 ms y cayó a Win32-only en ese momento); en la ejecución tras instalar el doctor devolvió los 7 probes en `ok`. |
+| Revisión de contrato 0.76.3 → 0.81.1 | **OK** — releases `0.76.6`–`0.79.3` revisadas (no hay assets publicados de `0.76.4`/`0.76.5`). `describe`/`input_schema` de las 18 tools legacy usadas por Native Code son idénticos byte a byte entre 0.76.3 y 0.81.1 (diff 0 líneas); `doctor --json` mantiene la forma (`build.{version,exe_sha256,git_sha}`, `ok`, `probes[]`). Desde 0.77.0 `cua-driver mcp --direct` anuncia la superficie packed (`apps`, `computer`, `browser`, `recording`) en `tools/list` (4 tools), pero los nombres legacy siguen invocables sin `--legacy-mcp`; verificado con `launch_app`, `list_windows`, `get_window_state`, `type_text`, `press_key`, `run_steps`, `verify_state` y `kill_app` reales. Se mantiene `mcp --direct` sin `--legacy-mcp` para no romper instalaciones 0.76.x soportadas. Novedad de salida adaptada: `launch_app` añade `app_pid` para apps Store alojadas en `ApplicationFrameHost`; `computer_launch` lo muestra y `tool_spec`/guía lo documentan. |
+| Flujo de actualización real desde 0.76.3 instalado | **OK** — prueba temporal `crates/native-code-core/tests/cua_upgrade_probe.rs` (eliminada tras la verificación) con el `cua-driver.exe` 0.76.3 real en `<tmp>/driver/`: `probe_engine`/`ComputerService::refresh_status` lo detectaron como `0.76.3`, `supported=true`, `needs_update=true`, `pinned_version=0.81.1`; `ComputerService::install_managed()` (misma ruta del botón *Update to 0.81.1* de Settings) descargó el ZIP, verificó SHA-256 del ZIP y del `.exe`, extrajo, reemplazó y dejó `0.81.1` con `needs_update=false`; `run_doctor` devolvió `ok=true`, `version=0.81.1`, `exe_sha256=97e38f…`, 7/7 probes `ok` y sin restos de ZIP/staging. `format_status` ya no lleva la versión fija. |
+| `cargo fmt --all --check` | **OK** — sin diferencias. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** — sin errores (aviso no bloqueante preexistente de `imap-proto` como dependencia futura inválida). |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos. |
+| Tests dirigidos `computer::` con `NATIVE_CODE_TEST_CUA_DRIVER=<0.81.1>` (`cargo test --locked ... -p native-code-core --profile native-dev computer:: -- --test-threads=1`) | **OK** — 20/20: unitarios de parsing de versión (`0.81.1`, `0.76.3`, `0.22.2`), detección `needs_update`/soporte, metadatos de release y SHA-256, parser de `doctor --json` con `warn` y ruta override; integración real `real_driver_background_workflow_preserves_focus_and_streams_preview` y `real_driver_bounded_mode_only_allows_allowlisted_apps`. La integración real ejercita en background-only: `computer_windows`, `computer_snapshot` (UIA + PNG), `computer_type` con readback, `computer_click` (token UIA), `computer_press_key` (`end`), `computer_steps` (lote `type_text` + `press_key`, `run_steps: executed=2`), `computer_verify` (`window.exists` + `Button.exists` → `satisfied`), preview en vivo/parada, foco sin cambios y Bounded rechazando apps fuera de la allowlist. El cursor se comprueba con la tolerancia del test (2 px; modo estricto con `NATIVE_CODE_TEST_STRICT_CURSOR=1`). |
+| Nota de foco en lanzamiento empaquetado | **Observado en 0.76.3 y 0.81.1** — en arranques en frío lentos de Notepad Store, la activación (`IApplicationActivationManager`) puede adelantarse a la restauración best-effort de foco del driver y dejar la ventana nueva en primer plano (reproducido con ambos binarios en esta máquina; también varía por carga del sistema). El test de integración restaura el foreground previo como setup y verifica que todas las tools background posteriores no lo cambian; se documenta como límite upstream en `COMPUTER_USE.md` y `LIMITATIONS.md`. |
+| `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario reconstruido; `native-code.exe --version` imprime `Native Code 0.2.0` y `native-code.exe computer docs` imprime la guía (con `app_pid`). |
+| `npm run check:fast` | **OK** — higiene (84 archivos obligatorios, versión 0.2.0, 240 includes, 532 enlaces Markdown válidos, sin secretos), deriva de bundles del editor y fork GPUI, 23 tests de scripts correctos + 2 omitidos solo macOS, 0 fallos. |
+
+No se ejecutó la suite completa de tests de `native-code-core`/`native-code-gpui`
+ni `npm run check` completo, ni clic automatizado en la página GPUI de Settings
+(el flujo de actualización se verificó por `ComputerService::install_managed` /
+`refresh_status` y `run_doctor`, la misma ruta que usa el botón). No se tocaron
+archivos de UI del sidebar/Settings.
+
 ## Qué no se ha ejecutado
 
 - Sidebar unificado (2026-12-19): tests de `native-code-core` (sin cambios en

@@ -75,7 +75,7 @@ switching. The user keeps working in their front window while the agent acts.
 - computer_status {} — engine version, permission mode, background-only state, runtime status and diagnostics summary.
 - computer_apps {query?, runningOnly?=false} — search running/installed apps (truncated compactly; pass query for installed apps).
 - computer_windows {app?, pid?, onScreenOnly?=false} — list top-level windows with pid, windowId, title, app, bounds, on-screen/minimized flags.
-- computer_launch {path?, name?, aumid?, args?: string[], urls?: string[]} — launch hidden without focus steal. Prefer aumid/name for packaged apps (Notepad, Calculator, Paint) and path for classic executables. Returns pid and windowId when a window is ready.
+- computer_launch {path?, name?, aumid?, args?: string[], urls?: string[]} — launch hidden without focus steal. Prefer aumid/name for packaged apps (Notepad, Calculator, Paint) and path for classic executables. Returns pid and windowId when a window is ready; hosted Store apps also report app_pid (their own process, use it for computer_quit).
 - computer_focus {pid, windowId?} — bring a window to the foreground (requires "Allow foreground fallback"; refused in background-only mode).
 - computer_quit {pid} — terminate a process (Standard mode: only processes this runtime or the user's task owns; never use it blindly).
 - computer_snapshot {pid, windowId, query?, includeScreenshot?=true, maxElements?=250, maxDepth?, since?, timeoutMs?, maxDimension?=1280} — accessibility tree + screenshot. `query` filters rows; `since` returns a diff against the previous snapshot id. Signals partial or truncated walks.
@@ -290,7 +290,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "computer_launch",
-            "Launch a Windows app hidden in the background (does not take focus). Prefer aumid or name for packaged apps and path for classic .exe files. Returns the pid and any window already created; call computer_windows if the windows array is empty.",
+            "Launch a Windows app hidden in the background (does not take focus). Prefer aumid or name for packaged apps and path for classic .exe files. Returns the pid and any window already created; hosted Store apps also report app_pid (their own process for computer_quit). Call computer_windows if the windows array is empty.",
             json!({
                 "type": "object",
                 "properties": {
