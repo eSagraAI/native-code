@@ -530,6 +530,16 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Settings ya no se duplica (global ni de Bot)**:
+  - **Global**: el engranaje del pie del rail de iconos (Focused) y el pie del
+    sidebar clásico desaparecen; Settings vive una sola vez, en el pie de la
+    columna lateral (`sidebar-settings` en Focused, `rail-settings` en el
+    rail del layout clásico).
+  - **Bot**: el topbar del chat deja un único botón (perfil del Bot) y el
+    perfil concentra las acciones: «Settings» abre el modal con General, Soul
+    y Memory; se quitan los accesos duplicados «Memory…», «Soul…» y «Avatar &
+    color» del popover. El layout clásico conserva su único engranaje de
+    cabecera (`classic-mono-settings`).
 - **Chat: marcador de compactación en reposo, ancla del steer y estado de las
   herramientas**:
   - OMP apunta sus compactaciones en reposo como un mensaje `custom` visible

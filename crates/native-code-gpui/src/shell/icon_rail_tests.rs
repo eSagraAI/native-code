@@ -56,7 +56,6 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
         "icon-rail-todos",
         "icon-rail-artifacts",
         "icon-rail-automations",
-        "icon-rail-settings",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
@@ -90,7 +89,9 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
         .unwrap();
     visual.run_until_parked();
     assert!(visual.debug_bounds("icon-rail").is_some());
-    assert!(visual.debug_bounds("icon-rail-settings").is_some());
+    // Settings has a single entry: the secondary column's footer row.
+    assert!(visual.debug_bounds("icon-rail-settings").is_none());
+    assert!(visual.debug_bounds("sidebar-settings").is_some());
 }
 
 #[gpui::test]
@@ -127,13 +128,6 @@ fn icon_rail_destinations_open_and_close_their_views(cx: &mut TestAppContext) {
     visual.run_until_parked();
     window
         .read_with(visual, |shell, _| assert!(shell.app_search.is_none()))
-        .unwrap();
-    // Settings opens from the rail's foot.
-    let settings = visual.debug_bounds("icon-rail-settings").unwrap();
-    visual.simulate_click(settings.center(), Default::default());
-    visual.run_until_parked();
-    window
-        .read_with(visual, |shell, _| assert!(shell.settings.is_some()))
         .unwrap();
 }
 

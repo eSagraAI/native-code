@@ -453,51 +453,6 @@ impl Monos {
                         .text_color(content(0.45))
                         .child("No facts yet."),
                 )
-            })
-            .when(linked, |d| {
-                let memory_id = id.clone();
-                let soul_id = id.clone();
-                d.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            crate::settings::widgets::secondary_button(
-                                "mono-profile-memory",
-                                "Memory",
-                                false,
-                                false,
-                            )
-                            .child("Memory…")
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.profile = None;
-                                    this.settings = Some(SettingsSection::Memory);
-                                    window.focus(&this.settings_focus, cx);
-                                    this.reload_files(&memory_id, cx);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            crate::settings::widgets::secondary_button(
-                                "mono-profile-soul",
-                                "Soul",
-                                false,
-                                false,
-                            )
-                            .child("Soul…")
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.profile = None;
-                                    this.settings = Some(SettingsSection::Soul);
-                                    window.focus(&this.settings_focus, cx);
-                                    this.reload_files(&soul_id, cx);
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                )
             });
 
         // Recent activity: the Bot's latest documents and launched sessions.
@@ -618,22 +573,6 @@ impl Monos {
                     cx.listener(move |this, _, window, cx| {
                         this.profile = None;
                         this.reset_conversation(&target, window, cx);
-                    })
-                }),
-            )
-            .child(
-                crate::settings::widgets::secondary_button(
-                    "mono-profile-look",
-                    "Avatar and color",
-                    false,
-                    false,
-                )
-                .child("Avatar & color")
-                .on_click({
-                    let target = id.clone();
-                    cx.listener(move |this, _, window, cx| {
-                        this.profile = None;
-                        this.open_settings_look(&target, window, cx);
                     })
                 }),
             )
