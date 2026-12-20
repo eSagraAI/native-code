@@ -57,9 +57,11 @@ usuario: todos los tests usan directorios temporales y bases SQLite aisladas.
 | Compilación | `cargo check --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev` — OK. |
 | Clippy estricto | `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` — OK (exit 0). |
 | Core `mono::` | 64 passed, 0 failed (incluye workspace, `Mono::project/works_on/session_project`, contexto y delegación serde). |
+| Core suite completa | `cargo test --locked -p native-code-core --profile native-dev` — 1028 passed, 2 failed, 2 ignored. Fallos ajenos y preexistentes: `browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn` («Invalid browser tool reply», pasa en aislamiento: 1 passed) y `computer::integration_tests::real_driver_background_workflow_preserves_focus_and_streams_preview` (cambio de foco de ventana del entorno). |
 | GPUI `monos::tests::` | 64 passed, 0 failed (129.50 s; incluye creación UI sin proyectos/workspace, atribución y tarjetas de delegación renderizadas, apertura del otro Bot desde la tarjeta, perfil/workspace, enrutado de respuesta, anti-bucle, límite de saltos, idempotencia y persistencia en roster/transcript). |
 | GPUI `conversation::mono` | 3 passed, 0 failed. |
 | GPUI `external_bot_actions` | 1 passed, 0 failed (incluye `bots.create` sin proyectos → `[]`). |
+| GPUI suite completa | `cargo test --locked -p native-code-gpui --profile native-dev` — 1022 passed, 2 failed, 0 ignored (186.77 s). Fallos ajenos en Settings/Connectors de la base: `shell::settings::tests::settings_replace_native_rail_and_tabs_and_return_to_the_same_session` (la lista de selectores del test omite `settings-nav-connectors` y desalinea `Section::ALL`, que ya incluye Connectors antes de Skills) y `settings::layout_tests::connectors_page_shows_toggle_key_field_detection_and_app_cards` (pasa en aislamiento: 1 passed). |
 | Scripts | `node scripts/check-repo.mjs` — OK (6 comprobaciones); `npm run check:fast` — OK (23 passed, 0 failed, 2 skipped). |
 | Humo real aislado | Binario `crates/native-code-gpui/target/native-dev/native-code.exe` con `--dev-data --cwd <temp>` y `NATIVE_CODE_DATA_DIR` temporal: arrancó y permaneció vivo 8 s creando su SQLite y carpetas aisladas; se detuvo solo su PID. No se tocó la app ni los datos del usuario. |
 
