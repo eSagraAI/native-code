@@ -365,6 +365,24 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
 
 ## Presentación del transcript
 
+- **Fase P1 (UI OpenBot/MausBot-grade)**: el chat aplica la fundación de
+  `tokens.rs`/`primitives.rs` sobre lo que ya existía (columna centrada de
+  832 px —`theme::COLUMN`, compartida por transcript y composer vía
+  `COMPOSER_COLUMN`—, burbuja de usuario a la derecha, tarjeta continua del
+  asistente, tarjetas multimedia de adjuntos, composer en píldora con halo de
+  foco monocromo y botón de envío circular en reposo). Lo que P1 añade:
+  los transcripts clásicos marcan cada día nuevo con la píldora de
+  `transcript/dates.rs` (antes solo Mono) sobre el primer prompt que lo abre;
+  las cabeceras de fase (`Body::Phase`) llevan el conteo de pasos y muestran
+  un chip «N steps» junto al resumen; las tarjetas de aprobación
+  (`conversation/approvals.rs`) lideran cada decisión con su keycap (A/S/D),
+  toman el teclado solo con el composer libre y lo devuelven al resolverse;
+  el botón de envío (`send_morph.rs`) adopta `tokens::motion::PRESS_SCALE`
+  sobre su superficie pintada (los divs del fork GPUI no tienen transform;
+  la caja de layout no se mueve); la carga de historial antiguo respira como
+  skeletons en el borde superior de la columna; y la cabecera de pane de un
+  chat Mono (`Shell::split_header`) muestra la mascota plush + nombre en
+  píldora vía `pane_mark`.
 - `crates/native-code-core/src/transcript/notice.rs` interpreta los avisos
   inyectados por proveedores (`Event::Interjection`) sin modificar el texto
   persistido: desenvuelve `<system-notice>`/`<system-reminder>`, reconoce los

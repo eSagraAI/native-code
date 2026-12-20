@@ -368,18 +368,21 @@ fn same_row(a: &UiRow, b: &UiRow) -> bool {
                     group,
                     icon,
                     active,
+                    steps,
                 },
                 Body::Phase {
                     title: other_title,
                     group: other_group,
                     icon: other_icon,
                     active: other_active,
+                    steps: other_steps,
                 },
             ) => {
                 title == other_title
                     && group == other_group
                     && icon == other_icon
                     && active == other_active
+                    && steps == other_steps
             }
             _ => false,
         }
