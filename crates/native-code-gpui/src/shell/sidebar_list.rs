@@ -6,7 +6,6 @@ use std::cell::{Cell, RefCell};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Row {
-    Navigation,
     MonosHeading,
     Monos,
     ProjectsHeading,
@@ -317,7 +316,7 @@ impl Shell {
             self.unified_project_order().join("\u{1}")
         };
         format!(
-            "{}\0{}\0{}\0{:?}\0{}\0{}\0{}\0{}",
+            "{}\0{}\0{}\0{:?}\0{}\0{}\0{}\0{}\0{}",
             self.workspace.project,
             self.working_copy(),
             self.query,
@@ -325,6 +324,7 @@ impl Shell {
             self.workspace.preferences.show_archived,
             self.workspace.boxy_layout(),
             self.workspace.classic_layout,
+            self.workspace.sidebar_unread_only,
             projects
         )
     }
@@ -338,8 +338,12 @@ impl Shell {
         cx: &App,
     ) {
         let searching = !self.query.is_empty();
+        let unread_only = self.workspace.sidebar_unread_only;
         let now = native_code_core::time::now_ms();
-        let mut rows = vec![Row::Navigation];
+        // The app's destinations live in the icon rail and the column header;
+        // the list itself is the Bots section and every project with its
+        // threads.
+        let mut rows = Vec::new();
         if self.workspace.preferences.monos {
             rows.push(Row::MonosHeading);
             if !self.workspace.sidebar_bots_collapsed || searching {
@@ -349,6 +353,10 @@ impl Shell {
         rows.push(Row::ProjectsHeading);
         let mut first = true;
         for (path, ids, entries) in projects {
+            // The Unread tab hides projects with nothing unread to show.
+            if unread_only && ids.is_empty() {
+                continue;
+            }
             let collapsed = self.workspace.sidebar_collapsed_projects.contains(path);
             let running = ids.iter().any(|id| self.session_metadata(*id, cx).busy);
             rows.push(Row::ProjectGroup {
@@ -546,15 +554,20 @@ impl Shell {
         };
         self.sidebar_list.visible_rows.borrow_mut().push(ix);
         let content = match row {
-            Row::Navigation => return self.sidebar_navigation(cx),
             Row::MonosHeading => return self.sidebar_monos_heading(cx),
             Row::Monos => {
                 // The unified sidebar lists every Bot, not only the active
                 // project's; the Shell renders the section heading above.
+                // The header's search field and Unread tab filter the roster
+                // the same way they filter threads.
+                let query = self.query.clone();
+                let unread_only = self.workspace.sidebar_unread_only;
                 return self
                     .monos
                     .clone()
-                    .map(|monos| monos.update(cx, |monos, cx| monos.sidebar_rail(cx)))
+                    .map(|monos| {
+                        monos.update(cx, |monos, cx| monos.sidebar_rail(&query, unread_only, cx))
+                    })
                     .unwrap_or_else(|| div().into_any());
             }
             Row::ProjectsHeading => return self.sidebar_projects_heading(cx),
@@ -614,10 +627,12 @@ impl Shell {
                 .py_2()
                 .text_size(px(12.))
                 .text_color(rgb(MUTED))
-                .child(if self.query.is_empty() {
-                    "No sessions yet"
-                } else {
+                .child(if !self.query.is_empty() {
                     "No matching sessions"
+                } else if self.workspace.sidebar_unread_only && !self.workspace.classic_layout {
+                    "No unread activity"
+                } else {
+                    "No sessions yet"
                 })
                 .into_any(),
         };
@@ -628,10 +643,6 @@ impl Shell {
             .into_any()
     }
 }
-
-/// The navigation rows' trailing column: centred 7px in from the row's
-/// padding, on the same axis as the section headers' 24px icon buttons.
-const TRAILING_SLOT: f32 = 14.;
 
 impl Shell {
     pub(super) fn sidebar_options_menu_items(&self) -> Vec<MenuItem> {
@@ -697,254 +708,222 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn sidebar_navigation(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // The Focused layout shows Search as an icon beside Sidebar options.
-        let search_field = self.workspace.sidebar_search_visible && self.workspace.classic_layout;
-        let focused = !self.workspace.classic_layout;
-        let blank_session = focused && self.active_session_is_blank(cx);
+    /// The unified column's header: the filter field, the New thread button
+    /// and Sidebar options on one row, the All / Unread tabs below. The
+    /// app's destinations themselves live in the icon rail.
+    pub(super) fn unified_sidebar_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         div()
-            .w_full()
-            .px_2()
-            .pt(px(if self.workspace.classic_layout {
-                2.
-            } else {
-                4.
-            }))
-            .pb(px(if self.workspace.classic_layout {
-                8.
-            } else {
-                12.
-            }))
+            .flex_shrink_0()
+            // px_3 like the header this replaces: Sidebar options stays on
+            // the section rows' trailing axis (their buttons overhang by
+            // 3-5px), which the layout tests assert.
+            .px_3()
+            .pt(px(6.))
+            .pb(px(2.))
             .flex()
             .flex_col()
-            .gap_px()
-            .when(search_field, |d| {
-                d.child(
-                    div()
-                        .id("rail-search")
-                        .debug_selector(|| "sidebar-search-field".into())
-                        .group("rail-search")
-                        .w_full()
-                        .h(px(32.))
-                        .mb(px(if self.workspace.classic_layout {
-                            2.
-                        } else {
-                            4.
-                        }))
-                        .px_1p5()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(content(0.08))
-                        // RailSearch's Tailwind shadow-sm, including
-                        // its tighter second layer below the border.
-                        // The vendored shader keeps it outside the
-                        // box, as CSS does.
-                        .shadow(vec![
-                            BoxShadow::new(px(0.), px(1.), rgba(0x0000001a).into())
-                                .blur_radius(px(3.)),
-                            BoxShadow::new(px(0.), px(1.), rgba(0x0000001a).into())
-                                .blur_radius(px(2.))
-                                .spread_radius(px(-1.)),
-                        ])
-                        .text_color(content(if self.sidebar_hover == Some("Search") {
-                            1.
-                        } else {
-                            0.5
-                        }))
-                        .font_weight(FontWeight::MEDIUM)
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .on_hover(cx.listener(|this, hovered, _, cx| {
-                            this.sidebar_hover = if *hovered { Some("Search") } else { None };
-                            this.notify_navigation(cx);
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.focus_search(window, cx);
-                            }),
-                        )
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .child(
-                            icon("search", 16.)
-                                .text_color(content(0.35))
-                                .group_hover("rail-search", |s| s.text_color(content(0.7))),
-                        )
-                        .child(div().flex_1().min_w_0().h(px(20.)).child("Search"))
-                        .child(
-                            // The shortcut span sits outside the label's `font-medium`.
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(content(0.4))
-                                .child(if cfg!(target_os = "macos") {
-                                    "⌘K"
+            .gap(px(4.))
+            .child(
+                div()
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(self.workspace.sidebar_search_visible, |d| {
+                        d.child(self.unified_search_field(cx))
+                    })
+                    .when(!self.workspace.sidebar_search_visible, |d| {
+                        d.child(div().flex_1())
+                    })
+                    .child(
+                        div()
+                            .id("sidebar-new-button")
+                            .debug_selector(|| "sidebar-new-button".into())
+                            .role(Role::Button)
+                            .aria_label("New thread")
+                            .group("sidebar-new-button")
+                            .h(px(28.))
+                            .px_2()
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.7))
+                            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                            .child(
+                                icon("square-plus", 13.)
+                                    .text_color(content(0.5))
+                                    .group_hover("sidebar-new-button", |s| {
+                                        s.text_color(content(1.))
+                                    }),
+                            )
+                            .child("New")
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| {
+                                    super::icon_rail::RailTooltip(format!("New thread ({MOD}T"))
+                                })
+                                .into()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
+                    )
+                    .child(
+                        icon_button("sidebar-options", "Sidebar options", "more-horizontal")
+                            .debug_selector(|| "sidebar-options".into())
+                            .aria_expanded(self.menu_open(&MenuTarget::SidebarOptions))
+                            .relative()
+                            .child(self.sidebar_options_anchor.probe())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.menu_open(&MenuTarget::SidebarOptions) {
+                                    this.close_menu(cx);
                                 } else {
-                                    "Ctrl K"
-                                }),
-                        ),
-                )
-            })
-            .children(
-                [
-                    ("New", "square-plus"),
-                    ("Inbox", "inbox"),
-                    ("Email", "mail"),
-                    ("To-dos", "check-circle-2"),
-                    ("Artifacts", "sticky-note"),
-                    ("Automations", "zap"),
-                ]
-                .into_iter()
-                .filter(|(label, _)| match *label {
-                    // Only the Focused layout lists New here.
-                    "New" => focused,
-                    "To-dos" => {
-                        self.workspace.preferences.todos && self.workspace.sidebar_todos_visible
-                    }
-                    "Artifacts" => true,
-                    "Automations" => self.workspace.sidebar_automations_visible,
-                    "Inbox" => self.workspace.sidebar_inbox_visible,
-                    "Email" => self.workspace.sidebar_email_visible,
-                    _ => true,
-                })
-                .map(|(label, glyph)| {
-                    let selected = if label == "New" {
-                        blank_session
-                    } else {
-                        self.app_view_label() == Some(label)
-                    };
-                    let unread = label == "Inbox"
-                        && self
-                            .inbox
-                            .as_ref()
-                            .is_some_and(|inbox| inbox.read(cx).unread_count() > 0);
-                    div()
-                        .id(label)
-                        .debug_selector(move || format!("sidebar-navigation-{label}"))
-                        .role(Role::Button)
-                        .aria_label(if unread { "Inbox, new items" } else { label })
-                        .aria_selected(selected)
-                        .relative()
-                        .cursor_pointer()
-                        .group("rail-action")
-                        .h(px(32.))
-                        .px_2()
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(if selected || self.sidebar_hover == Some(label) {
-                            1.
-                        } else {
-                            0.5
-                        }))
-                        .when(selected, |d| {
-                            d.bg(picked_accent().opacity(if is_light() { 0.11 } else { 0.15 }))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px(0.))
-                                        .top(px(8.))
-                                        .bottom(px(8.))
-                                        .w(px(2.))
-                                        .rounded_full()
-                                        .bg(picked_accent()),
-                                )
-                        })
-                        .hover(|s| {
-                            s.bg(picked_accent().opacity(if is_light() { 0.08 } else { 0.1 }))
-                                .text_color(content(1.))
-                        })
-                        .child(icon(glyph, 16.).text_color(if selected {
-                            picked_accent()
-                        } else {
-                            content(0.35)
-                        }))
-                        .child(div().flex_1().child(label))
-                        .when_some(
-                            match label {
-                                "New" => Some(format!("{MOD}T").into_any_element()),
-                                "To-dos" => self
-                                    .todo_count
-                                    .map(|count| count.to_string().into_any_element()),
-                                "Artifacts" => self
-                                    .artifact_count
-                                    .map(|count| count.to_string().into_any_element()),
-                                "Inbox" if unread => Some(
-                                    div()
-                                        .flex_shrink_0()
-                                        .size(px(if self.workspace.classic_layout {
-                                            8.
-                                        } else {
-                                            6.
-                                        }))
-                                        .rounded_full()
-                                        .bg(accent_color())
-                                        .into_any_element(),
-                                ),
-                                _ => None,
-                            },
-                            // One column for hints, counts and the unread dot,
-                            // centred under the section buttons' icons below.
-                            |row, trailing| {
-                                row.child(
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("sidebar-navigation-trailing-{label}")
-                                        })
-                                        .w(px(TRAILING_SLOT))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .justify_center()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(content(0.35))
-                                        .child(trailing),
-                                )
-                            },
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| match label {
-                            "New" => this.new_chat(cx),
-                            "Inbox" => this.open_inbox(window, cx),
-                            "Email" => this.open_email(window, cx),
-                            "To-dos" => this.open_todos(window, cx),
-                            "Artifacts" => this.open_artifacts(window, cx),
-                            "Automations" => this.open_automations(window, cx),
-                            _ => (),
-                        }))
-                        .on_hover(cx.listener(move |this, hovered, _, cx| {
-                            if *hovered {
-                                this.sidebar_hover = Some(label);
-                            } else if this.sidebar_hover == Some(label) {
-                                this.sidebar_hover = None;
-                            }
-                            this.notify_navigation(cx);
-                        }))
-                }),
+                                    this.open_menu(
+                                        MenuTarget::SidebarOptions,
+                                        Anchor::Slot(this.sidebar_options_anchor.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
             )
+            .child(self.unified_sidebar_tabs(cx))
+            .into_any_element()
+    }
+
+    /// The column's filter field: it narrows Bots, threads and projects
+    /// through the same query the list has always filtered by. The classic
+    /// layout keeps its own field; both share one input entity, and the two
+    /// layouts are never on screen together.
+    fn unified_search_field(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("sidebar-search-input")
+            .debug_selector(|| "sidebar-search-input".into())
+            .relative()
+            .h(px(28.))
+            .flex_1()
+            .min_w_0()
+            .pl(px(26.))
+            .pr_2()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .border_color(content(0.08))
+            .child(
+                icon("search", 12.)
+                    .absolute()
+                    .left_2()
+                    .top_2()
+                    .text_color(content(0.5)),
+            )
+            .child(self.classic_session_search.clone())
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    if !this.classic_session_search.read(cx).content.is_empty() {
+                        this.classic_session_search
+                            .update(cx, |input, cx| input.set_text(String::new(), cx));
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .into_any()
     }
-    /// The workspace shows an open session that has no messages yet.
-    fn active_session_is_blank(&self, cx: &App) -> bool {
-        !self.app_view_open()
-            && self.app_search.is_none()
-            && !self.mono_active(cx)
-            && self.workspace.active.is_some_and(|id| {
-                self.session_summaries.contains_key(&id)
-                    && !self.session_metadata(id, cx).summary.has_messages
-            })
+
+    /// The All / Unread tabs. Unread narrows the column to threads whose
+    /// last turn finished unseen and Bots with unseen replies; the badge
+    /// counts them across every visible project.
+    fn unified_sidebar_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let unread_only = self.workspace.sidebar_unread_only;
+        let count = self.sidebar_unread_count(cx);
+        div()
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id("sidebar-tab-all")
+                    .debug_selector(|| "sidebar-tab-all".into())
+                    .role(Role::Tab)
+                    .aria_label("All")
+                    .aria_selected(!unread_only)
+                    .cursor_pointer()
+                    .h(px(24.))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(if unread_only { 0.5 } else { 1. }))
+                    .when(!unread_only, |d| d.bg(content(0.1)))
+                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                    .child("All")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.set_sidebar_unread_only(false, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sidebar-tab-unread")
+                    .debug_selector(|| "sidebar-tab-unread".into())
+                    .role(Role::Tab)
+                    .aria_label("Unread")
+                    .aria_selected(unread_only)
+                    .cursor_pointer()
+                    .h(px(24.))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(if unread_only { 1. } else { 0.5 }))
+                    .when(unread_only, |d| d.bg(content(0.1)))
+                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                    .child("Unread")
+                    .when(count > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "sidebar-unread-count".into())
+                                .min_w(px(16.))
+                                .h(px(16.))
+                                .px(px(4.))
+                                .rounded_full()
+                                .bg(content(0.12))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(content(0.7))
+                                .child(count.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.set_sidebar_unread_only(true, cx))),
+            )
+            .into_any_element()
     }
-    fn notify_navigation(&self, cx: &mut Context<Self>) {
-        if self.workspace.classic_layout {
-            self.projects_frame.update(cx, |_, cx| cx.notify());
-        } else {
-            self.sidebar_frame.update(cx, |_, cx| cx.notify());
+
+    /// Switches the column between every thread and only the unread ones.
+    pub(super) fn set_sidebar_unread_only(&mut self, unread_only: bool, cx: &mut Context<Self>) {
+        if self.workspace.sidebar_unread_only == unread_only {
+            return;
         }
+        self.workspace.sidebar_unread_only = unread_only;
+        self.close_preview(cx);
+        self.selected_sessions.clear();
+        self.selection_anchor = None;
+        self.sidebar_list.remeasure();
+        self.persist(cx);
+        cx.notify();
     }
+
     pub(super) fn sidebar_filter_button(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self
             .workspace
@@ -1279,41 +1258,34 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn focused_navigation_trailing_items_share_the_filter_axis(cx: &mut TestAppContext) {
+    fn focused_header_stacks_search_new_options_and_tabs(cx: &mut TestAppContext) {
         let (window, _, _) = super::super::tests::window(cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        for count in [0, 128] {
-            window
-                .update(visual, |shell, _, cx| {
-                    shell.todo_count = Some(count);
-                    shell.artifact_count = Some(count);
-                    shell.notify_sidebar(cx);
-                })
-                .unwrap();
-            visual.run_until_parked();
-            let axis = visual
-                .debug_bounds("sidebar-filter-button")
-                .unwrap()
-                .center()
-                .x;
-            for selector in [
-                "sidebar-navigation-trailing-New",
-                "sidebar-navigation-trailing-To-dos",
-                "sidebar-navigation-trailing-Artifacts",
-            ] {
-                let trailing = visual.debug_bounds(selector).unwrap();
-                assert_eq!(trailing.center().x, axis, "{selector} with {count} to-dos");
-            }
-        }
+        visual.run_until_parked();
+        let search = visual.debug_bounds("sidebar-search-input").unwrap();
+        let new = visual.debug_bounds("sidebar-new-button").unwrap();
+        let options = visual.debug_bounds("sidebar-options").unwrap();
+        // One row: filter field, then New, then Sidebar options.
+        assert!(search.right() <= new.left());
+        assert!(new.right() <= options.left());
+        assert!((search.center().y - options.center().y).abs() <= px(1.));
+        assert!((new.center().y - options.center().y).abs() <= px(1.));
+        // The All / Unread tabs sit below the row.
+        let all = visual.debug_bounds("sidebar-tab-all").unwrap();
+        let unread = visual.debug_bounds("sidebar-tab-unread").unwrap();
+        assert!(options.bottom() <= all.top());
+        assert!(all.right() <= unread.left());
+        assert!((all.center().y - unread.center().y).abs() <= px(1.));
     }
+
     #[gpui::test]
     fn sidebar_artifacts_entry_opens_the_library_and_returns(cx: &mut TestAppContext) {
         let (window, _, _) = super::super::tests::window(cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let entry = visual
-            .debug_bounds("sidebar-navigation-Artifacts")
-            .expect("Artifacts row in the main sidebar");
+            .debug_bounds("icon-rail-artifacts")
+            .expect("Artifacts icon in the rail");
         visual.simulate_click(entry.center(), Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("artifacts-viewer").is_some());
@@ -1338,8 +1310,8 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let entry = visual
-            .debug_bounds("sidebar-navigation-Email")
-            .expect("Email row in the main sidebar");
+            .debug_bounds("icon-rail-email")
+            .expect("Email icon in the rail");
         visual.simulate_click(entry.center(), Default::default());
         visual.run_until_parked();
         assert!(visual.debug_bounds("email-view").is_some());
@@ -1361,54 +1333,51 @@ mod tests {
     }
 
     #[gpui::test]
-    fn focused_search_sits_beside_sidebar_options(cx: &mut TestAppContext) {
+    fn focused_search_field_filters_and_the_rail_opens_global_search(cx: &mut TestAppContext) {
         let (window, _, _) = super::super::tests::window(cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         assert!(visual.debug_bounds("sidebar-search-field").is_none());
-        let search = visual.debug_bounds("sidebar-search-button").unwrap();
-        let options = visual.debug_bounds("sidebar-options").unwrap();
-        assert!(search.right() <= options.left());
-        assert!((search.center().y - options.center().y).abs() <= px(1.));
+        assert!(visual.debug_bounds("sidebar-search-input").is_some());
+        let search = visual.debug_bounds("icon-rail-search").unwrap();
         visual.simulate_click(search.center(), Default::default());
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| assert!(shell.app_search.is_some()))
             .unwrap();
+        window
+            .update(visual, |shell, w, cx| shell.close_app_search(w, cx))
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| assert!(shell.app_search.is_none()))
+            .unwrap();
     }
 
     #[gpui::test]
-    fn focused_new_session_leads_navigation_and_marks_blank_sessions(cx: &mut TestAppContext) {
+    fn focused_new_button_starts_a_blank_thread_in_the_current_project(cx: &mut TestAppContext) {
         let (window, _, active) = super::super::tests::window(cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let new = visual.debug_bounds("sidebar-navigation-New").unwrap();
-        let inbox = visual.debug_bounds("sidebar-navigation-Inbox").unwrap();
-        assert!(new.bottom() <= inbox.top());
-        let selected = |visual: &mut gpui::VisualTestContext| {
-            window
-                .update(visual, |shell, _, cx| shell.active_session_is_blank(cx))
-                .unwrap()
-        };
+        let new = visual.debug_bounds("sidebar-new-button").unwrap();
         window
             .update(visual, |shell, _, cx| {
                 assert_eq!(shell.workspace.active, Some(active));
                 assert!(!shell.session_metadata(active, cx).summary.has_messages);
             })
             .unwrap();
-        assert!(selected(visual));
-        visual.simulate_click(inbox.center(), Default::default());
+        visual.simulate_click(new.center(), Default::default());
         visual.run_until_parked();
-        assert!(!selected(visual), "Inbox takes the highlight");
         window
-            .update(visual, |shell, w, cx| {
-                shell.close_app_view(w, cx);
-                shell.sessions[&active]
-                    .update(cx, |session, _| session.summary.has_messages = true);
+            .update(visual, |shell, _, cx| {
+                let opened = shell.workspace.active.expect("a new thread opened");
+                assert_ne!(opened, active);
+                let session = shell.session_metadata(opened, cx);
+                assert_eq!(session.summary.cwd, shell.workspace.project);
+                assert!(!session.summary.has_messages);
             })
             .unwrap();
-        visual.run_until_parked();
-        assert!(!selected(visual), "a conversation is not a new session");
+        // The classic layout keeps its own header instead.
         window
             .update(visual, |shell, _, cx| {
                 shell.workspace.classic_layout = true;
@@ -1417,7 +1386,9 @@ mod tests {
             })
             .unwrap();
         visual.run_until_parked();
-        assert!(visual.debug_bounds("sidebar-navigation-New").is_none());
+        assert!(visual.debug_bounds("sidebar-new-button").is_none());
+        assert!(visual.debug_bounds("icon-rail").is_none());
+        assert!(visual.debug_bounds("classic-new-session").is_some());
     }
 
     #[gpui::test]
@@ -1550,13 +1521,10 @@ mod tests {
             "a divider separates Compact view"
         );
         for (action, navigation) in [
-            ("menu-action-sidebar-search", "sidebar-search-button"),
-            ("menu-action-sidebar-todos", "sidebar-navigation-To-dos"),
-            (
-                "menu-action-sidebar-automations",
-                "sidebar-navigation-Automations",
-            ),
-            ("menu-action-sidebar-inbox", "sidebar-navigation-Inbox"),
+            ("menu-action-sidebar-search", "sidebar-search-input"),
+            ("menu-action-sidebar-todos", "icon-rail-todos"),
+            ("menu-action-sidebar-automations", "icon-rail-automations"),
+            ("menu-action-sidebar-inbox", "icon-rail-inbox"),
             ("menu-action-sidebar-monos", "new-mono"),
         ] {
             assert!(visual.debug_bounds(navigation).is_some());
@@ -1599,13 +1567,10 @@ mod tests {
             })
             .unwrap();
         for (action, navigation) in [
-            ("menu-action-sidebar-search", "sidebar-search-button"),
-            ("menu-action-sidebar-todos", "sidebar-navigation-To-dos"),
-            (
-                "menu-action-sidebar-automations",
-                "sidebar-navigation-Automations",
-            ),
-            ("menu-action-sidebar-inbox", "sidebar-navigation-Inbox"),
+            ("menu-action-sidebar-search", "sidebar-search-input"),
+            ("menu-action-sidebar-todos", "icon-rail-todos"),
+            ("menu-action-sidebar-automations", "icon-rail-automations"),
+            ("menu-action-sidebar-inbox", "icon-rail-inbox"),
             ("menu-action-sidebar-monos", "new-mono"),
         ] {
             let row = visual.debug_bounds(action).unwrap();

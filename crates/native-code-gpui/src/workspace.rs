@@ -138,6 +138,9 @@ pub(crate) struct Workspace {
     pub sidebar_bots_collapsed: bool,
     /// Projects whose thread group is collapsed in the unified sidebar.
     pub sidebar_collapsed_projects: HashSet<String>,
+    /// The unified sidebar's Unread tab: list only threads and Bots with
+    /// unseen activity, instead of everything.
+    pub sidebar_unread_only: bool,
     /// The inset right panel: open state, tab, width and tab order.
     pub right_panel_open: bool,
     pub right_panel_tab: crate::right_panel::RightTab,
@@ -378,6 +381,7 @@ impl Default for Workspace {
             sidebar_activity_visible: true,
             sidebar_bots_collapsed: false,
             sidebar_collapsed_projects: HashSet::new(),
+            sidebar_unread_only: false,
             right_panel_open: false,
             right_panel_tab: Default::default(),
             right_panel_width: crate::right_panel::WIDTH_DEFAULT,

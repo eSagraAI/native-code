@@ -154,7 +154,8 @@ impl Shell {
         }
     }
     pub(super) fn left_sidebar_width(&self, cx: &App) -> f32 {
-        self.project_rail_drawn_width()
+        self.icon_rail_drawn_width()
+            + self.project_rail_drawn_width()
             + if !self.session_sidebar_available(cx) {
                 0.
             } else {

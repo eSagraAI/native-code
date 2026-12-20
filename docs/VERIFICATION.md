@@ -27,6 +27,110 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 | Tests de navegador y bridge | `cargo test … -p native-code-core --profile native-dev -- browser::` | **OK** — 17 passed, incluidos los dos de integración con Edge real. |
 | Suite core completa | `cargo test … -p native-code-core --profile native-dev` | **917 passed, 1–2 failed** — fallos intermitentes solo en los tests live-Edge bajo carga paralela (`cli_bridge_drives_the_shared_browser_like_a_provider_turn`, `real_browser_end_to_end_fixture_workflow`), ambos en verde en aislamiento y en el filtro `browser::`; no bloquea la verificación funcional pero queda anotado. |
 
+## Memoria de Bots: estructura e índice FTS5 (2026-12-20)
+
+Memoria local-first con Markdown + metadatos, búsqueda híbrida derivada en
+SQLite FTS5, guardas de escritura y tools de memoria ampliadas.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** tras formatear. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK**. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (corregidos `collapsible_match`, `manual_range_contains`, y `importance`/`pin` en la validación de `api.rs`). |
+| Tests core completos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev` | **OK** — 921 passed, 0 failed, 2 ignored. |
+| Tests GPUI dirigidos | `cargo test … -p native-code-gpui --profile native-dev -- monos::` y `memory_actions_carry_metadata_pin_fit_and_ranked_search` | **OK** — 70 passed en el filtro; el test de memoria (validación numérica/booleana) corregido y en verde (1 passed). |
+
+No se reejecutó la suite completa de GPUI en esta pasada tras los ajustes de
+validación.
+
+## UI/UX OpenBot/MausBot-grade — fase P0 (2026-12-20)
+
+Fundación visual y personalidades para el chat de Bots en la rama
+`nc/native-1111977377332999-1797729807830`, sobre `dev` (7f4da5d, sin avanzar).
+Decisión de diseño aprobada: chrome estrictamente monocromo negro/gris/blanco
+(la paleta no cambia); el color y la vida se concentran en las mascotas de los
+Bots. No se tocó sidebar/rail (otro hilo), ni email, vault o sandbox.
+
+**Cambios.**
+- `crates/native-code-gpui/src/tokens.rs` (nuevo): tokens tipados — espaciado
+  2–32, radios 4–30 + pill, alturas de control 24/28/32/36/40, escala
+  tipográfica 12–24 con line-heights, duraciones 120/160/200/240/300 ms,
+  `PRESS_SCALE` 0.97 y easings `cubic-bezier(0.23,1,0.32,1)` /
+  `cubic-bezier(0.77,0,0.175,1)` sobre `reveal::bezier`. Las escalas son el
+  vocabulario compartido (pasos no adoptados llevan `#[allow(dead_code)]`
+  documentado, el mismo patrón que `mobile/mod.rs`); ya se usan en el composer
+  (`COMPOSER_RADIUS` = `radius::XL`), la tarjeta de pregunta (`RADIUS` =
+  `radius::LG`, `FADE` = `motion::SLOW`) y las primitivas.
+- `crates/native-code-gpui/src/primitives.rs` (nuevo): `keycap` estilo MausBot
+  (hairline + canto inferior + label semibold), `chip` de rol (usado en el
+  countdown de la tarjeta de pregunta), `skeleton` de carga (usado en el
+  greeting mono mientras carga el historial) y `working_dots` — tres bolitas
+  plush que saltan en secuencia (960 ms, stagger 135 ms) en el color del bot,
+  quietas con reduced-motion vía el reloj compartido de `pulse.rs`.
+- Mascotas plush procedural (`monos/avatar.rs` + `native-code-core`
+  `project_appearance.rs`): seis siluetas orgánicas nuevas (`blob`, `mochi`,
+  `bean`, `sprout`, `pebble`, `puff`) generadas como SVG en runtime — contorno
+  Catmull-Rom con wobble determinista por kind, panza más clara y cara por
+  estado (idle, thinking, working, waiting, blocked con ojos X, done con arcos
+  felices) — animadas con el mismo reloj de pulso que los avatares SVG
+  (respiración, bounce, tilt, shake, blink) y quietas con reduced-motion.
+  `MASCOTS` pasa de 10 a 16; `resolve_mascot` acepta los nuevos nombres;
+  `BOT_COLORS` + `bot_color(seed)` dan color vivo determinista por bot como
+  fallback cuando el color es 0. Los pickers de avatar (MonoMenu, Settings →
+  Bots, Appearance de proyecto) muestran los 16 en filas de 8.
+- `questions.rs`: keycaps con letra A–Z en las opciones (antes cuadrado
+  numérico); el teclado acepta letras además de los dígitos 1–9; el pie dice
+  «Press A–D to choose».
+- Composer: placeholder `Message <Bot>` en los chats mono (`render_mono`); el
+  composer clásico conserva «Ask, build, @ for references…» ahora como
+  `input::SESSION_PLACEHOLDER`.
+- `transcript.rs`: los `working_dots` en el color del bot acompañan al ticker
+  de actividad en la cabecera de turno mono mientras streamea.
+
+**Tests añadidos.** `tokens::tests` (4: órdenes/rangos, type scale, duraciones,
+endpoints y monotonicidad de easings), `primitives::tests` (3: keycaps A–Z,
+mapeo de teclas letras+dígitos, hops escalonados y reposo en fase 0),
+`monos::avatar::tests` (familia blob = roster core, contornos cerrados
+deterministas y distintos entre kinds, una cara por estado), core
+`project_appearance::tests` (blobs resuelven y conservan su nombre; colores
+deterministas, presets y con croma visible), `questions::tests`
+(`letter_keys_choose_their_keycap_option_and_numbers_still_work`) y
+`conversation::mono::tests` (`the_mono_composer_addresses_the_bot_by_name`).
+Expectativa actualizada: el test del MonoMenu ahora verifica dos filas de ocho
+mascots (antes una fila de diez).
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.1):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | OK |
+| Check | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --profile native-dev` | OK |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | OK (exit 0) |
+| Tests core | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev -- project_appearance` | **OK** — 8 passed, 0 failed. |
+| Tests GPUI dirigidos | `cargo test ... -p native-code-gpui --profile native-dev -- tokens:: primitives:: monos::avatar questions:: the_mono_composer` | **OK** — 15 passed, 0 failed (ajustado el test de la easing a su valor real ≈0.596 en x=0.5). |
+| Suite GPUI completa | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 958 passed, 0 failed (+ 3 passed del segundo binario de tests). |
+
+Prueba visual con instancia aislada/captura: **no ejecutada** en esta sesión
+(entorno sin ventana interactiva); queda pendiente para revisión humana.
+
+## Sidebar: rail de iconos + columna Bots/Hilos (2026-12-20)
+
+El layout Focused estrena un rail primario de 52 px con la marca, los destinos
+reales como iconos (Bots/Hilos, Search, Inbox, Email, To-dos, Artifacts,
+Automations y Settings al pie) y la columna secundaria con búsqueda, botón
+**New** y pestañas **All / Unread**, manteniendo la lista unificada de Bots y
+proyectos con sus hilos. El layout clásico conserva su rail de proyectos.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK**. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos (corregido `single_match` en `shell/icon_rail.rs`). |
+| Tests dirigidos del rail | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- icon_rail` | **OK** — 7 passed, 0 failed. |
+| Tests de sidebar/shell relacionados | `cargo test … -- sidebar` y `main_pane_covers_a_fixed_sidebar_with_a_clipped_fade` | **OK** — 50 passed en el filtro y el fallo detectado corregido: la rama redondeada contaba dos veces el ancho del rail (`shell/layout.rs`), el test vuelve a verde (1 passed). |
+
+No se ejecutó la suite completa de GPUI ni prueba visual en esta pasada.
+
 ## Email: rendimiento, imágenes, avatares y diseño (2026-12-20)
 
 Optimización a fondo del módulo de Email (`crates/native-code-core/src/email/`

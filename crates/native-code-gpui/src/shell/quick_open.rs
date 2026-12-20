@@ -160,7 +160,7 @@ mod tests {
                 .debug_bounds(if classic {
                     "sidebar-search-field"
                 } else {
-                    "sidebar-search-button"
+                    "icon-rail-search"
                 })
                 .unwrap();
             visual.simulate_click(search.center(), Default::default());

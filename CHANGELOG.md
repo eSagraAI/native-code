@@ -33,6 +33,70 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     autocompact y de compactación nativa end-to-end en `provider/compaction.rs`.
   - Limpiados scripts one-off de migración con rutas locales (no versionados).
 
+- **Memoria de Bots: estructura, índice FTS5, ranking, consolidación y tools**
+  (`nc/native-5769236755063674-1797730172396`):
+  - `MEMORY.md` sigue siendo Markdown plano con metadatos `@key:value`
+    opcionales (compatible con archivos y ediciones manuales): `kind` (fact,
+    preference, decision, project, procedure), `scope` (bot, project, topic),
+    `source` (user, bot, file, web, email, system), `tags`, `importance` 0–10,
+    `pin` y `created`/`until`; ids derivados estables y historial de líneas
+    tachadas.
+  - Pipeline de escritura: neutraliza tags forjados, rechaza instrucciones
+    embebidas de fuentes no confiables, redacta secretos y normaliza espacios;
+    detección de duplicados/contradicciones por similitud; `memory.add`/
+    `replace` admiten metadatos, `memory.pin` alterna fijado, `memory.remove`
+    y `memory.fit` compactan al presupuesto (200 líneas / 24 KiB con archivo
+    de consolidación acotado).
+  - Índice SQLite FTS5 derivado (no fuente de verdad): búsqueda híbrida
+    ordenada por texto + recencia + importancia + tags, límite configurable
+    (1–50), `last_used` solo en el índice; borrar el índice no pierde datos.
+  - Contexto de prompt estable para caché (sin reloj en `within_budget`),
+    diario y memoria revisados; tools/guía de los Bots actualizadas
+    (`mono/api.rs`, `mono/bridge.rs`, `tool/presentation.rs`) y host GPUI
+    (`monos/host.rs`) con validación estricta de campos; tests nuevos en
+    `mono/memory/{meta,index}.rs`, `mono/tests_memory.rs` y `monos/tests.rs`.
+
+- **UI/UX OpenBot/MausBot-grade — fase P0: fundación visual, mascotas plush,
+  keycaps y composer con personalidad** (`nc/native-1111977377332999-…`):
+  chrome estrictamente monocromo negro/gris/blanco (sin cambios en la
+  paleta); el color y la vida se concentran en las mascotas de los Bots.
+  - **Tokens de diseño tipados** (`crates/native-code-gpui/src/tokens.rs`):
+    escala de espaciado 2–32, radios 4–30 + pill, alturas de control
+    24/28/32/36/40, escala tipográfica 12–24 con sus line-heights, duraciones
+    120/160/200/240/300 ms, `PRESS_SCALE` 0.97 y las easings estándar
+    `cubic-bezier(0.23,1,0.32,1)` / `cubic-bezier(0.77,0,0.175,1)` sobre
+    `reveal::bezier`. Tests de orden, rangos, endpoints y monotonicidad.
+  - **Primitivas reutilizables** (`primitives.rs`): `keycap` estilo MausBot
+    (borde hairline + canto inferior + label semibold), `chip` de rol,
+    `skeleton` de carga que respira en el reloj compartido y se quieta con
+    reduced-motion, y `working_dots`: tres bolitas plush que saltan en
+    secuencia (960 ms, stagger 135 ms) en el color del bot.
+  - **Mascotas plush procedural** (`monos/avatar.rs` + core
+    `project_appearance.rs`): seis siluetas orgánicas nuevas — `blob`,
+    `mochi`, `bean`, `sprout`, `pebble`, `puff` — dibujadas como SVG
+    generado en tiempo de ejecución (contorno Catmull-Rom con wobble
+    determinista por kind, panza más clara y cara por estado: idle,
+    thinking, working, waiting, blocked y done con ojos X, arcos felices,
+    ceños y bocas propias). Se animan con el mismo reloj de pulso que los
+    avatares SVG (respiración, bounce, tilt, shake, blink) y se quietan con
+    reduced-motion. `MASCOTS` pasa de 10 a 16 entradas; `resolve_mascot`
+    acepta los nuevos nombres; `BOT_COLORS` + `bot_color(seed)` dan un color
+    vivo determinista por bot como fallback. Los pickers de avatar
+    (MonoMenu, Settings → Bots y Appearance de proyecto) muestran los 16 en
+    filas de 8 y siguen funcionando.
+  - **Tarjetas de pregunta con keycaps A/B/C/D** (`questions.rs`): las
+    opciones llevan keycap con letra (A–Z) en lugar del cuadrado numérico;
+    el teclado acepta letras además de los dígitos 1–9 de antes, y el pie
+    dice «Press A–D to choose».
+  - **Composer con copy humano**: el chat de un Bot muestra el placeholder
+    `Message <Bot>` (p. ej. `Message Brody`); el composer clásico conserva
+    «Ask, build, @ for references…» (`input::SESSION_PLACEHOLDER`).
+  - **Dots de «working» en el chat del Bot** (`transcript.rs`): la cabecera
+    de turno mono muestra las bolitas plush en el color del bot junto al
+    ticker de actividad mientras streamea.
+
+### Añadido (anterior)
+
 - **Email: rendimiento, imágenes, avatares y diseño premium** (`nc/email-perf`):
   - **Rendimiento**: pool de conexiones IMAP reutilizable (el primer `fetch_body`
     paga el handshake TCP+TLS+LOGIN; los siguientes reutilizan la sesión viva
@@ -142,6 +206,27 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Navegación izquierda en rail de iconos + columna Bots/Hilos** (layout
+  Focused, redondeado y boxy): nueva columna primaria de 52 px
+  (`shell/icon_rail.rs`) con la marca de Native Code arriba y los destinos
+  reales de la app como iconos — Bots/Hilos (alterna la columna secundaria,
+  `⌘B`), Search (`⌘K`), Inbox, Email, To-dos, Artifacts, Automations y
+  Settings al pie (`⌘,`) — con tooltip, estado activo monocromo (píldora +
+  barra), insignias de contador (To-dos, Artifacts) y punto de no leídos
+  (Inbox). Los destinos respetan los mismos interruptores del menú Sidebar
+  options que antes. La columna secundaria gana cabecera propia: campo de
+  búsqueda que filtra Bots, hilos y proyectos (comparte la query que ya
+  filtraba la lista), botón **New** (`⌘T`) y pestañas **All / Unread** con
+  contador; «Unread» lista solo hilos con turno terminado sin ver y Bots con
+  respuestas sin leer, oculta los grupos de proyecto vacíos y persiste en
+  `Workspace::sidebar_unread_only`. Las filas de navegación con etiqueta del
+  sidebar (New/Inbox/Email/…) se retiran de la lista: sus destinos viven ahora
+  en el rail y la cabecera. El layout clásico no cambia (conserva su project
+  rail con modo compacto de 48 px); el peek de la columna colapsada, el handle
+  de redimensión, `navigation_width` y el auto-hide por ancho (`fit_sidebar`)
+  se ajustan para contar los 52 px del rail. Tests nuevos en
+  `shell/icon_rail_tests.rs` y expectativas actualizadas en los tests de
+  sidebar existentes.
 - **Sidebar principal unificado: Bots globales y proyectos con sus hilos**:
   el sidebar izquierdo deja de depender del selector de proyecto de la
   cabecera (desaparecen el botón y el menú `Switch project`, `Switch worktree`,
