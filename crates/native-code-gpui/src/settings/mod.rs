@@ -1197,10 +1197,17 @@ impl Render for SettingsView {
                                         d.px_8().pt_8().pb_16()
                                     }
                                 })
-                                .child(widgets::page_header(
-                                    self.section.label(),
-                                    self.section.description(),
-                                ))
+                                .child(if self.section == Section::Connectors {
+                                    widgets::page_header_hero(
+                                        self.section.label(),
+                                        self.section.description(),
+                                    )
+                                } else {
+                                    widgets::page_header(
+                                        self.section.label(),
+                                        self.section.description(),
+                                    )
+                                })
                                 .children(page),
                         )
                         .into_any_element(),

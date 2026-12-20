@@ -1,16 +1,28 @@
-//! Settings → Connectors: connected apps (Composio + direct MCP), the
-//! Vault-backed Composio API key, direct-MCP detection and per-app backend
+//! Settings → Connectors: a catalog of connected apps (Composio + direct MCP),
+//! the Vault-backed Composio API key, direct-MCP detection and per-app backend
 //! choice. All network/Vault work runs on the background executor; the page
 //! keeps a snapshot of app statuses and never holds the key beyond the input.
 use super::super::widgets::{note, primary_button, secondary_button, status_badge};
-use super::super::{Section, SettingsView};
+use super::super::{Section, SettingsEvent, SettingsView};
 use crate::input::Input;
+use crate::popover::{Align, Anchor, AnchorSlot, Side, popover};
+use crate::pulse::{self, Rate};
 use crate::theme::*;
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Task, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, Context, Div, ElementId, Entity, FontWeight, Hsla, KeyDownEvent, Render,
+    SharedString, Stateful, Task, Window, div, img, prelude::*, px, rgb, svg,
+};
 use native_code_core::connectors::{
     self, AppView, Backend, BackendPreference, CATEGORIES, ConnectOutcome, ConnectorsService,
     Snapshot,
 };
+use std::collections::HashMap;
+use std::f32::consts::TAU;
+use std::time::Duration;
+
+/// Apps shown per category before "See all" narrows the catalog to that
+/// category. Keeping sections short makes the default view scannable.
+pub(crate) const SECTION_PREVIEW_LIMIT: usize = 4;
 
 #[derive(Default)]
 pub(crate) struct ConnectorsState {
@@ -18,10 +30,21 @@ pub(crate) struct ConnectorsState {
     pub loading: bool,
     pub loaded: bool,
     pub busy: Option<String>,
+    /// App whose card should show the busy spinner, when an app action runs.
+    pub busy_app: Option<String>,
     pub notice: Option<(String, bool)>,
+    /// Per-card error from the last failed action, cleared on the next action.
+    pub card_error: Option<(String, String)>,
     pub error: Option<String>,
     pub query: String,
     pub category: String,
+    /// App id whose connection-actions popover is open, if any.
+    pub open_menu: Option<String>,
+    pub menu_anchors: HashMap<String, AnchorSlot>,
+    /// Measured catalog width, for the two-column → one-column breakpoint.
+    pub catalog_anchor: AnchorSlot,
+    /// Last successful "Test key" answer (e.g. "… (2582 toolkits available).").
+    pub composio_validated: Option<String>,
     pub generation: u64,
     pub task: Option<Task<()>>,
     pub oauth_url: Option<String>,
@@ -33,28 +56,447 @@ fn service() -> Option<std::sync::Arc<ConnectorsService>> {
 
 fn field_spec(key: &str) -> (&'static str, &'static str, bool) {
     match key {
-        "connectors-filter" => ("Filter apps", "Search apps", false),
+        "connectors-filter" => ("Search apps", "Search apps, categories or actions", false),
         "connectors-composio-key" => ("Composio API key", "Paste Composio API key", true),
         _ => ("Value", "Value", false),
     }
 }
 
-fn monogram_tile(app: &AppView) -> AnyElement {
-    let tint: gpui::Hsla = rgb(app.accent).into();
+/// AA-friendly green ink for connected/validated labels in both themes.
+fn ok_ink() -> Hsla {
+    if is_light() {
+        rgb(0x047857).into()
+    } else {
+        status_ok()
+    }
+}
+
+/// Ink for filled primary buttons (the button paints with inverted content).
+fn primary_ink() -> Hsla {
+    let mut ink = shell_fill();
+    ink.a = 1.;
+    ink
+}
+
+fn activated(event: &KeyDownEvent) -> bool {
+    matches!(event.keystroke.key.as_str(), "enter" | "space" | " ")
+}
+
+struct ConnectorsTooltip(String);
+
+impl Render for ConnectorsTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(pane_fill())
+            .border_1()
+            .border_color(content(0.15))
+            .text_size(px(11.5))
+            .line_height(px(16.))
+            .text_color(content(1.))
+            .child(self.0.clone())
+    }
+}
+
+fn tooltip(
+    text: impl Into<String>,
+) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| ConnectorsTooltip(text.clone())).into()
+}
+
+/// Adds keyboard activation (Enter/Space), a visible focus ring and the click
+/// handler to a stateful button. Buttons should carry a 1px border so the
+/// focus ring does not shift layout.
+fn activate_on_key<F>(
+    element: Stateful<Div>,
+    cx: &mut Context<SettingsView>,
+    handle: F,
+) -> Stateful<Div>
+where
+    F: Fn(&mut SettingsView, &mut Context<SettingsView>) + Clone + 'static,
+{
+    let click = handle.clone();
+    element
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .focus(|s| s.border_color(accent_color()))
+        .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            if activated(event) {
+                handle(this, cx);
+                cx.stop_propagation();
+            }
+        }))
+}
+
+fn spinner_icon(id: impl Into<ElementId>, color: Hsla, side: f32) -> impl IntoElement {
+    pulse::looping(id, Duration::from_millis(900), Rate::Smooth, move |phase| {
+        icon("refresh-cw", side)
+            .text_color(color)
+            .with_transformation(gpui::Transformation::rotate(gpui::percentage(phase)))
+    })
+}
+
+fn skeleton_bar(id: impl Into<ElementId>, width: f32, height: f32) -> impl IntoElement {
+    pulse::looping(id, Duration::from_millis(1600), Rate::Half, move |phase| {
+        let alpha = 0.05 + 0.035 * (0.5 - 0.5 * (phase * TAU).cos());
+        div()
+            .w(px(width))
+            .h(px(height))
+            .rounded(px(5.))
+            .bg(content(alpha))
+    })
+}
+
+fn skeleton_tile(id: impl Into<ElementId>) -> impl IntoElement {
+    pulse::looping(id, Duration::from_millis(1600), Rate::Half, move |phase| {
+        let alpha = 0.05 + 0.035 * (0.5 - 0.5 * (phase * TAU).cos());
+        div()
+            .size(px(40.))
+            .flex_shrink_0()
+            .rounded(px(11.))
+            .bg(content(alpha))
+    })
+}
+
+/// Parsed "2582" from "Composio API key is valid (2582 toolkits available).".
+fn toolkit_count(message: &str) -> Option<String> {
+    let words: Vec<&str> = message
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .find(|pair| pair[1].eq_ignore_ascii_case("toolkits"))
+        .map(|pair| pair[0].to_owned())
+}
+
+fn brand_mark(app_id: &str) -> Option<(&'static str, bool)> {
+    let (path, monochrome) = match app_id {
+        "github" => ("connectors/github.svg", true),
+        "notion" => ("connectors/notion.svg", true),
+        "vercel" => ("connectors/vercel.svg", true),
+        "gmail" => ("connectors/gmail.svg", false),
+        "googlecalendar" => ("connectors/googlecalendar.svg", false),
+        "googledrive" => ("connectors/googledrive.svg", false),
+        "googledocs" => ("connectors/googledocs.svg", false),
+        "googlesheets" => ("connectors/googlesheets.svg", false),
+        "slack" => ("connectors/slack.svg", false),
+        "microsoft_365" => ("connectors/microsoft_365.svg", false),
+        "discord" => ("connectors/discord.svg", false),
+        "linear" => ("connectors/linear.svg", false),
+        "jira" => ("connectors/jira.svg", false),
+        "trello" => ("connectors/trello.svg", false),
+        "asana" => ("connectors/asana.svg", false),
+        "clickup" => ("connectors/clickup.svg", false),
+        "figma" => ("connectors/figma.svg", false),
+        "dropbox" => ("connectors/dropbox.svg", false),
+        "box" => ("connectors/box.svg", false),
+        "stripe" => ("connectors/stripe.svg", false),
+        "paypal" => ("connectors/paypal.svg", false),
+        "quickbooks" => ("connectors/quickbooks.svg", false),
+        "hubspot" => ("connectors/hubspot.svg", false),
+        "salesforce" => ("connectors/salesforce.svg", false),
+        "zendesk" => ("connectors/zendesk.svg", false),
+        "intercom" => ("connectors/intercom.svg", false),
+        "zoom" => ("connectors/zoom.svg", false),
+        "confluence" => ("connectors/confluence.svg", false),
+        "bitbucket" => ("connectors/bitbucket.svg", false),
+        "sentry" => ("connectors/sentry.svg", false),
+        "supabase" => ("connectors/supabase.svg", false),
+        "todoist" => ("connectors/todoist.svg", false),
+        "airtable" => ("connectors/airtable.svg", false),
+        "calendly" => ("connectors/calendly.svg", false),
+        _ => return None,
+    };
+    Some((path, monochrome))
+}
+
+/// The app's brand logo on a neutral tile; unknown/future apps fall back to a
+/// quiet monogram with the app's initial.
+fn app_icon(app: &AppView) -> AnyElement {
+    let mark = match brand_mark(&app.id) {
+        Some((path, true)) => svg()
+            .path(path)
+            .size(px(22.))
+            .text_color(content(0.95))
+            .flex_shrink_0()
+            .into_any_element(),
+        Some((path, false)) => img(path).size(px(22.)).flex_shrink_0().into_any_element(),
+        None => {
+            let initial = app
+                .name
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .or_else(|| app.monogram.chars().next())
+                .unwrap_or('?')
+                .to_uppercase()
+                .next()
+                .unwrap_or('?');
+            div()
+                .text_size(px(16.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(0.8))
+                .child(initial.to_string())
+                .into_any_element()
+        }
+    };
     div()
-        .size(px(32.))
+        .size(px(40.))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(11.))
         .border_1()
-        .border_color(tint.opacity(0.35))
-        .bg(tint.opacity(if is_light() { 0.14 } else { 0.18 }))
-        .text_size(px(if app.monogram.len() > 1 { 10. } else { 13. }))
-        .font_weight(FontWeight::SEMIBOLD)
+        .border_color(content(0.09))
+        .bg(content(0.045))
+        .child(mark)
+        .into_any_element()
+}
+
+fn app_status_detail(app: &AppView) -> Option<String> {
+    if !app.connected {
+        return None;
+    }
+    match app.effective_backend {
+        Some(Backend::Direct) => Some("Direct MCP".into()),
+        Some(Backend::Composio) => {
+            let base = match app.composio_account.as_deref() {
+                Some(account) if !account.is_empty() => format!("Composio · {account}"),
+                _ => "Composio".into(),
+            };
+            Some(if app.fallback {
+                format!("{base} · fallback")
+            } else {
+                base
+            })
+        }
+        None => None,
+    }
+}
+
+fn backend_line_text(app: &AppView) -> String {
+    match (app.effective_backend, app.fallback) {
+        (Some(Backend::Direct), _) => "Backend: Direct MCP".to_owned(),
+        (Some(Backend::Composio), true) => {
+            "Backend: Composio (automatic fallback; direct MCP unavailable)".to_owned()
+        }
+        (Some(Backend::Composio), false) => "Backend: Composio".to_owned(),
+        (None, _) => "Backend: not available yet".to_owned(),
+    }
+}
+
+/// One category section of the catalog: id, visible label and matching apps.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CatalogSection {
+    pub id: String,
+    pub label: String,
+    pub apps: Vec<AppView>,
+}
+
+pub(crate) fn matches_query(app: &AppView, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    [
+        app.id.as_str(),
+        app.name.as_str(),
+        app.description.as_str(),
+        app.category.as_str(),
+        app.category_label.as_str(),
+        app.composio_slug.as_str(),
+    ]
+    .iter()
+    .any(|value| value.to_lowercase().contains(&query))
+}
+
+pub(crate) fn normalize_category(category: &str) -> String {
+    let category = category.trim();
+    if category.is_empty() || category == "all" || !CATEGORIES.iter().any(|(id, _)| *id == category)
+    {
+        "all".to_owned()
+    } else {
+        category.to_owned()
+    }
+}
+
+pub(crate) fn filter_catalog(apps: &[AppView], query: &str, category: &str) -> Vec<AppView> {
+    let category = normalize_category(category);
+    apps.iter()
+        .filter(|app| category == "all" || app.category == category)
+        .filter(|app| matches_query(app, query))
+        .cloned()
+        .collect()
+}
+
+/// Groups apps into sections in catalog order (categories without matches are
+/// omitted) and appends any future unknown category at the end.
+pub(crate) fn group_sections(apps: Vec<AppView>) -> Vec<CatalogSection> {
+    let mut sections: Vec<CatalogSection> = Vec::new();
+    for (id, label) in CATEGORIES.iter().skip(1) {
+        let matched: Vec<AppView> = apps
+            .iter()
+            .filter(|app| app.category == *id)
+            .cloned()
+            .collect();
+        if !matched.is_empty() {
+            sections.push(CatalogSection {
+                id: (*id).to_owned(),
+                label: (*label).to_owned(),
+                apps: matched,
+            });
+        }
+    }
+    let mut others: Vec<String> = Vec::new();
+    for app in &apps {
+        if !CATEGORIES.iter().any(|(id, _)| *id == app.category) && !others.contains(&app.category)
+        {
+            others.push(app.category.clone());
+        }
+    }
+    for category in others {
+        let matched: Vec<AppView> = apps
+            .iter()
+            .filter(|app| app.category == category)
+            .cloned()
+            .collect();
+        let label = matched
+            .first()
+            .map(|app| app.category_label.clone())
+            .unwrap_or_else(|| "Other".into());
+        sections.push(CatalogSection {
+            id: category,
+            label,
+            apps: matched,
+        });
+    }
+    sections
+}
+
+/// Chip counts: "All" plus one entry per known category for the apps in scope.
+pub(crate) fn category_counts(apps: &[AppView]) -> Vec<(&'static str, &'static str, usize)> {
+    CATEGORIES
+        .iter()
+        .map(|(id, label)| {
+            let count = if *id == "all" {
+                apps.len()
+            } else {
+                apps.iter().filter(|app| app.category == *id).count()
+            };
+            (*id, *label, count)
+        })
+        .collect()
+}
+
+fn popover_action(
+    id: impl Into<ElementId>,
+    selector: String,
+    label: impl Into<SharedString>,
+    icon_path: &'static str,
+    danger: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    let tint = if danger { status_fail() } else { content(0.8) };
+    div()
+        .id(id)
+        .debug_selector(move || selector.clone())
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .h(px(32.))
+        .px_2()
+        .rounded_lg()
+        .border_1()
+        .border_color(content(0.0))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(tint)
-        .child(app.monogram.clone())
+        .when(disabled, |d| d.opacity(0.4))
+        .when(!disabled, |d| {
+            d.cursor_pointer().hover(|s| s.bg(content(0.07)))
+        })
+        .focus(|s| s.border_color(accent_color()))
+        .child(icon(icon_path, 14.).text_color(if danger { status_fail() } else { content(0.55) }))
+        .child(label)
+}
+
+fn backend_option(
+    app_id: &str,
+    preference: BackendPreference,
+    selected: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    let selector = format!("settings-connectors-backend-{}-{}", app_id, preference.id());
+    div()
+        .id(SharedString::from(format!(
+            "connectors-backend-{}-{}",
+            app_id,
+            preference.id()
+        )))
+        .debug_selector(move || selector.clone())
+        .role(gpui::Role::Button)
+        .aria_label(format!("Backend preference: {}", preference.label()))
+        .aria_selected(selected)
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .h(px(28.))
+        .rounded_md()
+        .border_1()
+        .border_color(content(if selected { 0.2 } else { 0.06 }))
+        .when(selected, |d| d.bg(content(0.1)).text_color(content(1.)))
+        .when(!selected, |d| {
+            d.text_color(content(0.55))
+                .hover(|s| s.bg(content(0.05)).text_color(content(0.9)))
+        })
+        .when(disabled, |d| d.opacity(0.5))
+        .focus(|s| s.border_color(accent_color()))
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .child(preference.label())
+}
+
+fn mode_card(id: &'static str, title: &'static str, description: &'static str) -> AnyElement {
+    let selector = format!("settings-connectors-mode-{id}");
+    div()
+        .debug_selector(move || selector.clone())
+        .flex_1()
+        .min_w(px(180.))
+        .rounded_lg()
+        .border_1()
+        .border_color(content(0.06))
+        .bg(content(0.02))
+        .px_3()
+        .py_2()
+        .child(
+            div()
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(0.85))
+                .child(title),
+        )
+        .child(
+            div()
+                .mt(px(2.))
+                .text_size(px(11.))
+                .line_height(px(15.))
+                .text_color(content(0.45))
+                .child(description),
+        )
         .into_any_element()
 }
 
@@ -70,6 +512,10 @@ impl SettingsView {
         self.connectors.task = None;
         self.connectors.loading = false;
         self.connectors.busy = None;
+        self.connectors.busy_app = None;
+        self.connectors.open_menu = None;
+        self.connectors.card_error = None;
+        self.connectors.menu_anchors.clear();
         if let Some(input) = self.fields.get("connectors-composio-key") {
             input.update(cx, |input, cx| input.set_text(String::new(), cx));
         }
@@ -112,7 +558,7 @@ impl SettingsView {
                 let (label, placeholder, secret) = field_spec(key);
                 let input = cx.new(|cx| {
                     let mut input = Input::field(label, placeholder, content(0.35), cx);
-                    input.set_font_size(12.);
+                    input.set_font_size(if key == "connectors-filter" { 13. } else { 12. });
                     input.set_secret(secret);
                     input
                 });
@@ -135,21 +581,22 @@ impl SettingsView {
         }
     }
 
+    /// The masked Composio API key field.
     fn connectors_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let input = self.connectors_input(key, cx);
         let selector = format!("settings-{key}");
         div()
             .debug_selector(move || selector.clone())
-            .w(px(260.))
+            .w(px(220.))
             .max_w_full()
-            .h(px(30.))
+            .h(px(32.))
             .flex()
             .items_center()
-            .rounded_md()
+            .rounded_lg()
             .border_1()
             .border_color(content(0.12))
             .bg(content(0.03))
-            .px(px(8.))
+            .px(px(10.))
             .child(input)
             .into_any_element()
     }
@@ -164,6 +611,26 @@ impl SettingsView {
     fn connectors_clear_key(&mut self, cx: &mut Context<Self>) {
         if let Some(input) = self.fields.get("connectors-composio-key") {
             input.update(cx, |input, cx| input.set_text(String::new(), cx));
+        }
+    }
+
+    fn connectors_clear_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(input) = self.fields.get("connectors-filter") {
+            input.update(cx, |input, cx| input.set_text(String::new(), cx));
+        }
+        self.connectors.query.clear();
+        cx.notify();
+    }
+
+    fn connectors_clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.connectors.category.clear();
+        self.connectors_clear_search(cx);
+    }
+
+    fn connectors_open_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section != section {
+            self.select_section(section, cx);
+            cx.emit(SettingsEvent::Section(section));
         }
     }
 
@@ -187,6 +654,9 @@ impl SettingsView {
             return;
         }
         self.connectors.busy = Some("Saving Composio API key in the Vault…".into());
+        self.connectors.busy_app = None;
+        self.connectors.card_error = None;
+        self.connectors.composio_validated = None;
         self.connectors.notice = None;
         cx.notify();
         let generation = self.connectors.generation;
@@ -223,6 +693,8 @@ impl SettingsView {
             return;
         };
         self.connectors.busy = Some("Testing the Composio API key…".into());
+        self.connectors.busy_app = None;
+        self.connectors.card_error = None;
         self.connectors.notice = None;
         cx.notify();
         let generation = self.connectors.generation;
@@ -237,7 +709,56 @@ impl SettingsView {
                 }
                 this.connectors.busy = None;
                 match result {
-                    Ok(message) => this.connectors_set_notice(message, false),
+                    Ok(message) => {
+                        this.connectors.composio_validated = Some(message.clone());
+                        this.connectors_set_notice(message, false);
+                    }
+                    Err(error) => {
+                        this.connectors.composio_validated = None;
+                        this.connectors_set_notice(error, true);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn forget_composio_key(&mut self, cx: &mut Context<Self>) {
+        if self.connectors.busy.is_some() {
+            return;
+        }
+        let Some(service) = service() else {
+            self.connectors_set_notice("The connectors service is not available.", true);
+            cx.notify();
+            return;
+        };
+        self.connectors.busy = Some("Removing the Composio API key from the Vault…".into());
+        self.connectors.busy_app = None;
+        self.connectors.card_error = None;
+        self.connectors.open_menu = None;
+        self.connectors.notice = None;
+        cx.notify();
+        let generation = self.connectors.generation;
+        let work = cx
+            .background_executor()
+            .spawn(async move { service.forget_composio_key() });
+        self.connectors.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connectors.generation != generation {
+                    return;
+                }
+                this.connectors.busy = None;
+                match result {
+                    Ok(()) => {
+                        this.connectors.composio_validated = None;
+                        this.connectors.oauth_url = None;
+                        this.connectors_set_notice(
+                            "Composio API key removed from the Vault.",
+                            false,
+                        );
+                        this.refresh_connectors(cx);
+                    }
                     Err(error) => this.connectors_set_notice(error, true),
                 }
                 cx.notify();
@@ -255,9 +776,13 @@ impl SettingsView {
             return;
         };
         self.connectors.busy = Some(format!("Starting the connection for {app_id}…"));
+        self.connectors.busy_app = Some(app_id.clone());
+        self.connectors.card_error = None;
+        self.connectors.open_menu = None;
         self.connectors.notice = None;
         cx.notify();
         let generation = self.connectors.generation;
+        let error_app = app_id.clone();
         let work = cx
             .background_executor()
             .spawn(async move { service.connect(&app_id) });
@@ -268,6 +793,7 @@ impl SettingsView {
                     return;
                 }
                 this.connectors.busy = None;
+                this.connectors.busy_app = None;
                 match result {
                     Ok(ConnectOutcome::Direct { detail, .. }) => {
                         this.connectors_set_notice(detail, false);
@@ -286,7 +812,10 @@ impl SettingsView {
                         );
                         this.refresh_connectors(cx);
                     }
-                    Err(error) => this.connectors_set_notice(error, true),
+                    Err(error) => {
+                        this.connectors.card_error = Some((error_app.clone(), error.clone()));
+                        this.connectors_set_notice(error, true);
+                    }
                 }
                 cx.notify();
             });
@@ -303,9 +832,13 @@ impl SettingsView {
             return;
         };
         self.connectors.busy = Some(format!("Disconnecting {app_id} from Composio…"));
+        self.connectors.busy_app = Some(app_id.clone());
+        self.connectors.card_error = None;
+        self.connectors.open_menu = None;
         self.connectors.notice = None;
         cx.notify();
         let generation = self.connectors.generation;
+        let error_app = app_id.clone();
         let work = cx
             .background_executor()
             .spawn(async move { service.disconnect(&app_id) });
@@ -316,6 +849,7 @@ impl SettingsView {
                     return;
                 }
                 this.connectors.busy = None;
+                this.connectors.busy_app = None;
                 match result {
                     Ok(0) => this.connectors_set_notice(
                         "No active Composio connection to remove for this app.",
@@ -326,7 +860,10 @@ impl SettingsView {
                         this.connectors_set_notice("Disconnected from Composio.", false);
                         this.refresh_connectors(cx);
                     }
-                    Err(error) => this.connectors_set_notice(error, true),
+                    Err(error) => {
+                        this.connectors.card_error = Some((error_app.clone(), error.clone()));
+                        this.connectors_set_notice(error, true);
+                    }
                 }
                 cx.notify();
             });
@@ -343,9 +880,13 @@ impl SettingsView {
             return;
         };
         self.connectors.busy = Some(format!("Testing {app_id}…"));
+        self.connectors.busy_app = Some(app_id.clone());
+        self.connectors.card_error = None;
+        self.connectors.open_menu = None;
         self.connectors.notice = None;
         cx.notify();
         let generation = self.connectors.generation;
+        let error_app = app_id.clone();
         let work = cx
             .background_executor()
             .spawn(async move { service.test(&app_id) });
@@ -356,9 +897,13 @@ impl SettingsView {
                     return;
                 }
                 this.connectors.busy = None;
+                this.connectors.busy_app = None;
                 match result {
                     Ok(message) => this.connectors_set_notice(message, false),
-                    Err(error) => this.connectors_set_notice(error, true),
+                    Err(error) => {
+                        this.connectors.card_error = Some((error_app.clone(), error.clone()));
+                        this.connectors_set_notice(error, true);
+                    }
                 }
                 cx.notify();
             });
@@ -380,7 +925,16 @@ impl SettingsView {
             return;
         };
         self.connectors.notice = None;
+        self.connectors.card_error = None;
+        self.connectors.open_menu = None;
+        self.connectors.busy = Some(format!(
+            "Switching {app_id} backend to {}…",
+            preference.label()
+        ));
+        self.connectors.busy_app = Some(app_id.clone());
+        cx.notify();
         let generation = self.connectors.generation;
+        let error_app = app_id.clone();
         let work = cx
             .background_executor()
             .spawn(async move { service.set_preference(&app_id, preference) });
@@ -390,6 +944,8 @@ impl SettingsView {
                 if this.connectors.generation != generation {
                     return;
                 }
+                this.connectors.busy = None;
+                this.connectors.busy_app = None;
                 match result {
                     Ok(()) => {
                         this.connectors_set_notice(
@@ -398,7 +954,10 @@ impl SettingsView {
                         );
                         this.refresh_connectors(cx);
                     }
-                    Err(error) => this.connectors_set_notice(error, true),
+                    Err(error) => {
+                        this.connectors.card_error = Some((error_app.clone(), error.clone()));
+                        this.connectors_set_notice(error, true);
+                    }
                 }
                 cx.notify();
             });
@@ -407,31 +966,123 @@ impl SettingsView {
 
     fn connectors_notice_banner(&self) -> Option<AnyElement> {
         let (message, error) = self.connectors.notice.clone()?;
+        let tint = if error { status_fail() } else { status_ok() };
         Some(
             div()
+                .id("connectors-notice")
+                .debug_selector(|| "settings-connectors-notice".into())
+                .role(if error {
+                    gpui::Role::Alert
+                } else {
+                    gpui::Role::Status
+                })
                 .mb_4()
                 .rounded_lg()
                 .border_1()
-                .border_color(if error {
-                    rgb(0xf87171).opacity(0.4)
-                } else {
-                    rgb(0x34d399).opacity(0.35)
-                })
-                .bg(if error {
-                    rgb(0xf87171).opacity(0.08)
-                } else {
-                    rgb(0x34d399).opacity(0.08)
-                })
+                .border_color(tint.opacity(0.35))
+                .bg(tint.opacity(0.08))
                 .px_3()
                 .py_2()
                 .text_size(px(12.))
                 .line_height(px(18.))
-                .text_color(if error {
-                    rgb(0xf87171).into()
-                } else {
-                    content(0.8)
-                })
+                .text_color(if error { tint } else { content(0.8) })
                 .child(message)
+                .into_any_element(),
+        )
+    }
+
+    fn connectors_busy_banner(&self) -> Option<AnyElement> {
+        let busy = self.connectors.busy.clone()?;
+        Some(
+            div()
+                .id("connectors-busy")
+                .debug_selector(|| "settings-connectors-busy".into())
+                .role(gpui::Role::Status)
+                .mb_4()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(content(0.08))
+                .bg(content(0.025))
+                .px_3()
+                .py_2()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(content(0.65))
+                .child(spinner_icon("connectors-busy-spinner", content(0.65), 13.))
+                .child(busy)
+                .into_any_element(),
+        )
+    }
+
+    fn connectors_snapshot_error(&self, error: &str, cx: &mut Context<Self>) -> AnyElement {
+        let retry = secondary_button("connectors-retry", "Try again", false, false)
+            .debug_selector(|| "settings-connectors-retry".into())
+            .child("Try again");
+        let retry = activate_on_key(retry, cx, |this, cx| this.refresh_connectors(cx));
+        div()
+            .id("connectors-snapshot-error")
+            .debug_selector(|| "settings-connectors-snapshot-error".into())
+            .role(gpui::Role::Alert)
+            .mb_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(status_fail().opacity(0.35))
+            .bg(status_fail().opacity(0.08))
+            .px_3()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(icon("alert-circle", 15.).text_color(status_fail()))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(status_fail())
+                    .child(error.to_owned()),
+            )
+            .child(retry)
+            .into_any_element()
+    }
+
+    fn connectors_oauth_banner(&self) -> Option<AnyElement> {
+        let url = self.connectors.oauth_url.clone()?;
+        let open_url = url.clone();
+        Some(
+            div()
+                .debug_selector(|| "settings-connectors-oauth".into())
+                .mb_4()
+                .flex()
+                .items_center()
+                .gap_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(content(0.1))
+                .bg(content(0.03))
+                .px_3()
+                .py_2()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(content(0.65))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .child(format!("OAuth link: {url}")),
+                )
+                .child(
+                    secondary_button("connectors-open-oauth", "Open in browser", false, false)
+                        .debug_selector(|| "settings-connectors-open-oauth".into())
+                        .child(icon("external-link", 13.))
+                        .child("Open in browser")
+                        .on_click(move |_, _, cx| cx.open_url(&open_url)),
+                )
                 .into_any_element(),
         )
     }
@@ -444,52 +1095,186 @@ impl SettingsView {
             .unwrap_or_else(ConnectorsService::default_snapshot);
         let key_saved = snapshot.composio_key_saved;
         let busy = self.connectors.busy.is_some();
+        let validation = self.connectors.composio_validated.clone();
+        let validated = key_saved && (snapshot.composio_ready || validation.is_some());
+        let badge_label = if let Some(message) = validation.as_deref() {
+            match toolkit_count(message) {
+                Some(count) => format!("Validated · {count} toolkits"),
+                None => "Validated".into(),
+            }
+        } else if key_saved && snapshot.composio_ready {
+            "Validated".into()
+        } else if key_saved {
+            "Saved in Vault".into()
+        } else {
+            "Not configured".into()
+        };
+        let badge_tint = if validated {
+            ok_ink()
+        } else if key_saved {
+            status_warn()
+        } else {
+            content(0.5)
+        };
+        let badge = status_badge(badge_label, badge_tint, validated);
         let key_field = self.connectors_field("connectors-composio-key", cx);
         let save = primary_button("connectors-composio-save", "Save key", busy)
             .debug_selector(|| "settings-connectors-save".into())
-            .child("Save key")
-            .when(!busy, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.save_composio_key(cx)))
-            })
-            .into_any_element();
+            .border_1()
+            .border_color(content(0.0))
+            .child("Save key");
+        let save = if busy {
+            save
+        } else {
+            activate_on_key(save, cx, |this, cx| this.save_composio_key(cx))
+                .focus(|s| s.bg(content(0.8)).border_color(accent_color()))
+        };
         let test = secondary_button("connectors-composio-test", "Test", false, busy)
             .debug_selector(|| "settings-connectors-test".into())
-            .child("Test")
-            .when(!busy, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.test_composio_key(cx)))
-            })
-            .into_any_element();
-        let badge = if key_saved {
-            status_badge("Saved in Vault", status_ok(), true)
+            .child("Test");
+        let test = if busy {
+            test.opacity(0.4)
         } else {
-            status_badge("Not configured", content(0.5), false)
+            activate_on_key(test, cx, |this, cx| this.test_composio_key(cx))
         };
-        let mut children = vec![self.row(
-            Some("connectors-composio-key"),
+        let forget = secondary_button(
+            "connectors-composio-forget",
+            "Forget key",
             true,
-            "Composio API key",
-            Some(
-                "Stored in the encrypted Vault as \"Composio API key\" and never shown in clear. Unlock Settings → Vault to use it after a restart."
-                    .into(),
-            ),
-            vec![badge, key_field, save, test],
-        )];
+            busy || !key_saved,
+        )
+        .debug_selector(|| "settings-connectors-forget".into())
+        .child("Forget key")
+        .tooltip(tooltip("Remove the saved key from the Vault"));
+        let forget = if busy || !key_saved {
+            forget
+        } else {
+            activate_on_key(forget, cx, |this, cx| this.forget_composio_key(cx))
+        };
+        let mut children: Vec<AnyElement> = Vec::new();
+        children.push(
+            div()
+                .relative()
+                .debug_selector(|| "settings-row-connectors-composio-key".into())
+                .child(self.reveal_probe("connectors-composio-key"))
+                .when(self.flashing(Some("connectors-composio-key")), |d| {
+                    d.bg(content(0.05))
+                })
+                .px_4()
+                .py_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .line_height(px(19.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(content(1.))
+                                        .child("Composio API key"),
+                                )
+                                .child(badge),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(19.5))
+                                .text_color(content(0.45))
+                                .child(
+                                    "Stored in the encrypted Vault as \"Composio API key\" and never shown in clear. Unlock Settings → Vault to use it after a restart.",
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(key_field)
+                        .child(save)
+                        .child(test)
+                        .child(forget),
+                )
+                .when_some(validation, |d, message| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "settings-connectors-validated".into())
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(ok_ink())
+                            .child(message),
+                    )
+                })
+                .into_any_element(),
+        );
         if let Some(error) = snapshot.composio_error.clone() {
-            children.push(
-                div()
-                    .px_4()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(content(0.05))
-                    .text_size(px(12.))
-                    .text_color(rgb(0xf87171))
-                    .child(error)
-                    .into_any_element(),
-            );
+            let vault_issue = error.to_lowercase().contains("vault");
+            let tint = if vault_issue {
+                status_warn()
+            } else {
+                status_fail()
+            };
+            let mut error_row = div()
+                .id("connectors-composio-error")
+                .debug_selector(|| "settings-connectors-composio-error".into())
+                .role(gpui::Role::Alert)
+                .mx_4()
+                .mb_4()
+                .rounded_lg()
+                .border_1()
+                .border_color(tint.opacity(0.35))
+                .bg(tint.opacity(0.08))
+                .px_3()
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(icon("alert-circle", 15.).text_color(tint))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(content(0.75))
+                        .child(error),
+                );
+            if vault_issue {
+                let open = secondary_button("connectors-open-vault", "Open Vault", false, busy)
+                    .debug_selector(|| "settings-connectors-open-vault".into())
+                    .child("Open Vault");
+                let open = if busy {
+                    open.opacity(0.4)
+                } else {
+                    activate_on_key(open, cx, |this, cx| {
+                        this.connectors_open_section(Section::Vault, cx)
+                    })
+                };
+                error_row = error_row.child(open);
+            }
+            children.push(error_row.into_any_element());
         }
-        children.push(note(
-            "Composio is the default aggregator for most apps. Get an API key at dashboard.composio.dev and paste it above; it is sent only to backend.composio.dev.",
-        ));
+        children.push(
+            div()
+                .border_t_1()
+                .border_color(content(0.05))
+                .child(note(
+                    "Composio is the default aggregator for most apps. Get an API key at dashboard.composio.dev and paste it above; it is sent only to backend.composio.dev.",
+                ))
+                .into_any_element(),
+        );
         self.group(
             Some("connectors-composio"),
             false,
@@ -512,12 +1297,12 @@ impl SettingsView {
         let direct = snapshot.direct;
         let busy = self.connectors.busy.is_some();
         let github_badge = if direct.github_ready {
-            status_badge("Detected", status_ok(), true)
+            status_badge("Ready", ok_ink(), true)
         } else {
             status_badge("Not detected", content(0.5), false)
         };
         let google_badge = if direct.google_ready {
-            status_badge("Detected", status_ok(), true)
+            status_badge("Ready", ok_ink(), true)
         } else {
             status_badge("Not detected", content(0.5), false)
         };
@@ -536,17 +1321,21 @@ impl SettingsView {
         let refresh = secondary_button("connectors-redetect", "Re-detect", false, busy)
             .debug_selector(|| "settings-connectors-redetect".into())
             .child(icon("refresh-cw", 14.))
-            .child("Re-detect")
-            .when(!busy, |button| {
-                button.on_click(cx.listener(|this, _, _, cx| this.refresh_connectors(cx)))
-            })
-            .into_any_element();
+            .child("Re-detect");
+        let refresh = if busy {
+            refresh.opacity(0.4)
+        } else {
+            activate_on_key(refresh, cx, |this, cx| this.refresh_connectors(cx))
+        };
         self.group(
             Some("connectors-direct"),
             false,
             "Direct MCP detection",
-            Some("Local credentials Native Code can use without Composio. When missing, apps fall back to Composio.".into()),
-            Some(refresh),
+            Some(
+                "Local credentials Native Code can use without Composio. When missing, apps fall back to Composio."
+                    .into(),
+            ),
+            Some(refresh.into_any_element()),
             vec![
                 div()
                     .debug_selector(|| "settings-connectors-direct-github".into())
@@ -568,11 +1357,395 @@ impl SettingsView {
                         vec![google_badge],
                     ))
                     .into_any_element(),
-                note(
-                    "GitHub direct uses `gh auth token` or GITHUB_PERSONAL_ACCESS_TOKEN / GITHUB_TOKEN / GH_TOKEN with the official remote GitHub MCP server. Google Workspace direct uses workspace-mcp (`uvx workspace-mcp`) with GOOGLE_OAUTH_CLIENT_ID + GOOGLE_OAUTH_CLIENT_SECRET or ~/.config/workspace-mcp/client_secret.json.",
-                ),
+                div()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(content(0.05))
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(mode_card(
+                        "auto",
+                        "Auto",
+                        "Prefers direct MCP when local credentials are ready; otherwise falls back to Composio.",
+                    ))
+                    .child(mode_card(
+                        "direct",
+                        "Direct MCP",
+                        "Uses local credentials only: GitHub via gh/token, Google via workspace-mcp.",
+                    ))
+                    .child(mode_card(
+                        "composio",
+                        "Composio",
+                        "Always uses your Composio account and API key.",
+                    ))
+                    .into_any_element(),
+                div()
+                    .border_t_1()
+                    .border_color(content(0.05))
+                    .child(note(
+                        "GitHub direct uses `gh auth token` or GITHUB_PERSONAL_ACCESS_TOKEN / GITHUB_TOKEN / GH_TOKEN with the official remote GitHub MCP server. Google Workspace direct uses workspace-mcp (`uvx workspace-mcp`) with GOOGLE_OAUTH_CLIENT_ID + GOOGLE_OAUTH_CLIENT_SECRET or ~/.config/workspace-mcp/client_secret.json.",
+                    ))
+                    .into_any_element(),
             ],
         )
+    }
+
+    fn connectors_search_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let input = self.connectors_input("connectors-filter", cx);
+        let has_query = !self.connectors.query.trim().is_empty();
+        let clear = div()
+            .id("connectors-search-clear")
+            .debug_selector(|| "settings-connectors-clear-search".into())
+            .role(gpui::Role::Button)
+            .aria_label("Clear app search")
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.0))
+            .text_color(content(0.45))
+            .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+            .tooltip(tooltip("Clear search"))
+            .child(icon("x", 12.));
+        let clear = activate_on_key(clear, cx, |this, cx| this.connectors_clear_search(cx));
+        div()
+            .debug_selector(|| "settings-connectors-filter".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(42.))
+            .min_w(px(220.))
+            .flex_1()
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.1))
+            .bg(content(0.03))
+            .pl(px(14.))
+            .pr(px(8.))
+            .child(icon("search-01", 16.).text_color(content(0.42)))
+            .child(div().min_w_0().flex_1().child(input))
+            .when(has_query, |d| d.child(clear))
+            .into_any_element()
+    }
+
+    fn connectors_add_custom_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = div()
+            .id("connectors-add-custom")
+            .debug_selector(|| "settings-connectors-add-custom".into())
+            .role(gpui::Role::Button)
+            .aria_label("Add a custom MCP connector in Settings → MCP")
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .h(px(42.))
+            .px(px(16.))
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.1))
+            .bg(content(0.02))
+            .text_size(px(12.5))
+            .line_height(px(16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(content(0.72))
+            .hover(|s| {
+                s.bg(content(0.08))
+                    .text_color(content(1.))
+                    .border_color(content(0.18))
+            })
+            .tooltip(tooltip("Connect custom MCP servers in Settings → MCP"))
+            .child(icon("plus", 14.).text_color(content(0.6)))
+            .child("Add custom");
+        activate_on_key(button, cx, |this, cx| {
+            this.connectors_open_section(Section::Mcp, cx)
+        })
+        .into_any_element()
+    }
+
+    fn connectors_loading_skeleton(&self, cols: u16) -> AnyElement {
+        let cards: Vec<AnyElement> = (0..4)
+            .map(|ix| {
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(content(0.07))
+                    .bg(content(0.02))
+                    .px_3()
+                    .py_3()
+                    .child(skeleton_tile(SharedString::from(format!(
+                        "connectors-skeleton-tile-{ix}"
+                    ))))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(skeleton_bar(
+                                SharedString::from(format!("connectors-skeleton-name-{ix}")),
+                                128.,
+                                9.,
+                            ))
+                            .child(skeleton_bar(
+                                SharedString::from(format!("connectors-skeleton-desc-{ix}")),
+                                190.,
+                                8.,
+                            )),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .id("connectors-loading")
+            .debug_selector(|| "settings-connectors-loading".into())
+            .role(gpui::Role::Status)
+            .aria_label("Checking apps and connections")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(content(0.5))
+                    .child("Checking apps and connections…"),
+            )
+            .child(div().grid().grid_cols(cols).gap_3().children(cards))
+            .into_any_element()
+    }
+
+    fn connectors_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.connectors.query.trim().to_owned();
+        let active_category = normalize_category(&self.connectors.category);
+        let detail = if !query.is_empty() {
+            format!("No apps match \"{query}\". Try another name, category or action.")
+        } else if active_category != "all" {
+            "No apps are available in this category yet.".to_owned()
+        } else {
+            "No apps are available in the catalog yet.".to_owned()
+        };
+        let mut clear = secondary_button("connectors-empty-clear", "Clear search", false, false)
+            .debug_selector(|| "settings-connectors-clear-filters".into())
+            .child("Clear search");
+        clear = activate_on_key(clear, cx, |this, cx| this.connectors_clear_filters(cx));
+        div()
+            .id("connectors-empty")
+            .debug_selector(|| "settings-connectors-empty".into())
+            .role(gpui::Role::Status)
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .rounded_xl()
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.02))
+            .px_6()
+            .py_10()
+            .child(
+                div()
+                    .size(px(38.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(content(0.08))
+                    .bg(content(0.03))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("search-01", 18.).text_color(content(0.45))),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(0.9))
+                    .child("No apps found"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(content(0.45))
+                    .text_center()
+                    .child(detail),
+            )
+            .child(div().mt_1().child(clear))
+            .into_any_element()
+    }
+
+    fn connectors_card_menu(
+        &mut self,
+        app: &AppView,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let anchor = self
+            .connectors
+            .menu_anchors
+            .entry(app.id.clone())
+            .or_default()
+            .clone();
+        let weak = cx.weak_entity();
+        let open_id = app.id.clone();
+        let mut children: Vec<AnyElement> = Vec::new();
+        children.push(
+            div()
+                .px_1()
+                .pb_1()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .line_height(px(17.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(content(1.))
+                        .child(app.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(content(0.5))
+                        .child(backend_line_text(app)),
+                )
+                .when_some(
+                    app.composio_account
+                        .clone()
+                        .filter(|_| app.composio_connected),
+                    |d, account| {
+                        d.child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .line_height(px(15.))
+                                .text_color(content(0.45))
+                                .child(format!("Account: {account}")),
+                        )
+                    },
+                )
+                .into_any_element(),
+        );
+        let test = popover_action(
+            SharedString::from(format!("connectors-menu-test-{}", app.id)),
+            format!("settings-connectors-test-{}", app.id),
+            "Test connection",
+            "test-tube",
+            false,
+            busy,
+        );
+        let test = if busy {
+            test
+        } else {
+            let id = app.id.clone();
+            activate_on_key(test, cx, move |this, cx| {
+                this.connectors_test_app(id.clone(), cx)
+            })
+        };
+        children.push(test.into_any_element());
+        let show_disconnect = app.connected
+            && (app.effective_backend == Some(Backend::Composio) || app.composio_connected);
+        if show_disconnect {
+            let label = if app.effective_backend == Some(Backend::Composio) {
+                "Disconnect"
+            } else {
+                "Disconnect Composio"
+            };
+            let disconnect = popover_action(
+                SharedString::from(format!("connectors-menu-disconnect-{}", app.id)),
+                format!("settings-connectors-disconnect-{}", app.id),
+                label,
+                "logout-01",
+                true,
+                busy,
+            );
+            let disconnect = if busy {
+                disconnect
+            } else {
+                let id = app.id.clone();
+                activate_on_key(disconnect, cx, move |this, cx| {
+                    this.connectors_disconnect(id.clone(), cx)
+                })
+            };
+            children.push(disconnect.into_any_element());
+        }
+        if app.direct_supported {
+            let mut choices: Vec<AnyElement> = Vec::new();
+            for preference in BackendPreference::ALL {
+                let selected = app.preference == preference;
+                let option = backend_option(&app.id, preference, selected, busy);
+                let option = if busy {
+                    option
+                } else {
+                    let id = app.id.clone();
+                    activate_on_key(option, cx, move |this, cx| {
+                        this.connectors_set_backend(id.clone(), preference, cx)
+                    })
+                };
+                choices.push(option.into_any_element());
+            }
+            children.push(
+                div()
+                    .mt_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(content(0.06))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_1()
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.45))
+                            .child("Backend preference"),
+                    )
+                    .child(div().flex().items_center().gap_1().children(choices))
+                    .child(
+                        div()
+                            .px_1()
+                            .text_size(px(10.5))
+                            .line_height(px(15.))
+                            .text_color(content(0.4))
+                            .child(
+                                "Auto prefers direct MCP when ready and falls back to Composio.",
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        popover(
+            SharedString::from(format!("connectors-card-menu-{}", app.id)),
+            Anchor::Slot(anchor),
+        )
+        .side(Side::Bottom)
+        .align(Align::End)
+        .width(260.)
+        .max_height(380.)
+        .padding(6.)
+        .on_dismiss(move |_, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                if this.connectors.open_menu.as_deref() == Some(open_id.as_str()) {
+                    this.connectors.open_menu = None;
+                    cx.notify();
+                }
+            });
+        })
+        .child(div().flex().flex_col().gap(px(2.)).children(children))
+        .into_any_element()
     }
 
     fn connectors_app_card(
@@ -581,246 +1754,566 @@ impl SettingsView {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = app.id.clone();
-        let badge = if app.connected {
-            status_badge(app.status_label(), status_ok(), true)
-        } else {
-            status_badge(app.status_label(), content(0.5), false)
-        };
+        let app_id = app.id.clone();
+        let busy_here = busy && self.connectors.busy_app.as_deref() == Some(app.id.as_str());
+        let open = self.connectors.open_menu.as_deref() == Some(app.id.as_str());
+        let card_error = self
+            .connectors
+            .card_error
+            .as_ref()
+            .filter(|(id, _)| id == &app.id)
+            .map(|(_, message)| message.clone());
+        let anchor = self
+            .connectors
+            .menu_anchors
+            .entry(app.id.clone())
+            .or_default()
+            .clone();
         let status_selector = format!("settings-connectors-status-{}", app.id);
-        let mut header = div()
+        let card_selector = format!("settings-connectors-app-{}", app.id);
+        let status_area = if app.connected {
+            let pill = div()
+                .id(SharedString::from(format!(
+                    "connectors-status-btn-{}",
+                    app.id
+                )))
+                .role(gpui::Role::Button)
+                .aria_label(format!(
+                    "{}: {}. Open connection actions.",
+                    app.name,
+                    app.status_label()
+                ))
+                .aria_expanded(open)
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(30.))
+                .px(px(11.))
+                .rounded_full()
+                .border_1()
+                .border_color(ok_ink().opacity(0.35))
+                .bg(ok_ink().opacity(if is_light() { 0.1 } else { 0.12 }))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ok_ink())
+                .child(anchor.probe())
+                .when(busy_here, |d| {
+                    d.opacity(0.7)
+                        .child(spinner_icon(
+                            SharedString::from(format!("connectors-card-spin-{}", app.id)),
+                            ok_ink(),
+                            13.,
+                        ))
+                        .child("Working…")
+                })
+                .when(!busy_here, |d| {
+                    d.hover(|s| {
+                        s.bg(ok_ink().opacity(if is_light() { 0.16 } else { 0.18 }))
+                            .border_color(ok_ink().opacity(0.55))
+                    })
+                    .tooltip(tooltip("Manage connection, test or switch backend"))
+                    .child(icon("check", 13.).text_color(ok_ink()))
+                    .child("Connected")
+                    .child(icon("chevron-down-hi", 12.).text_color(ok_ink().opacity(0.75)))
+                });
+            let pill = if busy_here || busy {
+                pill.when(busy && !busy_here, |d| d.opacity(0.6))
+            } else {
+                let id = app_id.clone();
+                activate_on_key(pill, cx, move |this, cx| {
+                    this.connectors.open_menu =
+                        if this.connectors.open_menu.as_deref() == Some(id.as_str()) {
+                            None
+                        } else {
+                            Some(id.clone())
+                        };
+                    cx.notify();
+                })
+            };
+            div()
+                .relative()
+                .debug_selector(move || status_selector.clone())
+                .flex()
+                .items_center()
+                .child(pill)
+                .into_any_element()
+        } else {
+            let connect_label = if busy_here {
+                format!("Connecting {}", app.name)
+            } else {
+                format!("Connect {}", app.name)
+            };
+            let connect = primary_button(
+                SharedString::from(format!("connectors-connect-{}", app.id)),
+                connect_label,
+                busy,
+            )
+            .rounded_full()
+            .h(px(30.))
+            .px(px(12.))
+            .gap(px(4.))
+            .border_1()
+            .border_color(content(0.0))
+            .debug_selector({
+                let selector = format!("settings-connectors-connect-{}", app.id);
+                move || selector.clone()
+            })
+            .when(busy_here, |d| {
+                d.child(spinner_icon(
+                    SharedString::from(format!("connectors-connect-spin-{}", app.id)),
+                    primary_ink(),
+                    12.,
+                ))
+                .child("Connecting…")
+            })
+            .when(!busy_here, |d| {
+                d.child(icon("plus", 12.).text_color(primary_ink()))
+                    .child("Connect")
+            });
+            let connect = if busy {
+                connect
+            } else {
+                let id = app_id.clone();
+                activate_on_key(connect, cx, move |this, cx| {
+                    this.connectors_connect(id.clone(), cx)
+                })
+                .focus(|s| s.bg(content(0.8)).border_color(accent_color()))
+            };
+            let menu = div()
+                .id(SharedString::from(format!("connectors-menu-{}", app.id)))
+                .debug_selector({
+                    let selector = format!("settings-connectors-menu-{}", app.id);
+                    move || selector.clone()
+                })
+                .role(gpui::Role::Button)
+                .aria_label(format!("More actions for {}", app.name))
+                .aria_expanded(open)
+                .relative()
+                .size(px(30.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(content(0.1))
+                .bg(content(0.02))
+                .text_color(content(0.55))
+                .hover(|s| {
+                    s.bg(content(0.08))
+                        .border_color(content(0.18))
+                        .text_color(content(1.))
+                })
+                .tooltip(tooltip("Connection actions"))
+                .child(anchor.probe())
+                .child(icon("more-horizontal", 14.).text_color(content(0.55)));
+            let menu = if busy {
+                menu.opacity(0.5)
+            } else {
+                let id = app_id.clone();
+                activate_on_key(menu, cx, move |this, cx| {
+                    this.connectors.open_menu =
+                        if this.connectors.open_menu.as_deref() == Some(id.as_str()) {
+                            None
+                        } else {
+                            Some(id.clone())
+                        };
+                    cx.notify();
+                })
+            };
+            div()
+                .relative()
+                .debug_selector(move || status_selector.clone())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(connect)
+                .when(!busy_here, |d| d.child(menu))
+                .into_any_element()
+        };
+        let mut right = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(4.))
+            .child(status_area);
+        if let Some(detail) = app_status_detail(app) {
+            right = right.child(
+                div()
+                    .max_w(px(180.))
+                    .truncate()
+                    .text_size(px(10.5))
+                    .line_height(px(14.))
+                    .text_color(content(0.45))
+                    .child(detail),
+            );
+        }
+        let top_row = div()
             .flex()
             .items_center()
             .gap_3()
-            .child(monogram_tile(app))
+            .min_w_0()
+            .child(app_icon(app))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
                     .child(
                         div()
+                            .truncate()
                             .text_size(px(13.))
+                            .line_height(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(content(1.))
+                            .text_color(content(0.96))
                             .child(app.name.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(content(0.45))
-                            .child(app.category_label.clone()),
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(content(0.48))
+                            .child(app.description.clone()),
                     ),
-            );
-        header = header.child(
-            div()
-                .debug_selector(move || status_selector.clone())
-                .child(badge),
-        );
-
-        let mut card = div()
+            )
+            .child(right);
+        div()
             .id(SharedString::from(format!("connectors-app-{}", app.id)))
-            .debug_selector({
-                let id = app.id.clone();
-                move || format!("settings-connectors-app-{id}")
-            })
-            .w(px(300.))
-            .min_w(px(250.))
-            .max_w_full()
+            .debug_selector(move || card_selector.clone())
+            .relative()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_2()
             .rounded_xl()
             .border_1()
-            .border_color(content(0.1))
-            .bg(content(0.03))
-            .p_4()
-            .child(header)
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(content(0.55))
-                    .child(app.description.clone()),
-            );
-
-        let backend_line = match (app.effective_backend, app.fallback) {
-            (Some(Backend::Direct), _) => "Backend: Direct MCP".to_owned(),
-            (Some(Backend::Composio), true) => {
-                "Backend: Composio (automatic fallback; direct MCP unavailable)".to_owned()
-            }
-            (Some(Backend::Composio), false) => "Backend: Composio".to_owned(),
-            (None, _) => "Backend: not available yet".to_owned(),
-        };
-        card = card.child(
-            div()
-                .text_size(px(11.))
-                .text_color(content(0.5))
-                .child(backend_line),
-        );
-        if let Some(account) = app
-            .composio_account
-            .as_ref()
-            .filter(|_| app.composio_connected)
-        {
-            card = card.child(
-                div()
-                    .truncate()
-                    .text_size(px(11.))
-                    .text_color(content(0.45))
-                    .child(format!("Composio account: {account}")),
-            );
-        }
-
-        if app.direct_supported {
-            let mut choices = Vec::new();
-            for preference in BackendPreference::ALL {
-                let selected = app.preference == preference;
-                let app_id = app.id.clone();
-                choices.push(
+            .border_color(content(0.09))
+            .bg(content(0.025))
+            .px_3()
+            .py_3()
+            .hover(|s| s.border_color(content(0.18)).bg(content(0.04)))
+            .child(top_row)
+            .when_some(card_error, |d, error| {
+                d.child(
                     div()
-                        .id(SharedString::from(format!(
-                            "connectors-backend-{}-{}",
-                            app.id,
-                            preference.id()
-                        )))
+                        .id(SharedString::from(format!("connectors-error-{}", app.id)))
                         .debug_selector({
-                            let id = app.id.clone();
-                            let pref = preference.id();
-                            move || format!("settings-connectors-backend-{id}-{pref}")
+                            let selector = format!("settings-connectors-error-{}", app.id);
+                            move || selector.clone()
                         })
-                        .role(gpui::Role::Button)
-                        .aria_label(format!("{} backend: {}", app.name, preference.label()))
-                        .aria_selected(selected)
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(content(if selected { 0.2 } else { 0.06 }))
-                        .when(selected, |d| d.bg(content(0.08)).text_color(content(1.)))
-                        .when(!selected, |d| d.text_color(content(0.55)))
-                        .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(content(0.05))))
+                        .role(gpui::Role::Alert)
+                        .flex()
+                        .items_start()
+                        .gap_2()
                         .text_size(px(11.))
-                        .child(preference.label())
-                        .when(!busy, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.connectors_set_backend(app_id.clone(), preference, cx)
-                            }))
-                        }),
+                        .line_height(px(15.))
+                        .text_color(status_fail())
+                        .child(icon("alert-circle", 13.).text_color(status_fail()))
+                        .child(div().min_w_0().flex_1().line_clamp(2).child(error)),
+                )
+            })
+            .when(open, |d| d.child(self.connectors_card_menu(app, busy, cx)))
+            .into_any_element()
+    }
+
+    fn connectors_catalog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let initial_loading = self.connectors.loading && self.connectors.snapshot.is_none();
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(ConnectorsService::default_snapshot);
+        let busy = self.connectors.busy.is_some();
+        let has_query = !self.connectors.query.trim().is_empty();
+        let active_category = normalize_category(&self.connectors.category);
+        let query_apps = filter_catalog(&snapshot.apps, &self.connectors.query, "all");
+        let filtered = filter_catalog(&snapshot.apps, &self.connectors.query, &active_category);
+        let total = snapshot.apps.len();
+        let filtered_count = filtered.len();
+        let sections = group_sections(filtered);
+        let counts = category_counts(&query_apps);
+        let cols: u16 = match self.connectors.catalog_anchor.get() {
+            Some(bounds) if bounds.size.width < px(720.) => 1,
+            _ => 2,
+        };
+        let anchor = self.connectors.catalog_anchor.clone();
+        let weak = cx.weak_entity();
+        let width_probe = gpui::canvas(
+            move |bounds, window, _| {
+                let two_cols = bounds.size.width >= px(720.);
+                let changed = anchor
+                    .get()
+                    .is_none_or(|old| (old.size.width >= px(720.)) != two_cols);
+                anchor.set(Some(bounds));
+                if changed {
+                    let weak = weak.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let toolbar = div()
+            .debug_selector(|| "settings-connectors-toolbar".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .child(self.connectors_search_bar(cx))
+            .child(self.connectors_add_custom_button(cx))
+            .into_any_element();
+        let mut body: Vec<AnyElement> = Vec::new();
+        if initial_loading {
+            body.push(self.connectors_loading_skeleton(cols));
+        } else {
+            let matching_categories = counts
+                .iter()
+                .filter(|(id, _, count)| *id != "all" && *count > 0)
+                .count();
+            let show_chips = !has_query || matching_categories > 1;
+            if show_chips {
+                let mut chips: Vec<AnyElement> = Vec::new();
+                for (id, label, count) in counts.clone() {
+                    if has_query && id != "all" && count == 0 {
+                        continue;
+                    }
+                    let selected = active_category == id;
+                    let selector = format!("settings-connectors-category-{id}");
+                    let chip = div()
+                        .id(SharedString::from(format!("connectors-chip-{id}")))
+                        .debug_selector(move || selector.clone())
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Filter by {label}: {count} apps"))
+                        .aria_selected(selected)
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if selected {
+                            content(0.0)
+                        } else {
+                            content(0.09)
+                        })
+                        .when(selected, |d| {
+                            d.bg(content(0.92)).text_color(background_base())
+                        })
+                        .when(!selected, |d| {
+                            d.bg(content(0.02))
+                                .text_color(content(0.62))
+                                .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+                        })
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label)
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(if selected {
+                                    background_base().opacity(0.65)
+                                } else {
+                                    content(0.38)
+                                })
+                                .child(count.to_string()),
+                        );
+                    let id_owned = id.to_owned();
+                    let chip = activate_on_key(chip, cx, move |this, cx| {
+                        this.connectors.category = id_owned.clone();
+                        cx.notify();
+                    })
+                    .when(selected, |d| {
+                        d.focus(|s| s.bg(content(0.82)).border_color(accent_color()))
+                    });
+                    chips.push(chip.into_any_element());
+                }
+                body.push(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(chips)
+                        .into_any_element(),
                 );
             }
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
+            if has_query || active_category != "all" {
+                let clear_inline = secondary_button(
+                    "connectors-clear-filters-inline",
+                    "Clear filters",
+                    false,
+                    false,
+                )
+                .debug_selector(|| "settings-connectors-clear-filters-inline".into())
+                .child("Clear filters");
+                let clear_inline = activate_on_key(clear_inline, cx, |this, cx| {
+                    this.connectors_clear_filters(cx)
+                });
+                body.push(
+                    div()
+                        .id("connectors-summary")
+                        .debug_selector(|| "settings-connectors-summary".into())
+                        .role(gpui::Role::Status)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(content(0.45))
+                        .child(format!("Showing {} of {} apps", filtered_count, total))
+                        .child(clear_inline)
+                        .into_any_element(),
+                );
+            }
+            if sections.is_empty() {
+                body.push(self.connectors_empty_state(cx));
+            } else {
+                let capped = active_category == "all" && !has_query;
+                let mut section_els: Vec<AnyElement> = Vec::new();
+                for section in sections {
+                    let total_in_section = section.apps.len();
+                    let visible: Vec<AppView> = if capped {
+                        section
+                            .apps
+                            .iter()
+                            .take(SECTION_PREVIEW_LIMIT)
+                            .cloned()
+                            .collect()
+                    } else {
+                        section.apps.clone()
+                    };
+                    let section_id = section.id.clone();
+                    let count_selector = format!("settings-connectors-count-{section_id}");
+                    let see_all_selector = format!("settings-connectors-see-all-{section_id}");
+                    let is_active = active_category == section_id;
+                    let see_all_label = if is_active {
+                        "‹ All apps"
+                    } else {
+                        "See all ›"
+                    };
+                    let see_all = div()
+                        .id(SharedString::from(format!(
+                            "connectors-see-all-{section_id}"
+                        )))
+                        .debug_selector(move || see_all_selector.clone())
+                        .role(gpui::Role::Button)
+                        .aria_label(if is_active {
+                            format!("Show all categories instead of {}", section.label)
+                        } else {
+                            format!("Show all {} apps", section.label)
+                        })
+                        .flex()
+                        .items_center()
+                        .h(px(26.))
+                        .px_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(content(0.0))
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(content(0.55))
+                        .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
+                        .child(see_all_label);
+                    let next_category = if is_active {
+                        "all".to_owned()
+                    } else {
+                        section_id.clone()
+                    };
+                    let see_all = activate_on_key(see_all, cx, move |this, cx| {
+                        this.connectors.category = next_category.clone();
+                        cx.notify();
+                    });
+                    let header = div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .line_height(px(20.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(content(0.95))
+                                        .child(section.label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(move || count_selector.clone())
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(content(0.42))
+                                        .child(total_in_section.to_string()),
+                                ),
+                        )
+                        .child(see_all);
+                    let grid_cols = if visible.len() == 1 { 1 } else { cols };
+                    let cards: Vec<AnyElement> = visible
+                        .iter()
+                        .map(|app| self.connectors_app_card(app, busy, cx))
+                        .collect();
+                    let grid_selector = format!("settings-connectors-grid-{section_id}");
+                    let section_selector = format!("settings-connectors-section-{section_id}");
+                    section_els.push(
                         div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(content(0.45))
-                            .child("Backend"),
-                    )
-                    .child(div().flex().gap_1().children(choices)),
-            );
+                            .debug_selector(move || section_selector.clone())
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(header)
+                            .child(
+                                div()
+                                    .debug_selector(move || grid_selector.clone())
+                                    .grid()
+                                    .grid_cols(grid_cols)
+                                    .gap_3()
+                                    .children(cards),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                body.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_7()
+                        .children(section_els)
+                        .into_any_element(),
+                );
+            }
         }
-
-        let mut actions = Vec::new();
-        if app.connected && app.effective_backend == Some(Backend::Composio) {
-            let disconnect_id = id.clone();
-            actions.push(
-                secondary_button(
-                    SharedString::from(format!("connectors-disconnect-{}", app.id)),
-                    "Disconnect",
-                    true,
-                    busy,
-                )
-                .debug_selector({
-                    let id = app.id.clone();
-                    move || format!("settings-connectors-disconnect-{id}")
-                })
-                .child("Disconnect")
-                .when(!busy, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.connectors_disconnect(disconnect_id.clone(), cx)
-                    }))
-                })
-                .into_any_element(),
-            );
-        } else if app.connected && app.composio_connected {
-            let disconnect_id = id.clone();
-            actions.push(
-                secondary_button(
-                    SharedString::from(format!("connectors-disconnect-{}", app.id)),
-                    "Disconnect Composio",
-                    true,
-                    busy,
-                )
-                .debug_selector({
-                    let id = app.id.clone();
-                    move || format!("settings-connectors-disconnect-{id}")
-                })
-                .child("Disconnect Composio")
-                .when(!busy, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.connectors_disconnect(disconnect_id.clone(), cx)
-                    }))
-                })
-                .into_any_element(),
-            );
-        }
-        if !app.connected {
-            let connect_id = id.clone();
-            actions.push(
-                primary_button(
-                    SharedString::from(format!("connectors-connect-{}", app.id)),
-                    "Connect",
-                    busy,
-                )
-                .debug_selector({
-                    let id = app.id.clone();
-                    move || format!("settings-connectors-connect-{id}")
-                })
-                .child("Connect")
-                .when(!busy, |button| {
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.connectors_connect(connect_id.clone(), cx)
-                    }))
-                })
-                .into_any_element(),
-            );
-        }
-        let test_id = id.clone();
-        actions.push(
-            secondary_button(
-                SharedString::from(format!("connectors-test-{}", app.id)),
-                "Test",
-                false,
-                busy,
-            )
-            .debug_selector({
-                let id = app.id.clone();
-                move || format!("settings-connectors-test-{id}")
-            })
-            .child("Test")
-            .when(!busy, |button| {
-                button.on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.connectors_test_app(test_id.clone(), cx)
-                    }),
-                )
-            })
-            .into_any_element(),
-        );
-        card = card.child(
-            div()
-                .mt_1()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .children(actions),
-        );
-        card.into_any_element()
+        div()
+            .relative()
+            .pt_8()
+            .child(width_probe)
+            .child(self.reveal_probe("connectors-apps"))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(toolbar)
+            .children(body)
+            .into_any_element()
     }
 
     pub(in crate::settings) fn connectors_page(
@@ -832,13 +2325,19 @@ impl SettingsView {
             Some("connectors-enabled"),
             true,
             "Connector tools for agents",
-            Some("Opt-in. Offer the connected-app tools to threads and Bots. Thread and Bot overrides live in Computer Use.".into()),
+            Some(
+                "Opt-in. Offer the connected-app tools to threads and Bots. Thread and Bot overrides live in Computer Use."
+                    .into(),
+            ),
             None,
             vec![self.row(
                 Some("connectors-enabled"),
                 true,
                 "Offer connectors tools to agents",
-                Some("Agents can list apps, search actions and execute them after your confirmation for writes, sends and deletes.".into()),
+                Some(
+                    "Agents can list apps, search actions and execute them after your confirmation for writes, sends and deletes."
+                        .into(),
+                ),
                 vec![self.toggle(
                     "connectors-tools",
                     "Connectors tools",
@@ -852,141 +2351,18 @@ impl SettingsView {
         if let Some(banner) = self.connectors_notice_banner() {
             page.push(banner);
         }
-        if let Some(busy) = self.connectors.busy.clone() {
-            page.push(
-                div()
-                    .mb_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .child(icon("loader", 13.))
-                    .child(busy)
-                    .into_any_element(),
-            );
-        } else if self.connectors.loading && self.connectors.snapshot.is_none() {
-            page.push(note("Checking apps and connections…"));
+        if let Some(busy) = self.connectors_busy_banner() {
+            page.push(busy);
         }
         if let Some(error) = self.connectors.error.clone() {
-            page.push(note(error));
+            page.push(self.connectors_snapshot_error(&error, cx));
         }
-        if let Some(url) = self.connectors.oauth_url.clone() {
-            page.push(
-                div()
-                    .mb_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.03))
-                    .px_3()
-                    .py_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.65))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .child(format!("OAuth link: {url}")),
-                    )
-                    .child(
-                        secondary_button("connectors-open-oauth", "Open in browser", false, false)
-                            .debug_selector(|| "settings-connectors-open-oauth".into())
-                            .child("Open in browser")
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
-                    )
-                    .into_any_element(),
-            );
+        if let Some(banner) = self.connectors_oauth_banner() {
+            page.push(banner);
         }
         page.push(self.connectors_composio_group(cx));
         page.push(self.connectors_direct_group(cx));
-
-        let snapshot = self
-            .connectors
-            .snapshot
-            .clone()
-            .unwrap_or_else(ConnectorsService::default_snapshot);
-        let busy = self.connectors.busy.is_some();
-        let query = self.connectors.query.trim().to_lowercase();
-        let category = if self.connectors.category.is_empty() {
-            "all".to_owned()
-        } else {
-            self.connectors.category.clone()
-        };
-        let apps: Vec<AppView> = snapshot
-            .apps
-            .iter()
-            .filter(|app| category == "all" || app.category == category)
-            .filter(|app| {
-                query.is_empty()
-                    || app.id.to_lowercase().contains(&query)
-                    || app.name.to_lowercase().contains(&query)
-                    || app.description.to_lowercase().contains(&query)
-                    || app.category_label.to_lowercase().contains(&query)
-            })
-            .cloned()
-            .collect();
-        let filter_input = self.connectors_field("connectors-filter", cx);
-        let category_options: Vec<(String, SharedString, Option<AnyElement>)> = CATEGORIES
-            .iter()
-            .map(|(id, label)| ((*id).to_owned(), SharedString::from(*label), None))
-            .collect();
-        let category_select = self.select(
-            "connectors-category",
-            "Category",
-            &category,
-            category_options,
-            Some(180.),
-            cx,
-            |this, value, cx| {
-                this.connectors.category = value;
-                cx.notify();
-            },
-        );
-        let controls = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(content(0.05))
-            .child(filter_input)
-            .child(category_select)
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(content(0.45))
-                    .child(format!("{} apps", apps.len())),
-            )
-            .into_any_element();
-        let cards: Vec<AnyElement> = if apps.is_empty() {
-            vec![note("No apps match this filter.")]
-        } else {
-            apps.iter()
-                .map(|app| self.connectors_app_card(app, busy, cx))
-                .collect()
-        };
-        let grid = div()
-            .flex()
-            .flex_wrap()
-            .gap_3()
-            .p_4()
-            .children(cards)
-            .into_any_element();
-        page.push(self.group(
-            Some("connectors-apps"),
-            false,
-            "Apps",
-            Some("Connect apps for threads and Bots. Each card shows its backend and status: Connected via Composio, Connected (MCP direct) or Not connected.".into()),
-            None,
-            vec![controls, grid],
-        ));
+        page.push(self.connectors_catalog(cx));
         page.push(
             div()
                 .pt_6()
@@ -997,5 +2373,125 @@ impl SettingsView {
                 .into_any_element(),
         );
         page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot_apps() -> Vec<AppView> {
+        ConnectorsService::default_snapshot().apps
+    }
+
+    #[test]
+    fn every_catalog_app_has_a_brand_mark_and_unknown_apps_fall_back() {
+        let apps = snapshot_apps();
+        for app in &apps {
+            assert!(
+                brand_mark(&app.id).is_some(),
+                "missing brand mark for {}",
+                app.id
+            );
+        }
+        assert!(brand_mark("future_app").is_none());
+    }
+
+    #[test]
+    fn grouping_keeps_catalog_order_and_real_counts() {
+        let apps = snapshot_apps();
+        let total = apps.len();
+        let sections = group_sections(apps.clone());
+        let ids: Vec<&str> = sections.iter().map(|section| section.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "developer",
+                "google",
+                "communication",
+                "productivity",
+                "project",
+                "design",
+                "storage",
+                "crm",
+                "support",
+                "finance"
+            ]
+        );
+        assert_eq!(sections.iter().map(|s| s.apps.len()).sum::<usize>(), total);
+        let developer = sections.iter().find(|s| s.id == "developer").unwrap();
+        assert_eq!(developer.label, "Developer");
+        assert_eq!(developer.apps.len(), 5);
+        assert!(developer.apps.iter().any(|app| app.id == "github"));
+        // Counts reported for the category chips match the sections.
+        let counts = category_counts(&apps);
+        let all = counts.iter().find(|(id, _, _)| *id == "all").unwrap();
+        assert_eq!(all.2, total);
+        for section in &sections {
+            let count = counts.iter().find(|(id, _, _)| *id == section.id).unwrap();
+            assert_eq!(count.2, section.apps.len());
+        }
+    }
+
+    #[test]
+    fn unknown_future_categories_are_grouped_at_the_end() {
+        let mut apps = snapshot_apps();
+        let mut future = apps[0].clone();
+        future.id = "future".into();
+        future.name = "Future".into();
+        future.category = "future_cat".into();
+        future.category_label = "Future Category".into();
+        apps.push(future);
+        let sections = group_sections(apps);
+        let last = sections.last().unwrap();
+        assert_eq!(last.id, "future_cat");
+        assert_eq!(last.label, "Future Category");
+        assert_eq!(last.apps.len(), 1);
+    }
+
+    #[test]
+    fn search_and_category_filters_apply_live_across_fields() {
+        let apps = snapshot_apps();
+        // Name/id match.
+        let gmail = filter_catalog(&apps, "gmail", "all");
+        assert_eq!(gmail.len(), 1);
+        assert_eq!(gmail[0].id, "gmail");
+        // Description match (case-insensitive).
+        let issues = filter_catalog(&apps, "PULL REQUESTS", "all");
+        assert!(issues.iter().any(|app| app.id == "github"));
+        // Category label match returns the whole Google Workspace section.
+        let google = filter_catalog(&apps, "google workspace", "all");
+        assert_eq!(google.len(), 5);
+        assert!(google.iter().all(|app| app.category == "google"));
+        // Category filter combines with query.
+        let developer_google = filter_catalog(&apps, "google", "developer");
+        assert!(developer_google.is_empty());
+        assert_eq!(filter_catalog(&apps, "", "developer").len(), 5);
+        assert_eq!(
+            filter_catalog(&apps, "", "not-a-category").len(),
+            apps.len()
+        );
+        assert_eq!(filter_catalog(&apps, "", "all").len(), apps.len());
+    }
+
+    #[test]
+    fn normalized_category_rejects_unknown_values() {
+        assert_eq!(normalize_category(""), "all");
+        assert_eq!(normalize_category("bogus"), "all");
+        assert_eq!(normalize_category("google"), "google");
+        assert_eq!(normalize_category(" all "), "all");
+    }
+
+    #[test]
+    fn toolkit_count_reads_the_validation_message() {
+        assert_eq!(
+            toolkit_count("Composio API key is valid (2582 toolkits available)."),
+            Some("2582".into())
+        );
+        assert_eq!(
+            toolkit_count("Composio API key is valid (42 toolkits available)."),
+            Some("42".into())
+        );
+        assert_eq!(toolkit_count("Composio API key is valid."), None);
     }
 }

@@ -39,6 +39,39 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     y entorno falsos, cliente Composio (mocks + loopback), servicio/Vault,
     bridge/inyección y UI de Settings; ARCHITECTURE y VERIFICATION actualizados.
 
+### Cambiado
+
+- **Revamp visual y UX de Settings → Connectors**
+  (`crates/native-code-gpui/src/settings/pages/connectors.rs`,
+  `settings/widgets.rs`, `settings/mod.rs`, `assets/connectors/*.svg`,
+  `assets.rs`):
+  - Cabecera hero con título y subtítulo; barra de búsqueda ancha y redondeada
+    con lupa y filtrado en vivo por nombre/descripción/categoría; botón sutil
+    **Add custom** que enlaza a Settings → MCP.
+  - Catálogo agrupado por categorías con chips, contador real por sección y
+    enlace **See all ›**; vista previa de 4 tarjetas por categoría, estado vacío
+    limpio por búsqueda/filtro y rejilla flexible de 2 columnas en ancho / 1 en
+    estrecho (medida con sonda de layout).
+  - Tarjetas ricas con logos de marca vectoriales embebidos para las 34 apps
+    del catálogo (fallback a monograma neutro con la inicial para apps
+    futuras/desconocidas), nombre en negrita, descripción truncada y CTA
+    redondeado **+ Connect** o pastilla verde **✓ Connected** con cuenta/backend.
+    Las acciones por app (Test, Disconnect/Disconnect Composio y backend
+    Auto/Direct MCP/Composio) viven en un popover anclado sin abarrotar la
+    tarjeta; estados busy con spinner/disabled, error por tarjeta, skeleton de
+    carga inicial, error de snapshot con reintento y foco/teclado accesible
+    (Enter/Espacio, roles, aria, tooltips y reduced motion).
+  - Composio: botón **Forget key** (borra la entrada del Vault y la referencia
+    local sin red, `ConnectorsService::forget_composio_key`), insignia
+    Validated / Validated · N toolkits tras Probar y acceso directo a Vault
+    desde el aviso; explicación breve de los modos Auto / Direct MCP / Composio
+    en detección directa.
+- **Docs de conectores:** nota práctica en [`docs/CONNECTORS.md`](docs/CONNECTORS.md)
+  para listar Gmail con `GMAIL_FETCH_EMAILS` usando `verbose: false`,
+  `include_payload: false` y `max_results` pequeño (5–10), porque la respuesta
+  por defecto supera el límite de 64 KiB del bridge y se trunca (verificado en
+  smoke test real).
+
 ### Corregido
 
 - **Navegador integrado bloqueado por un Edge headless huérfano**

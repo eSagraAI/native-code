@@ -252,6 +252,36 @@ impl ConnectorsService {
         })
     }
 
+    /// Removes the saved Composio API key from the Vault and clears the local
+    /// reference. Per-app backend preferences are kept; apps fall back to
+    /// direct MCP where available. Never touches the network.
+    pub fn forget_composio_key(&self) -> Result<(), String> {
+        let vault = self.vault()?;
+        let config = self.config();
+        let entries = vault
+            .list(None, None, None)
+            .map_err(|error| format!("Vault: {error}"))?;
+        let entry = config
+            .composio_entry_id
+            .as_ref()
+            .and_then(|id| entries.iter().find(|entry| &entry.id == id))
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|entry| entry.name == COMPOSIO_API_KEY_ENTRY)
+            });
+        if let Some(entry) = entry {
+            vault
+                .delete_entry(&entry.id)
+                .map_err(|error| format!("Vault: {error}"))?;
+        }
+        self.update_config(|config| {
+            config.version = 1;
+            config.composio_entry_id = None;
+            Ok(())
+        })
+    }
+
     /// Reads the Composio API key from the Vault for an outbound request.
     /// Callers must never log or return the returned buffer.
     pub fn composio_key(&self) -> Result<Zeroizing<String>, String> {
@@ -953,6 +983,24 @@ mod tests {
         vault.delete_entry(&entries[0].id).unwrap();
         let error = service.composio_key().unwrap_err();
         assert!(error.contains("No Composio API key"));
+
+        // Forget removes both the Vault entry and the local reference, with no
+        // network request, and is idempotent.
+        service.save_composio_key("comp-secret-key-789").unwrap();
+        service.forget_composio_key().unwrap();
+        assert!(!service.composio_key_saved());
+        assert!(service
+            .composio_key()
+            .unwrap_err()
+            .contains("No Composio API key"));
+        assert!(vault
+            .list(None, None, None)
+            .unwrap()
+            .iter()
+            .all(|entry| entry.name != COMPOSIO_API_KEY_ENTRY));
+        let config = std::fs::read_to_string(service.root().join("connectors.json")).unwrap();
+        assert!(!config.contains("comp-secret-key-789"));
+        service.forget_composio_key().unwrap();
     }
 
     #[test]
@@ -977,6 +1025,8 @@ mod tests {
         let error = service.save_composio_key("key").unwrap_err();
         assert!(error.contains("Unlock the Vault"));
         let error = service.composio_key().unwrap_err();
+        assert!(error.contains("Unlock the Vault"));
+        let error = service.forget_composio_key().unwrap_err();
         assert!(error.contains("Unlock the Vault"));
     }
 

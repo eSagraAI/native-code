@@ -202,27 +202,63 @@ de correos, issues, mensajes, documentos o ficheros); confirmación explícita
 del usuario antes de `confirm: true`; nunca imprimir tokens/API keys ni pedir
 credenciales por chat.
 
+### Nota práctica: listar Gmail con `GMAIL_FETCH_EMAILS`
+
+Al listar correos con `GMAIL_FETCH_EMAILS`, conviene pasar `verbose: false`,
+`include_payload: false` y un `max_results` pequeño (por ejemplo 5–10). La
+respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
+64 KiB del bridge y se trunca. Verificado en un smoke test real con Gmail.
+
 ## Settings → Connectors
 
 - Interruptor global **Connector tools for agents** (`connectors_enabled`,
   opt-in por defecto). Los overrides por hilo (menú Thread tools) y por Bot
   (panel del Bot / Computer Use) reutilizan `capability:thread:connectors:toggle`
   y `mono-tool-connectors-*`.
-- Grupo **Composio**: campo de API key enmascarado (`set_secret(true)`), botón
-  Guardar (escribe/actualiza la entrada del Vault y limpia el campo), botón
-  Probar (`GET /toolkits?limit=1`), insignia Saved in Vault / Not configured y
-  aviso si el Vault está bloqueado.
+- Cabecera hero con título y subtítulo, y catálogo de apps en primer plano.
+- Grupo **Composio**: campo de API key enmascarado (`set_secret(true)`), botones
+  Guardar (escribe/actualiza la entrada del Vault y limpia el campo), Probar
+  (`GET /toolkits?limit=1`) y Forget key (borra la entrada del Vault y limpia
+  la referencia local sin tocar la red), insignia de estado (Validated /
+  Validated · N toolkits tras Probar / Saved in Vault / Not configured) y aviso
+  accionable con acceso a Settings → Vault si el Vault está bloqueado o sin
+  inicializar.
 - Grupo **Direct MCP detection**: estado de GitHub y Google Cloud/Workspace con
-  detalle de fuente (sin secretos), ADC/gcloud detectados y botón Re-detect.
-- Grupo **Apps**: buscador, selector de categoría y tarjetas con monograma,
-  nombre, categoría, descripción, insignia de estado (Connected via Composio /
-  Connected (MCP direct) / Not connected), backend efectivo (con aviso de
-  fallback), selector Auto / Direct MCP / Composio cuando aplica, y acciones
-  Conectar, Desconectar y Probar. El flujo OAuth abre el Connect Link con
-  `cx.open_url` y deja un enlace de respaldo por si el navegador no se abre.
-- Estados de carga/vacío/error y tema claro/oscuro usan los tokens existentes
-  (`content`, `status_ok/warn/fail`, `rgb` semántico) coherentes con el resto de
-  Settings.
+  detalle de fuente (sin secretos), ADC/gcloud detectados, botón Re-detect y
+  explicación breve de los modos **Auto** (prefiere Direct MCP si hay
+  credenciales locales y cae a Composio), **Direct MCP** (solo credenciales
+  locales) y **Composio** (siempre cuenta/API key de Composio).
+- **Catálogo de apps**:
+  - Barra de búsqueda ancha y redondeada con icono de lupa que filtra en vivo
+    por nombre, id, descripción, categoría y slug; botón sutil **Add custom**
+    que enlaza a Settings → MCP para conectores personalizados.
+  - Chips de categoría con contador real y secciones por categoría con su
+    contador y enlace **See all ›** / **‹ All apps**; las categorías largas
+    muestran 4 tarjetas de vista previa y el resto al entrar en la categoría.
+    Si la búsqueda deja una sola sección se oculta el ruido de chips y una sola
+    tarjeta ocupa una columna.
+  - Rejilla flexible de 2 columnas en Settings ancho y 1 columna en estrecho.
+    Cada tarjeta lleva el logo de marca vectorial embebido
+    (`assets/connectors/*.svg`; GitHub, Gmail, Google Calendar/Drive/Docs/
+    Sheets, Slack, Notion, Linear, Jira, Microsoft 365, Discord, Figma,
+    Dropbox, Stripe, Trello, Asana, HubSpot, Salesforce, Zoom, etc.) o un
+    monograma neutro con la inicial para apps desconocidas/futuras, nombre en
+    negrita, descripción truncada en una línea y a la derecha el CTA: botón
+    redondeado **+ Connect** (con estado busy/spinner y disabled) o pastilla
+    verde **✓ Connected** con detalle de cuenta/backend (Composio · cuenta o
+    Direct MCP).
+  - Las acciones por app viven en un popover anclado al CTA/estado o al botón
+    `⋯`: **Test connection**, **Disconnect** / **Disconnect Composio** cuando
+    aplica y selector **Auto / Direct MCP / Composio** solo en apps con backend
+    directo. Los errores de una acción se muestran también en la tarjeta.
+  - Estados de página: skeleton ordenado en la carga inicial, vacío limpio por
+    búsqueda/filtro con botón Clear filters, error de snapshot con reintento,
+    banner de aviso y enlace OAuth de respaldo. Todo usa los tokens existentes
+    (`content`, `status_ok/warn/fail`, `rgb` semántico) para tema claro/oscuro.
+  - Accesibilidad: botones con `role`/`aria_label`, foco de teclado visible,
+    activación con Enter/Espacio, tooltips en iconos y animaciones (spinners,
+    skeleton y popovers) que respetan reduced motion mediante el reloj de
+    `pulse` y `cx.reduce_motion()`.
 
 ## Seguridad y límites
 
