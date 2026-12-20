@@ -1148,7 +1148,7 @@ impl SettingsView {
             None,
             false,
             "Auto-lock",
-            Some("Lock the vault after inactivity; Off keeps it unlocked.".into()),
+            Some("Lock after inactivity.".into()),
             vec![self.segmented(
                 "vault-auto-lock",
                 "Auto-lock",
@@ -1173,14 +1173,14 @@ impl SettingsView {
             None,
             false,
             "Lock",
-            Some("Drop the master key and wipe every secret value from memory.".into()),
+            Some("Wipe secrets from memory.".into()),
             vec![lock.into_any_element()],
         ));
         self.group(
             Some("vault-status"),
             false,
             "Vault status",
-            Some("The vault is unlocked; secret values are in memory only.".into()),
+            None,
             None,
             children,
         )
@@ -1495,7 +1495,7 @@ impl SettingsView {
 
     fn vault_entries_group(
         &mut self,
-        status: &VaultStatusView,
+        _status: &VaultStatusView,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let busy = self.vault.busy.is_some();
@@ -1517,13 +1517,7 @@ impl SettingsView {
             .collect();
         let mut children: Vec<AnyElement> = Vec::new();
         let search = self.vault_field("vault-search", cx);
-        children.push(self.row(
-            None,
-            true,
-            "Search",
-            Some("Filters name, notes and tags.".into()),
-            vec![search.into_any_element()],
-        ));
+        children.push(self.row(None, true, "Search", None, vec![search.into_any_element()]));
         if self.vault.add_open {
             children.extend(self.vault_add_form(cx));
         }
@@ -1557,7 +1551,7 @@ impl SettingsView {
             Some("vault-entries"),
             false,
             "Entries",
-            Some(format!("{} stored · values stay encrypted", status.entries).into()),
+            None,
             Some(add.into_any_element()),
             children,
         )
@@ -1572,7 +1566,7 @@ impl SettingsView {
             None,
             true,
             "Length",
-            Some("8 to 128 characters.".into()),
+            Some("8–128 characters.".into()),
             vec![length.into_any_element()],
         ));
         children.push(self.row(
@@ -1693,16 +1687,14 @@ impl SettingsView {
             None,
             false,
             "Generator",
-            Some("Generate a password and put it in the add-entry form.".into()),
+            None,
             vec![generate.into_any_element(), use_it.into_any_element()],
         ));
         self.group(
             Some("vault-generator"),
             false,
             "Password generator",
-            Some(
-                "Runs locally; the password is never stored unless you save it as an entry.".into(),
-            ),
+            None,
             None,
             children,
         )
@@ -1721,10 +1713,7 @@ impl SettingsView {
             None,
             true,
             "Export",
-            Some(
-                "Write every entry to an encrypted file. A passphrase makes the export portable; without one it stays tied to this Windows user."
-                    .into(),
-            ),
+            Some("Encrypted file; passphrase makes it portable.".into()),
             vec![
                 export_passphrase.into_any_element(),
                 export.into_any_element(),
@@ -1740,20 +1729,13 @@ impl SettingsView {
             None,
             false,
             "Import",
-            Some("Merge entries from an encrypted export; existing ids are skipped.".into()),
+            Some("Merge an encrypted export.".into()),
             vec![
                 import_passphrase.into_any_element(),
                 import.into_any_element(),
             ],
         ));
-        self.group(
-            Some("vault-backup"),
-            false,
-            "Backup",
-            Some("Encrypted exports only, in the vault envelope format.".into()),
-            None,
-            children,
-        )
+        self.group(Some("vault-backup"), false, "Backup", None, None, children)
     }
 
     fn vault_passphrase_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1785,7 +1767,7 @@ impl SettingsView {
             Some("vault-passphrase"),
             false,
             "Change passphrase",
-            Some("Re-wraps the master key with the new passphrase; entries are untouched.".into()),
+            None,
             None,
             children,
         )
@@ -1904,17 +1886,13 @@ impl SettingsView {
             Some("vault-enabled"),
             true,
             "Vault tools",
-            Some("Offer the vault tools to threads and Bots. The vault itself is managed below."
-                .into()),
+            None,
             None,
             vec![self.row(
                 Some("vault-enabled"),
                 true,
                 "Offer vault tools to agents",
-                Some(
-                    "Agents can list entry metadata and ask you for a secret; values are never returned to the model."
-                        .into(),
-                ),
+                Some("Agents can request secrets; values never reach the model.".into()),
                 vec![self.toggle(
                     "vault-tools",
                     "Vault tools",
@@ -1996,21 +1974,35 @@ impl SettingsView {
         } else {
             page.push(self.vault_status_group(&status, cx));
             page.push(self.vault_entries_group(&status, cx));
-            page.push(self.vault_generator_group(cx));
-            page.push(self.vault_backup_group(cx));
+            let mut advanced = vec![
+                div()
+                    .p_3()
+                    .child(self.vault_generator_group(cx))
+                    .into_any_element(),
+                div()
+                    .p_3()
+                    .pt_0()
+                    .child(self.vault_backup_group(cx))
+                    .into_any_element(),
+            ];
             if status.key_mode == Some(KeyMode::Passphrase) {
-                page.push(self.vault_passphrase_group(cx));
+                advanced.push(
+                    div()
+                        .p_3()
+                        .pt_0()
+                        .child(self.vault_passphrase_group(cx))
+                        .into_any_element(),
+                );
             }
+            page.push(self.disclosure("vault-advanced", "Advanced", None, advanced, cx));
         }
         page.push(
             div()
-                .pt_6()
-                .text_size(px(11.5))
-                .line_height(px(17.))
-                .text_color(content(0.4))
-                .child(
-                    "Agents reach the vault through the vault_status, vault_list, vault_request and vault_exec tools; secret values are never returned to the model.",
-                )
+                .pt_5()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(content(0.38))
+                .child("Secret values never reach the model.")
                 .into_any_element(),
         );
         if let Some(overlay) = self.vault_reveal_overlay(window, cx) {

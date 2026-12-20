@@ -11,9 +11,6 @@ use gpui::{
 };
 
 pub(super) const RED: u32 = 0xf87171;
-/// `text-[12px] leading-relaxed` and `text-[13px]` line boxes.
-const RELAXED_12: f32 = 19.5;
-
 pub(super) fn red(alpha: f32) -> Hsla {
     let mut color: Hsla = rgb(RED).into();
     color.a = alpha;
@@ -25,63 +22,65 @@ pub(super) fn accent(alpha: f32) -> Hsla {
     color
 }
 
-/// The catalog-style hero header used by Connectors: a larger title and a
-/// roomier subtitle, keeping the same anchor as [`page_header`].
-pub(super) fn page_header_hero(title: &'static str, description: &'static str) -> Div {
-    div()
-        .debug_selector(|| "settings-page-header".into())
-        .pb_5()
-        .child(
-            div()
-                .text_size(px(26.))
-                .line_height(px(32.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(content(1.))
-                .child(title),
-        )
-        .child(
-            div()
-                .mt(px(6.))
-                .max_w(px(640.))
-                .text_size(px(13.5))
-                .line_height(px(21.))
-                .text_color(content(0.48))
-                .child(description),
-        )
-}
-
-/// PageHeader: the page's title and what it is for.
+/// PageHeader: one compact title and a single muted caption.
 pub(super) fn page_header(title: &'static str, description: &'static str) -> Div {
     div()
         .debug_selector(|| "settings-page-header".into())
-        .pb_4()
+        .pb_5()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
         .child(
             div()
-                .text_size(px(20.))
-                .line_height(px(25.))
+                .text_size(px(19.))
+                .line_height(px(24.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(content(1.))
                 .child(title),
         )
         .child(
             div()
-                .mt(px(6.))
-                .max_w(px(576.))
-                .text_size(px(13.))
-                .line_height(px(21.125))
-                .text_color(content(0.45))
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(content(0.42))
                 .child(description),
         )
 }
 
+/// The collapsed Advanced disclosure that contains a searchable setting id,
+/// if any, so Settings search can open it before scrolling.
+pub(super) fn disclosure_for(setting: &str) -> Option<&'static str> {
+    match setting {
+        "search-panel"
+        | "action-opens-terminal"
+        | "terminal-placement"
+        | "top-dock"
+        | "top-dock-autohide"
+        | "close-to-tray"
+        | "tray-finish-notifications" => Some("general-advanced"),
+        "paced-reveal"
+        | "collapse-tool-groups"
+        | "fold-finished-work"
+        | "bot-activity"
+        | "composer-mascot"
+        | "empty-session" => Some("chat-advanced"),
+        "hue" | "saturation" | "dark-lightness" | "theme-file" => Some("appearance-advanced"),
+        "rail-monos-pinned" | "mono-menu-bar-icon" | "mono-archived-list" => Some("monos-advanced"),
+        "claude-hooks" | "claude-entrypoint" | "idle-agents" => Some("providers-advanced"),
+        "vault-generator" | "vault-backup" | "vault-passphrase" => Some("vault-advanced"),
+        "computer-engine" | "computer-requirements" => Some("computer-advanced"),
+        _ => None,
+    }
+}
+
 /// A muted line inside a group card: an empty state or a hint.
-pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
+pub(crate) fn note(text: impl Into<SharedString>) -> AnyElement {
     div()
         .px_4()
-        .py(px(14.))
-        .text_size(px(12.))
+        .py(px(11.))
+        .text_size(px(11.5))
         .line_height(px(16.))
-        .text_color(content(0.45))
+        .text_color(content(0.42))
         .child(text.into())
         .into_any_element()
 }
@@ -89,7 +88,7 @@ pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
 /// Status pill: a dot plus a label tinted with a semantic status color
 /// (`theme::status_ok/status_warn/status_fail`). `filled` paints the
 /// translucent background; outline pills sit on rows without one.
-pub(super) fn status_badge(label: impl Into<SharedString>, tint: Hsla, filled: bool) -> AnyElement {
+pub(crate) fn status_badge(label: impl Into<SharedString>, tint: Hsla, filled: bool) -> AnyElement {
     div()
         .flex_shrink_0()
         .flex()
@@ -232,39 +231,43 @@ impl SettingsView {
         let flash = self.flashing(id);
         div()
             .relative()
-            .when(!first, |d| d.pt_8())
-            .when_some(id, |d, id| d.child(self.reveal_probe(id)))
+            .when(!first, |d| d.pt_6())
+            .when_some(id, |d, id| {
+                d.debug_selector(move || format!("settings-group-{id}"))
+                    .child(self.reveal_probe(id))
+            })
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .gap_4()
-                    .pb(px(10.))
+                    .items_center()
+                    .gap_3()
+                    .pb(px(7.))
+                    .px(px(2.))
                     .child(
                         div()
                             .min_w_0()
                             .flex_1()
                             .child(
                                 div()
-                                    .text_size(px(13.))
-                                    .line_height(px(19.5))
+                                    .text_size(px(11.5))
+                                    .line_height(px(16.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(1.))
+                                    .text_color(content(0.55))
                                     .child(title),
                             )
                             .when_some(description, |d, text| {
                                 d.child(
                                     div()
-                                        .mt_1()
-                                        .text_size(px(12.))
-                                        .line_height(px(RELAXED_12))
-                                        .text_color(content(0.45))
+                                        .mt(px(1.))
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
+                                        .text_color(content(0.38))
                                         .child(text),
                                 )
                             }),
                     )
                     .when_some(action, |d, action| {
-                        d.child(div().flex_shrink_0().pb(px(2.)).child(action))
+                        d.child(div().flex_shrink_0().child(action))
                     }),
             )
             .child(
@@ -272,12 +275,99 @@ impl SettingsView {
                     .overflow_hidden()
                     .rounded_xl()
                     .border_1()
-                    .border_color(if flash { accent(0.6) } else { content(0.1) })
-                    .bg(content(0.03))
+                    .border_color(if flash { accent(0.6) } else { content(0.08) })
+                    .bg(content(0.025))
                     .flex()
                     .flex_col()
                     .children(children),
             )
+            .into_any_element()
+    }
+
+    pub(super) fn disclosure_open(&self, id: &'static str) -> bool {
+        self.disclosures.get(id).copied().unwrap_or(false)
+    }
+
+    /// A collapsed-by-default disclosure card for advanced or destructive
+    /// controls. The summary badge stays visible while closed.
+    pub(super) fn disclosure(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        summary: Option<AnyElement>,
+        children: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.disclosure_open(id);
+        let header = div()
+            .id(SharedString::from(format!("disclosure-{id}")))
+            .debug_selector({
+                let selector = format!("settings-disclosure-{id}");
+                move || selector.clone()
+            })
+            .role(Role::Button)
+            .aria_label(title)
+            .aria_expanded(open)
+            .flex()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .px_3()
+            .py(px(10.))
+            .cursor_pointer()
+            .text_color(content(if open { 0.95 } else { 0.72 }))
+            .hover(|s| s.bg(content(0.04)).text_color(content(1.)))
+            .child(
+                icon(
+                    if open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    14.,
+                )
+                .text_color(content(0.42)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .when_some(summary, |d, badge| {
+                d.child(div().flex_shrink_0().child(badge))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.disclosures.insert(id, !open);
+                cx.notify();
+            }));
+        div()
+            .debug_selector({
+                let selector = format!("settings-advanced-{id}");
+                move || selector.clone()
+            })
+            .mt_6()
+            .overflow_hidden()
+            .rounded_xl()
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.02))
+            .flex()
+            .flex_col()
+            .child(header)
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .border_t_1()
+                        .border_color(content(0.06))
+                        .flex()
+                        .flex_col()
+                        .children(children),
+                )
+            })
             .into_any_element()
     }
 
@@ -339,11 +429,11 @@ impl SettingsView {
                 if stacked {
                     d.flex_col().gap_3()
                 } else {
-                    d.gap_6()
+                    d.gap_5()
                 }
             })
             .px_4()
-            .py(px(14.))
+            .py(px(11.))
             .when(!first, |d| d.border_t_1().border_color(content(0.05)))
             .when(flash, |d| d.bg(accent(0.1)))
             .when_some(id, |d, id| d.child(self.reveal_probe(id)))
@@ -362,10 +452,11 @@ impl SettingsView {
                     .when_some(description, |d, text| {
                         d.child(
                             div()
-                                .mt_1()
-                                .text_size(px(12.))
-                                .line_height(px(RELAXED_12))
-                                .text_color(content(0.45))
+                                .mt(px(2.))
+                                .text_size(px(11.5))
+                                .line_height(px(17.))
+                                .text_color(content(0.42))
+                                .line_clamp(2)
                                 .child(text),
                         )
                     }),

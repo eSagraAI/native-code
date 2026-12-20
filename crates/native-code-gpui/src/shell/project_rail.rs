@@ -622,6 +622,7 @@ impl Shell {
                     ("To-dos", "check-circle-2"),
                     ("Artifacts", "sticky-note"),
                     ("Automations", "zap"),
+                    ("Marketplace", "marketplace"),
                 ]
                 .into_iter()
                 .filter(|(label, _)| match *label {
@@ -632,6 +633,7 @@ impl Shell {
                     }
                     "Artifacts" => true,
                     "Automations" => self.workspace.sidebar_automations_visible,
+                    "Marketplace" => true,
                     _ => true,
                 })
                 .map(|(label, glyph)| {
@@ -674,6 +676,7 @@ impl Shell {
                             "To-dos" => this.open_todos(w, cx),
                             "Artifacts" => this.open_artifacts(w, cx),
                             "Automations" => this.open_automations(w, cx),
+                            "Marketplace" => this.open_marketplace(w, cx),
                             _ => (),
                         }))
                 }),
@@ -858,6 +861,7 @@ impl Shell {
                         workspace::AppView::Automations,
                         self.workspace.sidebar_automations_visible,
                     ),
+                    (workspace::AppView::Marketplace, true),
                 ]
                 .into_iter()
                 .filter(|(_, v)| *v)
@@ -870,12 +874,14 @@ impl Shell {
                             workspace::AppView::Todos => "rail-todos",
                             workspace::AppView::Artifacts => "rail-artifacts",
                             workspace::AppView::Automations => "rail-automations",
+                            workspace::AppView::Marketplace => "rail-marketplace",
                         },
                         view.label(),
                         view.icon(),
                     )
                     .size(px(32.))
                     .relative()
+                    .debug_selector(move || format!("rail-view-{}", view.label().to_lowercase()))
                     .when(selected, |d| d.bg(content(0.1)))
                     .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
                         d.child(
@@ -898,6 +904,7 @@ impl Shell {
                                 workspace::AppView::Todos => this.open_todos(w, cx),
                                 workspace::AppView::Artifacts => this.open_artifacts(w, cx),
                                 workspace::AppView::Automations => this.open_automations(w, cx),
+                                workspace::AppView::Marketplace => this.open_marketplace(w, cx),
                             }
                         }
                     }))

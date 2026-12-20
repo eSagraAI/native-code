@@ -16,6 +16,7 @@ impl Shell {
             AppView::Artifacts => "Artifacts",
             AppView::Automations => "Automations",
             AppView::Email => "Email",
+            AppView::Marketplace => "Marketplace",
         })
     }
 
@@ -275,6 +276,7 @@ impl Shell {
                 .clone()
                 .map(IntoElement::into_any_element),
             AppView::Automations => self.automations.clone().map(IntoElement::into_any_element),
+            AppView::Marketplace => self.marketplace.clone().map(IntoElement::into_any_element),
         }
     }
 
@@ -289,6 +291,9 @@ impl Shell {
                 .map(|view| view.focus_handle(cx)),
             Some(AppView::Automations) => {
                 self.automations.as_ref().map(|view| view.focus_handle(cx))
+            }
+            Some(AppView::Marketplace) => {
+                self.marketplace.as_ref().map(|view| view.focus_handle(cx))
             }
             None => return false,
         };
@@ -406,6 +411,28 @@ impl Shell {
         }
         self.refresh_todos_view(cx);
         self.show_app_view(AppView::Todos, window, cx);
+    }
+
+    /// Open the full-page Marketplace catalog (Apps), creating it on first use.
+    pub(crate) fn open_marketplace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_app_view(window, cx);
+        let created = self.marketplace.is_none();
+        if created {
+            let view = cx.new(crate::marketplace::Marketplace::new);
+            self.app_view_events.push(cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &crate::marketplace::MarketplaceEvent, window, cx| match event {
+                    crate::marketplace::MarketplaceEvent::OpenSettings(section) => {
+                        this.open_settings(*section, window, cx)
+                    }
+                },
+            ));
+            self.marketplace = Some(view);
+        } else if let Some(view) = &self.marketplace {
+            view.update(cx, |view, cx| view.refresh(cx));
+        }
+        self.show_app_view(AppView::Marketplace, window, cx);
     }
 
     pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {

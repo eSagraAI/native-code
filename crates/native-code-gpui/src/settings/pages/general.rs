@@ -1,4 +1,5 @@
-//! GeneralPage and UpdateRow.
+//! GeneralPage: alerts, the essentials of the workspace, an Advanced
+//! disclosure for tray/dock/terminal options and the About card.
 use crate::notifications::updater::{self, Action};
 use crate::settings::{
     SettingsView,
@@ -15,7 +16,7 @@ impl SettingsView {
                 Some("sounds"),
                 true,
                 "Sounds",
-                Some("Play sounds for activity, completed turns, and updates.".into()),
+                Some("Activity and completion cues.".into()),
                 vec![
                     self.toggle("sounds", "Sounds", p.sounds, false, cx, |this, on, cx| {
                         this.update(cx, |p| p.sounds = on)
@@ -26,7 +27,7 @@ impl SettingsView {
                 Some("notifications"),
                 false,
                 "Notifications",
-                Some("Alert when reminders are due or agents finish or need input.".into()),
+                Some("Reminders and finished turns.".into()),
                 {
                     let mut controls = self.notification_permission_controls(cx);
                     controls.push(self.toggle(
@@ -51,7 +52,7 @@ impl SettingsView {
                 Some("file-tabs"),
                 true,
                 "File tabs",
-                Some("Choose where files open.".into()),
+                None,
                 vec![self.segmented(
                     "file-tabs",
                     "File tabs",
@@ -65,7 +66,7 @@ impl SettingsView {
                 Some("file-word-wrap"),
                 false,
                 "Word wrap",
-                Some("Wrap long lines to fit the editor.".into()),
+                None,
                 vec![self.toggle(
                     "file-word-wrap",
                     "Word wrap",
@@ -79,7 +80,7 @@ impl SettingsView {
                 Some("tab-animations"),
                 false,
                 "Tab animations",
-                Some("Animate tabs as they open and close.".into()),
+                None,
                 vec![self.toggle(
                     "tab-animations",
                     "Tab animations",
@@ -93,103 +94,127 @@ impl SettingsView {
                 Some("todos"),
                 false,
                 "To-dos",
-                Some(
-                    "Show To-dos in project navigation. Actionable work lives in To-dos; documents go to Artifacts."
-                        .into(),
-                ),
+                Some("Show To-dos in navigation.".into()),
                 vec![
                     self.toggle("todos", "To-dos", p.todos, false, cx, |this, on, cx| {
                         this.update(cx, |p| p.todos = on)
                     }),
                 ],
             ),
-        ];
-        if cfg!(target_os = "macos") {
-            workspace.push(self.row(
-                Some("quick-composer"),
+            self.row(
+                Some("working-agents"),
                 false,
-                "Quick composer",
-                Some(format!(
-                    "Press {} from any app. Return starts a session in the background; ⌘Return opens it. Change the shortcut in Keybindings.",
-                    super::keybindings::quick_composer_label(&p)
-                ).into()),
-                {let mut controls=Vec::new();if let Some(error)=&self.ctx.quick_error{controls.push(super::super::widgets::note(error.clone()));}controls.push(self.toggle(
-                    "quick-composer",
-                    "Quick composer",
-                    p.quick_composer,
+                "Working agents",
+                Some("Active chats across projects.".into()),
+                vec![self.toggle(
+                    "working-agents",
+                    "Working agents",
+                    p.working_agents,
                     false,
                     cx,
-                    |this, on, cx| this.update(cx, |p| p.quick_composer = on),
-                ));controls},
-            ));
+                    |this, on, cx| this.update(cx, |p| p.working_agents = on),
+                )],
+            ),
+        ];
+        if cfg!(target_os = "macos") {
+            workspace.push(
+                self.row(
+                    Some("quick-composer"),
+                    false,
+                    "Quick composer",
+                    Some(
+                        format!(
+                            "{} from any app.",
+                            super::keybindings::quick_composer_label(&p)
+                        )
+                        .into(),
+                    ),
+                    {
+                        let mut controls = Vec::new();
+                        if let Some(error) = &self.ctx.quick_error {
+                            controls.push(super::super::widgets::note(error.clone()));
+                        }
+                        controls.push(self.toggle(
+                            "quick-composer",
+                            "Quick composer",
+                            p.quick_composer,
+                            false,
+                            cx,
+                            |this, on, cx| this.update(cx, |p| p.quick_composer = on),
+                        ));
+                        controls
+                    },
+                ),
+            );
         }
-        workspace.push(self.row(
-            Some("search-panel"),
-            false,
-            "Search as command panel",
-            Some(
-                "Open search as a floating panel over your work instead of a page with its own tab."
-                    .into(),
-            ),
-            vec![self.toggle(
-                "search-panel",
+        let mut advanced = vec![
+            self.row(
+                Some("search-panel"),
+                true,
                 "Search as command panel",
-                p.search_panel,
-                false,
-                cx,
-                |this, on, cx| this.update(cx, |p| p.search_panel = on),
-            )],
-        ));
-        workspace.push(self.row(
-            Some("working-agents"),
-            false,
-            "Working agents",
-            Some("Show active chats across projects. Finished chats stay until opened.".into()),
-            vec![self.toggle(
-                "working-agents",
-                "Working agents",
-                p.working_agents,
-                false,
-                cx,
-                |this, on, cx| this.update(cx, |p| p.working_agents = on),
-            )],
-        ));
-        workspace.push(self.row(
-            Some("action-opens-terminal"),
-            false,
-            "Show terminal for actions",
-            Some(
-                "Open the terminal when an action runs. Off, actions run in the background.".into(),
+                Some("Floating panel instead of a page.".into()),
+                vec![self.toggle(
+                    "search-panel",
+                    "Search as command panel",
+                    p.search_panel,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.search_panel = on),
+                )],
             ),
-            vec![self.toggle(
-                "action-opens-terminal",
+            self.row(
+                Some("action-opens-terminal"),
+                false,
                 "Show terminal for actions",
-                p.action_opens_terminal,
+                Some("Open the terminal when actions run.".into()),
+                vec![self.toggle(
+                    "action-opens-terminal",
+                    "Show terminal for actions",
+                    p.action_opens_terminal,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.action_opens_terminal = on),
+                )],
+            ),
+            self.row(
+                Some("terminal-placement"),
                 false,
-                cx,
-                |this, on, cx| this.update(cx, |p| p.action_opens_terminal = on),
-            )],
-        ));
-        workspace.push(self.row(
-            Some("top-dock"),
-            false,
-            "Top dock",
-            Some("A floating dock on top of your desktop that follows the threads and Bots working right now, with their state and a way to stop or open each one. It stays visible while Native Code is in the tray or another app has focus.".into()),
-            vec![self.toggle(
-                "top-dock",
+                "Terminal",
+                None,
+                vec![self.segmented(
+                    "terminal-placement",
+                    "Terminal",
+                    p.terminal_placement(),
+                    &[
+                        ("bottom", "Bottom"),
+                        ("panel", "Side panel"),
+                        ("title", "Title bar"),
+                    ],
+                    cx,
+                    |this, v, cx| this.update(cx, |p| p.set_terminal_placement(v)),
+                )],
+            ),
+            self.row(
+                Some("top-dock"),
+                false,
                 "Top dock",
-                p.top_dock,
-                false,
-                cx,
-                |this, on, cx| this.update(cx, |p| p.top_dock = on),
-            )],
-        ));
+                Some("Floating dock for working threads and Bots.".into()),
+                vec![self.toggle(
+                    "top-dock",
+                    "Top dock",
+                    p.top_dock,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.top_dock = on),
+                )],
+            ),
+        ];
         if p.top_dock {
-            workspace.push(self.row(
+            advanced.push(self.row(
                 Some("top-dock-autohide"),
                 false,
                 "Hide the dock when idle",
-                Some("Keeps an invisible hot zone at the top center of the screen. Move the pointer there to reveal the dock and message a Bot; while a thread or Bot is working, the dock stays visible. Off keeps the dock on screen all the time.".into()),
+                Some("Reveal from the top hot zone.".into()),
                 vec![self.toggle(
                     "top-dock-autohide",
                     "Hide the dock when idle",
@@ -200,26 +225,12 @@ impl SettingsView {
                 )],
             ));
         }
-        workspace.push(self.row(
-            Some("terminal-placement"),
-            false,
-            "Terminal",
-            Some("Where new terminals open: docked below the chat, as a tab in the right panel (Focused layout), or as their own tabs in the title bar.".into()),
-            vec![self.segmented(
-                "terminal-placement",
-                "Terminal",
-                p.terminal_placement(),
-                &[("bottom", "Bottom"), ("panel", "Side panel"), ("title", "Title bar")],
-                cx,
-                |this, v, cx| this.update(cx, |p| p.set_terminal_placement(v)),
-            )],
-        ));
         if cfg!(target_os = "windows") {
-            workspace.push(self.row(
+            advanced.push(self.row(
                 Some("close-to-tray"),
                 false,
                 "Close to tray",
-                Some("Closing a window hides it to the system tray instead of quitting, so running agents keep going. Reopen from the tray icon, and quit for real from its menu. Turn this off to have close end the window.".into()),
+                Some("Keep agents running when the window closes.".into()),
                 vec![self.toggle(
                     "close-to-tray",
                     "Close to tray",
@@ -230,11 +241,11 @@ impl SettingsView {
                 )],
             ));
             if p.close_to_tray {
-                workspace.push(self.row(
+                advanced.push(self.row(
                     Some("tray-finish-notifications"),
                     false,
                     "Tray notices when a turn finishes",
-                    Some("While Native Code is in the tray, a quiet balloon says which thread finished, so you know when to come back.".into()),
+                    Some("Quiet balloon for finished threads.".into()),
                     vec![self.toggle(
                         "tray-finish-notifications",
                         "Tray notices when a turn finishes",
@@ -267,9 +278,7 @@ impl SettingsView {
                 Some(
                     cx.try_global::<updater::Shared>()
                         .and_then(|shared| updater::status(&shared.0, cx))
-                        .unwrap_or_else(|| {
-                            "View release notes and check for app and agent updates.".into()
-                        })
+                        .unwrap_or_else(|| "App and harness updates.".into())
                         .into(),
                 ),
                 vec![
@@ -304,6 +313,7 @@ impl SettingsView {
         vec![
             self.group(None, true, "Alerts", None, None, alerts),
             self.group(None, false, "Workspace", None, None, workspace),
+            self.disclosure("general-advanced", "Advanced", None, advanced, cx),
             self.group(None, false, "About", None, None, about),
         ]
     }

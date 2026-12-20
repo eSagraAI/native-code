@@ -794,7 +794,7 @@ impl SettingsView {
                 let input = self.sandbox_field(provider, field, cx);
                 let hint: Option<SharedString> = match field {
                     Field::Key if view.has_key => {
-                        Some("A stored key is kept unless you type a new one.".into())
+                        Some("Stored key is kept unless replaced.".into())
                     }
                     Field::Base => Some(format!("Default: {}", view.default_base_url).into()),
                     Field::Data => view.data_hint.clone().map(Into::into),
@@ -860,7 +860,7 @@ impl SettingsView {
             }
         } else {
             children.push(note(
-                "Paste the API key above and choose Connect: Native Code calls the provider directly and keeps the key on this machine.",
+                "Key stays on this machine and is validated before use.",
             ));
         }
         let described = Some(SharedString::from(view.tagline.clone()));
@@ -890,16 +890,13 @@ impl SettingsView {
             Some("sandbox-enabled"),
             true,
             "Cloud sandbox tools",
-            Some(
-                "Offer the sandbox tools to threads and Bots. A provider still has to be connected below."
-                    .into(),
-            ),
+            None,
             None,
             vec![self.row(
                 Some("sandbox-enabled"),
                 true,
                 "Offer sandbox tools to agents",
-                Some("Thread and Bot overrides live in Computer Use.".into()),
+                None,
                 vec![self.toggle(
                     "sandbox-tools",
                     "Cloud sandbox tools",
@@ -972,7 +969,7 @@ impl SettingsView {
                     .text_size(px(12.))
                     .line_height(px(19.))
                     .text_color(content(0.55))
-                    .child("No provider is connected yet. Add a key to any provider below: Native Code validates it before offering the sandbox tools to your agents.")
+                    .child("Connect a provider below to give agents cloud sandboxes.")
                     .into_any_element(),
             );
         }
@@ -982,11 +979,11 @@ impl SettingsView {
         }
         page.push(
             div()
-                .pt_6()
-                .text_size(px(11.5))
-                .line_height(px(17.))
-                .text_color(content(0.4))
-                .child("Agents reach these providers through the native_code_sandbox tools and the `native-code sandbox` CLI. Deleting a sandbox removes its disk.")
+                .pt_5()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(content(0.38))
+                .child("Deleting a sandbox removes its disk.")
                 .into_any_element(),
         );
         page

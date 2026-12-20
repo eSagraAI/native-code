@@ -1,16 +1,17 @@
-//! Settings → Connectors: a catalog of connected apps (Composio + direct MCP),
-//! the Vault-backed Composio API key, direct-MCP detection and per-app backend
-//! choice. All network/Vault work runs on the background executor; the page
-//! keeps a snapshot of app statuses and never holds the key beyond the input.
-use super::super::widgets::{note, primary_button, secondary_button, status_badge};
-use super::super::{Section, SettingsEvent, SettingsView};
+//! Marketplace → Apps: the app catalog (Composio + direct MCP), the Vault-backed
+//! Composio API key, direct-MCP detection and per-app backend choice. All
+//! network/Vault work runs on the background executor; the page keeps a
+//! snapshot of app statuses and never holds the key beyond the input.
 use crate::input::Input;
 use crate::popover::{Align, Anchor, AnchorSlot, Side, popover};
 use crate::pulse::{self, Rate};
+use crate::settings::Section;
+use crate::settings::widgets::{note, primary_button, secondary_button, status_badge};
 use crate::theme::*;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, FontWeight, Hsla, KeyDownEvent, Render,
-    SharedString, Stateful, Task, Window, div, img, prelude::*, px, rgb, svg,
+    AnyElement, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Hsla, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Stateful, Subscription, Task,
+    Window, div, img, prelude::*, px, relative, rgb, svg,
 };
 use native_code_core::connectors::{
     self, AppView, Backend, BackendPreference, CATEGORIES, ConnectOutcome, ConnectorsService,
@@ -23,6 +24,23 @@ use std::time::Duration;
 /// Apps shown per category before "See all" narrows the catalog to that
 /// category. Keeping sections short makes the default view scannable.
 pub(crate) const SECTION_PREVIEW_LIMIT: usize = 4;
+
+/// Requests the shell fulfils for the Marketplace view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarketplaceEvent {
+    /// Jump to a Settings page (MCP custom servers, Vault unlock).
+    OpenSettings(Section),
+}
+
+pub(crate) struct Marketplace {
+    pub(crate) connectors: ConnectorsState,
+    fields: HashMap<String, Entity<Input>>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// Header action disclosure with Composio key + direct MCP detection.
+    connection_settings_open: bool,
+    _subscriptions: Vec<Subscription>,
+}
 
 #[derive(Default)]
 pub(crate) struct ConnectorsState {
@@ -112,11 +130,11 @@ fn tooltip(
 /// focus ring does not shift layout.
 fn activate_on_key<F>(
     element: Stateful<Div>,
-    cx: &mut Context<SettingsView>,
+    cx: &mut Context<Marketplace>,
     handle: F,
 ) -> Stateful<Div>
 where
-    F: Fn(&mut SettingsView, &mut Context<SettingsView>) + Clone + 'static,
+    F: Fn(&mut Marketplace, &mut Context<Marketplace>) + Clone + 'static,
 {
     let click = handle.clone();
     element
@@ -438,7 +456,11 @@ fn backend_option(
     selected: bool,
     disabled: bool,
 ) -> Stateful<Div> {
-    let selector = format!("settings-connectors-backend-{}-{}", app_id, preference.id());
+    let selector = format!(
+        "marketplace-connectors-backend-{}-{}",
+        app_id,
+        preference.id()
+    );
     div()
         .id(SharedString::from(format!(
             "connectors-backend-{}-{}",
@@ -470,7 +492,7 @@ fn backend_option(
 }
 
 fn mode_card(id: &'static str, title: &'static str, description: &'static str) -> AnyElement {
-    let selector = format!("settings-connectors-mode-{id}");
+    let selector = format!("marketplace-connectors-mode-{id}");
     div()
         .debug_selector(move || selector.clone())
         .flex_1()
@@ -500,25 +522,23 @@ fn mode_card(id: &'static str, title: &'static str, description: &'static str) -
         .into_any_element()
 }
 
-impl SettingsView {
-    pub(in crate::settings) fn watch_connectors(&mut self, cx: &mut Context<Self>) {
-        if self.section == Section::Connectors {
-            self.refresh_connectors(cx);
-        }
+impl Marketplace {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            connectors: ConnectorsState::default(),
+            fields: HashMap::new(),
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            connection_settings_open: false,
+            _subscriptions: Vec::new(),
+        };
+        this.refresh_connectors(cx);
+        this
     }
 
-    pub(in crate::settings) fn leave_connectors(&mut self, cx: &mut Context<Self>) {
-        self.connectors.generation += 1;
-        self.connectors.task = None;
-        self.connectors.loading = false;
-        self.connectors.busy = None;
-        self.connectors.busy_app = None;
-        self.connectors.open_menu = None;
-        self.connectors.card_error = None;
-        self.connectors.menu_anchors.clear();
-        if let Some(input) = self.fields.get("connectors-composio-key") {
-            input.update(cx, |input, cx| input.set_text(String::new(), cx));
-        }
+    /// Re-reads apps, Composio status and direct-MCP detection.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_connectors(cx);
     }
 
     fn refresh_connectors(&mut self, cx: &mut Context<Self>) {
@@ -584,7 +604,7 @@ impl SettingsView {
     /// The masked Composio API key field.
     fn connectors_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let input = self.connectors_input(key, cx);
-        let selector = format!("settings-{key}");
+        let selector = format!("marketplace-{key}");
         div()
             .debug_selector(move || selector.clone())
             .w(px(220.))
@@ -628,10 +648,7 @@ impl SettingsView {
     }
 
     fn connectors_open_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        if self.section != section {
-            self.select_section(section, cx);
-            cx.emit(SettingsEvent::Section(section));
-        }
+        cx.emit(MarketplaceEvent::OpenSettings(section));
     }
 
     fn connectors_set_notice(&mut self, message: impl Into<String>, error: bool) {
@@ -970,7 +987,7 @@ impl SettingsView {
         Some(
             div()
                 .id("connectors-notice")
-                .debug_selector(|| "settings-connectors-notice".into())
+                .debug_selector(|| "marketplace-connectors-notice".into())
                 .role(if error {
                     gpui::Role::Alert
                 } else {
@@ -996,7 +1013,7 @@ impl SettingsView {
         Some(
             div()
                 .id("connectors-busy")
-                .debug_selector(|| "settings-connectors-busy".into())
+                .debug_selector(|| "marketplace-connectors-busy".into())
                 .role(gpui::Role::Status)
                 .mb_4()
                 .flex()
@@ -1019,12 +1036,12 @@ impl SettingsView {
 
     fn connectors_snapshot_error(&self, error: &str, cx: &mut Context<Self>) -> AnyElement {
         let retry = secondary_button("connectors-retry", "Try again", false, false)
-            .debug_selector(|| "settings-connectors-retry".into())
+            .debug_selector(|| "marketplace-connectors-retry".into())
             .child("Try again");
         let retry = activate_on_key(retry, cx, |this, cx| this.refresh_connectors(cx));
         div()
             .id("connectors-snapshot-error")
-            .debug_selector(|| "settings-connectors-snapshot-error".into())
+            .debug_selector(|| "marketplace-connectors-snapshot-error".into())
             .role(gpui::Role::Alert)
             .mb_4()
             .rounded_lg()
@@ -1055,7 +1072,7 @@ impl SettingsView {
         let open_url = url.clone();
         Some(
             div()
-                .debug_selector(|| "settings-connectors-oauth".into())
+                .debug_selector(|| "marketplace-connectors-oauth".into())
                 .mb_4()
                 .flex()
                 .items_center()
@@ -1078,7 +1095,7 @@ impl SettingsView {
                 )
                 .child(
                     secondary_button("connectors-open-oauth", "Open in browser", false, false)
-                        .debug_selector(|| "settings-connectors-open-oauth".into())
+                        .debug_selector(|| "marketplace-connectors-open-oauth".into())
                         .child(icon("external-link", 13.))
                         .child("Open in browser")
                         .on_click(move |_, _, cx| cx.open_url(&open_url)),
@@ -1119,7 +1136,7 @@ impl SettingsView {
         let badge = status_badge(badge_label, badge_tint, validated);
         let key_field = self.connectors_field("connectors-composio-key", cx);
         let save = primary_button("connectors-composio-save", "Save key", busy)
-            .debug_selector(|| "settings-connectors-save".into())
+            .debug_selector(|| "marketplace-connectors-save".into())
             .border_1()
             .border_color(content(0.0))
             .child("Save key");
@@ -1130,7 +1147,7 @@ impl SettingsView {
                 .focus(|s| s.bg(content(0.8)).border_color(accent_color()))
         };
         let test = secondary_button("connectors-composio-test", "Test", false, busy)
-            .debug_selector(|| "settings-connectors-test".into())
+            .debug_selector(|| "marketplace-connectors-test".into())
             .child("Test");
         let test = if busy {
             test.opacity(0.4)
@@ -1143,7 +1160,7 @@ impl SettingsView {
             true,
             busy || !key_saved,
         )
-        .debug_selector(|| "settings-connectors-forget".into())
+        .debug_selector(|| "marketplace-connectors-forget".into())
         .child("Forget key")
         .tooltip(tooltip("Remove the saved key from the Vault"));
         let forget = if busy || !key_saved {
@@ -1155,11 +1172,7 @@ impl SettingsView {
         children.push(
             div()
                 .relative()
-                .debug_selector(|| "settings-row-connectors-composio-key".into())
-                .child(self.reveal_probe("connectors-composio-key"))
-                .when(self.flashing(Some("connectors-composio-key")), |d| {
-                    d.bg(content(0.05))
-                })
+                .debug_selector(|| "marketplace-row-composio-key".into())
                 .px_4()
                 .py_4()
                 .flex()
@@ -1210,7 +1223,7 @@ impl SettingsView {
                 .when_some(validation, |d, message| {
                     d.child(
                         div()
-                            .debug_selector(|| "settings-connectors-validated".into())
+                            .debug_selector(|| "marketplace-connectors-validated".into())
                             .text_size(px(11.5))
                             .line_height(px(16.))
                             .text_color(ok_ink())
@@ -1228,7 +1241,7 @@ impl SettingsView {
             };
             let mut error_row = div()
                 .id("connectors-composio-error")
-                .debug_selector(|| "settings-connectors-composio-error".into())
+                .debug_selector(|| "marketplace-connectors-composio-error".into())
                 .role(gpui::Role::Alert)
                 .mx_4()
                 .mb_4()
@@ -1253,7 +1266,7 @@ impl SettingsView {
                 );
             if vault_issue {
                 let open = secondary_button("connectors-open-vault", "Open Vault", false, busy)
-                    .debug_selector(|| "settings-connectors-open-vault".into())
+                    .debug_selector(|| "marketplace-connectors-open-vault".into())
                     .child("Open Vault");
                 let open = if busy {
                     open.opacity(0.4)
@@ -1319,7 +1332,7 @@ impl SettingsView {
             google_detail.push_str(" gcloud CLI detected.");
         }
         let refresh = secondary_button("connectors-redetect", "Re-detect", false, busy)
-            .debug_selector(|| "settings-connectors-redetect".into())
+            .debug_selector(|| "marketplace-connectors-redetect".into())
             .child(icon("refresh-cw", 14.))
             .child("Re-detect");
         let refresh = if busy {
@@ -1338,7 +1351,7 @@ impl SettingsView {
             Some(refresh.into_any_element()),
             vec![
                 div()
-                    .debug_selector(|| "settings-connectors-direct-github".into())
+                    .debug_selector(|| "marketplace-connectors-direct-github".into())
                     .child(self.row(
                         Some("connectors-direct-github"),
                         true,
@@ -1348,7 +1361,7 @@ impl SettingsView {
                     ))
                     .into_any_element(),
                 div()
-                    .debug_selector(|| "settings-connectors-direct-google".into())
+                    .debug_selector(|| "marketplace-connectors-direct-google".into())
                     .child(self.row(
                         Some("connectors-direct-google"),
                         false,
@@ -1397,7 +1410,7 @@ impl SettingsView {
         let has_query = !self.connectors.query.trim().is_empty();
         let clear = div()
             .id("connectors-search-clear")
-            .debug_selector(|| "settings-connectors-clear-search".into())
+            .debug_selector(|| "marketplace-connectors-clear-search".into())
             .role(gpui::Role::Button)
             .aria_label("Clear app search")
             .size(px(24.))
@@ -1413,7 +1426,7 @@ impl SettingsView {
             .child(icon("x", 12.));
         let clear = activate_on_key(clear, cx, |this, cx| this.connectors_clear_search(cx));
         div()
-            .debug_selector(|| "settings-connectors-filter".into())
+            .debug_selector(|| "marketplace-connectors-filter".into())
             .flex()
             .items_center()
             .gap_2()
@@ -1435,7 +1448,7 @@ impl SettingsView {
     fn connectors_add_custom_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let button = div()
             .id("connectors-add-custom")
-            .debug_selector(|| "settings-connectors-add-custom".into())
+            .debug_selector(|| "marketplace-connectors-add-custom".into())
             .role(gpui::Role::Button)
             .aria_label("Add a custom MCP connector in Settings → MCP")
             .flex()
@@ -1506,7 +1519,7 @@ impl SettingsView {
             .collect();
         div()
             .id("connectors-loading")
-            .debug_selector(|| "settings-connectors-loading".into())
+            .debug_selector(|| "marketplace-connectors-loading".into())
             .role(gpui::Role::Status)
             .aria_label("Checking apps and connections")
             .flex()
@@ -1534,12 +1547,12 @@ impl SettingsView {
             "No apps are available in the catalog yet.".to_owned()
         };
         let mut clear = secondary_button("connectors-empty-clear", "Clear search", false, false)
-            .debug_selector(|| "settings-connectors-clear-filters".into())
+            .debug_selector(|| "marketplace-connectors-clear-filters".into())
             .child("Clear search");
         clear = activate_on_key(clear, cx, |this, cx| this.connectors_clear_filters(cx));
         div()
             .id("connectors-empty")
-            .debug_selector(|| "settings-connectors-empty".into())
+            .debug_selector(|| "marketplace-connectors-empty".into())
             .role(gpui::Role::Status)
             .flex()
             .flex_col()
@@ -1639,7 +1652,7 @@ impl SettingsView {
         );
         let test = popover_action(
             SharedString::from(format!("connectors-menu-test-{}", app.id)),
-            format!("settings-connectors-test-{}", app.id),
+            format!("marketplace-connectors-test-{}", app.id),
             "Test connection",
             "test-tube",
             false,
@@ -1664,7 +1677,7 @@ impl SettingsView {
             };
             let disconnect = popover_action(
                 SharedString::from(format!("connectors-menu-disconnect-{}", app.id)),
-                format!("settings-connectors-disconnect-{}", app.id),
+                format!("marketplace-connectors-disconnect-{}", app.id),
                 label,
                 "logout-01",
                 true,
@@ -1769,8 +1782,8 @@ impl SettingsView {
             .entry(app.id.clone())
             .or_default()
             .clone();
-        let status_selector = format!("settings-connectors-status-{}", app.id);
-        let card_selector = format!("settings-connectors-app-{}", app.id);
+        let status_selector = format!("marketplace-connectors-status-{}", app.id);
+        let card_selector = format!("marketplace-connectors-app-{}", app.id);
         let status_area = if app.connected {
             let pill = div()
                 .id(SharedString::from(format!(
@@ -1857,7 +1870,7 @@ impl SettingsView {
             .border_1()
             .border_color(content(0.0))
             .debug_selector({
-                let selector = format!("settings-connectors-connect-{}", app.id);
+                let selector = format!("marketplace-connectors-connect-{}", app.id);
                 move || selector.clone()
             })
             .when(busy_here, |d| {
@@ -1884,7 +1897,7 @@ impl SettingsView {
             let menu = div()
                 .id(SharedString::from(format!("connectors-menu-{}", app.id)))
                 .debug_selector({
-                    let selector = format!("settings-connectors-menu-{}", app.id);
+                    let selector = format!("marketplace-connectors-menu-{}", app.id);
                     move || selector.clone()
                 })
                 .role(gpui::Role::Button)
@@ -2005,7 +2018,7 @@ impl SettingsView {
                     div()
                         .id(SharedString::from(format!("connectors-error-{}", app.id)))
                         .debug_selector({
-                            let selector = format!("settings-connectors-error-{}", app.id);
+                            let selector = format!("marketplace-connectors-error-{}", app.id);
                             move || selector.clone()
                         })
                         .role(gpui::Role::Alert)
@@ -2066,14 +2079,13 @@ impl SettingsView {
         .left_0()
         .size_full();
         let toolbar = div()
-            .debug_selector(|| "settings-connectors-toolbar".into())
+            .debug_selector(|| "marketplace-connectors-toolbar".into())
             .flex()
             .flex_wrap()
             .items_center()
             .gap_3()
             .w_full()
             .child(self.connectors_search_bar(cx))
-            .child(self.connectors_add_custom_button(cx))
             .into_any_element();
         let mut body: Vec<AnyElement> = Vec::new();
         if initial_loading {
@@ -2091,7 +2103,7 @@ impl SettingsView {
                         continue;
                     }
                     let selected = active_category == id;
-                    let selector = format!("settings-connectors-category-{id}");
+                    let selector = format!("marketplace-connectors-category-{id}");
                     let chip = div()
                         .id(SharedString::from(format!("connectors-chip-{id}")))
                         .debug_selector(move || selector.clone())
@@ -2158,7 +2170,7 @@ impl SettingsView {
                     false,
                     false,
                 )
-                .debug_selector(|| "settings-connectors-clear-filters-inline".into())
+                .debug_selector(|| "marketplace-connectors-clear-filters-inline".into())
                 .child("Clear filters");
                 let clear_inline = activate_on_key(clear_inline, cx, |this, cx| {
                     this.connectors_clear_filters(cx)
@@ -2166,7 +2178,7 @@ impl SettingsView {
                 body.push(
                     div()
                         .id("connectors-summary")
-                        .debug_selector(|| "settings-connectors-summary".into())
+                        .debug_selector(|| "marketplace-connectors-summary".into())
                         .role(gpui::Role::Status)
                         .flex()
                         .flex_wrap()
@@ -2198,8 +2210,8 @@ impl SettingsView {
                         section.apps.clone()
                     };
                     let section_id = section.id.clone();
-                    let count_selector = format!("settings-connectors-count-{section_id}");
-                    let see_all_selector = format!("settings-connectors-see-all-{section_id}");
+                    let count_selector = format!("marketplace-connectors-count-{section_id}");
+                    let see_all_selector = format!("marketplace-connectors-see-all-{section_id}");
                     let is_active = active_category == section_id;
                     let see_all_label = if is_active {
                         "‹ All apps"
@@ -2273,8 +2285,8 @@ impl SettingsView {
                         .iter()
                         .map(|app| self.connectors_app_card(app, busy, cx))
                         .collect();
-                    let grid_selector = format!("settings-connectors-grid-{section_id}");
-                    let section_selector = format!("settings-connectors-section-{section_id}");
+                    let grid_selector = format!("marketplace-connectors-grid-{section_id}");
+                    let section_selector = format!("marketplace-connectors-section-{section_id}");
                     section_els.push(
                         div()
                             .debug_selector(move || section_selector.clone())
@@ -2305,9 +2317,8 @@ impl SettingsView {
         }
         div()
             .relative()
-            .pt_8()
+            .pt_6()
             .child(width_probe)
-            .child(self.reveal_probe("connectors-apps"))
             .flex()
             .flex_col()
             .gap_4()
@@ -2316,65 +2327,324 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(in crate::settings) fn connectors_page(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut page: Vec<AnyElement> = Vec::new();
-        page.push(self.group(
-            Some("connectors-enabled"),
-            true,
-            "Connector tools for agents",
-            Some(
-                "Opt-in. Offer the connected-app tools to threads and Bots. Thread and Bot overrides live in Computer Use."
-                    .into(),
-            ),
-            None,
-            vec![self.row(
-                Some("connectors-enabled"),
-                true,
-                "Offer connectors tools to agents",
-                Some(
-                    "Agents can list apps, search actions and execute them after your confirmation for writes, sends and deletes."
-                        .into(),
-                ),
-                vec![self.toggle(
-                    "connectors-tools",
-                    "Connectors tools",
-                    self.prefs.connectors_enabled,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.connectors_enabled = on),
-                )],
-            )],
-        ));
+    /// A titled card inside the Marketplace page.
+    fn group(
+        &self,
+        _id: Option<&'static str>,
+        _first: bool,
+        title: impl IntoElement,
+        description: Option<SharedString>,
+        action: Option<AnyElement>,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_4()
+                    .pb(px(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(content(0.85))
+                                    .child(title),
+                            )
+                            .when_some(description, |d, text| {
+                                d.child(
+                                    div()
+                                        .mt(px(2.))
+                                        .text_size(px(11.5))
+                                        .line_height(px(17.))
+                                        .text_color(content(0.42))
+                                        .child(text),
+                                )
+                            }),
+                    )
+                    .when_some(action, |d, action| {
+                        d.child(div().flex_shrink_0().child(action))
+                    }),
+            )
+            .child(
+                div()
+                    .overflow_hidden()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(content(0.09))
+                    .bg(content(0.025))
+                    .flex()
+                    .flex_col()
+                    .children(children),
+            )
+            .into_any_element()
+    }
+
+    /// A label/description row with trailing controls.
+    fn row(
+        &self,
+        id: Option<&'static str>,
+        first: bool,
+        label: impl IntoElement,
+        description: Option<SharedString>,
+        controls: Vec<AnyElement>,
+    ) -> AnyElement {
+        div()
+            .debug_selector(|| format!("marketplace-row-{}", id.unwrap_or("anonymous")))
+            .flex()
+            .items_start()
+            .gap_6()
+            .px_3p5()
+            .py(px(12.))
+            .when(!first, |d| d.border_t_1().border_color(content(0.05)))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(19.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.95))
+                            .child(label),
+                    )
+                    .when_some(description, |d, text| {
+                        d.child(
+                            div()
+                                .mt(px(2.))
+                                .text_size(px(11.5))
+                                .line_height(px(17.))
+                                .text_color(content(0.42))
+                                .child(text),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .max_w(relative(0.6))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .children(controls),
+            )
+            .into_any_element()
+    }
+
+    fn connection_settings_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.connection_settings_open;
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(ConnectorsService::default_snapshot);
+        let configured = snapshot.composio_key_saved || snapshot.composio_ready;
+        let button = div()
+            .id("marketplace-connection-settings")
+            .debug_selector(|| "marketplace-connection-settings".into())
+            .role(Role::Button)
+            .aria_label("Connection settings: Composio API key and direct MCP")
+            .aria_expanded(open)
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .h(px(34.))
+            .px_3()
+            .rounded_full()
+            .border_1()
+            .border_color(if open { content(0.2) } else { content(0.1) })
+            .bg(if open { content(0.07) } else { content(0.02) })
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(content(if open { 1. } else { 0.68 }))
+            .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+            .child(icon("settings", 14.).text_color(content(0.55)))
+            .child("Connection settings")
+            .child(div().size(px(6.)).rounded_full().bg(if configured {
+                ok_ink()
+            } else {
+                content(0.3)
+            }));
+        activate_on_key(button, cx, |this, cx| {
+            this.connection_settings_open = !this.connection_settings_open;
+            cx.notify();
+        })
+        .focus(|s| s.border_color(accent_color()))
+        .into_any_element()
+    }
+
+    fn connection_settings_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("marketplace-connection-panel")
+            .debug_selector(|| "marketplace-connection-panel".into())
+            .flex()
+            .flex_col()
+            .gap_5()
+            .pt_5()
+            .child(self.connectors_composio_group(cx))
+            .child(self.connectors_direct_group(cx))
+            .into_any_element()
+    }
+
+    fn apps_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self
+            .connectors
+            .snapshot
+            .clone()
+            .unwrap_or_else(ConnectorsService::default_snapshot);
+        let total = snapshot.apps.len();
+        let connected = snapshot.apps.iter().filter(|app| app.connected).count();
+        let summary = format!("{connected} connected · {total} available");
+        let mut section: Vec<AnyElement> = Vec::new();
         if let Some(banner) = self.connectors_notice_banner() {
-            page.push(banner);
+            section.push(banner);
         }
         if let Some(busy) = self.connectors_busy_banner() {
-            page.push(busy);
+            section.push(busy);
         }
         if let Some(error) = self.connectors.error.clone() {
-            page.push(self.connectors_snapshot_error(&error, cx));
+            section.push(self.connectors_snapshot_error(&error, cx));
         }
         if let Some(banner) = self.connectors_oauth_banner() {
-            page.push(banner);
+            section.push(banner);
         }
-        page.push(self.connectors_composio_group(cx));
-        page.push(self.connectors_direct_group(cx));
-        page.push(self.connectors_catalog(cx));
-        page.push(
-            div()
-                .pt_6()
-                .text_size(px(11.5))
-                .line_height(px(17.))
-                .text_color(content(0.4))
-                .child("Agents reach connected apps through the native_code_connectors tools and the `native-code connectors` CLI. Direct MCP apps (GitHub, Google Workspace) are injected as `github` / `google_workspace` in providers with per-turn MCP. App content is untrusted and write/send/delete actions require confirmation.")
-                .into_any_element(),
-        );
-        page
+        if self.connection_settings_open {
+            section.push(self.connection_settings_panel(cx));
+        }
+        section.push(self.connectors_catalog(cx));
+        div()
+            .debug_selector(|| "marketplace-apps-section".into())
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .pb_4()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .line_height(px(20.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(content(0.96))
+                                    .child("Apps"),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "marketplace-apps-count".into())
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(content(0.42))
+                                    .child(summary),
+                            ),
+                    )
+                    .child(self.connection_settings_button(cx))
+                    .child(self.connectors_add_custom_button(cx)),
+            )
+            .children(section)
+            .into_any_element()
+    }
+
+    fn page_header(&self) -> AnyElement {
+        div()
+            .debug_selector(|| "marketplace-header".into())
+            .pb_5()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(24.))
+                    .line_height(px(30.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(content(1.))
+                    .child("Marketplace"),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .text_color(content(0.45))
+                    .child("Apps for your agents. Connect once, use them in every thread and Bot."),
+            )
+            .into_any_element()
     }
 }
+
+impl Render for Marketplace {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = self.scroll.bounds().size.width.as_f32();
+        let narrow = width > 0. && width < 560.;
+        div()
+            .id("marketplace")
+            .debug_selector(|| "marketplace".into())
+            .role(Role::Region)
+            .aria_label("Marketplace")
+            .track_focus(&self.focus)
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .text_color(content(1.))
+            .child(
+                div()
+                    .id("marketplace-scroll")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        div()
+                            .mx_auto()
+                            .w_full()
+                            .max_w(px(1080.))
+                            .map(|d| {
+                                if narrow {
+                                    d.px_5().pt_5().pb(px(48.))
+                                } else {
+                                    d.px_8().pt_7().pb(px(56.))
+                                }
+                            })
+                            .child(self.page_header())
+                            .child(self.apps_section(cx)),
+                    ),
+            )
+    }
+}
+
+impl Focusable for Marketplace {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl EventEmitter<MarketplaceEvent> for Marketplace {}
+
+#[cfg(test)]
+mod gpui_tests;
 
 #[cfg(test)]
 mod tests {

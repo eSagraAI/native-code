@@ -214,11 +214,12 @@ impl SettingsView {
             .mx_auto()
             .w_full()
             .max_w(px(1024.))
-            .py_8()
+            .pt_6()
+            .pb_10()
             .map(|d| if preview_open { d.px_4() } else { d.px_8() })
             .child(page_header(
                 "Skills",
-                "Discover and manage file skills from project, personal, and harness folders.",
+                "Project, personal and harness skills.",
             ))
             .child(
                 div()
@@ -524,8 +525,14 @@ impl SettingsView {
                     .children(rows),
             );
         }
-        list = list.child(div().pt_3().text_size(px(12.)).line_height(px(16.)).text_color(content(0.4))
-            .child("Hidden skills stay on disk but leave Native Code's picker. Provider-managed skills and commands are unchanged."));
+        list = list.child(
+            div()
+                .pt_3()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(content(0.38))
+                .child("Hidden skills stay on disk but leave the picker."),
+        );
         let surface = self.skill_surface.clone();
         let view = cx.weak_entity();
         let mut layout = div()

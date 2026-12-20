@@ -13,6 +13,7 @@ pub(crate) enum AppView {
     Artifacts,
     Automations,
     Email,
+    Marketplace,
 }
 impl AppView {
     pub fn label(self) -> &'static str {
@@ -22,6 +23,7 @@ impl AppView {
             Self::Artifacts => "Artifacts",
             Self::Automations => "Automations",
             Self::Email => "Email",
+            Self::Marketplace => "Marketplace",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -31,6 +33,7 @@ impl AppView {
             Self::Artifacts => "sticky-note",
             Self::Automations => "zap",
             Self::Email => "mail",
+            Self::Marketplace => "marketplace",
         }
     }
 }

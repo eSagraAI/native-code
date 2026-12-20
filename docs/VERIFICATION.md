@@ -14,7 +14,70 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
- Última actualización: **2026-12-20**.
+ Última actualización: **2026-12-21**.
+
+## Marketplace en el rail y Settings simplificado (2026-12-21)
+
+Rama `nc/native-5409465112856602-1797804214065` (base inicial `dev` `a56a849`;
+integrada después con `origin/dev` `88c9a37`), worktree
+`NativeCode-worktrees/nc-native-5409465112856602-1797804214065`, Windows 11
+x64, Rust 1.100.1. Todos los tests usan ventanas/directorios temporales y no
+tocan el perfil real del usuario.
+
+**Cambios.**
+- **Marketplace (`crates/native-code-gpui/src/marketplace/`,
+  `shell/icon_rail.rs`, `shell/project_rail.rs`, `shell/app_views.rs`,
+  `shell/title_tabs.rs`, `workspace.rs`, `assets/marketplace.svg`):**
+  `AppView::Marketplace` con icono `marketplace` propio, tooltip, estado activo
+  monocromo, pestaña de workspace, atajo `Ctrl/Cmd+Shift+M`, menú View, command
+  palette y entrada en el rail Focused, en la navegación del sidebar clásico y
+  en el rail compacto colapsado. La página tiene cabecera propia y sección
+  **Apps** con contador, catálogo de 34 apps (búsqueda en vivo, chips/secciones
+  con contador y See all, rejilla 2→1, logos/monogramas, Connect/Connected,
+  popover por app con Test/Disconnect/backend, skeleton, vacío, error y
+  busy/error por tarjeta) y el disclosure **Connection settings** en la
+  cabecera de Apps con la API key de Composio (Vault, Save/Test/Forget) y la
+  detección MCP directa; **Add custom** enlaza a Settings → MCP y los avisos
+  accionables abren Settings → Vault/MCP. Estructura preparada para futuras
+  secciones sin añadir stubs.
+- **Settings (`settings/widgets.rs`, `settings/mod.rs`, `settings/model.rs`,
+  `settings/pages/*`):** cabecera de página con caption de una línea, grupos y
+  filas más compactos, navegación sobria y primitiva `disclosure` con
+  `aria-expanded`; **Advanced** colapsado por defecto en General, Chat,
+  Appearance, Computer Use, Bots, Providers y Vault. La búsqueda de Settings
+  abre automáticamente el disclosure que contiene el resultado
+  (`disclosure_for`). La página Settings → Connectors se retiró de
+  `Section`/`GROUPS`/`INDEX`; la capacidad global **Connector tools** y el
+  enlace **Open Marketplace** viven en Settings → Computer Use junto a los
+  overrides por hilo/Bot (`Capability::Connectors`). Se acortaron textos y
+  notas en Connections, Mobile, Sandbox, MCP, Skills, Keybindings,
+  Archive, Worktrees e Inbox, conservando avisos y persistencia.
+- **Docs:** `CHANGELOG.md` [Unreleased], `docs/ARCHITECTURE.md` y
+  `docs/CONNECTORS.md`.
+
+**Comprobaciones ejecutadas (Windows, Rust 1.100.1, Node 24.22.3):**
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (sin diferencias). |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --all-targets --profile native-dev` | **OK**. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0, sin avisos). |
+| Marketplace dirigido (árbol final rebasado) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev marketplace -- --test-threads=1` | **OK** — 12 passed, 0 failed (4 GPUI de Marketplace: catálogo, panel de conexión desde la cabecera, estados/acciones, rejilla; 6 unitarios de catálogo/marcas/búsqueda; 2 de rail/atajo/Settings → Marketplace). |
+| Settings dirigido (árbol final rebasado) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev settings::layout_tests -- --test-threads=1` | **OK** — 9 passed, 0 failed (disclosures General/Appearance/Bots, capacidad Connectors en Computer Use, ausencia de Connectors en la navegación, Skills, Sandbox, Monos y layout). |
+| Shell Settings (árbol final rebasado) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev shell::settings:: -- --test-threads=1` | **OK** — 10 passed, 0 failed (incluye nav, recorder, persistencia, `settings_replace...` con el padding compacto y `settings_search_opens_an_advanced_disclosure`). |
+| Navegación clásica (árbol final rebasado) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev shell::classic_surface_tests -- --test-threads=1` | **OK** — 17 passed, 0 failed (incluye Marketplace en el rail clásico, compacto, pestañas y ambos estilos). |
+| Rail de iconos (árbol final rebasado) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev shell::icon_rail_tests -- --test-threads=1` | **OK** — 7 passed, 0 failed (incluye `icon-rail-marketplace`, sidebar clásico, rail compacto, atajo y enlace Settings → Marketplace). |
+| Hub / Computer Use (árbol final rebasado) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev shell::hub_tests -- --test-threads=1` | **OK** — 6 passed, 0 failed. |
+| Suite GPUI completa (base `a56a849`, antes de rebasar sobre `88c9a37`) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1` | **OK** — 1052 passed, 0 failed, 0 ignored (1160 s) + `tests/review_wheel_tmp.rs` 3 passed. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones (84 archivos obligatorios, versión 0.2.0, sin workflows, 241 includes literales, 532 enlaces Markdown y sin secretos en 706 archivos). |
+
+**No ejecutado:** inspección visual manual con capturas de la ventana real; las
+superficies de Marketplace, rail, sidebar clásico y Settings se renderizaron y
+accionaron en ventanas aisladas de tests GPUI (bounds, clics, teclado, foco y
+estados). Tras integrar `origin/dev` (`88c9a37`, Cua Driver 0.81.1) se
+repitieron formato, compilación, Clippy y los tests dirigidos de Marketplace,
+Settings, rail y hub sobre el árbol final; no se repitió la suite completa de
+1052 pruebas.
 
 ## Bots: workspace propio y delegación visible entre Bots (2026-12-20)
 

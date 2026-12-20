@@ -124,8 +124,11 @@
   `Shell::icon_rail_drawn_width`) y la **columna secundaria** de Bots/Hilos
   (el sidebar de siempre, `Workspace::sidebar_width`). El rail solo existe
   fuera del layout clásico y lleva la marca arriba, los destinos reales como
-  iconos (Bots/Hilos, Search, Inbox, Email, To-dos, Artifacts, Automations) y
-  Settings al pie, con tooltip, estado activo monocromo e insignias; cada
+  iconos (Bots/Hilos, Search, Inbox, Email, To-dos, Artifacts, Automations,
+  Marketplace) y Settings al pie, con tooltip, estado activo monocromo e
+  insignias; Marketplace (`AppView::Marketplace`) también vive en la navegación
+  del sidebar clásico, en el rail compacto colapsado, en el menú View, en el
+  command palette y en el atajo `Ctrl/Cmd+Shift+M`; cada
   icono respeta los interruptores de `sidebar_options_menu_items`. La
   cabecera de la columna (`Shell::unified_sidebar_header` en
   `sidebar_list.rs`) reúne el campo de búsqueda (la misma `query` que filtra
@@ -463,22 +466,42 @@
   por defecto). El runtime arranca el bridge solo si la capacidad efectiva está
   activa y hay servicio global inicializado en `shell.rs` bajo
   `<data dir>/connectors`.
-- `crates/native-code-gpui/src/settings/pages/connectors.rs` (Settings →
-  Connectors) muestra el interruptor global, el campo de API key de Composio
-  (guardada en el Vault, nunca en claro; incluye Forget key y estado
-  validado), el panel de detección directa con explicación de modos Auto/Direct
-  MCP/Composio y un catálogo de apps con cabecera hero, búsqueda redondeada en
-  vivo, chips/secciones por categoría con contador y See all, rejilla
+- `crates/native-code-gpui/src/marketplace/mod.rs` (Marketplace → Apps) es un
+  destino de primer nivel (`AppView::Marketplace`, `Shell::open_marketplace`):
+  cabecera propia, sección **Apps** con contador de conectadas y acciones
+  **Connection settings** + **Add custom** en su cabecera, búsqueda redondeada
+  en vivo, chips/secciones por categoría con contador y See all, rejilla
   responsive de 1–2 columnas con logos de marca embebidos
   (`crates/native-code-gpui/assets/connectors/*.svg`) o monograma neutro, CTA
   Connect/Connected y popover por app con Test, Disconnect y selector de
-  backend. El detalle de APIs, fuentes, seguridad y límites está en
+  backend. El disclosure **Connection settings** de la cabecera contiene el
+  campo de API key de Composio (guardada en el Vault, nunca en claro; incluye
+  Save/Test/Forget y estado validado) y el panel de detección directa con
+  modos Auto/Direct MCP/Composio; los avisos accionables abren Settings →
+  Vault o MCP. `settings/pages/computer.rs` conserva la capacidad global
+  **Connector tools**, el enlace **Open Marketplace** y los overrides por hilo
+  y Bot. El detalle de APIs, fuentes, seguridad y límites está en
   [`CONNECTORS.md`](CONNECTORS.md).
 - En el chat, las ejecuciones de conectores no se muestran como tools genéricas:
   `tool/connectors.rs` resuelve app/marca y acción humana, y
   `transcript/tools/connector.rs` dibuja la tarjeta premium (logo/monograma,
   estado, duración y detalle colapsable redactado) tanto en el transcript
   normal como dentro del panel inline de actividad de un Bot.
+
+## Settings
+
+- `crates/native-code-gpui/src/settings/widgets.rs` define el sistema visual
+  compacto: cabecera de página con título y caption de una línea, grupos con
+  tarjeta y cabecera corta, filas densas, toggles/segmentados/selects/sliders
+  existentes y la primitiva `disclosure` (`settings-disclosure-{id}`) con
+  `aria-expanded` para secciones **Advanced** colapsadas por defecto.
+- `settings/pages/*`: General, Chat, Appearance, Computer Use, Bots, Providers,
+  Vault y demás páginas agrupan lo esencial arriba y dejan opciones
+  secundarias, experimentales o destructivas dentro de **Advanced**; los
+  textos de ayuda se reducen a captions breves, manteniendo avisos de
+  seguridad concisos y todos los controles persistidos. La página de
+  Connectors se retiró de Settings: el catálogo y la API key de Composio viven
+  en Marketplace → Apps, y la capacidad global + overrides en Computer Use.
 
 ## Proveedores y transporte
 
@@ -599,8 +622,8 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   colapsable acotado con slug, argumentos y salida resumidos y redactados
   (nunca JSON gigante ni secretos); `activity.rs` titula las fases como
   `Using/Used <app>`. La tabla de marcas del transcript es autocontenida y usa
-  solo assets ya registrados, para no acoplarse a la página Settings →
-  Connectors.
+  solo assets ya registrados, para no acoplarse a la página Marketplace →
+  Apps.
 - Los **artifacts** publicados desde un hilo se guardan en las tablas locales
   `artifacts`/`artifact_versions` y se referencian en el transcript con filas
   `artifact` (descriptor `ArtifactCardRef`). El chat dibuja una tarjeta nativa

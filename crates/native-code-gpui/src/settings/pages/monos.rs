@@ -7,37 +7,40 @@ use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 impl SettingsView {
     pub(super) fn monos_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
-        let mut rows = vec![
-            self.row(
-                Some("monos-enabled"),
-                true,
+        let rows = vec![self.row(
+            Some("monos-enabled"),
+            true,
+            "Show bots",
+            Some("Bots beside your tabs.".into()),
+            vec![self.toggle(
+                "monos-enabled",
                 "Show bots",
-                Some("Agents of your own on the project rail. Each works on the projects you give it, remembers what matters and picks up habits it runs on its own. Turn this off to hide them.".into()),
-                vec![self.toggle("monos-enabled", "Show bots", p.monos, false, cx, |this, on, cx| {
-                    this.update(cx, |p| p.monos = on)
-                })],
-            ),
-            self.row(
-                Some("rail-monos-pinned"),
+                p.monos,
                 false,
+                cx,
+                |this, on, cx| this.update(cx, |p| p.monos = on),
+            )],
+        )];
+        let mut advanced = vec![self.row(
+            Some("rail-monos-pinned"),
+            true,
+            "Pin bots to the icon rail",
+            Some("Show Bots at the top of the collapsed project rail.".into()),
+            vec![self.toggle(
+                "rail-monos-pinned",
                 "Pin bots to the icon rail",
-                Some("When the project rail is collapsed to icons, show each Bot at the top of the rail, above a divider, instead of inside the project picker.".into()),
-                vec![self.toggle(
-                    "rail-monos-pinned",
-                    "Pin bots to the icon rail",
-                    p.rail_monos_pinned,
-                    !p.monos,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.rail_monos_pinned = on),
-                )],
-            ),
-        ];
+                p.rail_monos_pinned,
+                !p.monos,
+                cx,
+                |this, on, cx| this.update(cx, |p| p.rail_monos_pinned = on),
+            )],
+        )];
         if cfg!(target_os = "macos") {
-            rows.push(self.row(
+            advanced.push(self.row(
                 Some("mono-menu-bar-icon"),
                 false,
                 "Menu bar icon",
-                Some("Chat with a Bot or open the quick composer from the macOS menu bar. Turn this off to hide the icon.".into()),
+                Some("Quick access from the macOS menu bar.".into()),
                 vec![self.toggle(
                     "mono-menu-bar-icon",
                     "Menu bar icon",
@@ -149,10 +152,10 @@ impl SettingsView {
             } else {
                 let controls = vec![
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(11.5))
                         .line_height(px(20.))
-                        .text_color(content(0.5))
-                        .child("Show Bot spawned session on the sidebar")
+                        .text_color(content(0.45))
+                        .child("Show spawned sessions")
                         .into_any_element(),
                     div()
                         .debug_selector(|| "settings-mono-sidebar-switch".into())
@@ -197,25 +200,32 @@ impl SettingsView {
         }
         let mut groups = vec![
             self.group(None, true, "Bots", None, None, rows),
-            self.group(
-                Some("mono-list"),
-                false,
-                "Your bots",
-                Some("Show or hide sessions started by each Bot. Hidden sessions remain available from the Bot's chat. Archives stop heartbeats, habits and conversations while keeping files and history.".into()),
-                None,
-                active,
-            ),
+            self.group(Some("mono-list"), false, "Your bots", None, None, active),
         ];
         if !archived.is_empty() {
-            groups.push(self.group(
-                Some("mono-archived-list"),
+            advanced.push(
+                div()
+                    .p_3()
+                    .child(self.group(
+                        Some("mono-archived-list"),
+                        true,
+                        "Archived bots",
+                        None,
+                        None,
+                        archived,
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            advanced.push(self.row(
+                Some("mono-archived-empty"),
                 false,
                 "Archived bots",
-                Some("Restore a bot to bring it back to the rail and resume its schedules.".into()),
-                None,
-                archived,
+                Some("Archive a Bot to rest it here.".into()),
+                vec![],
             ));
         }
+        groups.push(self.disclosure("monos-advanced", "Advanced", None, advanced, cx));
         groups
     }
 }

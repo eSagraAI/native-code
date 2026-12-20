@@ -41,7 +41,7 @@ impl SettingsView {
                                 .mt_1()
                                 .text_size(px(12.))
                                 .text_color(content(0.55))
-                                .child("Servers for this project and your accounts."),
+                                .child("Project and account servers."),
                         ),
                 )
                 .child(
@@ -167,7 +167,7 @@ impl SettingsView {
                             .items_center()
                             .gap_3()
                             .px_4()
-                            .py(px(14.))
+                            .py(px(11.))
                             .border_b_1()
                             .border_color(content(0.05))
                             .child(provider_icon(
@@ -306,7 +306,7 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        page.push(note("Live connection status is available for Claude Code."));
+        page.push(note("Live status: Claude Code."));
         page
     }
     pub(crate) fn refresh_mcp_health(&mut self, cx: &mut Context<Self>) {
