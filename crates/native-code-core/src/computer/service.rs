@@ -1171,8 +1171,6 @@ impl Drop for ComputerService {
 }
 
 fn probe_engine_override(root: &Path, driver: &Path) -> EngineInfo {
-    let pinned = semver::Version::parse(PINNED_VERSION).ok();
-    let minimum = semver::Version::parse(MIN_VERSION).ok();
     let mut info = EngineInfo {
         found: driver.is_file(),
         path: Some(driver.to_string_lossy().into_owned()),
@@ -1188,14 +1186,7 @@ fn probe_engine_override(root: &Path, driver: &Path) -> EngineInfo {
         info.error = Some(format!("Driver not found at {}", driver.display()));
         return info;
     }
-    match driver::driver_version(driver) {
-        Ok(version) => {
-            info.supported = minimum.is_none_or(|min| version >= min);
-            info.needs_update = pinned.is_none_or(|pin| version < pin);
-            info.version = Some(version.to_string());
-        }
-        Err(error) => info.error = Some(error),
-    }
+    driver::apply_detected_version(&mut info, driver::driver_version(driver));
     info
 }
 
@@ -1239,68 +1230,12 @@ fn run_daemon_with_override(root: &Path, driver: Option<&Path>) -> Option<Daemon
 }
 
 fn parse_doctor_output(stdout: &str, stderr: &str, checked_at: u64, success: bool) -> DoctorReport {
-    // Reuse the public doctor parser through a temporary serialized path is
-    // unnecessary: mirror the minimal shape expected by the UI.
     let text = if stdout.trim().is_empty() {
         stderr
     } else {
         stdout
     };
-    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
-        return DoctorReport {
-            ok: false,
-            checked_at,
-            error: Some(format!(
-                "Unexpected doctor output: {}",
-                text.trim().chars().take(200).collect::<String>()
-            )),
-            ..Default::default()
-        };
-    };
-    let probes = parsed
-        .get("probes")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| driver::ProbeInfo {
-                    label: item
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or("probe")
-                        .to_owned(),
-                    status: item
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown")
-                        .to_owned(),
-                    message: item
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned(),
-                    detail: item
-                        .get("detail")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    DoctorReport {
-        ok: parsed.get("ok").and_then(Value::as_bool).unwrap_or(false),
-        checked_at,
-        version: parsed
-            .pointer("/build/version")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        exe_sha256: parsed
-            .pointer("/build/exe_sha256")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        probes,
-        error: (!success).then(|| "Cua Driver doctor reported a problem.".into()),
-    }
+    driver::parse_doctor_json(text, checked_at, success)
 }
 
 fn action_label(tool: &str, args: &Value) -> String {
@@ -1654,6 +1589,33 @@ pub(crate) fn preview_test_frame(width: u32, height: u32) -> (u32, u32, Vec<u8>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn override_doctor_output_uses_shared_parser_and_stderr_fallback() {
+        let payload = json!({
+            "build": {
+                "version": PINNED_VERSION,
+                "exe_sha256": driver::RELEASE_EXE_SHA256,
+                "git_sha": "feb50f0db82006a4253d083696acafbe4ed3af5b"
+            },
+            "ok": true,
+            "probes": [{"label": "binary", "status": "ok", "message": "cua-driver 0.81.1 (x86_64-windows)"}]
+        });
+        let report = parse_doctor_output("", &payload.to_string(), 9, true);
+        assert!(report.ok);
+        assert_eq!(report.checked_at, 9);
+        assert_eq!(report.version.as_deref(), Some(PINNED_VERSION));
+        assert_eq!(
+            report.exe_sha256.as_deref(),
+            Some(driver::RELEASE_EXE_SHA256)
+        );
+        assert_eq!(report.probes.len(), 1);
+        assert!(report.error.is_none());
+
+        let failed = parse_doctor_output(&payload.to_string(), "", 10, false);
+        assert!(failed.ok);
+        assert!(failed.error.is_some());
+    }
 
     #[test]
     fn image_dimensions_and_pruning_are_bounded() {

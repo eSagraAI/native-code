@@ -50,7 +50,7 @@ resume el estado real; el registro de verificaciones está en
 
 ## Computer Use y capacidades (Windows)
 
-- **Motor externo**: Computer Use usa Cua Driver 0.76.3 (MIT) como proceso
+- **Motor externo**: Computer Use usa Cua Driver 0.81.1 (MIT) como proceso
   privado `cua-driver mcp --direct`; requiere Windows 10/11 x64 con sesión
   interactiva y UI Automation. Se instala/actualiza bajo demanda en
   `<datos>/computer/driver` con verificación SHA-256 (o se usa una instalación
@@ -67,9 +67,14 @@ resume el estado real; el registro de verificaciones está en
 - **Bounded** solo permite Notepad (ejecutable real de WindowsApps en Win11) y
   Mapa de caracteres; para el resto de apps usar Standard.
 - **Preview PiP**: el stream de ventana está limitado por la captura del driver
-  (~0,3 s/frame en 0.76.3; escritorio ~8–10 fps), usa PNG acotado decodificado a
-  RGBA y un único frame en memoria; se detiene al cerrar el PiP, sin turno activo
-  o tras 12 s sin actividad. No hay audio.
+  (~0,3 s/frame medido con 0.76.3 y contrato sin cambios en 0.81.1; escritorio
+  ~8–10 fps), usa PNG acotado decodificado a RGBA y un único frame en memoria; se
+  detiene al cerrar el PiP, sin turno activo o tras 12 s sin actividad. No hay
+  audio.
+- **Lanzamiento de apps Store**: en arranques en frío lentos, la activación
+  empaquetada (`IApplicationActivationManager`) puede adelantarse a la
+  restauración best-effort de foco de Cua Driver (observado en 0.76.3 y 0.81.1);
+  las acciones background posteriores no roban foco.
 - **Capacidades**: Browser y Computer Use comparten overrides por hilo y Bot
   (`Inherit/On/Off`) con precedencia hilo → Bot → global. Los overrides se
   aplican al siguiente turno (no en caliente a un proveedor ya lanzado) y las

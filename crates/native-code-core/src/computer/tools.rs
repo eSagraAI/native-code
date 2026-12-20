@@ -1043,6 +1043,11 @@ fn format_launch(structured: Option<&Value>, result_text: &str) -> String {
         .unwrap_or("app");
     let pid = structured.get("pid").and_then(Value::as_i64).unwrap_or(0);
     let mut out = format!("Launched {name} (pid {pid}) in background.");
+    if let Some(app_pid) = structured.get("app_pid").and_then(Value::as_i64) {
+        out.push_str(&format!(
+            "\nApp process: pid {app_pid} (use for computer_quit; pid {pid} owns the shared window frame)"
+        ));
+    }
     if let Some(windows) = structured.get("windows").and_then(Value::as_array) {
         if windows.is_empty() {
             out.push_str("\nNo window yet; call computer_windows {pid} in a moment.");
@@ -1284,9 +1289,10 @@ pub fn format_status(status: &super::ComputerStatus) -> String {
             engine.path.as_deref().unwrap_or("?")
         ));
     } else {
-        out.push_str(
-            "engine: not installed — install Cua Driver 0.76.3 from Settings → Computer Use\n",
-        );
+        out.push_str(&format!(
+            "engine: not installed — install Cua Driver {} from Settings → Computer Use\n",
+            super::PINNED_VERSION
+        ));
     }
     if engine.found && !engine.supported {
         out.push_str(&format!(
@@ -1529,6 +1535,27 @@ mod tests {
         );
         assert!(text.contains("effect=confirmed route=accessibility delivery=background"));
         assert!(!text.contains("Not confirmed"));
+
+        let hosted_launch = ToolResult {
+            structured: Some(json!({
+                "name": "Calculator",
+                "pid": 44,
+                "app_pid": 55,
+                "windows": [{"window_id": 99, "title": "Calculator"}]
+            })),
+            text: "Launched".into(),
+            ..Default::default()
+        };
+        let text = compact_success(
+            "computer_launch",
+            &json!({}),
+            &hosted_launch,
+            None,
+            CompactContext::default(),
+        );
+        assert!(text.contains("Launched Calculator (pid 44) in background."));
+        assert!(text.contains("App process: pid 55"));
+        assert!(text.contains("window_id 99 \"Calculator\""));
     }
 
     #[test]

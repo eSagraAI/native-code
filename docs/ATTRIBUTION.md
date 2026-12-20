@@ -40,7 +40,7 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   `crates/native-code-core/src/bloub.rs`; la licencia está en
   [`docs/licenses/LICENSE-BLOUB-MIT`](licenses/LICENSE-BLOUB-MIT).
 
-- Computer Use en Windows integra **Cua Driver 0.76.3** de
+- Computer Use en Windows integra **Cua Driver 0.81.1** de
   [`trycua/cua`](https://github.com/trycua/cua/tree/main/libs/cua-driver)
   (MIT, Copyright (c) 2025 Cua AI, Inc.) como proceso externo opcional que se
   descarga bajo demanda con verificación SHA-256; la licencia está en

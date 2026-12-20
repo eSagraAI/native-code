@@ -19,14 +19,32 @@ Settings → Computer Use.
 
 | Elemento | Valor |
 | --- | --- |
-| Última release estable de Cua Driver | **`cua-driver-rs-v0.76.3`**, publicada el 2026-12-15 (GitHub API de `trycua/cua`; las releases `cua-driver-rs-*` son independientes de Cua Spaces/SDK; `main` ya marca `0.76.4` sin publicar) |
+| Release fijada de Cua Driver | **`cua-driver-rs-v0.81.1`**, publicada el 2026-12-20 (GitHub API de `trycua/cua`; etiqueta GitHub `pre-release` por la política del monorepo, SemVer estable según sus notas; las releases `cua-driver-rs-*` son independientes de Cua Spaces/SDK) |
+| Releases intermedias revisadas | `0.76.6`, `0.76.7`, `0.76.8`, `0.77.0`, `0.77.1`, `0.78.0`, `0.79.0`, `0.79.3` (2026-12-17 a 2026-12-20; no hay assets publicados de `0.76.4`/`0.76.5`) |
 | Repositorio / crate | `https://github.com/trycua/cua`, `libs/cua-driver` (Rust workspace `libs/cua-driver/rust`) |
 | Licencia del driver | **MIT** (`LICENSE.md` del repo, Copyright (c) 2025 Cua AI, Inc.; `workspace.package.license = "MIT"`). Copia en [`docs/licenses/LICENSE-CUA-DRIVER-MIT`](licenses/LICENSE-CUA-DRIVER-MIT). La extensión opcional `cua-perception` (OmniParser/AGPL) **no** se usa ni se instala |
-| Build de referencia | `git_sha c41cbc0c629b`, `cua-driver.exe` SHA-256 `6227d4965e0abb8efde049f2df1e4adf1bc4cd83fde6cd81ddd0f965bf76149a` |
-| Asset Windows x64 | `https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.3/cua-driver-rs-0.76.3-windows-x86_64-binary.zip` |
-| SHA-256 del ZIP | `be2aee04a0cb2b9167910f1a34e5a42c7d01d6493dd3123de315cd63ad0899a4` (coincide con `SHA256SUMS` de la release) |
-| Versión mínima soportada | `0.76.0`; versión fijada y probada: `0.76.3` |
+| Build de referencia | `git_sha feb50f0db820` (`feb50f0db82006a4253d083696acafbe4ed3af5b`), `cua-driver.exe` SHA-256 `97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481` (36 015 440 bytes) |
+| Asset Windows x64 | `https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-x86_64-binary.zip` (34 385 760 bytes) |
+| SHA-256 del ZIP | `32e385fdd8c4ec0af95bb87bf5f1a4552f5d0d98214fb6f6663124b466641471` (coincide con `checksums.txt` y `SHA256SUMS` de la release) |
+| Versión mínima soportada | `0.76.0`; versión fijada y probada: `0.81.1` |
 | Instalador oficial alternativo | `irm https://cua.ai/driver/install.ps1 \| iex` (botón «Copy install command» en Settings) |
+
+Actualizado el 2026-12-20: se descargó el ZIP oficial de `0.81.1`, se verificaron
+sus SHA-256, se ejecutó `cua-driver.exe --version` (`cua-driver 0.81.1`) y
+`cua-driver doctor --json` (`build.version=0.81.1`,
+`build.exe_sha256=97e38f…`, `build.git_sha=feb50f0db820…`, `ok=true`, probes
+`binary`, `install dir`, `home dir`, `telemetry`, `interactive session`,
+`UI Automation` y `EnumWindows`). El contrato que usa Native Code no cambió:
+`doctor --json` mantiene la misma forma, los `input_schema` de las tools legacy
+son idénticos entre 0.76.3 y 0.81.1 y `launch_app` añade `app_pid` para apps
+Store alojadas en `ApplicationFrameHost` (se muestra en `computer_launch`).
+Desde 0.77.0 el runtime directo de `mcp` en Windows/Linux anuncia la superficie
+packed (`apps`, `computer`, `browser`, `recording`) en `tools/list`, pero los
+nombres legacy siguen invocables sin `--legacy-mcp` (verificado con todas las
+tools de Native Code); no se pasa `--legacy-mcp` para seguir siendo compatible
+con instalaciones 0.76.x. Fixes de 0.81.1: double-click background cuando
+`WS_EX_NOACTIVATE` mantiene el foreground anterior y pid propio (`app_pid`) de
+apps Store alojadas desde `launch_app`.
 
 Cua Driver se distribuye como binario Rust independiente (sin Python/Node en
 runtime). Native Code **no** incrusta el binario en el repo ni en el instalador:
@@ -161,7 +179,7 @@ Página nueva en Settings (grupo *Agents*):
   (estado/pid/error), daemon global detectado (no usado), versión fijada y
   mínima, probes reales de `cua-driver doctor --json` (sesión interactiva, UI
   Automation, EnumWindows, telemetría…), allowlist de Bounded, botones
-  *Refresh diagnostics*, *Install/Update/Repair 0.76.3* (descarga verificada),
+  *Refresh diagnostics*, *Install/Update/Repair 0.81.1* (descarga verificada),
   *Restart engine*, *Test live preview (8 s)* (inicia el runtime y muestra una
   captura real del escritorio en el PiP durante 8 s, sin tocar el foco),
   *Copy install command*, *Open Cua Driver docs*. Sin controles muertos: cada
@@ -188,7 +206,7 @@ imprime la ruta).
 | `computer_status` | `{}` | Versión/ruta del motor, modo, runtime, doctor compacto |
 | `computer_apps` | `query?`, `runningOnly?` | Apps en ejecución o búsqueda compacta en instaladas |
 | `computer_windows` | `app?`, `pid?`, `onScreenOnly?` | Ventanas con `window_id`, pid, app, título, bounds y flags |
-| `computer_launch` | `path?`, `name?`, `aumid?`, `args?`, `urls?` | Lanza oculta sin robar foco; devuelve pid/ventana |
+| `computer_launch` | `path?`, `name?`, `aumid?`, `args?`, `urls?` | Lanza oculta; devuelve pid/ventana y `app_pid` en apps Store alojadas (`ApplicationFrameHost`) |
 | `computer_focus` | `pid`, `windowId?` | Trae al frente (bloqueado en background-only) |
 | `computer_quit` | `pid` | Termina el proceso indicado |
 | `computer_snapshot` | `pid`, `windowId`, `query?`, `includeScreenshot?`, `maxElements?`, `maxDepth?`, `since?`, `timeoutMs?`, `maxDimension?` | Árbol UIA compacto + token `<snapshotId>:N` + screenshot acotado; diff con `since` |
@@ -211,12 +229,19 @@ Notas de contrato:
   ventana en el mismo hilo los invalida (`stale_element_token` accionable).
 - Toda acción devuelve `effect=confirmed|unverifiable|suspected_noop`,
   `route`, `delivery` y, si existe, `escalation`. `unverifiable` no es éxito.
-- Errores incluyen código y `Next:` accionable: `background_unavailable`
-  (distingue si background-only está activo), `stale_element_token`,
-  `bounded_resource_outside_manifest`, `ambiguous_window_target`, etc.
+  `computer_press_key` en background entrega la tecla por PostMessage y suele
+  reportar `effect=unverifiable` (el driver no puede leer de vuelta el efecto de
+  una tecla suelta); no es un fallo de entrega. Errores incluyen código y `Next:`
+  accionable: `background_unavailable` (distingue si background-only está
+  activo), `stale_element_token`, `bounded_resource_outside_manifest`,
+  `ambiguous_window_target`, etc.
 - `computer_verify` acepta predicados `{element:{selector:{role?,
   label_contains?},exists?,value_equals?,enabled?,selected?}}` y
-  `{window:{exists?,bounds?}}`.
+  `{window:{exists?,bounds?}}`. Los rows dentro de `Document`/`WebArea` o
+  `embedded` se consideran superficie web no confiable y devuelven
+  `status=unknown` con `unknown_reason=untrusted_source`; usar predicados de
+  ventana o controles nativos (p. ej. `role:"Button"`) para verificar en
+  background.
 
 ### CLI y MCP por turno
 
@@ -253,7 +278,8 @@ muere al terminar el turno (`computer_bridge.rs`).
   turno de Computer Use activo, un hilo dedicado (`nc-cua-stream`) captura
   periódicamente la ventana objetivo con `get_window_state {display_only:true,
   include_accessibility_tree:false, max_image_dimension:640}` (~290 ms por
-  captura de ventana en 0.76.3) o el escritorio con `get_desktop_state`
+  captura de ventana medido con 0.76.3; contrato sin cambios en 0.81.1) o el
+  escritorio con `get_desktop_state`
   (~65 ms). El driver hace el downscale antes de codificar el PNG; Native Code
   decodifica a RGBA, guarda **un único frame** (se descarta el anterior, sin
   cola) y lo entrega al PiP por secuencia. El agente puede seguir usando el
@@ -313,13 +339,14 @@ muere al terminar el turno (`computer_bridge.rs`).
 
 ## Verificación
 
-Ver [`docs/VERIFICATION.md`](VERIFICATION.md) (sección «Resultados de Computer
-Use y capacidades (2026-12-16)»): tests unitarios e integración real con Cua
-Driver 0.76.3 (Notepad en background: snapshot UIA + PNG, type con readback,
-click UIA, foco preservado, preview en vivo y parada; modo Bounded), tests de
-capabilities, UI real en Windows (Settings → Computer Use, toggle, instalación
-gestionada verificada, PiP en vivo, Browser hub/pestaña por hilo y Bot, composer
-Tools), fmt, Clippy, `check:fast` y build `native-dev`. Capturas locales no
+Ver [`docs/VERIFICATION.md`](VERIFICATION.md) (secciones «Resultados de Computer
+Use y capacidades (2026-12-16)» y «Resultados de Computer Use con Cua Driver
+0.81.1 (2026-12-20)»): tests unitarios e integración real con Cua Driver
+0.81.1 (Notepad en background: windows, snapshot UIA + PNG, type con readback,
+click UIA, pressKey, steps, verify, foco preservado, preview en vivo y parada;
+modo Bounded), flujo de actualización real desde 0.76.3 instalado (detección
+outdated, descarga verificada, extracción, SHA, doctor y estado 0.81.1),
+fmt, Clippy, tests dirigidos y build `native-dev`. Capturas locales no
 versionadas en el repositorio.
 
 ## Limitaciones conocidas
@@ -330,11 +357,17 @@ versionadas en el repositorio.
   se observa y las acciones background van dirigidas a una ventana; las toolkits
   que ignoran input postado requieren habilitar foreground.
 - El stream del PiP para ventanas está limitado por la captura del driver
-  (~0,3 s por frame en 0.76.3); el escritorio llega a ~8–10 fps. No hay audio ni
-  vídeo H.264; los frames son PNG acotados decodificados a RGBA.
+  (~0,3 s por frame medido con 0.76.3; sin cambios de contrato en 0.81.1); el
+  escritorio llega a ~8–10 fps. No hay audio ni vídeo H.264; los frames son PNG
+  acotados decodificados a RGBA.
+- En arranques en frío lentos de apps Store empaquetadas (p. ej. Notepad),
+  `IApplicationActivationManager` puede activar la ventana antes de que termine
+  la restauración best-effort de foco de Cua Driver; se observó igual en 0.76.3
+  y 0.81.1. Las acciones background posteriores (snapshot, type, click,
+  press_key, steps, verify) no roban foco ni mueven el cursor real.
 - El modo Bounded cubre Notepad y Mapa de caracteres; para el resto de apps usar
   Standard.
 - La instalación automática descarga el ZIP oficial de Windows x64 fijado a
-  0.76.3; en otras arquitecturas/OS se muestra el comando oficial.
+  0.81.1; en otras arquitecturas/OS se muestra el comando oficial.
 - El agente no puede usar el driver vía `run_script`, portapapeles ni
   grabación; esas superficies quedan fuera de la allowlist de Native Code.

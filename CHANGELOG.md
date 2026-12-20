@@ -125,6 +125,50 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Computer Use: Cua Driver actualizado de 0.76.3 a 0.81.1**
+  (`crates/native-code-core/src/computer/driver.rs`, `service.rs`, `tools.rs`,
+  `tool_spec.rs`, `integration_tests.rs`, docs):
+  - **Pin y verificación:** `PINNED_VERSION = "0.81.1"`,
+    `RELEASE_TAG = "cua-driver-rs-v0.81.1"` y asset
+    `cua-driver-rs-0.81.1-windows-x86_64-binary.zip` (34 385 760 bytes) con
+    SHA-256 `32e385fdd8c4ec0af95bb87bf5f1a4552f5d0d98214fb6f6663124b466641471`
+    (coincide con `checksums.txt` y `SHA256SUMS`); `cua-driver.exe` extraído
+    (36 015 440 bytes, build `feb50f0db820`,
+    `git_sha feb50f0db82006a4253d083696acafbe4ed3af5b`) con SHA-256
+    `97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481`
+    confirmado por `sha256sum` y por `cua-driver doctor --json`
+    (`build.exe_sha256`, `version=0.81.1`, `ok=true`). `MIN_VERSION` sigue en
+    `0.76.0`: un 0.76.3 instalado se detecta soportado y con
+    `needs_update=true`, y Settings ofrece *Update to 0.81.1* por el mismo
+    instalador gestionado (descarga, SHA del ZIP, extracción, SHA del `.exe`,
+    reemplazo y doctor).
+  - **Contrato revisado 0.76.3 → 0.81.1:** releases intermedias `0.76.6`–
+    `0.79.3` revisadas; `--version`, `doctor --json` (`build.{version,exe_sha256,
+    git_sha}`, `ok`, `probes[]`) y los `input_schema` de todas las tools legacy
+    usadas por Native Code son idénticos. Desde `0.77.0`, `mcp` directo en
+    Windows/Linux anuncia la superficie packed (`apps`, `computer`, `browser`,
+    `recording`) en `tools/list`, pero los nombres legacy siguen invocables sin
+    `--legacy-mcp` (verificado con las tools reales; no se pasa el flag para no
+    romper instalaciones 0.76.x). Novedad de salida de 0.81.1: `launch_app`
+    añade `app_pid` para apps Store alojadas en `ApplicationFrameHost`;
+    `computer_launch` lo muestra y guía a usarlo en `computer_quit`. Fixes de
+    0.81.1 disponibles: double-click background cuando `WS_EX_NOACTIVATE`
+    mantiene el foreground anterior y pid propio de apps Store alojadas.
+  - **Código y tests:** parser de `doctor --json` y decisión de versión
+    (`apply_detected_version`) compartidos entre `driver` y `service`; tests
+    unitarios de parsing/detección (0.76.3 outdated, 0.81.1 actual, 0.22.2 no
+    soportada, doctor con `warn`) y de metadatos/checksums; integración real con
+    0.81.1 ampliada a `computer_press_key`, `computer_steps` y
+    `computer_verify` en background-only sin robar foco (además de windows,
+    snapshot, type, click, modo Bounded y preview), y `app_pid` formateado en
+    `computer_launch`. `format_status` usa `PINNED_VERSION` en vez de texto
+    fijo.
+  - **Docs:** `docs/COMPUTER_USE.md`, `docs/VERIFICATION.md`,
+    `docs/ARCHITECTURE.md`, `docs/ATTRIBUTION.md`, `docs/LIMITATIONS.md` y los
+    cuatro README actualizados; se documenta que en arranques en frío lentos de
+    apps Store empaquetadas la activación puede adelantarse a la restauración
+    best-effort de foco (observado igual en 0.76.3 y 0.81.1), mientras las
+    acciones background posteriores no roban foco.
 - **Revamp visual y UX de Settings → Connectors**
   (`crates/native-code-gpui/src/settings/pages/connectors.rs`,
   `settings/widgets.rs`, `settings/mod.rs`, `assets/connectors/*.svg`,
