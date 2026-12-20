@@ -314,3 +314,89 @@ fn stopping_before_the_worker_runs_keeps_the_optimistic_message(cx: &mut TestApp
             .unwrap();
     }
 }
+
+#[gpui::test]
+fn quick_submit_with_adopted_attachments_launches_immediately(cx: &mut TestAppContext) {
+    let window = conversation(cx);
+    let dir = std::env::temp_dir().join(format!(
+        "native-code-submission-quick-{}-{}",
+        std::process::id(),
+        native_code_core::time::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let attachment = dir.join("shot.bmp");
+    std::fs::write(&attachment, b"BM").unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            let settings = view.settings.clone();
+            view.quick_attach(vec![attachment.clone()], cx);
+            view.quick_submit("Inspect this".into(), settings, cx);
+            assert!(
+                view.busy,
+                "the quick composer submits its attached turn immediately"
+            );
+            assert!(view.attachments.is_empty());
+            assert!(view.input.read(cx).content.is_empty());
+            let rows = view.transcript.read(cx).source_rows();
+            let manifest = rows
+                .iter()
+                .find(|row| row.role == attachments::ROLE)
+                .unwrap();
+            assert_eq!(attachments::paths(manifest).unwrap(), vec![attachment]);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn bot_turns_keep_their_own_images_and_leave_composer_attachments_alone(cx: &mut TestAppContext) {
+    let window = conversation(cx);
+    let dir = std::env::temp_dir().join(format!(
+        "native-code-submission-bot-{}-{}",
+        std::process::id(),
+        native_code_core::time::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let draft = dir.join("draft.png");
+    let bot_image = dir.join("bot.png");
+    std::fs::write(&draft, [137, 80, 78, 71]).unwrap();
+    std::fs::write(&bot_image, [137, 80, 78, 71]).unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.summary.provider = "codex".into();
+            view.configure_mono(
+                native_code_core::mono::Mono::default(),
+                dir.clone(),
+                Default::default(),
+                cx,
+            );
+            view.attachments.push(draft.clone());
+            let message = native_code_core::mono::Message {
+                id: "bot-turn".into(),
+                text: "What is this?".into(),
+                sent_at: Some(1),
+                internal: false,
+                error: None,
+                attachments: vec![bot_image.to_string_lossy().into_owned()],
+                delegation: None,
+            };
+            assert!(
+                view.mono_dispatch(&message, cx),
+                "an idle Bot accepts its queued message"
+            );
+            assert!(view.busy);
+            assert_eq!(
+                view.attachments,
+                vec![draft.clone()],
+                "the user's unsent composer attachment stays in the composer"
+            );
+            assert!(
+                view.settings.attachments.is_empty(),
+                "the transport snapshot is cleared once the worker owns it"
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(&dir);
+}
