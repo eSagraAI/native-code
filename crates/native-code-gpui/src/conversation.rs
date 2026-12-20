@@ -249,6 +249,13 @@ pub(crate) struct Conversation {
     sandbox_offer: bool,
     /// Cloud sandbox tools are on for this thread.
     sandbox_capable: bool,
+    /// This thread's ambient backdrop override; empty fields inherit the
+    /// global Appearance default. Loaded with the session, saved from the
+    /// thread menu.
+    backdrop_override: native_code_core::backdrop::BackdropOverride,
+    /// The cached existence of the custom background image's file, so a
+    /// missing image degrades to the plain canvas without a per-frame stat.
+    backdrop_image_missing: bool,
     /// Files this session's edit tools changed, across its whole history.
     session_edits: Vec<String>,
     /// Where `session_edits` stand in Git: uncommitted ones show the pill.
@@ -346,17 +353,65 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         if self.project_appearance != appearance {
+            // Cache the image file's existence once per appearance change:
+            // a missing file degrades to the plain canvas instead of leaving
+            // the chat without its base tone. Never stat per frame.
+            self.backdrop_image_missing =
+                appearance.background.as_ref().is_some_and(|background| {
+                    !background.path.trim().is_empty() && !Path::new(&background.path).is_file()
+                });
             self.project_appearance = appearance;
             cx.notify();
         }
     }
     /// Whether a custom project background is leading this chat: the warm
     /// canvas then paints only its air (glows and lattice) over the artwork.
+    /// A missing image file lets the full canvas lead again.
     fn custom_background_leads(&self) -> bool {
-        self.project_appearance
-            .background
-            .as_ref()
-            .is_some_and(|background| background.opacity(!self.summary.has_messages) > 0.)
+        !self.backdrop_image_missing
+            && self
+                .project_appearance
+                .background
+                .as_ref()
+                .is_some_and(|background| background.opacity(!self.summary.has_messages) > 0.)
+    }
+
+    /// The ambient backdrop this thread paints: the global Appearance default
+    /// with the thread's override applied, combined at half strength when a
+    /// custom image background leads.
+    fn effective_backdrop(&self, cx: &gpui::App) -> native_code_core::backdrop::EffectiveBackdrop {
+        use native_code_core::backdrop::{combined_intensity, resolve};
+        let (kind, intensity) = cx
+            .try_global::<crate::settings::Preferences>()
+            .map(|p| (p.chat_backdrop_kind(), p.chat_backdrop_intensity))
+            .unwrap_or_default();
+        let effective = resolve(kind, intensity, self.backdrop_override);
+        native_code_core::backdrop::EffectiveBackdrop {
+            kind: effective.kind,
+            intensity: combined_intensity(effective.intensity, self.custom_background_leads()),
+        }
+    }
+
+    /// The backdrop element to paint above the chat canvas, if any.
+    fn ambient_backdrop(&self, cx: &gpui::App) -> Option<gpui::AnyElement> {
+        let effective = self.effective_backdrop(cx);
+        crate::backdrops::ambient(
+            effective.kind,
+            native_code_core::backdrop::seed_for(self.summary.id, effective.kind),
+            effective.intensity,
+        )
+    }
+
+    /// The readability veil over a leading custom image background, if any.
+    fn background_dim_veil(&self, cx: &gpui::App) -> Option<gpui::AnyElement> {
+        if !self.custom_background_leads() {
+            return None;
+        }
+        let dim = cx
+            .try_global::<crate::settings::Preferences>()
+            .map(|p| p.chat_background_dim)
+            .unwrap_or(0);
+        crate::backdrops::dim_veil(dim)
     }
     /// SessionCardPreview.tsx's compact model/status header and workspace details.
     /// Its latest message is saved as a draft, not sent (`session.draft`).
@@ -597,11 +652,16 @@ impl Conversation {
             }
             cx.notify();
         });
-        let transcript = cx.new(|_| {
+        let transcript = cx.new(|cx| {
             let mut view = TranscriptView::new();
             view.identity(&summary.provider, Kind::from_id(&summary.provider).label());
             view.file_link_base = Some(summary.cwd.clone());
             view.set_store(store.clone());
+            // A conversation opened after startup still starts at the saved
+            // chat text scale; later changes arrive through apply_preferences.
+            if let Some(p) = cx.try_global::<crate::settings::Preferences>() {
+                view.text_scale = p.chat_text_scale_factor();
+            }
             view
         });
         let artifacts = cx.new(|cx| {
@@ -745,6 +805,8 @@ impl Conversation {
             sandbox_error: None,
             sandbox_offer: false,
             sandbox_capable: false,
+            backdrop_override: Default::default(),
+            backdrop_image_missing: false,
             session_edits: Vec::new(),
             session_git: Default::default(),
             session_unpushed: false,
@@ -842,15 +904,27 @@ impl Conversation {
                     resolve(native_code_core::capabilities::global(), thread, bot_caps)
                         .get(Capability::Sandbox)
                 },
+                locked(&store)
+                    .and_then(|s| s.session_backdrop(id))
+                    .unwrap_or_default(),
             )
         });
         cx.spawn(async move |this, cx| {
-            let (result, settings, context, follow_ups, before, sandbox_offer, sandbox_capable) =
-                work.await;
+            let (
+                result,
+                settings,
+                context,
+                follow_ups,
+                before,
+                sandbox_offer,
+                sandbox_capable,
+                backdrop,
+            ) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.sandbox_offer = sandbox_offer;
                 this.sandbox_capable = sandbox_capable;
+                this.backdrop_override = backdrop;
                 this.context = context.ok().flatten();
                 match follow_ups {
                     Ok(state) => {
@@ -2192,6 +2266,28 @@ impl Conversation {
             }
             return;
         }
+        if let Some(rest) = id.strip_prefix("backdrop:thread:") {
+            use native_code_core::backdrop::BackdropKind;
+            // "inherit" clears the thread's kind; a known id pins it.
+            let kind = if rest == "inherit" {
+                None
+            } else {
+                BackdropKind::from_id(rest)
+            };
+            if rest == "inherit" || kind.is_some() {
+                let mut override_ = self.backdrop_override;
+                override_.kind = kind;
+                let result = crate::runtime::locked(&self.store)
+                    .and_then(|store| store.save_session_backdrop(self.summary.id, &override_));
+                match result {
+                    Ok(()) => self.backdrop_override = override_,
+                    Err(error) => self.status = error,
+                }
+                cx.emit(SessionChanged);
+                cx.notify();
+            }
+            return;
+        }
         if let Some(choice) = id.strip_prefix("environment:") {
             let mut changed = false;
             match choice {
@@ -2637,12 +2733,12 @@ impl Conversation {
         events.push(
             cx.subscribe_in(&menu, window, |this, menu, event: &MenuEvent, _, cx| {
                 if let MenuEvent::Picked(id, _) = event {
-                    if id.starts_with("capability:") {
+                    if id.starts_with("capability:") || id.starts_with("backdrop:") {
                         // Thread tool switches keep the menu open; rebuild its
                         // rows so the effective state and its source follow
                         // the override just saved.
                         this.menu_choice(id, cx);
-                        let items = this.capability_menu_items();
+                        let items = this.thread_tools_menu_items();
                         menu.update(cx, |menu, cx| menu.replace_items(items, cx));
                         cx.notify();
                         return;
@@ -2876,7 +2972,7 @@ impl Conversation {
                 ("Access", items, 288., MenuStyle::Access)
             }
             ComposerMenu::Capabilities => {
-                let items = self.capability_menu_items();
+                let items = self.thread_tools_menu_items();
                 ("Thread tools", items, 280., MenuStyle::Settings)
             }
             ComposerMenu::Setting(ix) => self.mono_setting_menu(ix),
@@ -3087,6 +3183,39 @@ impl Conversation {
         items.push(MenuItem::Note(
             "Switches override this thread only. Bot and global defaults live in Settings.".into(),
         ));
+        items
+    }
+
+    /// The Thread tools menu: the capability switches plus this thread's
+    /// ambient backdrop picker. The backdrop rows keep the menu open and
+    /// rebuild, like the capability switches.
+    fn thread_tools_menu_items(&self) -> Vec<MenuItem> {
+        use native_code_core::backdrop::BackdropKind;
+        let mut items = self.capability_menu_items();
+        // The closing note moves below the backdrop section.
+        let note = items.pop();
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::Header("Chat backdrop".into()));
+        let override_ = self.backdrop_override;
+        items.push(
+            MenuAction::new("backdrop:thread:inherit", "Inherit global")
+                .value("Settings › Appearance")
+                .checked(override_.kind.is_none())
+                .keep_open()
+                .into(),
+        );
+        for kind in BackdropKind::ALL
+            .into_iter()
+            .filter(|kind| *kind != BackdropKind::None)
+        {
+            items.push(
+                MenuAction::new(format!("backdrop:thread:{}", kind.id()), kind.label())
+                    .checked(override_.kind == Some(kind))
+                    .keep_open()
+                    .into(),
+            );
+        }
+        items.extend(note);
         items
     }
     /// The model trigger: the composer's model menu.
@@ -3910,6 +4039,8 @@ impl Conversation {
             .child(crate::atmosphere::chat_canvas(
                 !self.custom_background_leads(),
             ))
+            .when_some(self.background_dim_veil(cx), |d, veil| d.child(veil))
+            .when_some(self.ambient_backdrop(cx), |d, backdrop| d.child(backdrop))
             .child(crate::atmosphere::constellation())
             .children(canvas_fill)
             .child(
@@ -4471,6 +4602,8 @@ impl Render for Conversation {
             .child(crate::atmosphere::chat_canvas(
                 !self.custom_background_leads(),
             ))
+            .when_some(self.background_dim_veil(cx), |d, veil| d.child(veil))
+            .when_some(self.ambient_backdrop(cx), |d, backdrop| d.child(backdrop))
             .capture_action(
                 cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| {
                     if this.close_artifacts(cx) {
@@ -5633,6 +5766,80 @@ mod menu_tests {
             .update(cx, |c, _, _| assert!(c.menu.is_none()))
             .unwrap();
         assert!(input_focused(window, cx));
+    }
+
+    #[gpui::test]
+    fn thread_tools_menu_offers_the_backdrop_picker_and_saves_the_override(
+        cx: &mut TestAppContext,
+    ) {
+        use native_code_core::backdrop::BackdropKind;
+        let window = conversation(cx);
+        window
+            .update(cx, |c, _, cx| {
+                let items = c.thread_tools_menu_items();
+                // The capability rows keep their shape; the backdrop section
+                // adds a separator, a header, the inherit row and one row per
+                // kind before the closing note.
+                let backdrop_header = items
+                    .iter()
+                    .position(|item| {
+                        matches!(item, MenuItem::Header(label) if label.as_ref() == "Chat backdrop")
+                    })
+                    .expect("the backdrop section header");
+                assert!(backdrop_header > 1, "capabilities come first");
+                assert!(matches!(items[items.len() - 1], MenuItem::Note(_)));
+                let rows: Vec<_> = items[backdrop_header + 1..items.len() - 1]
+                    .iter()
+                    .filter_map(|item| match item {
+                        MenuItem::Action(action) => Some(action.id.to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    rows,
+                    vec![
+                        "backdrop:thread:inherit".to_string(),
+                        "backdrop:thread:grain".to_string(),
+                        "backdrop:thread:starfield".to_string(),
+                        "backdrop:thread:topography".to_string(),
+                        "backdrop:thread:halftone".to_string(),
+                        "backdrop:thread:mesh".to_string(),
+                    ]
+                );
+                // Inherit is checked while the thread has no override.
+                let MenuItem::Action(inherit) = &items[backdrop_header + 1] else {
+                    panic!("inherit row");
+                };
+                assert!(inherit.checked);
+
+                // Picking a kind saves the thread override and checks its row.
+                c.menu_choice("backdrop:thread:starfield", cx);
+                assert_eq!(c.backdrop_override.kind, Some(BackdropKind::Starfield));
+                let saved = crate::runtime::locked(&c.store)
+                    .unwrap()
+                    .session_backdrop(c.summary.id)
+                    .unwrap();
+                assert_eq!(saved.kind, Some(BackdropKind::Starfield));
+                let items = c.thread_tools_menu_items();
+                let MenuItem::Action(inherit) = &items[backdrop_header + 1] else {
+                    panic!("inherit row");
+                };
+                assert!(!inherit.checked);
+
+                // Inherit clears the override back to the global default.
+                c.menu_choice("backdrop:thread:inherit", cx);
+                assert_eq!(c.backdrop_override.kind, None);
+                let saved = crate::runtime::locked(&c.store)
+                    .unwrap()
+                    .session_backdrop(c.summary.id)
+                    .unwrap();
+                assert!(saved.is_inherit());
+
+                // Unknown kinds are ignored.
+                c.menu_choice("backdrop:thread:aurora", cx);
+                assert_eq!(c.backdrop_override.kind, None);
+            })
+            .unwrap();
     }
 
     #[gpui::test]

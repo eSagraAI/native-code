@@ -75,6 +75,7 @@ pub(super) fn shape_prompt(
     text: SharedString,
     wrap_width: Option<Pixels>,
     window: &Window,
+    scale: f32,
 ) -> impl Iterator<Item = gpui::WrappedLine> {
     // The transcript inherits the shell's UI font; the bubble sets it too.
     let run = gpui::TextRun {
@@ -87,7 +88,7 @@ pub(super) fn shape_prompt(
     };
     window
         .text_system()
-        .shape_text(text, PROMPT_TEXT_SIZE, &[run], wrap_width, None)
+        .shape_text(text, PROMPT_TEXT_SIZE * scale, &[run], wrap_width, None)
         .unwrap_or_default()
         .into_iter()
 }
@@ -133,7 +134,7 @@ impl TranscriptView {
                         Body::Plain(text) => Some(text.clone()),
                         _ => None,
                     })
-                    .flat_map(|text| shape_prompt(text, None, window))
+                    .flat_map(|text| shape_prompt(text, None, window, self.text_scale))
                     .map(|line| line.width()),
             )
         } else {

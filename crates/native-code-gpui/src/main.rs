@@ -12,6 +12,7 @@ mod artifacts;
 mod assets;
 mod atmosphere;
 mod automations;
+mod backdrops;
 mod browser;
 mod browser_pip;
 mod changes;

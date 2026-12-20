@@ -315,6 +315,8 @@ impl Shell {
                     cx,
                 ),
                 SettingsEvent::ChooseBackground => this.choose_chat_background(cx),
+                SettingsEvent::ExportTheme => this.export_theme(cx),
+                SettingsEvent::ImportTheme => this.import_theme(cx),
                 SettingsEvent::ResetMono(id) => {
                     if let Some(m) = this.monos.clone() {
                         let reset = m.update(cx, |m, cx| m.reset_defaults(id, cx));
@@ -569,6 +571,99 @@ impl Shell {
         });
         self.sync_top_dock_deferred(cx);
     }
+    /// Appearance's Export: write the current theme as a versioned JSON file
+    /// through the native save dialog.
+    fn export_theme(&mut self, cx: &mut Context<Self>) {
+        let file =
+            crate::settings::theme_file::theme_file_from_preferences(&self.workspace.preferences);
+        let Ok(json) = serde_json::to_string_pretty(&file) else {
+            return;
+        };
+        let prompt = cx.prompt_for_new_path(&crate::data_dir(), Some("native-code-theme.json"));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = prompt.await {
+                let work = cx
+                    .background_executor()
+                    .spawn(async move { std::fs::write(&path, json) });
+                let result = work.await;
+                let _ = this.update_in(cx, |_, window, cx| {
+                    if let Err(error) = result {
+                        let prompt = window.prompt(
+                            gpui::PromptLevel::Critical,
+                            "Cannot export this theme",
+                            Some(&error.to_string()),
+                            &["OK"],
+                            cx,
+                        );
+                        cx.spawn(async move |_, _| {
+                            let _ = prompt.await;
+                        })
+                        .detach();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Appearance's Import: read, validate and apply a theme file. An invalid
+    /// file is rejected with a legible error and changes nothing.
+    fn import_theme(&mut self, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = prompt.await
+                && let Some(path) = paths.first()
+            {
+                let path = path.clone();
+                let work = cx.background_executor().spawn(async move {
+                    std::fs::read_to_string(&path).map_err(|e| e.to_string())
+                });
+                let text = work.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let result = text
+                        .map_err(|e| format!("Cannot read this file: {e}"))
+                        .and_then(|text| {
+                            native_code_core::theme_file::parse(&text).map_err(|e| e.to_string())
+                        })
+                        .and_then(|file| {
+                            let mut prefs = this.workspace.preferences.clone();
+                            crate::settings::theme_file::apply_theme_file(&file, &mut prefs)
+                                .map_err(|e| e.to_string())
+                                .map(|()| prefs)
+                        });
+                    match result {
+                        Ok(prefs) => {
+                            this.workspace.preferences = prefs;
+                            this.apply_preferences(cx);
+                            this.persist(cx);
+                            this.sync_settings(cx);
+                            cx.notify();
+                        }
+                        Err(error) => {
+                            let prompt = window.prompt(
+                                gpui::PromptLevel::Critical,
+                                "Cannot import this theme",
+                                Some(&error),
+                                &["OK"],
+                                cx,
+                            );
+                            cx.spawn(async move |_, _| {
+                                let _ = prompt.await;
+                            })
+                            .detach();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn choose_chat_background(&mut self, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
