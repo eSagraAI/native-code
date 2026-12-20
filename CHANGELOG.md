@@ -39,6 +39,42 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     OpenBot y stop del Bot desde el composer); `cargo fmt --check`,
     `cargo check --all-targets` y Clippy `-D warnings` en verde (ver
     `docs/VERIFICATION.md`).
+- **UI/UX OpenBot-grade — fase P4: los Bots como protagonistas del sidebar**
+  (`nc/native-5163387381740477-…`), por feedback directo del usuario tras ver
+  los avatares Bloub de P3 («se ven muy pequeños; debería ser más OpenBot»,
+  referencia openbot.run):
+  - **Tarjetas de Bot en el sidebar unificado** (`Monos::rail_card` en
+    `monos/mod.rs`): cada Bot pasa de la fila de 32 px con avatar de 16 px a
+    una **tarjeta de 60 px con avatar Bloub de 38 px**, nombre en negrita
+    (14 px, tinta alta) sobre una **línea de contexto atenuada** (12 px) que
+    responde «¿qué hace este Bot?» — estado (`Thinking…`, `Responding…`,
+    `Needs your approval`, `Usage limit reached`), si no la última actividad,
+    si no el proyecto, si no `No activity yet` (`Monos::rail_subtitle`) — con
+    el **tiempo relativo** a la derecha (`artifacts::relative_time`), la
+    **insignia de no leídos con contador** que el hover intercambia por la
+    acción de opciones, punto de estado sobre el avatar solo cuando el Bot
+    piensa/trabaja/espera, y fila activa con superficie destacada y borde
+    sutil. Hover, selección, clic, clic derecho, arrastre para reordenar y
+    etiquetas aria se conservan.
+  - **Sección «Projects & threads» separada y secundaria**: nuevo encabezado
+    colapsable (chevron + contador de proyectos + acciones de añadir proyecto
+    y filtro) bajo la lista de Bots; proyectos, hilos, Pinned, Folders, nuevo
+    hilo por proyecto y filtros Todos/No leídos siguen funcionando en sección
+    propia y compacta. El colapso se persiste en
+    `Workspace::sidebar_projects_collapsed` (visible por defecto, junto a
+    `sidebar_bots_collapsed`); buscar expande siempre la sección y, con ella
+    colapsada, `sidebar_navigation_ids` no ofrece hilos al stepping de
+    teclado. Estados vacíos: `No bots yet` / `No bots match` /
+    `No threads yet` / `No projects match` / `No unread activity`.
+  - **Consistencia**: el rail clásico (layout original) conserva sus filas
+    compactas de 32 px/16 px ahora en `Monos::rail_row`, y el modo compacto
+    (rail de iconos) sigue intacto; la búsqueda filtra ambas secciones con
+    encabezados claros.
+  - Tests: nuevas pruebas de geometría de la tarjeta (60 px/38 px, nombre,
+    contexto, tiempo, punto de estado), del subtítulo por prioridad, del
+    colapso de «Projects & threads» con persistencia y stepping, y del orden
+    Bots-arriba; actualizado el test de insignia/hover a la nueva píldora de
+    contador. Verificación en `docs/VERIFICATION.md`.
 
 - **UI/UX OpenBot/MausBot-grade — fase P3: mascotas Bloub-grade (plush +
   planas) para los Bots** (`nc/native-6584049995024791-…`):

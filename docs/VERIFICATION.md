@@ -16,6 +16,42 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Sidebar OpenBot — tarjetas de Bot grandes y «Projects & threads» aparte (2026-12-20)
+
+Sobre `main` (`7566d3d`) en `nc/native-5163387381740477-…`.
+
+**Cambios.**
+- **Tarjetas de Bot** (`Monos::rail_card` en `monos/mod.rs`): la fila de 32 px
+  con avatar de 16 px pasa a una tarjeta de 60 px con avatar Bloub de 38 px,
+  nombre en negrita, línea de contexto (estado, última actividad, proyecto o
+  `No activity yet`), tiempo relativo, insignia de no leídos que el hover
+  intercambia por la acción de opciones, punto de estado y fila activa con
+  superficie destacada.
+- **Sección «Projects & threads»** separada y colapsable bajo los Bots
+  (`Workspace::sidebar_projects_collapsed`, visible por defecto); buscar
+  expande siempre la sección y, con ella colapsada, el stepping de teclado no
+  recorre hilos.
+- **Consistencia**: el rail clásico conserva sus filas compactas
+  (`Monos::rail_row`) y el modo compacto de rail de iconos queda intacto.
+- **Test de peek ajustado**: al cruzar al panel, el test aterriza ahora en el
+  pie (botón Settings) en lugar de una tarjeta de Bot; una tarjeta abre un
+  preview de sesión, que por diseño mantiene el peek abierto.
+- Tests nuevos en `shell/unified_nav_tests.rs` y `monos/tests.rs`: tarjetas de
+  Bot por encima de proyectos, subtítulo por prioridad y colapso persistente
+  de «Projects & threads».
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.0):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0). |
+| Tests dirigidos | `cargo test … -p native-code-gpui --profile native-dev -- collapsed_sidebar_peeks`, `shell::unified_nav_tests`, `monos::tests::sidebar_bot_card`, `monos::tests::bot_card_subtitle`, `monos::tests::sidebar_mono_only_marks` | **OK** — 2/2, 10/10, 1/1, 1/1 y 1/1 passed. |
+| Tests GPUI completos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 1005 passed + 3 passed, 0 failed (201,45 s). |
+
+No se ejecutó la suite completa de `native-code-core` (la rama no modifica
+`native-code-core`) ni una prueba visual de la ventana real.
+
 ## Chat — marcador de compactación, ancla del steer y estado de las tools (2026-12-20)
 
 Sobre `main` (`e9ab9b4`) en `nc/chat-ux-fixes`.

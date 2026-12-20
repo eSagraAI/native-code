@@ -102,12 +102,12 @@
   y el contador es `Shell::sidebar_unread_count`.
 - `crates/native-code-gpui/src/shell/sidebar_list.rs` construye la navegación
   izquierda del layout Focused como un árbol único con dos secciones:
-  **Bots** (siempre visible, sin filtrar por proyecto) y **Projects** (un
-  grupo colapsable por proyecto con sus hilos, Pinned, Folders y fechas). El
-  selector de proyecto de la cabecera y su `MenuTarget::Header` ya no existen;
-  las acciones del proyecto (New thread, Open project, Switch worktree, Theme
-  colors, Background image) viven en la cabecera de cada grupo
-  (`MenuTarget::Project { rail: false }`).
+  **Bots** (siempre visible, sin filtrar por proyecto) y **Projects &
+  threads** (un grupo colapsable por proyecto con sus hilos, Pinned, Folders
+  y fechas). El selector de proyecto de la cabecera y su `MenuTarget::Header`
+  ya no existen; las acciones del proyecto (New thread, Open project, Switch
+  worktree, Theme colors, Background image) viven en la cabecera de cada
+  grupo (`MenuTarget::Project { rail: false }`).
 - La sección Bots usa `Monos::sidebar_rail` (`monos/mod.rs`), que lista el
   roster completo (no archivados) sin depender del proyecto activo; la
   asignación de proyectos de cada Bot sigue siendo dato interno de gestión.
@@ -115,6 +115,26 @@
   nombre o por respuestas sin ver. El colapso se persiste en
   `Workspace::sidebar_bots_collapsed` y el de cada proyecto en
   `Workspace::sidebar_collapsed_projects`.
+- Los Bots son los protagonistas de la columna, al estilo de openbot.run:
+  `Monos::rail_card` pinta cada Bot como una **tarjeta de 60 px** con el
+  avatar Bloub a **38 px** (frente a la fila de 32 px y avatar de 16 px del
+  rail clásico, que sigue en `Monos::rail_row`), el nombre en negrita sobre
+  una línea de contexto atenuada (`Monos::rail_subtitle`: estado «Thinking…»/
+  «Responding…»/«Needs your approval»/«Usage limit reached», si no la última
+  actividad, si no el proyecto, si no «No activity yet»), el tiempo relativo
+  (`artifacts::relative_time`) y la insignia de no leídos a la derecha; el
+  hover intercambia la insignia por la acción de opciones y la fila activa
+  lleva superficie destacada con borde sutil. Un punto de estado sobre el
+  avatar solo aparece cuando el Bot piensa, trabaja o espera. Los estados
+  vacíos son «No bots yet» / «No bots match».
+- La sección **Projects & threads** es secundaria y colapsable desde su
+  propia cabecera (chevron + contador de proyectos + acciones de añadir
+  proyecto y filtro, en la misma columna trailing que el resto de secciones);
+  su estado se persiste en `Workspace::sidebar_projects_collapsed` (visible
+  por defecto) y buscar la expande siempre para no ocultar coincidencias.
+  Con la sección colapsada, `sidebar_navigation_ids` no ofrece ningún hilo
+  al stepping de teclado. Sus estados vacíos son «No threads yet» /
+  «No projects match» / «No unread activity».
 - Cada proyecto conserva su propio ámbito de worktree
   (`in_project_sidebar_worktree_scope` y `worktree_flyout_for` en
   `shell/worktrees.rs`) y sus carpetas/pins (`session_entries_for` en

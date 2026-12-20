@@ -8,7 +8,9 @@ use std::cell::{Cell, RefCell};
 enum Row {
     MonosHeading,
     Monos,
-    ProjectsHeading,
+    ProjectsHeading {
+        count: usize,
+    },
     ProjectGroup {
         path: String,
         count: usize,
@@ -350,9 +352,20 @@ impl Shell {
                 rows.push(Row::Monos);
             }
         }
-        rows.push(Row::ProjectsHeading);
+        let project_count = projects
+            .iter()
+            .filter(|(_, ids, _)| !unread_only || !ids.is_empty())
+            .count();
+        rows.push(Row::ProjectsHeading {
+            count: project_count,
+        });
+        // The whole section collapses under its heading, staying secondary
+        // to the Bots above it; searching always expands it so a query
+        // never hides a match.
+        let expanded = !self.workspace.sidebar_projects_collapsed || searching;
+        let visible: &[(String, Vec<i64>, Vec<Entry>)] = if expanded { projects } else { &[] };
         let mut first = true;
-        for (path, ids, entries) in projects {
+        for (path, ids, entries) in visible {
             // The Unread tab hides projects with nothing unread to show.
             if unread_only && ids.is_empty() {
                 continue;
@@ -440,7 +453,7 @@ impl Shell {
                 rows.push(Row::Session(*id));
             }
         }
-        if projects.iter().all(|(_, ids, _)| ids.is_empty()) {
+        if expanded && projects.iter().all(|(_, ids, _)| ids.is_empty()) {
             rows.push(Row::Empty);
         }
         self.sidebar_list.update(self.sidebar_scope(), rows);
@@ -570,7 +583,7 @@ impl Shell {
                     })
                     .unwrap_or_else(|| div().into_any());
             }
-            Row::ProjectsHeading => return self.sidebar_projects_heading(cx),
+            Row::ProjectsHeading { count } => return self.sidebar_projects_heading(count, cx),
             Row::ProjectGroup {
                 path,
                 count,
@@ -628,11 +641,17 @@ impl Shell {
                 .text_size(px(12.))
                 .text_color(rgb(MUTED))
                 .child(if !self.query.is_empty() {
-                    "No matching sessions"
+                    if self.workspace.classic_layout {
+                        "No matching sessions"
+                    } else {
+                        "No projects match"
+                    }
                 } else if self.workspace.sidebar_unread_only && !self.workspace.classic_layout {
                     "No unread activity"
-                } else {
+                } else if self.workspace.classic_layout {
                     "No sessions yet"
+                } else {
+                    "No threads yet"
                 })
                 .into_any(),
         };
@@ -1062,9 +1081,12 @@ impl Shell {
             .into_any()
     }
 
-    /// The unified sidebar's Projects heading: the add-project action and
-    /// the session filter share the section rows' trailing axis.
-    fn sidebar_projects_heading(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The unified sidebar's Projects & threads heading: a collapse toggle
+    /// with the project count, plus the add-project action and the session
+    /// filter on the section rows' trailing axis. The section stays
+    /// secondary to the Bots above it; searching always expands it.
+    fn sidebar_projects_heading(&mut self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let collapsed = self.workspace.sidebar_projects_collapsed;
         div()
             .id("sidebar-projects-heading")
             .debug_selector(|| "sidebar-projects-heading".into())
@@ -1072,6 +1094,11 @@ impl Shell {
             .pb_px()
             .child(
                 div()
+                    .id("sidebar-projects-heading-row")
+                    .role(Role::Button)
+                    .aria_label("Projects & threads")
+                    .aria_expanded(!collapsed)
+                    .cursor_pointer()
                     .h(px(28.))
                     .px_2()
                     .flex()
@@ -1080,16 +1107,54 @@ impl Shell {
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(content(0.5))
-                    .child(div().flex_1().child("Projects"))
+                    .hover(|s| s.text_color(content(0.8)))
+                    .child(icon(
+                        if collapsed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        14.,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child("Projects & threads"),
+                    )
+                    .when(count > 0, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(content(0.35))
+                                .child(count.to_string()),
+                        )
+                    })
                     .child(
                         icon_button("sidebar-add-project", "Open project", "plus")
                             .debug_selector(|| "sidebar-add-project".into())
                             .size(px(20.))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.open_project(cx);
                             })),
                     )
-                    .child(self.sidebar_filter_button(cx)),
+                    .child(
+                        div()
+                            .id("sidebar-projects-filter-slot")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(self.sidebar_filter_button(cx)),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.workspace.sidebar_projects_collapsed =
+                            !this.workspace.sidebar_projects_collapsed;
+                        this.persist(cx);
+                        cx.notify();
+                    })),
             )
             .into_any()
     }
