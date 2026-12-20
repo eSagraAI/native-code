@@ -2380,7 +2380,11 @@ fn long_user_messages_clamp_to_four_lines_until_shown_in_full(cx: &mut TestAppCo
             // Use the storage writer's real line/byte chunking for the long
             // prompt; a single hand-built Row cannot exercise chunk expansion.
             let mut source = native_code_core::transcript::Transcript::default();
+            // The lead prompt takes the day pill (P1), so the measured
+            // prompts below share the day and clamp on the same footing.
             for (role, text) in [
+                ("user", "Lead".to_owned()),
+                ("assistant", "Ok.".to_owned()),
                 ("user", "Short".to_owned()),
                 ("assistant", "Ok.".to_owned()),
                 ("user", lines(8)),
@@ -2420,7 +2424,7 @@ fn long_user_messages_clamp_to_four_lines_until_shown_in_full(cx: &mut TestAppCo
     };
     let (short, clamped, chunked) = window
         .update(cx, |view, _, _| {
-            (height(view, 0), height(view, 2), height(view, 4))
+            (height(view, 2), height(view, 4), height(view, 6))
         })
         .unwrap();
     // Four 20px lines and the button under them; one chunk of a long message.
@@ -2433,8 +2437,8 @@ fn long_user_messages_clamp_to_four_lines_until_shown_in_full(cx: &mut TestAppCo
     assert!(clamped.1 < short.1 + 5. * 20., "{short:?} {clamped:?}");
     window
         .update(cx, |view, _, cx| {
-            view.toggle_prompt(2, cx);
             view.toggle_prompt(4, cx);
+            view.toggle_prompt(6, cx);
             assert!(
                 view.motions.is_empty(),
                 "Show more opens without a transition"
@@ -2444,14 +2448,14 @@ fn long_user_messages_clamp_to_four_lines_until_shown_in_full(cx: &mut TestAppCo
     render(window, cx);
     window
         .update(cx, |view, _, _| {
-            let open = height(view, 2);
+            let open = height(view, 4);
             assert!(open.1 >= clamped.1 + 4. * 20., "{clamped:?} {open:?}");
-            assert!(height(view, 4).0 > 1);
+            assert!(height(view, 6).0 > 1);
         })
         .unwrap();
     window
         .update(cx, |view, _, cx| {
-            view.toggle_prompt(4, cx);
+            view.toggle_prompt(6, cx);
             assert!(
                 view.motions.is_empty(),
                 "Show less closes without a transition"
@@ -2460,7 +2464,7 @@ fn long_user_messages_clamp_to_four_lines_until_shown_in_full(cx: &mut TestAppCo
         .unwrap();
     render(window, cx);
     window
-        .update(cx, |view, _, _| assert_eq!(height(view, 4), chunked))
+        .update(cx, |view, _, _| assert_eq!(height(view, 6), chunked))
         .unwrap();
 }
 

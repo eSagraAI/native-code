@@ -4,12 +4,12 @@
 //! and while a turn runs it settles back into a square with a stop mark.
 //! When the action changes, say a held modifier turns Queue into Steer, the
 //! glyph and label roll to the new one, as the title tabs roll their pane.
-//! The surface is the tab tiles' language: a gradient that is lighter at
-//! the top, a bright rim, a hairline edge and a lift beneath it.
-use crate::theme::*;
-use gpui::{
-    AnyElement, Corners, Hsla, MouseButton, Role, SharedString, Window, canvas, div, prelude::*, px,
-};
+//! A held button shrinks to `tokens::motion::PRESS_SCALE` around its centre
+//! and eases back on release, on the `motion::FAST` clock; reduced motion
+//! snaps instead of easing. The surface is the tab tiles' language: a gradient
+//! that is lighter at the top, a bright rim, a hairline edge and a lift beneath it.
+use crate::{theme::*, tokens::motion};
+use gpui::{AnyElement, Corners, Hsla, Role, SharedString, Window, canvas, div, prelude::*, px};
 use std::time::{Duration, Instant};
 
 const HEIGHT: f32 = 26.;
@@ -59,6 +59,9 @@ pub(crate) struct Morph {
     shown: Option<Face>,
     width: Option<(f32, f32, Instant)>,
     roll: Option<(Face, f32, Instant)>,
+    /// Press feedback: (from, goal, start) easing toward `motion::PRESS_SCALE`
+    /// while held and back to 1 on release.
+    press: Option<(f32, f32, Instant)>,
 }
 
 /// One render's worth of the morph.
@@ -68,6 +71,8 @@ pub(crate) struct Frame {
     open: f32,
     /// The line rolling out, its direction and the eased progress.
     roll: Option<(Face, f32, f32)>,
+    /// The surface's press scale: 1 at rest, `motion::PRESS_SCALE` held.
+    press: f32,
     pub moving: bool,
 }
 
@@ -123,6 +128,9 @@ impl Morph {
         let (from, goal, start) = self.width.unwrap_or((to, to, now));
         let grow = ease(start, MORPH, now);
         let width = from + (goal - from) * grow;
+        // A width already at its goal asks for no frames, however young the
+        // ease is: there is nothing left to animate.
+        let width_moving = grow < 1. && (goal - from).abs() > f32::EPSILON;
         let roll = self.roll.and_then(|(face, dir, start)| {
             let p = ease(start, ROLL, now);
             (p < 1.).then_some((face, dir, p))
@@ -131,11 +139,52 @@ impl Morph {
             self.roll = None;
         }
         let span = (target - SQUARE).max(1.);
+        // Press feedback: a held button shrinks around its centre and eases
+        // back on release. The layout box keeps its size, so the toolbar
+        // never shifts; only the painted surface scales.
+        let (press, press_moving) = match self.press {
+            Some((from, goal, start)) => {
+                let p = ease(start, motion::FAST, now);
+                // A snapped press (from == goal) is settled on its first frame.
+                let settled = p >= 1. || (goal - from).abs() < f32::EPSILON;
+                let value = from + (goal - from) * p;
+                if settled && (goal - 1.).abs() < f32::EPSILON {
+                    self.press = None;
+                    (1., false)
+                } else {
+                    (value, !settled)
+                }
+            }
+            None => (1., false),
+        };
         Frame {
             width,
             open: ((width - SQUARE) / span).clamp(0., 1.),
             roll,
-            moving: grow < 1. || roll.is_some(),
+            press,
+            moving: width_moving || roll.is_some() || press_moving,
+        }
+    }
+
+    /// Marks the button held (`down`) or released, easing the surface toward
+    /// `motion::PRESS_SCALE` and back. `animate` false snaps, as under
+    /// reduced motion.
+    pub(crate) fn press(&mut self, down: bool, animate: bool) {
+        let goal = if down { motion::PRESS_SCALE } else { 1. };
+        let now = Instant::now();
+        let current = self.press.map_or(1., |(from, goal, start)| {
+            from + (goal - from) * ease(start, motion::FAST, now)
+        });
+        match self.press {
+            Some((_, existing, _)) if (existing - goal).abs() < 0.001 => {}
+            _ => self.press = Some((if animate { current } else { goal }, goal, now)),
+        }
+    }
+
+    #[cfg(test)]
+    fn age_press(&mut self, by: Duration) {
+        if let Some((_, _, start)) = &mut self.press {
+            *start = start.checked_sub(by).unwrap_or(*start);
         }
     }
 }
@@ -157,10 +206,23 @@ fn shade(color: Hsla, by: f32) -> Hsla {
 /// brighter at the top, a crisp highlight just inside the top edge and a
 /// faint shade just inside the bottom one. Solid, so nothing behind it needs
 /// blurring. Disabled, it stays flat, keeping only a faint ring.
-fn surface(fill: Hsla, enabled: bool, open: f32) -> impl IntoElement {
+fn surface(fill: Hsla, enabled: bool, open: f32, press: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
+            // A held button shrinks around its centre; the element's layout
+            // box keeps its size so nothing around it moves.
+            let bounds = if press < 1. {
+                let center = bounds.center();
+                let half_w = bounds.size.width * press / 2.;
+                let half_h = bounds.size.height * press / 2.;
+                gpui::Bounds::new(
+                    gpui::point(center.x - half_w, center.y - half_h),
+                    gpui::size(half_w * 2., half_h * 2.),
+                )
+            } else {
+                bounds
+            };
             let light = is_light();
             let corners = Corners::all(px(RADIUS));
             let inner = |by: f32| {
@@ -341,7 +403,7 @@ pub(crate) fn button(
         .relative()
         .w(px(frame.width))
         .h(px(HEIGHT))
-        .child(surface(fill, enabled, open))
+        .child(surface(fill, enabled, open, frame.press))
         .child(
             div()
                 .absolute()
@@ -363,5 +425,76 @@ pub(crate) fn button(
                     .group_hover(id, |s| s.bg(white(0.08))),
             )
         })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn face() -> Face {
+        Face {
+            label: "Send",
+            glyph: "send",
+            stop: false,
+            expanded: false,
+        }
+    }
+
+    #[test]
+    fn a_held_button_snaps_to_press_scale_and_back_without_animation() {
+        let mut morph = Morph::default();
+        let frame = morph.frame(face(), 120., false);
+        assert_eq!(frame.press, 1., "resting buttons keep their size");
+        assert!(!frame.moving);
+
+        morph.press(true, false);
+        let frame = morph.frame(face(), 120., false);
+        assert!(
+            (frame.press - motion::PRESS_SCALE).abs() < 1e-4,
+            "a held button shrinks to PRESS_SCALE: {}",
+            frame.press
+        );
+        assert!(!frame.moving, "a settled press asks for no further frames");
+
+        // Re-pressing while already held does not restart the ease.
+        morph.press(true, false);
+        let frame = morph.frame(face(), 120., false);
+        assert!((frame.press - motion::PRESS_SCALE).abs() < 1e-4);
+
+        morph.press(false, false);
+        let frame = morph.frame(face(), 120., false);
+        assert_eq!(frame.press, 1., "release restores the resting size");
+        assert!(!frame.moving, "the released press leaves no state");
+    }
+
+    #[test]
+    fn an_animated_press_eases_through_intermediate_scales() {
+        let mut morph = Morph::default();
+        morph.frame(face(), 120., false);
+        morph.press(true, true);
+        // Right at the start of the ease the surface is still near rest…
+        let frame = morph.frame(face(), 120., true);
+        assert!(frame.press > motion::PRESS_SCALE && frame.press <= 1.);
+        assert!(frame.moving, "the ease asks for animation frames");
+        // …halfway through it sits strictly between the endpoints…
+        morph.age_press(motion::FAST / 2);
+        let frame = morph.frame(face(), 120., true);
+        assert!(
+            frame.press < 1. && frame.press > motion::PRESS_SCALE,
+            "mid-ease scale: {}",
+            frame.press
+        );
+        // …and past the duration it has settled at PRESS_SCALE while held.
+        morph.age_press(motion::FAST * 2);
+        let frame = morph.frame(face(), 120., true);
+        assert!((frame.press - motion::PRESS_SCALE).abs() < 1e-4);
+        assert!(!frame.moving, "a held, settled button rests");
+
+        // Release eases back and clears the state once home.
+        morph.press(false, true);
+        morph.age_press(motion::FAST * 2);
+        let frame = morph.frame(face(), 120., true);
+        assert_eq!(frame.press, 1.);
+        assert!(!frame.moving);
+    }
 }

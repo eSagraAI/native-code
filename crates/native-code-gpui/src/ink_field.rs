@@ -99,8 +99,11 @@ impl Sim {
         self.origin = bounds.origin;
         self.width = bounds.size.width.as_f32();
         self.height = bounds.size.height.as_f32();
-        let cols = (self.width / FIELD).ceil() as usize + 1;
-        let rows = (self.height / FIELD).ceil() as usize + 1;
+        // `sample` interpolates between neighboring cells, so even a collapsed
+        // (zero-width) pane needs two columns and two rows; clamping against
+        // `cols - 1.001` with a single cell would pass a negative max.
+        let cols = ((self.width / FIELD).ceil() as usize + 1).max(2);
+        let rows = ((self.height / FIELD).ceil() as usize + 1).max(2);
         if (cols, rows) != (self.cols, self.rows) {
             self.cols = cols;
             self.rows = rows;

@@ -16,6 +16,53 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## UI/UX OpenBot/MausBot-grade — fase P1: chat premium (2026-12-20)
+
+Sobre `dev` (`5699ddd`, con P0 ya integrada): el chat aplica la fundación visual
+a los transcripts clásicos y pule aprobaciones, historial y composer.
+
+**Cambios.**
+- `transcript/dates.rs` + `transcript.rs`: la píldora del día (`day-separator`)
+  marca cada día nuevo sobre el primer prompt que lo abre en transcripts
+  clásicos (antes solo en Mono); documentos no llevan insignias.
+- `transcript.rs`: `Body::Phase` lleva el conteo de pasos plegados
+  (`steps`) y la cabecera muestra un chip `N steps` solo cuando hay más de
+  uno (un paso suelto no muestra conteo); `same_row` compara también `steps`.
+- `conversation/approvals.rs`: las tarjetas de aprobación llevan keycap por
+  botón (A permitir una vez, S permitir en la sesión, D denegar), toman el
+  foco del teclado solo cuando el composer está libre y lo devuelven al
+  resolverse; Escape vuelve al composer sin decidir; icono en `status_warn`;
+  alturas/radios/espaciados por tokens.
+- `conversation.rs` + `send_morph.rs`: feedback de pulsación del botón de envío
+  con `tokens::motion::PRESS_SCALE` sobre la superficie pintada.
+- `transcript.rs` + `transcript/history.rs`: skeletons al cargar páginas
+  antiguas (quietos con reduced-motion y sin capturar el puntero).
+- `shell.rs`: la cabecera de pane de un Bot Mono muestra la mascota plush +
+  nombre en píldora (`pane_mark`).
+
+**Correcciones de la revisión (cierre del hilo tras timeout de Mistral Vibe).**
+- `ink_field.rs::resize`: se garantizan ≥2 celdas por eje; un pane colapsado
+  (ancho/alto 0, p.ej. al redimensionar a 300 px) producía `cols = 1` y
+  `clamp(0., cols - 1.001)` con máximo negativo → pánico en `sample`.
+- Tests actualizados a P1: `follow_tests` mide prompts del mismo día usando un
+  prompt inicial que toma la píldora de día; el test del chip de la URL de PR
+  suma la altura de la píldora (~68 px); el test nuevo de `phase-steps` parte
+  de un `TranscriptView` limpio porque `patch` actualiza en sitio y no trunca.
+- Clippy: `.into()` redundante en `debug_selector` de `approvals.rs`.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.0):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK**. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0). |
+| Tests GPUI dirigidos | `cargo test … -p native-code-gpui --profile native-dev -- transcript:: conversation:: approvals send_morph` | **OK** tras corregir los 3 fallos descritos — 252 passed, 0 failed en los módulos filtrados. |
+| Suite GPUI completa | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 973 passed, 0 failed (+ 3 passed del segundo binario de tests). |
+
+No se ejecutaron `npm run check` completo, la suite de core (sin cambios en
+core) ni captura visual interactiva en esta pasada.
+
 ## Rendimiento: turn hub, arranque en caliente y autocompact (2026-12-20)
 
 | Comprobación | Comando | Resultado |

@@ -796,4 +796,35 @@ mod tests {
             assert!(view.history_position.is_none());
         });
     }
+
+    #[gpui::test]
+    fn loading_older_history_breathes_as_skeletons_at_the_top(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = TranscriptView::new();
+                    view.patch(0, rows(), cx);
+                    view.history_loading = true;
+                    view
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("history-skeletons").is_some(),
+            "a loading page breathes as skeletons"
+        );
+        window
+            .update(visual, |view, _, cx| {
+                view.history_loading = false;
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("history-skeletons").is_none());
+    }
 }

@@ -36,30 +36,31 @@ fn day_label(date: NaiveDate, today: NaiveDate) -> String {
 }
 
 fn separator(at: u64) -> Option<gpui::AnyElement> {
+    use crate::tokens::space;
     let day = day_label(local_day(at)?, Local::now().date_naive());
     Some(
         div()
-            .id(SharedString::from(format!("mono-day-separator-{at}")))
-            .debug_selector(|| "mono-day-separator".into())
+            .id(SharedString::from(format!("day-separator-{at}")))
+            .debug_selector(|| "day-separator".into())
             .role(Role::Label)
             .aria_label(day.clone())
             .w_full()
             .flex()
             .justify_center()
-            .px_4()
-            .pt_6()
-            .pb_3()
+            .px(px(space::XL))
+            .pt(px(space::XXL))
+            .pb(px(space::LG))
             .text_size(px(12.))
             .line_height(px(16.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(space::SM))
                     .rounded_full()
                     .bg(content(0.07))
-                    .px_3()
-                    .py_1()
+                    .px(px(space::LG))
+                    .py(px(space::SM))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(content(0.75))
                     .child(day),
@@ -143,6 +144,23 @@ impl TranscriptView {
 
     pub(super) fn mono_separator(&self, start: usize) -> Option<gpui::AnyElement> {
         self.mono_stamp(start).and_then(separator)
+    }
+
+    /// A classic transcript badges each new day above the first user prompt
+    /// that opens it, like a messaging app; Mono signs its own days and
+    /// documents carry no badges at all.
+    pub(super) fn day_separator(&self, start: usize) -> Option<gpui::AnyElement> {
+        if self.mono || self.document {
+            return None;
+        }
+        let row = self.source.get(start)?;
+        if row.role != "user" || !row.first {
+            return None;
+        }
+        let at = row.sent_at?;
+        opens_stretch(Some(at), self.previous_send(start))
+            .then_some(at)
+            .and_then(separator)
     }
 
     pub(super) fn pending_separator(&self, index: usize) -> Option<gpui::AnyElement> {
@@ -387,7 +405,9 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         assert!(visual.debug_bounds("prompt-outline").is_some());
-        assert!(visual.debug_bounds("mono-day-separator").is_none());
+        // P1: classic transcripts badge their days too, above each new day's
+        // first prompt; Mono keeps its own stamping and drops the outline.
+        assert!(visual.debug_bounds("day-separator").is_some());
         for (width, outlined) in [(927., false), (928., true), (1100., true)] {
             visual.simulate_resize(size(px(width), px(700.)));
             visual.run_until_parked();
@@ -405,6 +425,122 @@ mod tests {
             .unwrap();
         visual.run_until_parked();
         assert!(visual.debug_bounds("prompt-outline").is_none());
-        assert!(visual.debug_bounds("mono-day-separator").is_some());
+        assert!(visual.debug_bounds("day-separator").is_some());
+    }
+
+    #[gpui::test]
+    fn classic_transcripts_badge_each_new_day_above_its_first_prompt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let view = cx.new(|_| TranscriptView::new());
+        view.update(cx, |view, cx| {
+            let row = |role: &str, text: &str, sent_at| Row {
+                role: role.into(),
+                text: text.into(),
+                first: true,
+                sent_at,
+            };
+            view.patch(
+                0,
+                vec![
+                    row("user", "Yesterday", Some(at(4, 23, 55))),
+                    row("assistant", "Reply", Some(at(4, 23, 56))),
+                    row("user", "Same day later", Some(at(4, 23, 59))),
+                    row("assistant", "Reply two", None),
+                    row("user", "Today", Some(at(5, 0, 5))),
+                    row("assistant", "Reply three", None),
+                ],
+                cx,
+            );
+            assert!(
+                view.day_separator(0).is_some(),
+                "the first prompt badges its day"
+            );
+            assert!(view.day_separator(1).is_none(), "replies never badge a day");
+            assert!(
+                view.day_separator(2).is_none(),
+                "a later prompt on the same day stacks"
+            );
+            assert!(
+                view.day_separator(4).is_some(),
+                "a new day badges above its first prompt"
+            );
+            // Mono keeps its own stamping, and documents carry no badges.
+            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            assert!(view.day_separator(0).is_none());
+            assert!(view.mono_separator(0).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn classic_renders_day_pills_above_new_day_prompts(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let now = native_code_core::time::now_ms();
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = TranscriptView::new();
+                    view.patch(
+                        0,
+                        vec![
+                            Row {
+                                role: "user".into(),
+                                text: "Yesterday's message".into(),
+                                first: true,
+                                sent_at: Some(now - 86_400_000),
+                            },
+                            Row {
+                                role: "assistant".into(),
+                                text: "First reply".into(),
+                                first: true,
+                                sent_at: None,
+                            },
+                            Row {
+                                role: "user".into(),
+                                text: "Today's message".into(),
+                                first: true,
+                                sent_at: Some(now),
+                            },
+                            Row {
+                                role: "assistant".into(),
+                                text: "Second reply".into(),
+                                first: true,
+                                sent_at: None,
+                            },
+                        ],
+                        cx,
+                    );
+                    view
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("day-separator").is_some(),
+            "a classic transcript badges its days"
+        );
+        // Undated rows never badge.
+        window
+            .update(visual, |view, _, cx| {
+                view.patch(
+                    4,
+                    vec![Row {
+                        role: "user".into(),
+                        text: "Undated".into(),
+                        first: true,
+                        sent_at: None,
+                    }],
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, _| {
+                assert!(view.day_separator(4).is_none());
+            })
+            .unwrap();
     }
 }

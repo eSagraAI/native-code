@@ -1018,4 +1018,72 @@ mod tests {
             assert_eq!(header(view), None, "collapsed work hides the header too");
         });
     }
+
+    #[gpui::test]
+    fn a_grouped_phase_badges_its_step_count_beside_the_summary(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|_| TranscriptView::new())
+            })
+            .unwrap()
+        });
+        let row = |role: &str, text: String| Row {
+            role: role.into(),
+            text,
+            first: true,
+            sent_at: None,
+        };
+        let step = |id: &str| {
+            let mut call = ToolCall::new(id, "Bash");
+            call.input = r#"{"command":"ls"}"#.into();
+            call.state = ToolState::Completed;
+            row("tool", serde_json::to_string(&call).unwrap())
+        };
+        window
+            .update(cx, |view, _, cx| {
+                view.patch(
+                    0,
+                    vec![
+                        row("user", "List files".into()),
+                        step("first"),
+                        step("second"),
+                        row("assistant", "Done".into()),
+                    ],
+                    cx,
+                );
+                view.work_folds.insert(1, true);
+                view.rebuild(0, cx);
+                let steps: Vec<_> = view
+                    .rows
+                    .iter()
+                    .filter_map(|r| match &r.body {
+                        Body::Phase { steps, .. } => Some(*steps),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(steps, [2], "the header folds its two calls");
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("phase-steps").is_some(),
+            "a grouped header badges its step count"
+        );
+        // A lone call keeps its header but badges no count. `patch` updates
+        // in place and never truncates, so start from a fresh view.
+        window
+            .update(visual, |view, _, cx| {
+                *view = TranscriptView::new();
+                view.patch(0, vec![row("user", "List files".into()), step("first")], cx);
+                view.rebuild(0, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(
+            visual.debug_bounds("phase-steps").is_none(),
+            "a lone step badges no count"
+        );
+    }
 }

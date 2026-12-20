@@ -814,11 +814,12 @@ mod tests {
                 // React shows a message with a link preview in full.
                 assert!(view.clamped_prompts.is_empty());
                 // The chip sits on the third line, after the blank one, below
-                // the transcript's top inset and the bubble's padding.
+                // the day pill (~68 px: 24 + 12 + a 32 px label), the
+                // transcript's top inset and the bubble's padding.
                 let chip = view.work_item_cards.anchors[&0].get().unwrap();
                 let top = view.list.bounds_for_item(0).unwrap().top();
                 assert!(chip.top() - top >= px(40.), "{chip:?} {top:?}");
-                assert!(chip.top() - top < px(100.), "{chip:?} {top:?}");
+                assert!(chip.top() - top < px(170.), "{chip:?} {top:?}");
                 // Every chunk is shown: two rows for this message.
                 assert_eq!(view.rows.len(), 2);
                 view.show_work_item_card(0, work.clone(), cx);

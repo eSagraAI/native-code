@@ -3803,6 +3803,39 @@ impl Conversation {
             window.request_animation_frame();
         }
         crate::send_morph::button("send-or-stop", face, &frame, enabled)
+            // Press feedback: the painted surface shrinks to PRESS_SCALE while
+            // held and eases back on release; the layout box never moves. The
+            // down handler also keeps the click from reaching the box below.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if enabled {
+                        this.send_morph
+                            .borrow_mut()
+                            .press(true, !cx.reduce_motion());
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.send_morph
+                        .borrow_mut()
+                        .press(false, !cx.reduce_motion());
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.send_morph
+                        .borrow_mut()
+                        .press(false, !cx.reduce_motion());
+                    cx.notify();
+                }),
+            )
             // Holding ⌘ (Ctrl elsewhere) flips Queue and Steer; redraw so the
             // label rolls to it while the key is down.
             // Only ⌘'s own changes matter, and only while it changes the action.
@@ -4424,6 +4457,9 @@ impl Render for Conversation {
                 },
             ));
         }
+        // Approval cards take the keyboard only while the composer is idle,
+        // and hand it back once resolved; both chat layouts share this.
+        self.sync_approval_focus(window, cx);
         if self.settings.mono.is_some() {
             return self.render_mono(window, cx);
         }
