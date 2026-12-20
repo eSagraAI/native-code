@@ -3,6 +3,7 @@
 pub mod api;
 pub mod bridge;
 pub mod cards;
+pub mod delegation;
 mod desktop;
 pub mod diary;
 pub mod files;
@@ -77,6 +78,11 @@ pub struct Mono {
     #[serde(default)]
     pub desktop_launch_ids: Vec<i64>,
     pub outbox: Vec<Message>,
+    /// Delegation threads this Bot takes part in: outgoing sends it started
+    /// and incoming delegations it received. Persisted with the roster so
+    /// statuses, cards and reply routing survive reloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegations: Vec<delegation::Delegation>,
     pub pending_reports: Vec<String>,
     pub habit_sessions: Vec<i64>,
     pub seen_rows: usize,
@@ -158,6 +164,7 @@ impl Default for Mono {
             desktop_document_ids: Vec::new(),
             desktop_launch_ids: Vec::new(),
             outbox: Vec::new(),
+            delegations: Vec::new(),
             pending_reports: Vec::new(),
             habit_sessions: Vec::new(),
             seen_rows: 0,
@@ -303,6 +310,9 @@ pub struct Message {
     pub error: Option<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// Present when another Bot queued this message as a delegation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<delegation::MessageDelegation>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -474,7 +484,7 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, archive, restore): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation.\n\n\
 ## Background sessions\n\
 Start one directly, without reading help first: the app tool with action sessions.start, or `{cli} sessions.start --json '{{\"project\":\"<assigned path>\",\"title\":\"<short title>\",\"prompt\":\"<complete instructions>\",\"notifyOnComplete\":true}}'`. Only prompt is required, plus project when you have several; the session inherits your harness and model. Choose another model only when it is clearly better for the work, avoid overlapping edits, and stay within your concurrent sub-agent limit. Prefer sessions.send to continue an existing session instead of starting duplicates. Once a launch is accepted, tell the user and end your turn; never poll delegated work. You will receive one completion report after every session in that turn's group stops: inspect and integrate the results, then reply with a brief summary, not the whole transcript. sessions.send supports notifyOnComplete:true. While sessions run, answer other messages and start other work if asked; the user can open the sessions you started from your details panel.\n\n\
 ## Soul, memory and habits\n\

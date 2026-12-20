@@ -1187,6 +1187,13 @@ impl Monos {
                 self.finish_call(call, Ok(view), cx);
                 return;
             }
+            "monos.send" => {
+                let caller_id = mono.id.clone();
+                let request = call.request_id.clone();
+                let result = self.send_delegation(&caller_id, &input, &request, cx);
+                self.finish_call(call, result, cx);
+                return;
+            }
             "cards.list" => {
                 let Some(session) = mono.session_id else {
                     self.finish_call(call, Ok(json!({"cards": []})), cx);

@@ -9,6 +9,39 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Bots sin proyectos con workspace propio y delegación visible entre Bots**
+  (`crates/native-code-core/src/mono.rs`, `mono/delegation.rs`,
+  `crates/native-code-gpui/src/monos/delegation.rs`, `monos/host.rs`,
+  `monos/cards.rs`, `monos/profile.rs`, `monos/panels.rs`):
+  - **Workspace propio por Bot:** todo Bot nuevo nace sin proyectos asignados
+    (`apply_mono_fields` ya no hereda los del llamante; la UI de creación del
+    rail, sidebar y panel flotante tampoco preasigna el proyecto activo) y usa
+    `<datos>/monos/<id>/workspace`, creado on-demand, como cwd de sus chats
+    nuevos y proyecto por defecto de `sessions.start/list`, `folders.*`,
+    `worktrees.*` y el bridge/app (`Mono::project(None)`, `works_on`,
+    `ensure_workspace`). Los chats existentes conservan su cwd. El perfil
+    muestra la ruta del workspace con copiar/abrir y el prompt del Bot explica
+    su workspace; la cabecera del chat pinta un chip de estado.
+  - **Delegación Bot→Bot:** nueva acción `monos.send {id|name, text,
+    threadId?}` (resuelve por id o nombre único sin distinguir mayúsculas,
+    rechaza el propio Bot y archivados, encola en el outbox con atribución y es
+    idempotente). `Message`/`Mono` incorporan metadatos persistentes
+    (`MessageDelegation` y libreta `Mono.delegations` con estado
+    `sent`/`working`/`replied`/`failed`, texto, respuesta y timestamps).
+    Tarjetas premium `delegation`/`delegation-reply` en el transcript con
+    avatares Bloub, chip de estado y apertura del chat del otro Bot: el
+    destinatario ve «Leader - NativeCode → Correo» y el remitente «Leader -
+    NativeCode sent to Correo»; la respuesta se enruta de vuelta («Correo
+    replied to Leader - NativeCode») y despierta al remitente con un mensaje
+    interno. Las respuestas automáticas no se re-delegan y las cadenas están
+    acotadas a 4 saltos (`MAX_DELEGATION_HOPS`), con reconciliación de tarjetas
+    y guarda de reentrada en `dispatch`.
+  - **Docs y tests:** `docs/BOTS.md`, `docs/ARCHITECTURE.md`,
+    `docs/VERIFICATION.md`; tests core de workspace/delegación y tests GPUI de
+    creación UI, atribución, render de tarjetas, apertura del otro Bot,
+    perfil/workspace, enrutado de respuesta, límite de saltos, anti-bucle,
+    idempotencia y persistencia.
+
 - **Conectores nativos (apps conectadas)** (`crates/native-code-core/src/connectors/`,
   `connectors_bridge.rs`, `crates/native-code-gpui/src/settings/pages/connectors.rs`):
   - **Catálogo y backends:** apps como GitHub, Google Workspace (Gmail,

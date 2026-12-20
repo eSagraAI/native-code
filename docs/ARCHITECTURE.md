@@ -153,13 +153,36 @@
   de abrir un panel flotante sin foco. El trabajo de un Bot (chat propio,
   runs de hábitos y sesiones lanzadas) se reconoce con `Monos::owns_session`
   y queda fuera de `Shell::live_agents`: un Bot ocupado se lee en su estado
-  (`bot_state`), nunca como «1 thread working». El popover **Perfil del Bot**
+  (`bot_state`), nunca como «1 thread working»; la cabecera del chat añade un
+  chip de estado (`mono-chat-status`). Cada Bot nace **sin proyectos** y con
+  un **workspace propio** persistente en `<datos>/monos/<id>/workspace`
+  (`mono::workspace`), creado on-demand: es el `cwd` de los chats nuevos y el
+  proyecto por defecto de `sessions.*`/`folders.*`/`worktrees.*` cuando no hay
+  proyectos (`Mono::project(None)`, `works_on` y `ensure_workspace`); los chats
+  existentes conservan su cwd. El popover **Perfil del Bot**
   (`monos/profile.rs`, `mono-profile`) muestra avatar Bloub grande con estado,
   edita nombre y rol en vivo (`Mono.role`, `monos.*` lo acepta), lista
-  proyectos con quitar, modelo/harness, memoria, actividad y acciones; se abre
-  desde `mono-profile-button` en la barra superior del chat o desde el menú de
-  la tarjeta. El chat vacío ofrece chips de sugerencias generados por sus
-  proyectos (`greeting_suggestions`) que rellenan y enfocan el composer.
+  proyectos con quitar, muestra la ruta del workspace con copiar/abrir
+  (`mono-profile-workspace`), modelo/harness, memoria, actividad y acciones; se
+  abre desde `mono-profile-button` en la barra superior del chat o desde el
+  menú de la tarjeta. El chat vacío ofrece chips de sugerencias generados por
+  sus proyectos o su workspace (`greeting_suggestions`) que rellenan y enfocan
+  el composer.
+- **Delegación visible entre Bots** (`monos/delegation.rs`,
+  `mono/delegation.rs`, `monos/cards.rs`): `monos.send {id|name, text,
+  threadId?}` encola en el outbox del destino un mensaje interno con
+  `MessageDelegation` y registra el hilo en la libreta `Mono.delegations` de
+  ambos Bots (remitente/destinatario, texto, respuesta, estado
+  `sent`/`working`/`replied`/`failed`, salto y timestamps). El transcript del
+  destinatario recibe una tarjeta `mono-card` tipo `delegation` (`incoming`)
+  con avatar/nombre del remitente y el remitente una tarjeta saliente con chip
+  de estado y acceso para abrir el chat del otro Bot; al terminar el turno, la
+  respuesta se enruta de vuelta con una tarjeta `delegation-reply` y un mensaje
+  interno que despierta al remitente (`Monos::finish_delegation_turn`). Las
+  respuestas automáticas llevan `is_reply` y no se re-delegan; las cadenas se
+  acotan a `MAX_DELEGATION_HOPS = 4` y `Monos::sync_delegation_cards` reconcilia
+  las tarjetas desde la libreta persistida sin entrar en bucles de dispatch
+  (`dispatch_guard`).
 - La sección Bots usa `Monos::sidebar_rail` (`monos/mod.rs`), que lista el
   roster completo (no archivados) sin depender del proyecto activo; la
   asignación de proyectos de cada Bot sigue siendo dato interno de gestión.

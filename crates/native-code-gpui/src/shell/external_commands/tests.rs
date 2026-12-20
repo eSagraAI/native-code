@@ -380,4 +380,17 @@ fn external_bot_actions_manage_bots_within_known_projects(cx: &mut TestAppContex
         .is_err(),
         "an empty message is rejected"
     );
+    // A new Bot without explicit projects starts empty and gets a workspace.
+    let bare = call(
+        window,
+        "b15-bare",
+        "bots.create",
+        json!({"name": "Bare"}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(bare["projects"], json!([]));
+    let bare_id = bare["id"].as_str().unwrap();
+    let bare_rust = call(window, "b16-read", "bots.read", json!({"id": bare_id}), cx).unwrap();
+    assert_eq!(bare_rust["projects"], json!([]));
 }

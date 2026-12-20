@@ -16,6 +16,59 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Bots: workspace propio y delegación visible entre Bots (2026-12-20)
+
+Sobre `dev` (`565213b`) en `nc/native-5902039478491282-1797796109007`, Windows
+x64, Rust 1.100.1. Implementación y verificación sin tocar el perfil real del
+usuario: todos los tests usan directorios temporales y bases SQLite aisladas.
+
+**Cambios.**
+- **Core (`crates/native-code-core/src/mono.rs`, `mono/delegation.rs`):**
+  `mono::workspace(root, id)` / `mono::ensure_workspace` crean el workspace
+  persistente del Bot en `<datos>/monos/<id>/workspace`; `Mono::project(None)`
+  lo devuelve sin proyectos, `works_on` lo acepta y `session_project` resuelve
+  sesiones en él. `instructions`/`context` reciben el root y explican el
+  workspace. `Mono.delegations` y `Message.delegation` (serde con defaults para
+  rosters/mensajes antiguos) persisten hilos, remitente/destinatario, estado
+  `sent`/`working`/`replied`/`failed`, saltos, respuestas y timestamps;
+  `MAX_DELEGATION_HOPS = 4`. `mono/bridge.rs` y `mono/api.rs` documentan y
+  validan `monos.send {id|name, text, threadId?}`.
+- **GPUI (`monos/delegation.rs`, `monos/host.rs`, `monos/cards.rs`,
+  `monos/mod.rs`, `monos/profile.rs`, `monos/panels.rs`,
+  `conversation/mono.rs`):** los Bots nuevos nacen sin proyectos (también en
+  `bots.create` externo y en los `+` de rail/sidebar/flotante) y su chat nuevo
+  usa el workspace; los chats existentes conservan su cwd. `monos.send` resuelve
+  el destino por id o nombre único sin distinguir mayúsculas, rechaza el propio
+  Bot y archivados, encola un mensaje interno con atribución y es idempotente.
+  Tarjetas premium `mono-card` `delegation`/`delegation-reply` con avatares
+  Bloub, chip de estado, texto citado y apertura del chat del otro Bot; la
+  respuesta se enruta de vuelta con tarjeta y mensaje interno de integración,
+  sin re-delegar automáticamente (anti-bucle) y con límite de saltos. El perfil
+  muestra el workspace (copiar/abrir), la cabecera pinta el estado del Bot, el
+  rail resume delegaciones y la cola interna etiqueta mensajes de otro Bot.
+  `dispatch_guard` evita reentradas síncronas del dispatch al reconciliar
+  tarjetas.
+- **Docs:** `docs/BOTS.md`, `docs/ARCHITECTURE.md` y `CHANGELOG.md`.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.1):
+| Comprobación | Resultado |
+| --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` — OK. |
+| Compilación | `cargo check --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev` — OK. |
+| Clippy estricto | `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` — OK (exit 0). |
+| Core `mono::` | 64 passed, 0 failed (incluye workspace, `Mono::project/works_on/session_project`, contexto y delegación serde). |
+| GPUI `monos::tests::` | 64 passed, 0 failed (129.50 s; incluye creación UI sin proyectos/workspace, atribución y tarjetas de delegación renderizadas, apertura del otro Bot desde la tarjeta, perfil/workspace, enrutado de respuesta, anti-bucle, límite de saltos, idempotencia y persistencia en roster/transcript). |
+| GPUI `conversation::mono` | 3 passed, 0 failed. |
+| GPUI `external_bot_actions` | 1 passed, 0 failed (incluye `bots.create` sin proyectos → `[]`). |
+| Scripts | `node scripts/check-repo.mjs` — OK (6 comprobaciones); `npm run check:fast` — OK (23 passed, 0 failed, 2 skipped). |
+| Humo real aislado | Binario `crates/native-code-gpui/target/native-dev/native-code.exe` con `--dev-data --cwd <temp>` y `NATIVE_CODE_DATA_DIR` temporal: arrancó y permaneció vivo 8 s creando su SQLite y carpetas aisladas; se detuvo solo su PID. No se tocó la app ni los datos del usuario. |
+
+**No ejecutado:** la interacción manual con la ventana real (crear Bots o pulsar
+tarjetas con ratón) no se realizó; esa parte queda cubierta por las pruebas GPUI
+anteriores, que renderizan y accionan las vistas reales (tarjetas, perfil y
+apertura de chat) en ventanas de test aisladas.
+
+
 ## Revamp visual y UX de Settings → Connectors (2026-12-20)
 
 Sobre `dev` (`565213b`) en `nc/native-7757769107275308-1797793570434`, Windows

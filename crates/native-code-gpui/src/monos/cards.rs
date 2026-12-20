@@ -243,6 +243,230 @@ pub(crate) fn launch(
         )
         .into_any_element()
 }
+fn status_chip(status: &str, card_id: &str) -> AnyElement {
+    let (label, ink, bg, border) = match status {
+        "working" => ("Working", content(0.85), content(0.1), content(0.16)),
+        "replied" => ("Replied", content(0.65), content(0.07), content(0.12)),
+        "failed" => {
+            let fail: gpui::Hsla = rgb(0xf87171).into();
+            ("Failed", fail, fail.opacity(0.1), fail.opacity(0.24))
+        }
+        _ => ("Sent", content(0.55), content(0.05), content(0.1)),
+    };
+    div()
+        .debug_selector({
+            let card_id = card_id.to_string();
+            move || format!("mono-delegation-status-{card_id}")
+        })
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(4.))
+        .h(px(20.))
+        .px(px(7.))
+        .rounded_full()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_size(px(10.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(ink)
+        .when(status == "replied", |d| d.child(icon("check", 10.)))
+        .when(status == "working", |d| {
+            d.child(div().size(px(5.)).rounded_full().bg(content(0.85)))
+        })
+        .child(label)
+        .into_any_element()
+}
+fn delegation_peer(value: &Value) -> (String, String, u32) {
+    (
+        value["name"].as_str().unwrap_or("Bot").to_string(),
+        value["mascot"].as_str().unwrap_or_default().to_string(),
+        value["color"].as_u64().unwrap_or(0) as u32,
+    )
+}
+/// Bot-to-Bot delegation cards: outgoing/incoming requests and reply
+/// arrivals. A compact bordered row with both Bloub avatars, a status chip,
+/// the quoted message and an affordance to open the other Bot's chat.
+fn delegation_card(
+    value: &Value,
+    reply: bool,
+    cx: &mut Context<crate::transcript::TranscriptView>,
+) -> AnyElement {
+    let (from_name, from_mascot, from_color) = delegation_peer(&value["from"]);
+    let (to_name, to_mascot, to_color) = delegation_peer(&value["to"]);
+    let outgoing = !reply && value["direction"].as_str() == Some("outgoing");
+    let status = if reply {
+        "replied"
+    } else {
+        value["status"].as_str().unwrap_or("sent")
+    };
+    let card_id = value["id"].as_str().unwrap_or_default().to_string();
+    let header = if reply {
+        format!("{from_name} replied to {to_name}")
+    } else if outgoing {
+        format!("{from_name} sent to {to_name}")
+    } else {
+        format!("{from_name} → {to_name}")
+    };
+    let tag = if reply {
+        "Delegation reply"
+    } else if outgoing {
+        "Bot delegation"
+    } else {
+        "From another Bot"
+    };
+    let (open_id, open_name) = if reply || !outgoing {
+        (
+            value["from"]["id"].as_str().unwrap_or_default().to_string(),
+            from_name.clone(),
+        )
+    } else {
+        (
+            value["to"]["id"].as_str().unwrap_or_default().to_string(),
+            to_name.clone(),
+        )
+    };
+    let open = json!({"type": "open-bot", "botId": open_id});
+    let text = value["text"].as_str().unwrap_or_default().to_string();
+    let error = value["error"]
+        .as_str()
+        .filter(|error| !error.trim().is_empty());
+    let sent_at = value["sentAt"].as_u64().filter(|at| *at > 0);
+    div()
+        .id(SharedString::from(format!(
+            "mono-delegation-card-{card_id}"
+        )))
+        .role(Role::Button)
+        .aria_label(format!(
+            "{header}. {}. Open {open_name}",
+            if reply {
+                "Replied"
+            } else {
+                match status {
+                    "working" => "Working",
+                    "replied" => "Replied",
+                    "failed" => "Failed",
+                    _ => "Sent",
+                }
+            }
+        ))
+        .debug_selector(|| "mono-delegation-card".into())
+        .min_w_0()
+        .max_w(px(480.))
+        .flex()
+        .flex_col()
+        .gap(px(7.))
+        .rounded_xl()
+        .border_1()
+        .border_color(content(0.1))
+        .bg(content(0.03))
+        .px_3()
+        .pt(px(9.))
+        .pb(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.border_color(content(0.22)).bg(content(0.055)))
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(open.clone()))))
+        .child(
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(avatar::avatar(&from_mascot, from_color, "idle", 18., true))
+                        .child(icon("chevron-right", 11.).text_color(content(0.3)))
+                        .child(avatar::avatar(&to_mascot, to_color, "idle", 18., true)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let card_id = card_id.clone();
+                                    move || format!("mono-delegation-header-{card_id}")
+                                })
+                                .truncate()
+                                .text_size(px(12.5))
+                                .line_height(px(18.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(content(0.88))
+                                .child(header),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .line_height(px(14.))
+                                .text_color(content(0.4))
+                                .child(tag),
+                        ),
+                )
+                .child(status_chip(status, &card_id)),
+        )
+        .child(
+            div()
+                .pl_2p5()
+                .border_l_2()
+                .border_color(content(0.12))
+                .text_size(px(12.5))
+                .line_height(px(18.))
+                .text_color(content(0.78))
+                .line_clamp(4)
+                .text_ellipsis()
+                .child(text),
+        )
+        .when_some(error, |d, error| {
+            d.child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .text_color(rgb(0xf87171))
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(error.to_string()),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .when_some(sent_at, |d, at| {
+                    d.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(content(0.35))
+                            .child(crate::artifacts::relative_time(at)),
+                    )
+                })
+                .when(sent_at.is_none(), |d| d.child(div()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(2.))
+                        .text_size(px(11.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(content(0.5))
+                        .child(format!("Open {open_name}"))
+                        .child(icon("chevron-right", 11.)),
+                ),
+        )
+        .into_any_element()
+}
 /// `chosen` is the reply sent after the card, if any, which answers it.
 pub(crate) fn render(
     value: &Value,
@@ -253,6 +477,8 @@ pub(crate) fn render(
     match kind {
         "document" => return artifact(value, cx),
         "choices" => return choices(value, chosen, cx),
+        "delegation" => return delegation_card(value, false, cx),
+        "delegation-reply" => return delegation_card(value, true, cx),
         "session" => {
             let id = value["sessionId"].as_i64().unwrap_or_default();
             let view = value["state"]
@@ -625,6 +851,11 @@ impl Monos {
                     (value["repo"].as_str(), value["number"].as_u64())
                 {
                     cx.open_url(&format!("https://github.com/{repo}/pull/{number}"));
+                }
+            }
+            "open-bot" => {
+                if let Some(id) = value["botId"].as_str().filter(|id| !id.is_empty()) {
+                    self.open_from_card(id.to_owned(), cx);
                 }
             }
             _ => (),

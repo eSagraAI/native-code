@@ -6,6 +6,7 @@ pub(crate) mod cards;
 mod changes;
 mod color_picker;
 mod dashboard;
+mod delegation;
 mod external;
 mod files;
 mod filters;
@@ -174,6 +175,11 @@ pub(crate) struct Monos {
     session_filter_anchor: AnchorSlot,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
+    /// Prevents re-entrant card synchronization while patching a transcript.
+    delegation_sync: HashSet<String>,
+    /// Prevents a synchronous conversation notification from re-entering its
+    /// own dispatch loop while a card or pending report is being patched.
+    dispatch_guard: HashSet<String>,
 }
 impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
@@ -514,6 +520,8 @@ impl Monos {
             session_filter_anchor: AnchorSlot::default(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
+            delegation_sync: HashSet::new(),
+            dispatch_guard: HashSet::new(),
         };
         if let Some(rx) = rx {
             this._bridge_task = Some(cx.spawn(async move |this, cx| {
@@ -1105,21 +1113,35 @@ impl Monos {
         internal: bool,
         cx: &mut Context<Self>,
     ) {
+        let message = Message {
+            id: mono::new_id(),
+            text,
+            sent_at: Some(native_code_core::time::now_ms()),
+            internal,
+            error: None,
+            attachments,
+            delegation: None,
+        };
+        self.enqueue_message(id, message, cx);
+    }
+    /// Queues an already built message (including delegation metadata),
+    /// persists the roster and lets the normal dispatch path pick it up.
+    pub(super) fn enqueue_message(&mut self, id: &str, message: Message, cx: &mut Context<Self>) {
         if let Some(mono) = self.roster.get_mut(id) {
-            mono.outbox.push(Message {
-                id: mono::new_id(),
-                text,
-                sent_at: Some(native_code_core::time::now_ms()),
-                internal,
-                error: None,
-                attachments,
-            });
+            mono.outbox.push(message);
             self.save(cx);
             self.configure_chat(id, cx);
             self.dispatch(id, cx);
         }
     }
     fn dispatch(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.dispatch_guard.insert(id.to_string()) {
+            return;
+        }
+        self.dispatch_inner(id, cx);
+        self.dispatch_guard.remove(id);
+    }
+    fn dispatch_inner(&mut self, id: &str, cx: &mut Context<Self>) {
         let delivered = self
             .chats
             .get(id)
@@ -1205,8 +1227,18 @@ impl Monos {
         else {
             return;
         };
+        if message.delegation.is_some() {
+            // Cards may only be appended while idle; dispatching a queued
+            // message is exactly that point for the recipient's incoming card
+            // (or the initiator's reply-arrival card).
+            self.sync_delegation_cards(id, cx);
+        }
         if view.update(cx, |v, cx| v.mono_dispatch(&message, cx)) && !busy {
-            self.inflight.insert(id.into(), message);
+            self.inflight.insert(id.into(), message.clone());
+            if message.delegation.is_some() {
+                self.mark_delegation_dispatched(id, &message, cx);
+                self.sync_delegation_cards(id, cx);
+            }
         }
     }
     fn chat_changed(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1232,7 +1264,9 @@ impl Monos {
             mono.seen_rows = row_count;
         }
         if finished {
+            let mut had_inflight = false;
             if let Some(mut sent) = self.inflight.remove(id) {
+                had_inflight = true;
                 let (ok, status) = self.chats[id].read(cx).external_outcome(cx);
                 if !ok && !status.starts_with("Stopped") {
                     if let Some(mono) = self.roster.get_mut(id) {
@@ -1248,6 +1282,8 @@ impl Monos {
                     self.configure_chat(id, cx);
                 }
             }
+            self.finish_delegation_turn(id, had_inflight, cx);
+            self.sync_delegation_cards(id, cx);
             self.check_completions(cx);
             self.reload_files(id, cx);
         }
@@ -1875,12 +1911,32 @@ impl Monos {
             .get(&mono.id)
             .map(|v| {
                 let chat = v.read(cx);
-                let preview = chat
-                    .mono_rows(cx)
-                    .iter()
-                    .rev()
-                    .find(|row| !row.text.trim().is_empty())
-                    .map(|row| row.text.split_whitespace().collect::<Vec<_>>().join(" "));
+                let preview = chat.mono_rows(cx).iter().rev().find_map(|row| {
+                    if row.role == "mono-card" {
+                        let value: serde_json::Value = serde_json::from_str(&row.text).ok()?;
+                        let text = match value["type"].as_str() {
+                            Some("delegation") => value["text"].as_str().map(str::to_owned),
+                            Some("delegation-reply") => {
+                                value["text"].as_str().map(|text| format!("↩ {text}"))
+                            }
+                            _ => None,
+                        }?;
+                        return Some(text.split_whitespace().collect::<Vec<_>>().join(" "));
+                    }
+                    if matches!(
+                        row.role.as_str(),
+                        "mono-system"
+                            | "mono-launch"
+                            | "mono-document"
+                            | "mono-note"
+                            | "tool"
+                            | "reasoning"
+                    ) || row.text.trim().is_empty()
+                    {
+                        return None;
+                    }
+                    Some(row.text.split_whitespace().collect::<Vec<_>>().join(" "))
+                });
                 (chat.bot_state(), chat.summary.updated_at, preview)
             })
             .unwrap_or(("idle", 0, None));

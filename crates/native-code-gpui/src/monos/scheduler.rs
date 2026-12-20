@@ -1673,6 +1673,7 @@ impl Monos {
                             internal: true,
                             error: None,
                             attachments: Vec::new(),
+                            delegation: None,
                         };
                         view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
                     }
@@ -1706,6 +1707,7 @@ impl Monos {
                 internal: true,
                 error: None,
                 attachments: Vec::new(),
+                delegation: None,
             };
             view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
             return;
