@@ -301,7 +301,7 @@ impl Conversation {
             "idle"
         }
     }
-    /// The avatar state from open-bot-avatar's vocabulary.
+    /// The avatar state mapped to Bloub's vocabulary (see `bloub.rs`).
     pub(crate) fn bot_state(&self) -> &'static str {
         if self.needs_approval() {
             "waiting"

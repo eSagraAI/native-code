@@ -6,6 +6,7 @@ pub mod app_update;
 pub mod artifacts;
 pub mod automations;
 pub mod backdrop;
+pub mod bloub;
 pub mod browser;
 pub mod browser_bridge;
 pub mod capabilities;

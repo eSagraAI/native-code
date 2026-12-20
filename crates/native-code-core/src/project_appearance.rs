@@ -55,6 +55,45 @@ pub fn resolve_mascot(name: &str) -> Option<&'static str> {
     })
 }
 
+/// Separator between the avatar id and the optional resting expression in a
+/// stored mascot string: `<avatar_id>~<expression_id>`.
+pub const EXPRESSION_SEPARATOR: char = '~';
+
+/// Split a stored mascot string into its avatar id and optional expression id.
+pub fn split_mascot_expression(name: &str) -> (&str, Option<&str>) {
+    match name.split_once(EXPRESSION_SEPARATOR) {
+        Some((avatar, expression)) if !avatar.is_empty() => (avatar, Some(expression)),
+        _ => (name, None),
+    }
+}
+
+/// Resolve any saved mascot id to its canonical stored form, accepting the
+/// original pixel-sprite names, the current `MASCOTS`/`BLOB_MASCOTS` names and
+/// the Bloub avatar ids (`flat:<shape>`, `plush:<character>`, or bare Bloub
+/// shape / character names). An optional `~<expression>` suffix is validated
+/// and preserved. Returns `None` for unknown ids.
+///
+/// Unlike [`resolve_mascot`] (which keeps the legacy short names for the old
+/// roster), this returns the canonical Bloub id for Bloub-native picks so the
+/// picker can store `plush:nexo` or `flat:circle~happy` directly.
+pub fn resolve_mascot_id(name: &str) -> Option<String> {
+    let (avatar, expression) = split_mascot_expression(name);
+    let expression = expression.and_then(crate::bloub::ExpressionId::from_id);
+    // Legacy and current roster ids keep their canonical short names.
+    let resolved = if let Some(legacy) = resolve_mascot(avatar) {
+        legacy.to_string()
+    } else {
+        // Bare Bloub shape names that collide with legacy mascots (ghost,
+        // cloud, pebble) already resolved above; everything else stores its
+        // explicit prefixed id.
+        crate::bloub::resolve_bloub_avatar(avatar)?.id()
+    };
+    Some(match expression {
+        Some(e) => format!("{resolved}{EXPRESSION_SEPARATOR}{}", e.id()),
+        None => resolved,
+    })
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectAppearance {

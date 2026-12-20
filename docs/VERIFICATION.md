@@ -16,6 +16,52 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## UI/UX OpenBot/MausBot-grade — fase P3: avatares Bloub (2026-12-20)
+
+Sobre `dev` (`fe68f3f`, con P0–P2 integradas): los avatares de Bots pasan a
+ser un port nativo de Bloub (6 personajes plush con texturas WebP reales + 14
+formas planas vectoriales, 16 expresiones y estados animados).
+
+**Cambios.**
+- `crates/native-code-core/src/bloub.rs`: port sin dependencias de la
+  matemática de Bloub (formas, perfiles radiales de 64 muestras, morphing,
+  expresiones, mirada 3D→2D, estados planos y plush, tinte gris→color,
+  resolución de ids heredados y mapeo de estado del Bot). 38 tests unitarios.
+- `crates/native-code-gpui/src/monos/avatar.rs` + `bloub_assets.rs` +
+  `assets/bloub/` (45 WebP, 3 MB): render nativo (contornos SVG, ojos en
+  cápsulas, texturas plush decodificadas y tintadas con `image` + `webp`,
+  insignia, dots/Z, animación con `pulse`), selector con vista previa en
+  `monos/panels.rs`, `resolve_mascot_id` en `project_appearance.rs` y
+  `Mono::normalize`. Retirados `bot_assets.rs`, `assets/bots/`,
+  `scripts/bot-avatars/` y `LICENSE-OPEN-BOT-AVATAR-MIT`; `check-repo.mjs`,
+  `package.json`, `NOTICE`, `ATTRIBUTION.md` y `BRANDING.md` actualizados
+  (nueva licencia `docs/licenses/LICENSE-BLOUB-MIT`).
+
+**Correcciones de la revisión (cierre del hilo tras timeout de Mistral Vibe).**
+- Eliminados recursos y generador obsoletos de open-bot-avatar (117 SVG,
+  script `npm run bots` y licencia) al quedar sin referencias tras el port.
+- Clippy estricto en core/GPUI: `as_chunks_mut::<4>()` en `apply_tint` y en el
+  swap BGRA de `avatar.rs`, closure redundante y `?` en `resolve_mascot_id`,
+  `*expression` en lugar de `clone()` (Copy).
+- `docs/ATTRIBUTION.md` / `NOTICE` / `BRANDING.md` / `ARCHITECTURE.md` y
+  `scripts/check-repo.mjs` alineados con Bloub; `check-repo` exige
+  `monos/bloub_assets.rs`, `assets/bloub/nexo-body.webp` y `LICENSE-BLOUB-MIT`.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.0):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK**. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0). |
+| Tests core dirigidos | `cargo test … -p native-code-core --profile native-dev -- bloub` | **OK** — 38 passed, 0 failed. |
+| Tests GPUI dirigidos | `cargo test … -p native-code-gpui --profile native-dev -- bloub avatar mono` | **OK** — 144 passed, 0 failed. |
+| Suite GPUI completa (P2 + P3 tras rebase sobre `main`) | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 997 passed, 0 failed (+ 3 passed del segundo binario). |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK**. |
+
+No se ejecutó `npm run check` completo ni prueba visual interactiva de la
+pantalla; la verificación es por tests de matemática, SVG y assets embebidos.
+
 ## UI/UX OpenBot/MausBot-grade — fase P2: delight visual (2026-12-20)
 
 Sobre `dev` (`a6a42c5`, con P0 y P1 integradas): backdrops ambientales
