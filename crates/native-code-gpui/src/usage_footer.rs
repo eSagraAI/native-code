@@ -3,8 +3,8 @@ use crate::{
     theme::*,
 };
 use gpui::{
-    App, Context, FocusHandle, FontWeight, KeyBinding, Role, Window, actions, div, prelude::*, px,
-    rgb,
+    App, Context, FocusHandle, FontWeight, KeyBinding, Role, SharedString, Window, actions, div,
+    prelude::*, px, rgb,
 };
 #[cfg(test)]
 use native_code_core::usage::{FetchError, Snapshot};
@@ -163,20 +163,6 @@ impl UsageFooter {
             cx.notify();
         }
     }
-    fn display_percent(&self, used: f64) -> f64 {
-        if self.show_remaining {
-            100. - used
-        } else {
-            used
-        }
-    }
-    fn percent_label(&self, used: f64) -> String {
-        format!(
-            "{:.0}% {}",
-            self.display_percent(used),
-            if self.show_remaining { "left" } else { "used" }
-        )
-    }
     pub(crate) fn set_classic(&mut self, classic: bool, cx: &mut Context<Self>) {
         if self.classic != classic {
             self.classic = classic;
@@ -279,20 +265,275 @@ impl UsageFooter {
         window.focus(self.previous_focus.as_ref().unwrap_or(&self.trigger), cx);
         cx.notify();
     }
-    fn login_view(&self, cx: &App) -> bool {
-        let state = &self.cache[index(self.kind)];
-        native_code_core::accounts::login_arguments(
-            self.kind,
+    fn chip_text(&self, state: &CachedUsage, now: i64) -> String {
+        chip_text_for(self.kind, state, self.show_remaining, now)
+    }
+    fn chip_description(&self, state: &CachedUsage, now: i64) -> String {
+        chip_description_for(state, now)
+    }
+    fn connect_provider(&mut self, cx: &mut Context<Self>) {
+        let kind = self.kind;
+        let id = self.key.profile.id.clone();
+        if let Some(center) = crate::accounts::get(cx) {
+            center.update(cx, |center, cx| center.begin_footer_auth(kind, &id, cx));
+        }
+        cx.notify();
+    }
+    fn open_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(window, cx);
+        if let Some(dashboard) = crate::usage_dashboard::get(cx) {
+            dashboard.update(cx, |dashboard, cx| dashboard.open(cx));
+        }
+    }
+    fn connect_view(
+        &self,
+        error: Option<&usage::FetchError>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let kind = self.kind;
+        let has_probe =
+            kind.subscription_usage() || matches!(kind, Kind::OpenCode | Kind::Pi | Kind::Devin);
+        let login = native_code_core::accounts::login_arguments(
+            kind,
             native_code_core::accounts::AuthAction::SignIn,
         )
-        .is_some()
-            && state.snapshot.as_ref().is_none_or(|s| s.windows.is_empty())
-            && (state.error.as_ref().is_some_and(|e| e.unavailable)
-                || crate::accounts::get(cx).is_some_and(|center| {
-                    center
-                        .read(cx)
-                        .has_footer_auth(self.kind, &self.key.profile.id)
-                }))
+        .is_some();
+        let can_connect = has_probe && login;
+        let (title, body) = connect_copy(kind, has_probe);
+        let detail = error
+            .map(|error| error.message.trim().to_owned())
+            .filter(|message| !message.is_empty() && !body.contains(message));
+        let (primary_label, primary_action) = if can_connect {
+            (format!("Connect {}", kind.label()), ConnectAction::Connect)
+        } else if has_probe {
+            ("Refresh".into(), ConnectAction::Refresh)
+        } else {
+            ("Open dashboard".into(), ConnectAction::Dashboard)
+        };
+        div()
+            .id("usage-connect-state")
+            .debug_selector(|| "usage-connect-state".into())
+            .role(Role::Status)
+            .aria_label(title.clone())
+            .rounded_lg()
+            .bg(content(0.045))
+            .border_1()
+            .border_color(content(0.07))
+            .px(px(14.))
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon("alert-circle", 14.).text_color(content(0.5)))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(17.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.92))
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .text_size(px(11.))
+                    .line_height(px(17.))
+                    .text_color(content(0.62))
+                    .child(body),
+            )
+            .when_some(detail, |d, detail| {
+                d.child(
+                    div()
+                        .mt_2()
+                        .text_size(px(10.5))
+                        .line_height(px(16.))
+                        .text_color(content(0.45))
+                        .child(detail),
+                )
+            })
+            .child(
+                div()
+                    .mt_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.connect_button(
+                        "usage-connect-primary",
+                        &primary_label,
+                        true,
+                        primary_action,
+                        cx,
+                    ))
+                    .child(match primary_action {
+                        ConnectAction::Dashboard => self.connect_button(
+                            "usage-connect-secondary",
+                            "Refresh",
+                            false,
+                            ConnectAction::Refresh,
+                            cx,
+                        ),
+                        _ => self.connect_button(
+                            "usage-connect-secondary",
+                            "Open dashboard",
+                            false,
+                            ConnectAction::Dashboard,
+                            cx,
+                        ),
+                    }),
+            )
+            .into_any_element()
+    }
+    fn connect_button(
+        &self,
+        id: &'static str,
+        label: &str,
+        primary: bool,
+        action: ConnectAction,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let selector = id;
+        let button = if primary {
+            crate::settings::widgets::primary_button(id, label.to_owned(), false)
+        } else {
+            crate::settings::widgets::secondary_button(id, label.to_owned(), false, false)
+        };
+        button
+            .child(label.to_owned())
+            .debug_selector(move || selector.to_owned())
+            .h(px(28.))
+            .py_0()
+            .px(px(12.))
+            .text_size(px(11.))
+            .focusable()
+            .tab_index(0)
+            .on_click(cx.listener(move |this, _, window, cx| match action {
+                ConnectAction::Connect => this.connect_provider(cx),
+                ConnectAction::Refresh => this.refresh(true, cx),
+                ConnectAction::Dashboard => this.open_dashboard(window, cx),
+            }))
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        match action {
+                            ConnectAction::Connect => this.connect_provider(cx),
+                            ConnectAction::Refresh => this.refresh(true, cx),
+                            ConnectAction::Dashboard => this.open_dashboard(window, cx),
+                        }
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+    fn error_view(&self, error: &usage::FetchError, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let kind = self.kind;
+        div()
+            .id("usage-error-state")
+            .debug_selector(|| "usage-error-state".into())
+            .role(Role::Alert)
+            .aria_label(format!("Couldn’t load {} usage", kind.label()))
+            .rounded_lg()
+            .bg(content(0.045))
+            .border_1()
+            .border_color(content(0.07))
+            .px(px(14.))
+            .py(px(14.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(icon("alert-circle", 14.).text_color(gpui::rgb(0xf87171)))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(17.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(format!("Couldn’t load {} usage", kind.label())),
+                    ),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .text_size(px(11.))
+                    .line_height(px(17.))
+                    .text_color(content(0.6))
+                    .child(error.message.clone()),
+            )
+            .child(
+                div()
+                    .mt_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.connect_button(
+                        "usage-error-retry",
+                        "Try again",
+                        true,
+                        ConnectAction::Refresh,
+                        cx,
+                    ))
+                    .child(self.connect_button(
+                        "usage-error-dashboard",
+                        "Open dashboard",
+                        false,
+                        ConnectAction::Dashboard,
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    }
+    fn loading_view(&self) -> gpui::AnyElement {
+        let kind = self.kind;
+        div()
+            .id("usage-loading-state")
+            .debug_selector(|| "usage-loading-state".into())
+            .role(Role::Status)
+            .aria_label(format!("Loading {} usage", kind.label()))
+            .rounded_lg()
+            .bg(content(0.04))
+            .border_1()
+            .border_color(content(0.06))
+            .px(px(14.))
+            .py(px(18.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .text_center()
+            .child(crate::pulse::looping(
+                "usage-loading-spinner",
+                std::time::Duration::from_secs(1),
+                crate::pulse::Rate::Smooth,
+                |delta| {
+                    icon("refresh-cw", 18.)
+                        .text_color(content(0.55))
+                        .with_transformation(gpui::Transformation::rotate(gpui::percentage(delta)))
+                },
+            ))
+            .child(
+                div()
+                    .mt_2()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.75))
+                    .child(format!("Checking {} usage…", kind.label())),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_size(px(10.5))
+                    .line_height(px(16.))
+                    .text_color(content(0.45))
+                    .child("Reading your subscription windows."),
+            )
+            .into_any_element()
     }
     /// React's AccountSwitchRow, above the sign-in panel.
     fn account_row(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -334,6 +575,141 @@ impl UsageFooter {
             .on_click(cx.listener(|this, _, window, cx| this.open_accounts(window, cx)))
             .into_any_element()
     }
+    fn header(
+        &self,
+        state: &CachedUsage,
+        updated: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let fetching = state.fetching;
+        let refresh_icon: gpui::AnyElement = if fetching {
+            crate::pulse::looping(
+                "usage-header-refresh-spinner",
+                std::time::Duration::from_secs(1),
+                crate::pulse::Rate::Smooth,
+                |delta| {
+                    icon("refresh-cw", 14.)
+                        .text_color(content(0.6))
+                        .with_transformation(gpui::Transformation::rotate(gpui::percentage(delta)))
+                },
+            )
+            .into_any_element()
+        } else {
+            icon("refresh", 14.)
+                .text_color(content(0.6))
+                .into_any_element()
+        };
+        let refresh_label = format!("Refresh {} usage", self.kind.label());
+        div()
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .px_1()
+            .pt(px(2.))
+            .pb(px(12.))
+            .child(
+                div()
+                    .size(px(36.))
+                    .flex_shrink_0()
+                    .rounded(px(10.))
+                    .bg(content(0.06))
+                    .border_1()
+                    .border_color(content(0.07))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(provider_icon(self.kind.id(), 18.)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.96))
+                            .child(self.kind.label()),
+                    )
+                    .child(
+                        div()
+                            .mt(px(1.))
+                            .text_size(px(10.5))
+                            .line_height(px(15.))
+                            .text_color(content(0.5))
+                            .child(updated),
+                    )
+                    .when(
+                        native_code_core::accounts::supports_accounts(self.kind),
+                        |d| d.child(self.account_line(cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id("usage-header-refresh")
+                            .debug_selector(|| "usage-header-refresh".into())
+                            .role(Role::Button)
+                            .aria_label(refresh_label.clone())
+                            .focusable()
+                            .tab_index(0)
+                            .size(px(26.))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(if fetching { 0.55 } else { 1. })
+                            .when(!fetching, |d| {
+                                d.cursor_pointer().hover(|s| s.bg(content(0.08)))
+                            })
+                            .child(refresh_icon)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(true, cx)))
+                            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.refresh(true, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("usage-dashboard-button")
+                            .debug_selector(|| "usage-dashboard-button".into())
+                            .role(Role::Button)
+                            .aria_label("Open usage dashboard")
+                            .focusable()
+                            .tab_index(0)
+                            .size(px(26.))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(content(0.6))
+                            .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                            .child(icon("chart-square", 15.).text_color(content(0.65)))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_dashboard(window, cx)),
+                            )
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui::KeyDownEvent, window, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        cx.stop_propagation();
+                                        this.open_dashboard(window, cx);
+                                    }
+                                },
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn details(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         if self.show_accounts
             && let Some(center) = crate::accounts::get(cx)
@@ -372,49 +748,126 @@ impl UsageFooter {
                 .into_any_element();
         }
 
-        if self.login_view(cx)
-            && let Some(center) = crate::accounts::get(cx)
-        {
-            let panel = center.update(cx, |center, cx| {
-                center.footer_auth_panel(self.kind, &self.key.profile.id, cx)
-            });
-            return div()
-                .id("usage-details-content")
-                .role(Role::Dialog)
-                .aria_label(format!("{} usage details", self.kind.label()))
-                .track_focus(&self.details)
-                .key_context("UsageDetails")
-                .on_action(
-                    cx.listener(|this, _: &DismissUsage, window, cx| this.dismiss(window, cx)),
-                )
+        let state = &self.cache[index(self.kind)];
+        let now = usage::now_ms();
+        let updated = updated_label(state.snapshot.as_ref(), now);
+        let has_windows = state
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| !snapshot.windows.is_empty());
+        let has_banked = self.has_banked_resets();
+        let loading = state.fetching || (state.snapshot.is_none() && state.error.is_none());
+        let auth_active = crate::accounts::get(cx).is_some_and(|center| {
+            center
+                .read(cx)
+                .has_footer_auth(self.kind, &self.key.profile.id)
+        });
+        let body: gpui::AnyElement = if auth_active {
+            let panel = crate::accounts::get(cx)
+                .map(|center| {
+                    center.update(cx, |center, cx| {
+                        center.footer_auth_panel(self.kind, &self.key.profile.id, cx)
+                    })
+                })
+                .unwrap_or_else(|| div().into_any_element());
+            div()
                 .flex()
                 .flex_col()
                 .when(
                     native_code_core::accounts::supports_accounts(self.kind),
-                    |d| d.child(div().px(px(10.)).pt(px(10.)).child(self.account_row(cx))),
+                    |d| {
+                        d.child(
+                            div()
+                                .px(px(10.))
+                                .pt(px(2.))
+                                .pb(px(8.))
+                                .child(self.account_row(cx)),
+                        )
+                    },
                 )
                 .child(panel)
-                .into_any_element();
-        }
-        let state = &self.cache[index(self.kind)];
-        let now = usage::now_ms();
-        let updated = match &state.snapshot {
-            Some(snapshot) if snapshot.updated_at > 0 => {
-                match (now - snapshot.updated_at).max(0) / 60_000 {
-                    0 => "Updated just now".to_owned(),
-                    minutes @ 1..60 => format!("Updated {minutes}m ago"),
-                    minutes => format!("Updated {}h ago", minutes / 60),
-                }
+                .into_any_element()
+        } else if has_windows {
+            let snapshot = state.snapshot.as_ref().unwrap();
+            let mut windows: Vec<&usage::Window> = snapshot.windows.iter().collect();
+            windows.sort_by_key(|window| window.minutes);
+            let mut column = div().flex().flex_col();
+            if state.error.is_some() {
+                column = column.child(
+                    div()
+                        .mb_2()
+                        .rounded_lg()
+                        .px(px(10.))
+                        .py_2()
+                        .bg(gpui::rgba(0xfbbf241a))
+                        .text_size(px(10.))
+                        .line_height(px(16.))
+                        .text_color(rgb(0xfcd34d))
+                        .child("Couldn’t refresh. Showing the last available snapshot."),
+                );
             }
-            _ => "Rate-limit details".into(),
+            column = column.child(
+                div().flex().flex_col().gap(px(8.)).children(
+                    windows
+                        .into_iter()
+                        .map(|window| self.window_card(window, now)),
+                ),
+            );
+            if let Some(balance) = snapshot.extra_usage_balance {
+                column = column.child(
+                    div()
+                        .mt(px(8.))
+                        .rounded_lg()
+                        .bg(content(0.045))
+                        .border_1()
+                        .border_color(content(0.06))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .flex()
+                        .justify_between()
+                        .items_baseline()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(content(0.65))
+                                .child("Extra usage balance"),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(format!("${balance:.2}")),
+                        ),
+                );
+            }
+            column
+                .children(self.suggestion(cx))
+                .children(self.banked_resets(cx))
+                .into_any_element()
+        } else if has_banked {
+            div()
+                .flex()
+                .flex_col()
+                .children(self.suggestion(cx))
+                .children(self.banked_resets(cx))
+                .into_any_element()
+        } else if loading {
+            self.loading_view()
+        } else if let Some(error) = &state.error {
+            if error.unavailable {
+                self.connect_view(Some(error), cx)
+            } else {
+                self.error_view(error, cx)
+            }
+        } else {
+            self.loading_view()
         };
-        let windows = state.snapshot.iter().flat_map(|s| &s.windows);
-        let has_windows = state
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| !s.windows.is_empty());
         div()
             .id("usage-details-content")
+            .debug_selector(|| "usage-details-content".into())
             .role(Role::Dialog)
             .aria_label(format!("{} usage details", self.kind.label()))
             .track_focus(&self.details)
@@ -426,161 +879,9 @@ impl UsageFooter {
             .flex_col()
             .text_size(px(11.))
             .text_color(content(1.))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .px_1()
-                    .pt(px(2.))
-                    .pb(px(10.))
-                    .child(
-                        div()
-                            .size_7()
-                            .flex_shrink_0()
-                            .rounded_lg()
-                            .bg(content(0.06))
-                            .border_1()
-                            .border_color(content(0.07))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(provider_icon(self.kind.id(), 16.)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(16.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(format!("{} usage", self.kind.label())),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(2.))
-                                    .text_size(px(10.))
-                                    .line_height(px(16.))
-                                    .text_color(content(0.4))
-                                    .child(updated),
-                            )
-                            .when(
-                                native_code_core::accounts::supports_accounts(self.kind),
-                                |d| d.child(self.account_line(cx)),
-                            ),
-                    )
-                    .when(state.fetching, |d| {
-                        d.child(
-                            div()
-                                .mt(px(2.))
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_size(px(10.))
-                                .text_color(content(0.4))
-                                .child(icon("refresh", 10.).text_color(content(0.4)))
-                                .child("Updating"),
-                        )
-                    }),
-            )
-            .when(
-                state.error.is_some() && (has_windows || self.has_banked_resets()),
-                |d| {
-                    d.child(
-                        div()
-                            .mb_2()
-                            .rounded_lg()
-                            .px(px(10.))
-                            .py_2()
-                            .bg(gpui::rgba(0xfbbf241a))
-                            .text_size(px(10.))
-                            .line_height(px(16.))
-                            .text_color(rgb(0xfcd34d))
-                            .child("Couldn’t refresh. Showing the last available snapshot."),
-                    )
-                },
-            )
-            .when(!has_windows && !self.has_banked_resets(), |d| {
-                let loading = state.fetching || (state.snapshot.is_none() && state.error.is_none());
-                d.child(
-                    div()
-                        .rounded_lg()
-                        .bg(content(0.04))
-                        .border_1()
-                        .border_color(content(0.06))
-                        .px_3()
-                        .py_4()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(content(0.65))
-                                .child(if loading {
-                                    "Loading usage…"
-                                } else if state.error.as_ref().is_some_and(|e| e.unavailable) {
-                                    "Not connected"
-                                } else {
-                                    "Usage unavailable"
-                                }),
-                        )
-                        .children(state.error.as_ref().map(|error| {
-                            div()
-                                .mt_1()
-                                .max_w(px(240.))
-                                .text_center()
-                                .text_size(px(10.))
-                                .line_height(px(16.))
-                                .text_color(content(0.4))
-                                .child(error.message.clone())
-                        })),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .children(windows.map(|w| self.window_card(w, now))),
-            )
-            .children(
-                state
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.extra_usage_balance)
-                    .map(|balance| {
-                        div()
-                            .mt(px(6.))
-                            .rounded_lg()
-                            .bg(content(0.045))
-                            .border_1()
-                            .border_color(content(0.06))
-                            .px_3()
-                            .py(px(10.))
-                            .flex()
-                            .justify_between()
-                            .items_baseline()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(content(0.65))
-                                    .child("Extra usage balance"),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(format!("${balance:.2}")),
-                            )
-                    }),
-            )
-            .children(self.suggestion(cx))
-            .children(self.banked_resets(cx))
-            .into_any()
+            .child(self.header(state, updated, cx))
+            .child(body)
+            .into_any_element()
     }
     /// The active account under the title: "Default account Pro · email ›".
     fn account_line(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -647,83 +948,86 @@ impl UsageFooter {
         }
         cx.notify();
     }
-    fn window_card(&self, w: &usage::Window, now: i64) -> gpui::Div {
+    fn window_card(&self, w: &usage::Window, now: i64) -> gpui::Stateful<gpui::Div> {
         let used = w.used_percent.clamp(0., 100.);
-        let shown = self.display_percent(used);
-        let label = match w.minutes {
-            1_440 => "Daily limit",
-            10_080 => "Weekly limit",
-            43_200 => "Monthly limit",
-            _ => "5-hour limit",
-        };
+        let remaining = w.remaining_percent();
+        let kind = w.kind();
+        let reset = w.human_reset_label(now);
+        let selector = format!("usage-window-{}", w.minutes);
         div()
-            .rounded_lg()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .rounded(px(12.))
             .bg(content(0.045))
             .border_1()
-            .border_color(content(0.06))
-            .px_3()
-            .py(px(10.))
+            .border_color(content(0.07))
+            .px(px(14.))
+            .py(px(12.))
+            .flex()
+            .flex_col()
             .child(
                 div()
                     .flex()
-                    .justify_between()
                     .items_baseline()
+                    .justify_between()
                     .gap_3()
                     .child(
                         div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.65))
-                            .child(label),
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(26.))
+                                    .line_height(px(30.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(content(1.))
+                                    .child(format!("{remaining:.0}%")),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(content(0.72))
+                                    .child(format!("{} remaining", kind.label())),
+                            ),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(format!(
-                                "{shown:.0}% {}",
-                                if self.show_remaining {
-                                    "remaining"
-                                } else {
-                                    "used"
-                                }
-                            )),
+                            .text_size(px(10.5))
+                            .text_color(content(0.42))
+                            .child(format!("{used:.0}% used")),
                     ),
             )
             .child(
                 div()
-                    .mt_2()
-                    .h(px(6.))
+                    .mt(px(3.))
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(content(0.58))
+                    .child(reset),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .h(px(7.))
                     .w_full()
                     .rounded_full()
-                    .bg(content(0.1))
+                    .bg(content(0.09))
                     .overflow_hidden()
                     .child(
                         div()
                             .h_full()
-                            .w(gpui::relative(shown as f32 / 100.))
+                            .w(gpui::relative(remaining as f32 / 100.))
                             .rounded_full()
                             .bg(usage_color(used)),
                     ),
-            )
-            .child(
-                div()
-                    .mt(px(6.))
-                    .flex()
-                    .justify_between()
-                    .gap_3()
-                    .text_size(px(10.))
-                    .line_height(px(16.))
-                    .text_color(content(0.4))
-                    .child(format!(
-                        "{:.0}% {}",
-                        100. - shown,
-                        if self.show_remaining {
-                            "used"
-                        } else {
-                            "remaining"
-                        }
-                    ))
-                    .child(div().truncate().child(w.reset_label(now))),
             )
     }
     fn suggestion(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -812,54 +1116,144 @@ impl UsageFooter {
         )
     }
 }
+#[derive(Clone, Copy)]
+enum ConnectAction {
+    Connect,
+    Refresh,
+    Dashboard,
+}
+
+fn probe_includes(kind: Kind) -> bool {
+    kind.subscription_usage() || matches!(kind, Kind::OpenCode | Kind::Pi | Kind::Devin)
+}
+
+fn chip_text_for(kind: Kind, state: &CachedUsage, show_remaining: bool, now: i64) -> String {
+    if let Some(w) = state.snapshot.as_ref().and_then(|snapshot| {
+        snapshot
+            .windows
+            .iter()
+            .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
+    }) {
+        let used = w.used_percent.clamp(0., 100.);
+        let percent = if show_remaining { 100. - used } else { used };
+        if let Some(countdown) = w.human_countdown(now) {
+            return format!("{percent:.0}% · {countdown}");
+        }
+        return format!(
+            "{percent:.0}% {}",
+            if show_remaining { "left" } else { "used" }
+        );
+    }
+    if state.fetching || (state.snapshot.is_none() && state.error.is_none()) {
+        return "Checking…".into();
+    }
+    if let Some(error) = &state.error {
+        if error.unavailable {
+            return if probe_includes(kind) {
+                format!("Connect {}", kind.label())
+            } else {
+                format!("{} usage", kind.label())
+            };
+        }
+        return "Usage error".into();
+    }
+    if state.snapshot.is_some() {
+        return "Usage".into();
+    }
+    "Usage unavailable".into()
+}
+
+fn chip_description_for(state: &CachedUsage, now: i64) -> String {
+    state
+        .snapshot
+        .as_ref()
+        .map(|snapshot| {
+            snapshot
+                .windows
+                .iter()
+                .map(|window| {
+                    format!(
+                        "{:.0}% remaining · {}",
+                        window.remaining_percent(),
+                        window.human_reset_label(now)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .filter(|description| !description.is_empty())
+        .or_else(|| state.error.as_ref().map(|error| error.message.clone()))
+        .unwrap_or_else(|| "Loading usage".into())
+}
+
+fn updated_label(snapshot: Option<&usage::Snapshot>, now: i64) -> String {
+    match snapshot {
+        Some(snapshot) if snapshot.updated_at > 0 => {
+            match (now - snapshot.updated_at).max(0) / 60_000 {
+                0 => "Updated just now".into(),
+                minutes @ 1..60 => format!("Updated {minutes}m ago"),
+                minutes => format!("Updated {}h ago", minutes / 60),
+            }
+        }
+        _ => "Rate-limit details".into(),
+    }
+}
+
+fn connect_copy(kind: Kind, has_probe: bool) -> (String, String) {
+    if !has_probe {
+        return (
+            format!("{} usage", kind.label()),
+            format!(
+                "{} doesn’t expose subscription quota here. Token usage and estimated cost from your turns are still tracked in the usage dashboard.",
+                kind.label()
+            ),
+        );
+    }
+    let title = format!("Connect {}", kind.label());
+    let body = match kind {
+        Kind::OpenCode => {
+            "OpenCode Go isn’t connected. Sign in with OpenCode (or add its API key) so Native Code can read your session, weekly, and monthly limits, then refresh."
+        }
+        Kind::Pi => {
+            "Pi usage isn’t connected for this model. Sign in with Pi to an Anthropic or OpenAI Codex account, then refresh."
+        }
+        Kind::Devin => {
+            "Connect your Devin account to see daily and weekly limits. Sign-in opens in your browser."
+        }
+        Kind::Claude => {
+            "Connect your Claude Code account to see session and weekly limits. Sign-in opens in your browser."
+        }
+        Kind::Codex => {
+            "Connect your Codex account to see session and weekly limits. Sign-in opens in your browser."
+        }
+        _ => {
+            return (
+                title,
+                format!(
+                    "Connect {} to see your remaining quota, then refresh. Sign-in opens in your browser.",
+                    kind.label()
+                ),
+            );
+        }
+    };
+    (title, body.into())
+}
+
 use crate::accounts::ui::bar_color as usage_color;
 impl Render for UsageFooter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = &self.cache[index(self.kind)];
         let now = usage::now_ms();
-        let label = if let Some(snapshot) = &state.snapshot {
+        let label = self.chip_text(state, now);
+        let description = self.chip_description(state, now);
+        let fetching = state.fetching;
+        let tightest_remaining = state.snapshot.as_ref().and_then(|snapshot| {
             snapshot
                 .windows
                 .iter()
-                .map(|w| {
-                    format!(
-                        "{:.0}% {}",
-                        self.display_percent(w.used_percent),
-                        w.countdown(now)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" · ")
-        } else if state.fetching || state.error.is_none() {
-            "···".into()
-        } else if state.error.as_ref().is_some_and(|e| e.unavailable) {
-            "not connected".into()
-        } else {
-            "usage unavailable".into()
-        };
-        let description = state
-            .snapshot
-            .as_ref()
-            .map(|s| {
-                s.windows
-                    .iter()
-                    .map(|w| {
-                        format!(
-                            "{} · {}",
-                            self.percent_label(w.used_percent),
-                            w.reset_label(now)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            })
-            .or_else(|| state.error.as_ref().map(|e| e.message.clone()))
-            .unwrap_or_else(|| "Loading usage".into());
-        let fetching = state.fetching;
-        let tightest = state
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.windows.iter().map(|w| w.used_percent).reduce(f64::max));
+                .map(usage::Window::remaining_percent)
+                .reduce(f64::min)
+        });
         let weak = cx.weak_entity();
         let classic = self.classic;
         div()
@@ -885,7 +1279,7 @@ impl Render for UsageFooter {
                     .key_context("UsageChip")
                     .tab_index(0)
                     .relative()
-                    .h(px(20.))
+                    .h(px(22.))
                     .map(|d| {
                         if classic {
                             d.mx(px(-4.)).px(px(4.)).rounded_md()
@@ -896,15 +1290,15 @@ impl Render for UsageFooter {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(5.))
                     .cursor_pointer()
                     .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
                     .child(self.anchor.probe())
                     .child(provider_icon(self.kind.id(), 12.))
-                    .when_some(tightest, |d, percent| {
+                    .when_some(tightest_remaining, |d, remaining| {
                         d.child(
                             div()
-                                .w(px(32.))
+                                .w(px(30.))
                                 .h(px(4.))
                                 .rounded_full()
                                 .bg(content(0.1))
@@ -912,9 +1306,9 @@ impl Render for UsageFooter {
                                 .child(
                                     div()
                                         .h_full()
-                                        .w(gpui::relative(percent as f32 / 100.))
+                                        .w(gpui::relative(remaining as f32 / 100.))
                                         .rounded_full()
-                                        .bg(usage_color(percent)),
+                                        .bg(usage_color(100. - remaining)),
                                 ),
                         )
                     })
@@ -955,13 +1349,9 @@ impl Render for UsageFooter {
                     popover("usage-details", Anchor::Slot(self.anchor.clone()))
                         .side(Side::Top)
                         .gap(7.)
-                        .width(if self.show_accounts { 340. } else { 300. })
-                        .max_height(460.)
-                        .padding(if !self.show_accounts && self.login_view(cx) {
-                            0.
-                        } else {
-                            10.
-                        })
+                        .width(if self.show_accounts { 340. } else { 336. })
+                        .max_height(560.)
+                        .padding(10.)
                         .on_dismiss(move |window, cx| {
                             let _ = weak.update(cx, |this, cx| this.dismiss(window, cx));
                         })
@@ -1056,5 +1446,173 @@ mod tests {
         assert!(state.snapshot.is_none());
         state.complete(Ok(Snapshot::default()));
         assert!(state.error.is_none());
+    }
+
+    fn footer_window(used: f64, minutes: u64, reset_in_ms: Option<i64>) -> usage::Window {
+        usage::Window {
+            used_percent: used,
+            minutes,
+            resets_at: reset_in_ms,
+        }
+    }
+
+    #[test]
+    fn chip_and_description_use_remaining_quota_without_bare_not_connected_copy() {
+        let now = 1_000_000_000_i64;
+        let state = CachedUsage {
+            snapshot: Some(Snapshot {
+                windows: vec![
+                    footer_window(14., 300, Some(now + 19 * 60_000)),
+                    footer_window(11., 10_080, Some(now + (60 + 37) * 60_000)),
+                    footer_window(5., 43_200, Some(now + ((30 * 24 + 2) * 3_600_000))),
+                ],
+                updated_at: now - 60_000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            chip_text_for(Kind::Claude, &state, true, now),
+            "86% · 19 min"
+        );
+        assert_eq!(
+            chip_text_for(Kind::Claude, &state, false, now),
+            "14% · 19 min"
+        );
+        let description = chip_description_for(&state, now);
+        assert!(description.contains("86% remaining · Resets in 19 min"));
+        assert!(description.contains("89% remaining · Resets in 1 h 37 min"));
+        assert!(description.contains("95% remaining · Resets in 30 d 2 h"));
+        assert_eq!(
+            updated_label(state.snapshot.as_ref(), now + 5_000),
+            "Updated 1m ago"
+        );
+
+        let unavailable = CachedUsage {
+            error: Some(FetchError {
+                message: "OpenCode Go not connected".into(),
+                unavailable: true,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            chip_text_for(Kind::OpenCode, &unavailable, true, now),
+            "Connect OpenCode"
+        );
+        assert_eq!(
+            chip_text_for(Kind::Codex, &unavailable, true, now),
+            "Connect Codex"
+        );
+        assert_eq!(
+            chip_text_for(Kind::Cursor, &unavailable, true, now),
+            "Cursor usage"
+        );
+        assert!(
+            !chip_text_for(Kind::OpenCode, &unavailable, true, now)
+                .to_lowercase()
+                .contains("not connected")
+        );
+        let failed = CachedUsage {
+            error: Some(FetchError {
+                message: "Network offline".into(),
+                unavailable: false,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            chip_text_for(Kind::Claude, &failed, true, now),
+            "Usage error"
+        );
+        assert_eq!(
+            chip_text_for(Kind::Claude, &CachedUsage::default(), true, now),
+            "Checking…"
+        );
+    }
+
+    #[gpui::test]
+    fn popover_renders_remaining_rows_header_actions_and_opens_dashboard(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            native_code_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let dashboard = cx.update(|cx| {
+            crate::accounts::install(store.clone(), cx);
+            crate::usage_dashboard::install(store, cx);
+            crate::usage_dashboard::get(cx).unwrap()
+        });
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| UsageFooter::new(Kind::Claude, cx))
+            })
+            .unwrap()
+        });
+        cx.simulate_window_resize(window.into(), gpui::size(px(900.), px(760.)));
+        window
+            .update(cx, |footer, window, cx| {
+                let now = usage::now_ms();
+                footer.cache[index(footer.kind)].complete(Ok(Snapshot {
+                    windows: vec![
+                        footer_window(14., 300, Some(now + 19 * 60_000)),
+                        footer_window(11., 10_080, Some(now + 97 * 60_000)),
+                        footer_window(5., 43_200, Some(now + 31 * 86_400_000)),
+                    ],
+                    updated_at: now,
+                    ..Default::default()
+                }));
+                window.focus(&footer.trigger, cx);
+                footer.toggle(window, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("usage-details-content").is_some());
+        assert!(visual.debug_bounds("usage-header-refresh").is_some());
+        assert!(visual.debug_bounds("usage-dashboard-button").is_some());
+        assert!(visual.debug_bounds("usage-window-300").is_some());
+        assert!(visual.debug_bounds("usage-window-10080").is_some());
+        assert!(visual.debug_bounds("usage-window-43200").is_some());
+        let button = visual.debug_bounds("usage-dashboard-button").unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(dashboard.read_with(visual, |dashboard, _| dashboard.is_open()));
+        window
+            .update(visual, |footer, _, _| {
+                assert!(!footer.open, "opening the dashboard dismisses the popover");
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn disconnected_popover_explains_provider_and_offers_actions(cx: &mut gpui::TestAppContext) {
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            native_code_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        cx.update(|cx| crate::accounts::install(store, cx));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| UsageFooter::new(Kind::OpenCode, cx))
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |footer, window, cx| {
+                footer.cache[index(Kind::OpenCode)] = CachedUsage {
+                    error: Some(FetchError {
+                        message: "OpenCode Go not connected".into(),
+                        unavailable: true,
+                    }),
+                    ..Default::default()
+                };
+                footer.toggle(window, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("usage-connect-state").is_some());
+        assert!(visual.debug_bounds("usage-connect-primary").is_some());
+        assert!(visual.debug_bounds("usage-connect-secondary").is_some());
+        assert!(visual.debug_bounds("usage-dashboard-button").is_some());
     }
 }

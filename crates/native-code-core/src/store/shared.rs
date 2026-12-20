@@ -320,6 +320,9 @@ impl Store {
         drop(query);
         if !read_only {
             store.migrate_notes_to_todos()?;
+            if let Some(conn) = store.native_db() {
+                super::usage_ledger::ensure(conn)?;
+            }
         }
         Ok(store)
     }
