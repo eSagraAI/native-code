@@ -66,6 +66,7 @@ mod particle_text;
 mod phase_tile;
 mod pickers;
 mod popover;
+mod primitives;
 mod project_background;
 mod project_search;
 mod project_settings;
@@ -96,6 +97,7 @@ mod tab_tile;
 mod terminal;
 mod theme;
 mod todos;
+mod tokens;
 #[cfg(target_os = "macos")]
 mod traffic_lights;
 mod transcript;

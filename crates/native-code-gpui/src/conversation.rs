@@ -64,7 +64,7 @@ use std::{
 // Keep empty and docked composers aligned with the transcript column. Below
 // this width the empty session drops its title.
 const COMPOSER_COLUMN: f32 = COLUMN;
-pub(crate) const COMPOSER_RADIUS: f32 = 20.;
+pub(crate) const COMPOSER_RADIUS: f32 = crate::tokens::radius::XL;
 // RUNTIME_MODE_LABEL and RUNTIME_MODE_HINT from the React session model,
 // with AccessPicker's icons; Full access is amber.
 const ACCESS_MODES: &[(&str, &str, &str, &str)] = &[
@@ -3236,6 +3236,11 @@ impl Conversation {
         };
         self.input
             .update(cx, |input, cx| input.selected_command(command, cx));
+        // The classic composer keeps its generic prompt; a Mono chat signs
+        // its own `Message <Bot>` placeholder in render_mono.
+        self.input.update(cx, |field, cx| {
+            field.set_placeholder(crate::input::SESSION_PLACEHOLDER, cx)
+        });
         let runner = self.composer_runner(cx);
         let beside = cx
             .try_global::<crate::settings::Preferences>()

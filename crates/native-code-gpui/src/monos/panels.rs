@@ -611,39 +611,48 @@ impl gpui::Render for LookEditor {
                             .aria_label("Avatar")
                             .px_1()
                             .flex()
+                            .flex_col()
                             .gap(px(2.))
-                            .children(MASCOTS.iter().enumerate().map(|(ix, name)| {
-                                let selected = self.mono.mascot == *name;
+                            .children(MASCOTS.chunks(8).enumerate().map(|(row, names)| {
                                 div()
-                                    .id(("mono-mascot", ix))
-                                    .debug_selector(move || format!("mono-mascot-{ix}"))
-                                    .role(Role::RadioButton)
-                                    .aria_label(*name)
-                                    .aria_selected(selected)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(32.))
-                                    .rounded_md()
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(selected, |d| {
-                                        d.bg(content(0.1)).border_1().border_color(content(0.2))
-                                    })
-                                    .when(!selected, |d| d.hover(|s| s.bg(content(0.06))))
-                                    .child(avatar::avatar(
-                                        name,
-                                        self.mono.color,
-                                        "idle",
-                                        20.,
-                                        !selected,
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.mono.mascot = (*name).into();
-                                        cx.emit(LookChanged {
-                                            mono: this.mono.clone(),
-                                        });
-                                        cx.notify();
+                                    .gap(px(2.))
+                                    .children(names.iter().enumerate().map(|(col, name)| {
+                                        let ix = row * 8 + col;
+                                        let selected = self.mono.mascot == *name;
+                                        div()
+                                            .id(("mono-mascot", ix))
+                                            .debug_selector(move || format!("mono-mascot-{ix}"))
+                                            .role(Role::RadioButton)
+                                            .aria_label(*name)
+                                            .aria_selected(selected)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(32.))
+                                            .rounded_md()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .when(selected, |d| {
+                                                d.bg(content(0.1))
+                                                    .border_1()
+                                                    .border_color(content(0.2))
+                                            })
+                                            .when(!selected, |d| d.hover(|s| s.bg(content(0.06))))
+                                            .child(avatar::avatar(
+                                                name,
+                                                self.mono.color,
+                                                "idle",
+                                                20.,
+                                                !selected,
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.mono.mascot = (*name).into();
+                                                cx.emit(LookChanged {
+                                                    mono: this.mono.clone(),
+                                                });
+                                                cx.notify();
+                                            }))
                                     }))
                             })),
                     )
@@ -759,12 +768,12 @@ impl LookEditor {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .children(MASCOTS.chunks(5).enumerate().map(|(row, names)| {
+                    .children(MASCOTS.chunks(8).enumerate().map(|(row, names)| {
                         div().flex().gap_1().children(names.iter().enumerate().map(
                             |(col, name)| {
                                 let selected = self.mono.mascot == *name;
                                 div()
-                                    .id(("settings-mascot", row * 5 + col))
+                                    .id(("settings-mascot", row * 8 + col))
                                     .role(Role::RadioButton)
                                     .aria_label(*name)
                                     .aria_selected(selected)
