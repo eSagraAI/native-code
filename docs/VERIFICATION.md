@@ -142,6 +142,79 @@ SVG rasterizado y PDF como imagen no se convierten (siguen enviándose como
 archivo/texto si el composer los acepta). La instancia dev que estaba en
 ejecución mantiene el binario anterior en memoria hasta reiniciarla.
 
+## Uso, cuotas y dashboard local de tokens/coste (2026-12-21)
+
+Sobre `dev` (`a56a849`) en `nc/usage-dashboard`, Windows x64, Rust 1.100.1.
+Implementación y verificación sin tocar el perfil real del usuario: tests con
+SQLite en memoria y ventanas GPUI de prueba; el humo real usó un
+`NATIVE_CODE_DATA_DIR` temporal y un PID propio detenido al terminar.
+
+**Cambios.**
+- **Core (`crates/native-code-core/src/usage_ledger/`,
+  `store/usage_ledger.rs`, `usage.rs`, `provider.rs`,
+  `provider/opencode/events.rs`, `provider/pi.rs`, `store.rs`,
+  `store/shared.rs`, `lib.rs`):** ledger `usage_ledger` en el SQLite sidecar
+  nativo (esquema de escritorio intacto), idempotente por
+  `(session_id, turn_key)`, con sesión, proyecto, Bot/agente, modelo, harness,
+  día local, tokens (input/output/cache read/cache creation), mensajes,
+  `has_token_data` y `cost_usd`. `PricingTable` con precios oficiales
+  documentados (Anthropic, OpenAI, xAI, OpenCode Go, Gemini 4 Argon; consulta
+  2026-12-20), tarifas estándar de contexto corto, `None` sin precio conocido
+  y override JSON validado en el ajuste `usage-pricing`
+  (`Store::save_usage_pricing_override`). `Store::usage_summary[_between]`
+  agrega por SQL indexado (día/modelo/agente/harness, serie diaria, totales,
+  tasa de caché, proveedores sin datos y modelos sin precio). `usage.rs` añade
+  `WindowKind` (Session/Daily/Weekly/Monthly), `remaining_percent`,
+  `human_duration` (`19 min`, `1 h 37 min`, `30 d 2 h`) y
+  `human_reset_label`.
+- **Captura y runtime (`runtime.rs`, `runtime/persistence.rs`):**
+  `Event::Model` actualiza el `model_id` del recibo del turno;
+  `record_turn_usage` captura al cerrar cada turno local el modelo normalizado,
+  harness, proyecto, Bot propietario (`MonoContext` o
+  `Roster::owner_of_session`), día local, mensajes de usuario/asistente del
+  turno, tokens de `Event::Metrics` y coste estimado. Los turnos sin métricas
+  se guardan con `has_token_data = false` para la nota dinámica.
+- **GPUI (`usage_footer.rs`, `usage_footer/resets.rs` sin cambios de lógica,
+  `usage_dashboard.rs`, `shell.rs`, `main.rs`):** chip con porcentaje restante
+  y cuenta atrás humanizada o `Connect <proveedor>` (sin `not connected` seco);
+  popover rediseñado con cabecera de proveedor, refrescar y botón de
+  dashboard, filas grandes de cuota con barra y `Resets in …`, estados de
+  carga/conectado/sin conexión con CTA/error, y conservación de cuentas,
+  resets bancarizados, saldo extra y sugerencias. Dashboard global montado por
+  `Shell`: modal accesible (Diálogo, foco diferido, Escape/cierre, botones
+  focusables), rango Today/7d/30d, gráfico de coste diario, tarjetas de
+  totales, desglose ordenable Model/Agent/Day/Harness, vacío «No token data
+  yet» y notas de proveedores sin datos/modelos sin precio.
+- **Docs:** [`USAGE.md`](USAGE.md) nuevo, [`ARCHITECTURE.md`](ARCHITECTURE.md),
+  [`CHANGELOG.md`](../CHANGELOG.md) `[Unreleased]` y esta sección.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.1; comandos con
+`--manifest-path crates/native-code-gpui/Cargo.toml`):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --all -- --check` | **OK** (exit 0). |
+| Compilación | `cargo check --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (exit 0). |
+| Clippy estricto | `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0, sin warnings). |
+| Core uso/ledger | `cargo test --locked -p native-code-core usage --lib --profile native-dev` | **OK** — 46 passed, 0 failed (incluye precios, coste, agregados, rangos, idempotencia, sidecar, notas y formato). |
+| Core parsing extra | binario de test core: `assistant_messages_aggregate_real_tokens_reasoning_and_cache_once` y `codex_and_claude_result_frames_expose_real_token_metrics` | **OK** — 1 passed cada uno (OpenCode agrega reasoning/cache y no duplica snapshots; Codex/Claude exponen input/output/cache read/cache creation). |
+| GPUI uso/footer/dashboard | `cargo test --locked -p native-code-gpui usage --profile native-dev -- --test-threads=1` | **OK** — 21 passed, 0 failed (incluye `usage_footer` 5, `usage_footer::resets` 1, `usage_dashboard` 3, persistencia del ledger por turno y filtros existentes de uso/cuentas). |
+| GPUI cuentas | `cargo test --locked -p native-code-gpui accounts:: --profile native-dev -- --test-threads=1` | **OK** — 17 passed, 0 failed. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones. |
+| Build de desarrollo | `cargo build --locked -p native-code-gpui --bin native-code --profile native-dev` | **OK** — binario `Native Code 0.2.0` actualizado. |
+| Humo real aislado + visual | `native-code.exe --dev-data --fixture --cwd <temp>` con `NATIVE_CODE_DATA_DIR` temporal propio y ledger sembrado en su sidecar; PID propio detenido y temporales eliminados | **OK** — el pie mostró `Connect Codex` (no `not connected`); el popover mostró cabecera Codex, botones refrescar/gráfico y estado sin conexión con explicación y CTAs `Connect Codex` / `Open dashboard`; el botón de gráfico abrió el dashboard con Today (`$19.20`, 2 turns, gráfico, totales 4M/64.5%/10M/6M/300K/3M/700K/8/6 y desglose Claude Sonnet 5 $10.30 53.6% 2.7M 64.5%, Claude Opus 5.5 $8.90 46.4% 1.3M 64.5%, nota «Some turns with Mistral Vibe have no token data. These totals do not include them.») y 7 days (`$28.25`, 4 turns, gráfico de 3 barras y totales 6.6M/59.7%/15M/8M/400K/5M/1.2M/11/8). El humo detectó que los botones CTA de `connect_button` quedaban sin texto por no añadir el hijo de la etiqueta; se corrigió y se revalidó. |
+
+**No ejecutado / límites.**
+- No se ejecutaron las suites completas de `native-code-core` ni
+  `native-code-gpui` (solo los filtros dirigidos anteriores); los cambios
+  ajenos a uso no se tocaron.
+- El humo visual usó el tema oscuro y una base de fixture aislada; no se
+  capturó el tema claro ni se probó una conexión OAuth real de proveedor.
+- No se backfillan recibos de turnos anteriores a esta versión; las sesiones
+  remotas y trabajos de texto internos no pasan por el hook local de captura.
+- La UI no edita precios todavía: se configuran con el ajuste `usage-pricing` o
+  `Store::save_usage_pricing_override`.
+
 ## Bots: workspace propio y delegación visible entre Bots (2026-12-20)
 
 Sobre `dev` (`e6c4a88`, rebasado) en `nc/native-5902039478491282-1797796109007`,

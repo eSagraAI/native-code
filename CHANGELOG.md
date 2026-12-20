@@ -54,6 +54,45 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     Appearance y Bots, capacidad Connectors en Computer Use y ausencia de
     Connectors en la navegación; docs `ARCHITECTURE`, `CONNECTORS`,
     `CHANGELOG` y `VERIFICATION`.
+- **Uso, cuotas y dashboard local de tokens/coste**
+  (`crates/native-code-core/src/usage_ledger/`, `store/usage_ledger.rs`,
+  `crates/native-code-gpui/src/usage_footer.rs`, `usage_dashboard.rs`,
+  `runtime/persistence.rs`, `docs/USAGE.md`):
+  - **Ledger local por turno:** `usage_ledger` en el SQLite sidecar nativo
+    (esquema de escritorio intacto), idempotente por `(session_id, turn_key)`,
+    con sesión, proyecto, Bot/agente, modelo, harness, día local, tokens
+    (input/output/cache read/cache creation), mensajes de usuario/asistente,
+    flag `has_token_data` y coste estimado en USD. Se alimenta de los
+    `Event::Metrics`/`Event::Model` existentes de Codex, Claude, ACP, OpenCode,
+    Pi/Omp (y `Event::Metrics` de los frames ya parseados); los turnos sin
+    métricas se excluyen de totales y generan la nota dinámica por proveedor.
+    Los Bots y sus sesiones lanzadas se etiquetan por nombre.
+  - **Precios documentados y configurables:** tabla USD/MTok por modelo con
+    fuentes oficiales (Anthropic, OpenAI, xAI, OpenCode Go, Gemini 4 Argon,
+    consultadas el 2026-12-20), tarifas estándar de contexto corto y
+    `cost_usd = None` si el modelo o una categoría usada no tiene precio
+    conocido. Override JSON validado en el ajuste `usage-pricing`
+    (`Store::save_usage_pricing_override`) con patch por modelo.
+  - **Popover de cuotas rediseñado:** cabecera con logo/nombre del proveedor,
+    refrescar y botón de dashboard; filas grandes `Session`/`Daily`/`Weekly`/
+    `Monthly` con porcentaje **restante**, barra y `Resets in` humanizado
+    (`19 min`, `1 h 37 min`, `30 d 2 h`); estados de carga, conectado, sin
+    conexión con explicación y CTA (conectar CLI/refrescar), error con
+    reintento; chip con `Connect <proveedor>` en vez de `not connected` seco;
+    se conservan cambio de cuenta, resets de Codex, saldo extra y sugerencias.
+  - **Dashboard de uso:** modal global accesible desde el botón de gráfico
+    (Escape/cierre, foco devuelto), rango Today/7d/30d, coste diario estimado
+    con gráfico de barras, totales (tokens sin/con lecturas de caché, tasa de
+    aciertos, cache read, cache creation, input sin caché, output, mensajes de
+    usuario/asistente), desglose ordenable por Model/Agent/Day/Harness con
+    Coste/Proporción/Tokens/Tasa de caché, vacío «No token data yet» y notas
+    dinámicas de proveedores sin datos y modelos sin precio.
+  - **Tests y docs:** parsing/coste/agregación/idempotencia en core, captura
+    por turno en persistencia, formato restante/countdown y render GPUI de
+    popover/dashboard; [`docs/USAGE.md`](docs/USAGE.md),
+    [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), `docs/VERIFICATION.md` y
+    este changelog.
+
 - **Bots sin proyectos con workspace propio y delegación visible entre Bots**
   (`crates/native-code-core/src/mono.rs`, `mono/delegation.rs`,
   `crates/native-code-gpui/src/monos/delegation.rs`, `monos/host.rs`,

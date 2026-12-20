@@ -817,6 +817,17 @@ mod tests {
         p.frame(json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hello"}}),&mut out).unwrap();
         let events = p.frame(json!({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Hello!"}],"usage":{"input":100,"output":20,"cacheRead":900}}}),&mut out).unwrap();
         assert!(events.contains(&Event::Text("!".into())));
+        let metrics = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Metrics(metrics) => Some(*metrics),
+                _ => None,
+            })
+            .expect("Pi message_end reports token metrics");
+        assert_eq!(metrics.input_tokens, 100);
+        assert_eq!(metrics.output_tokens, 20);
+        assert_eq!(metrics.cache_read_tokens, 900);
+        assert_eq!(metrics.cache_hit_percent, Some(90.));
         assert_eq!(p.metrics.input_tokens, 100);
         p.frame(json!({"type":"turn_end","message":{"usage":{"input":100,"output":20,"cacheRead":900}}}),&mut out).unwrap();
         assert_eq!(p.metrics.input_tokens, 100);

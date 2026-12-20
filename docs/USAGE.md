@@ -1,0 +1,150 @@
+# Uso, cuotas y coste local
+
+Native Code separa dos fuentes de verdad:
+
+1. **Cuotas de suscripción** (`crates/native-code-core/src/usage.rs`): instantáneas
+   de los límites que expone el proveedor (Codex, Claude, Devin, OpenCode Go,
+   Pi). No se modifican cuentas ni credenciales: las sondas solo leen.
+2. **Contabilidad local por turno** (`crates/native-code-core/src/usage_ledger/`):
+   un ledger SQLite propio con tokens reales reportados por cada proveedor y un
+   coste estimado con una tabla de precios documentada.
+
+## Qué se captura por turno
+
+Al cerrar un turno local, `runtime/persistence.rs` (`record_turn_usage`) toma
+los metadatos que ya viajaban por los frames del proveedor (`Event::Metrics` de
+`provider.rs`, `provider/acp.rs`, `provider/opencode/events.rs` y
+`provider/pi.rs`):
+
+- `input_tokens`, `output_tokens`, `cache_read_tokens` y
+  `cache_write_tokens` (creación de caché);
+- `user_messages` y `assistant_messages` del turno (filas de prompt y respuestas
+  no vacías del transcript, incluidas las continuaciones aceptadas);
+- `session_id`, `project` (cwd de la sesión), `agent` (nombre del Bot si el
+  turno pertenece a un Bot o a una sesión lanzada por él; si no, `Main`),
+  `model`, `harness` (proveedor), día local `YYYY-MM-DD` y timestamp;
+- `has_token_data = false` cuando el proveedor no emitió métricas de tokens. La
+  fila se guarda para poder avisar, pero queda **excluida** de todos los totales,
+  gráficos y desgloses.
+
+La clave de idempotencia es `(session_id, turn_key)`: `turn_key` usa el
+`provider_turn_id` cuando existe o `row:<índice>` como respaldo. Reintentos o
+recargas del mismo turno hacen `UPSERT` y nunca duplican totales.
+
+El ledger vive en la base nativa sidecar (`native-code.db.gpui.sqlite3`) o en la
+base de prototipo, nunca en el esquema compartido de escritorio. No se recalcula
+ni se recorre el transcript completo en cada render: los agregados salen de
+consultas SQL agrupadas con índices por día, modelo, agente y harness.
+
+### Proveedores sin datos
+
+Los proveedores que no reportan tokens (por ejemplo Mistral Vibe u OpenCode en
+modo sin métricas) siguen cerrando turnos normalmente. El dashboard muestra la
+nota dinámica:
+
+> Some turns with X have no token data. These totals do not include them.
+
+El nombre de X sale del `harness` real de los turnos sin métricas del rango
+seleccionado (se muestra el nombre legible del proveedor cuando existe).
+
+## Precios y coste estimado
+
+`crates/native-code-core/src/usage_ledger/pricing.rs` incluye una tabla de
+precios por millón de tokens en USD con fuentes oficiales consultadas el
+**2026-12-20**:
+
+- Anthropic: <https://platform.claude.com/docs/en/about-claude/pricing>
+- OpenAI: <https://developers.openai.com/api/docs/pricing.md>
+- xAI: <https://docs.grok.com/developers/pricing>
+- OpenCode Go (catálogo público `/inference/go/v1/models`):
+  <https://opencode.ai/inference/go/v1/models>
+- Gemini 4 Argon: <https://cloud.google.com/model-garden/pricing>
+
+Los cálculos usan tarifas estándar de contexto corto (sin Batch, Priority,
+Fast mode ni multiplicadores regionales). Si un modelo no está en la tabla, o
+si un turno usa una categoría sin tarifa documentada (por ejemplo creación de
+caché en un modelo que no publica ese precio), `cost_usd` queda en `NULL`: no
+se inventa un coste cero. El dashboard indica qué modelos quedaron sin precio.
+
+Los precios son estimaciones locales de lista, no la factura del proveedor. No
+incluyen herramientas del servidor, búsquedas, imágenes, audio ni descuentos.
+
+### Actualizar o añadir precios
+
+La tabla se puede sobrescribir con JSON en el ajuste `usage-pricing` del store
+nativo (o con `Store::save_usage_pricing_override(json)`). El JSON se valida
+antes de guardarse; los modelos existentes se pueden parchear por campos y los
+nuevos deben incluir `input` y `output`:
+
+```json
+{
+  "models": {
+    "my-custom-model": {
+      "label": "My Custom Model",
+      "input": 1.5,
+      "output": 6.0,
+      "cacheRead": 0.15,
+      "cacheWrite": 1.875
+    },
+    "claude-opus-5-5": { "output": 24.0 }
+  }
+}
+```
+
+`input`, `output`, `cacheRead` y `cacheWrite` son USD por 1M de tokens. El
+cambio aplica a los turnos que se capturen después; el ledger guarda el coste
+estimado de cada fila al cerrarla.
+
+## Popover de cuotas
+
+El chip del pie (`usage_footer.rs`) resume la ventana más ajustada como
+porcentaje restante y cuenta atrás humanizada (`86% · 19 min`) o, si el
+proveedor no está conectado, ofrece `Connect <proveedor>` en lugar del antiguo
+`not connected` seco. Al abrirlo:
+
+- cabecera con logo y nombre del proveedor, cuenta activa (si aplica), botón de
+  refrescar y botón de dashboard (icono de gráfico);
+- filas grandes por ventana real: **Session** (5 h / 300 min), **Daily**
+  (24 h), **Weekly** (7 d) y **Monthly** (30 d), con porcentaje **restante**
+  (`100 - used_percent`), barra proporcional y `Resets in …` humanizado
+  (`19 min`, `1 h 37 min`, `30 d 2 h`);
+- estados de carga, conectado, sin conexión con explicación del proveedor y CTA
+  para conectar o refrescar, y error con reintento y acceso al dashboard;
+- se conservan cambio de cuenta, resets bancarizados de Codex, saldo extra y
+  sugerencia de cambio de cuenta.
+
+Proveedores con flujo de login de CLI (Claude, Codex, Devin, Cursor, Grok, Fx)
+muestran el CTA de conexión; OpenCode/Pi indican cómo conectar su CLI y ofrecen
+refrescar; los proveedores sin cuota de suscripción explican que no la exponen
+y enlazan al dashboard de tokens/coste.
+
+## Dashboard de uso
+
+Se abre desde el botón de gráfico del popover (modal accesible por teclado,
+`Escape` para cerrar, foco devuelto al pie). Incluye:
+
+- rango **Today / 7 days / 30 days** sobre días locales;
+- coste diario estimado en USD con gráfico de barras y coste total del rango;
+- totales: tokens sin lecturas de caché (`input + cache creation + output`),
+  tasa de aciertos de caché (`cache read / (input + cache read + cache creation)`),
+  tokens procesados con lecturas de caché, lectura de caché, creación de
+  caché, entrada sin caché, salida, mensajes del usuario y del asistente;
+- desglose con pestañas **Model / Agent / Day / Harness**, columnas
+  **Cost / Share / Tokens / Cache hit rate**, ordenables por cualquier columna
+  (por defecto coste descendente);
+- estados vacíos (`No token data yet`) y notas dinámicas de proveedores sin
+  datos y modelos sin precio.
+
+## Límites conocidos
+
+- El ledger empieza a registrar turnos **a partir de esta versión**; no se
+  reimportan recibos antiguos del transcript.
+- Sesiones remotas (`remote://`) y trabajos de texto internos no pasan por el
+  hook local de captura.
+- Los subagentes internos ocultos de un proveedor (por ejemplo el trabajo hijo
+  de Claude tras `Agent`) no se suman al turno padre, igual que antes; los
+  Bots y las sesiones que lanzan sí quedan etiquetados con el nombre del Bot.
+- El coste es una estimación de lista; los proveedores con suscripción pueden
+  no facturar por token esas llamadas.
+- No hay todavía una pantalla de edición de la tabla de precios: se configura
+  mediante el ajuste `usage-pricing` o la API del store documentada arriba.
