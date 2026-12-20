@@ -73,7 +73,7 @@ and license obligations are documented in
   rendered in Rust and agents can publish interactive visuals (native GenUI: charts,
   sortable tables, controls, diagrams, 3D scenes) inside the conversation.
 - **Computer Use (Windows) and built-in browser with per-thread and per-Bot
-  capabilities**: native Computer Use on Cua Driver 0.76.3 (MIT) with a non-intrusive
+  capabilities**: native Computer Use on Cua Driver 0.81.1 (MIT) with a non-intrusive
   background mode by default, settings with status/doctor/verified installation,
   `computer_*` tools via MCP/CLI, live stream PiP and
   `Inherit/On/Off` controls per thread and per Bot; the built-in browser shares the same

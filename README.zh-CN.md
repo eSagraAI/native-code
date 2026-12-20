@@ -73,7 +73,7 @@ shell 以及尚未适配的遗留组件（移动应用和远程主机）**不**
   在 Rust 中渲染，智能体可以在对话中发布交互式可视化（原生 GenUI：charts、
   可排序表格、控件、图表、3D 场景）。
 - **Computer Use (Windows) 与按线程和 Bot 配置能力的**
-  **集成浏览器**：基于 Cua Driver 0.76.3 (MIT) 的原生 Computer Use，默认采用非侵入式
+  **集成浏览器**：基于 Cua Driver 0.81.1 (MIT) 的原生 Computer Use，默认采用非侵入式
   background 模式，settings 提供状态/doctor/已验证安装，
   通过 MCP/CLI 使用 `computer_*` tools、实时 stream 的 PiP，以及
   按线程和按 Bot 的 `Inherit/On/Off` 控制；集成浏览器共享相同的

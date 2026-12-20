@@ -13,19 +13,19 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const PINNED_VERSION: &str = "0.76.3";
+pub const PINNED_VERSION: &str = "0.81.1";
 pub const MIN_VERSION: &str = "0.76.0";
-pub const RELEASE_TAG: &str = "cua-driver-rs-v0.76.3";
+pub const RELEASE_TAG: &str = "cua-driver-rs-v0.81.1";
 pub const RELEASE_ZIP_URL: &str =
-    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.3/cua-driver-rs-0.76.3-windows-x86_64-binary.zip";
-/// SHA-256 published in the release's SHA256SUMS for
-/// cua-driver-rs-0.76.3-windows-x86_64-binary.zip.
+    "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.81.1/cua-driver-rs-0.81.1-windows-x86_64-binary.zip";
+/// SHA-256 published in the release's checksums.txt and SHA256SUMS for
+/// cua-driver-rs-0.81.1-windows-x86_64-binary.zip.
 pub const RELEASE_ZIP_SHA256: &str =
-    "be2aee04a0cb2b9167910f1a34e5a42c7d01d6493dd3123de315cd63ad0899a4";
+    "32e385fdd8c4ec0af95bb87bf5f1a4552f5d0d98214fb6f6663124b466641471";
 /// SHA-256 reported by `cua-driver doctor --json` for the extracted
-/// cua-driver.exe of that archive (build c41cbc0c629b).
+/// cua-driver.exe of that archive (build feb50f0db820).
 pub const RELEASE_EXE_SHA256: &str =
-    "6227d4965e0abb8efde049f2df1e4adf1bc4cd83fde6cd81ddd0f965bf76149a";
+    "97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481";
 pub const INSTALL_COMMAND: &str = "irm https://cua.ai/driver/install.ps1 | iex";
 pub const DOCS_URL: &str = "https://cua.ai/docs/cua-driver";
 const MAX_ARCHIVE_BYTES: u64 = 96 * 1024 * 1024;
@@ -196,9 +196,30 @@ pub fn driver_version(path: &Path) -> Result<Version, String> {
         .ok_or_else(|| format!("Cannot read Cua Driver version from: {}", combined.trim()))
 }
 
-pub fn probe_engine(root: &Path) -> EngineInfo {
+/// Applies a detected version to an engine probe using the supported minimum
+/// and the pinned release. Older supported installs stay usable but are marked
+/// `needs_update` so Settings offers the pinned upgrade.
+pub(crate) fn apply_detected_version(info: &mut EngineInfo, version: Result<Version, String>) {
     let minimum = Version::parse(MIN_VERSION).expect("valid minimum version");
     let pinned = Version::parse(PINNED_VERSION).expect("valid pinned version");
+    match version {
+        Ok(version) => {
+            info.supported = version >= minimum;
+            info.needs_update = version < pinned;
+            info.version = Some(version.to_string());
+            if !info.supported {
+                info.error = Some(format!(
+                    "Cua Driver {version} is older than the minimum supported version {MIN_VERSION}."
+                ));
+            }
+        }
+        Err(error) => {
+            info.error = Some(error);
+        }
+    }
+}
+
+pub fn probe_engine(root: &Path) -> EngineInfo {
     let mut info = EngineInfo {
         found: false,
         path: None,
@@ -219,21 +240,7 @@ pub fn probe_engine(root: &Path) -> EngineInfo {
     info.path = Some(path.to_string_lossy().into_owned());
     info.source = Some(source.into());
     info.managed = source == "managed";
-    match driver_version(&path) {
-        Ok(version) => {
-            info.supported = version >= minimum;
-            info.needs_update = version < pinned;
-            info.version = Some(version.to_string());
-            if !info.supported {
-                info.error = Some(format!(
-                    "Cua Driver {version} is older than the minimum supported version {MIN_VERSION}."
-                ));
-            }
-        }
-        Err(error) => {
-            info.error = Some(error);
-        }
-    }
+    apply_detected_version(&mut info, driver_version(&path));
     info
 }
 
@@ -343,6 +350,13 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
     } else {
         &output.stdout
     };
+    parse_doctor_json(text, checked_at, output.success)
+}
+
+/// Parses `cua-driver doctor --json` output. The pinned release reports
+/// `build.{version,exe_sha256,git_sha}`, `ok`, and a `probes` array with
+/// `{label,status,message,detail?}` entries.
+pub(crate) fn parse_doctor_json(text: &str, checked_at: u64, success: bool) -> DoctorReport {
     let parsed: serde_json::Value = match serde_json::from_str(text) {
         Ok(value) => value,
         Err(error) => {
@@ -404,11 +418,7 @@ pub fn run_doctor(root: &Path) -> DoctorReport {
         version,
         exe_sha256,
         probes,
-        error: if output.success {
-            None
-        } else {
-            Some("Cua Driver doctor reported a problem.".into())
-        },
+        error: (!success).then(|| "Cua Driver doctor reported a problem.".into()),
     }
 }
 
@@ -789,6 +799,10 @@ mod tests {
     #[test]
     fn parses_versions_and_compares_against_pinned_release() {
         assert_eq!(
+            parse_version("cua-driver 0.81.1\n").unwrap(),
+            Version::parse("0.81.1").unwrap()
+        );
+        assert_eq!(
             parse_version("cua-driver 0.76.3\n").unwrap(),
             Version::parse("0.76.3").unwrap()
         );
@@ -798,6 +812,108 @@ mod tests {
         );
         assert!(parse_version("no version here").is_none());
         assert!(Version::parse(PINNED_VERSION).unwrap() >= Version::parse(MIN_VERSION).unwrap());
+        assert_eq!(
+            RELEASE_TAG,
+            format!("cua-driver-rs-v{PINNED_VERSION}"),
+            "release tag must follow the pinned version"
+        );
+        assert!(
+            RELEASE_ZIP_URL.contains(RELEASE_TAG)
+                && RELEASE_ZIP_URL.ends_with(&format!(
+                    "/cua-driver-rs-{PINNED_VERSION}-windows-x86_64-binary.zip"
+                )),
+            "unexpected pinned release URL: {RELEASE_ZIP_URL}"
+        );
+        for digest in [RELEASE_ZIP_SHA256, RELEASE_EXE_SHA256] {
+            assert_eq!(digest.len(), 64);
+            assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+    }
+
+    fn engine_probe_with_version(version: &str) -> EngineInfo {
+        let mut info = EngineInfo {
+            found: true,
+            path: Some("cua-driver.exe".into()),
+            source: Some("managed".into()),
+            managed: true,
+            pinned_version: PINNED_VERSION.into(),
+            min_version: MIN_VERSION.into(),
+            ..Default::default()
+        };
+        apply_detected_version(
+            &mut info,
+            Version::parse(version).map_err(|e| e.to_string()),
+        );
+        info
+    }
+
+    #[test]
+    fn previous_pinned_version_is_detected_as_outdated_but_supported() {
+        let previous = engine_probe_with_version("0.76.3");
+        assert!(previous.found);
+        assert!(previous.supported);
+        assert!(previous.needs_update);
+        assert_eq!(previous.version.as_deref(), Some("0.76.3"));
+        assert_eq!(previous.pinned_version, PINNED_VERSION);
+        assert!(previous.error.is_none());
+
+        let current = engine_probe_with_version(PINNED_VERSION);
+        assert!(current.supported);
+        assert!(!current.needs_update);
+        assert_eq!(current.version.as_deref(), Some(PINNED_VERSION));
+
+        let too_old = engine_probe_with_version("0.22.2");
+        assert!(!too_old.supported);
+        assert!(too_old.needs_update);
+        assert!(too_old
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("minimum supported version"));
+    }
+
+    #[test]
+    fn parses_doctor_json_with_build_provenance_and_warn_probe() {
+        let payload = serde_json::json!({
+            "build": {
+                "exe_sha256": RELEASE_EXE_SHA256,
+                "git_sha": "feb50f0db82006a4253d083696acafbe4ed3af5b",
+                "version": PINNED_VERSION
+            },
+            "ok": true,
+            "probes": [
+                {
+                    "detail": "git: feb50f0db820\nsha256: 97e38f1f2b24452b6949c0590685e60e3fc27a71fb306e5683abab89a1efd481",
+                    "label": "binary",
+                    "message": "cua-driver 0.81.1 (x86_64-windows)",
+                    "status": "ok"
+                },
+                {
+                    "label": "UI Automation",
+                    "message": "desktop enumeration exceeded 4000ms",
+                    "status": "warn"
+                }
+            ]
+        });
+        let report = parse_doctor_json(&payload.to_string(), 42, true);
+        assert!(report.ok);
+        assert_eq!(report.checked_at, 42);
+        assert_eq!(report.version.as_deref(), Some(PINNED_VERSION));
+        assert_eq!(report.exe_sha256.as_deref(), Some(RELEASE_EXE_SHA256));
+        assert_eq!(report.probes.len(), 2);
+        assert_eq!(report.probes[0].label, "binary");
+        assert!(report.probes[0].detail.as_deref().unwrap().contains("git:"));
+        assert_eq!(report.probes[1].status, "warn");
+        assert!(report.error.is_none());
+
+        let invalid = parse_doctor_json("not json", 7, false);
+        assert!(!invalid.ok);
+        assert_eq!(invalid.checked_at, 7);
+        assert!(invalid
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Unexpected doctor output"));
     }
 
     #[test]
@@ -844,6 +960,12 @@ mod tests {
     #[test]
     fn checksum_mismatch_is_reported_before_installation() {
         let root = tempfile::tempdir().unwrap();
+        let abc = root.path().join("abc.bin");
+        fs::write(&abc, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(&abc).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         let archive = root.path().join("bad.zip");
         fs::write(&archive, b"not the pinned archive").unwrap();
         let digest = sha256_file(&archive).unwrap();
