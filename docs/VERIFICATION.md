@@ -16,6 +16,17 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Rendimiento: turn hub, arranque en caliente y autocompact (2026-12-20)
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK**. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (eliminado código muerto de `test_support.rs`). |
+| Tests de autocompact y compactación | `cargo test … -p native-code-core --profile native-dev -- provider::compaction context::` | **OK** — 9 passed. |
+| Tests de navegador y bridge | `cargo test … -p native-code-core --profile native-dev -- browser::` | **OK** — 17 passed, incluidos los dos de integración con Edge real. |
+| Suite core completa | `cargo test … -p native-code-core --profile native-dev` | **917 passed, 1–2 failed** — fallos intermitentes solo en los tests live-Edge bajo carga paralela (`cli_bridge_drives_the_shared_browser_like_a_provider_turn`, `real_browser_end_to_end_fixture_workflow`), ambos en verde en aislamiento y en el filtro `browser::`; no bloquea la verificación funcional pero queda anotado. |
+
 ## Memoria de Bots: estructura e índice FTS5 (2026-12-20)
 
 Memoria local-first con Markdown + metadatos, búsqueda híbrida derivada en
