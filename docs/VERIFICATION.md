@@ -1527,6 +1527,22 @@ el modal conserva General/Soul/Memory).
 | `the_profile_opens_over_the_bots_chat_and_edits_name_and_role` | **OK**. |
 | Dirigidos `icon_rail project_menu_drops_settings mono_settings the_profile_opens` | **OK** — 9/9. |
 
+## Resultados de recuperación del navegador ante perfil bloqueado (2026-12-20)
+
+Rama `nc/browser-orphan-recovery` sobre `39b8db4`. Causa observada en la app
+real: un Edge headless huérfano de un arranque anterior retenía
+`…/browser/profile` (23 procesos raíz, 184 `msedge.exe`, ~2,2 GB) y todo
+`browser navigate`/`browser tabs` fallaba con
+`Microsoft Edge exited during startup (exit code: 21)`.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all --check` | **OK**. |
+| Clippy estricto (`-p native-code-core --all-targets --profile native-dev -- -D warnings`) | **OK**. |
+| `browser::launch` (escaneo de procesos, `browser.pid` y recuperación real de motor huérfano) | **OK** — 4/4. |
+| Módulo `browser` de core (`cargo test -p native-code-core -- browser`) | **OK** — 26/26. |
+| Prueba real: matar Edge huérfanos y `browser navigate https://es.wikipedia.org/` | **OK** — navega; `browser snapshot` y `browser tabs` responden. |
+
 ## Qué no se ha ejecutado
 
 - Sidebar unificado (2026-12-19): tests de `native-code-core` (sin cambios en
