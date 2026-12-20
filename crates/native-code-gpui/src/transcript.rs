@@ -1284,27 +1284,43 @@ impl TranscriptView {
                 d.child(div().flex_shrink_0().text_color(content(0.25)).child("·"))
                     .child(
                         div()
-                            .id(("mono-turn-ticker", turn))
-                            .debug_selector(|| "mono-turn-ticker".into())
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
                             .min_w_0()
                             .flex_1()
-                            .truncate()
-                            .hover(|s| s.opacity(0.7))
-                            .child(if cx.reduce_motion() {
-                                div().child(label).into_any_element()
-                            } else {
-                                crate::activity::shimmer(
-                                    label,
-                                    self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
-                                )
-                            })
-                            .when(turn < self.source.len(), |d| {
-                                d.role(Role::Button).aria_label("Show activity").on_click(
-                                    cx.listener(move |_, _, _, cx| {
-                                        cx.emit(MonoResponseAction::Activity(turn))
+                            // The plush working dots in the Mono's own color:
+                            // the single spark of color while it works.
+                            .child(crate::primitives::working_dots(
+                                ("mono-working-dots", turn),
+                                rgb(color).into(),
+                                5.,
+                                3.,
+                            ))
+                            .child(
+                                div()
+                                    .id(("mono-turn-ticker", turn))
+                                    .debug_selector(|| "mono-turn-ticker".into())
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .hover(|s| s.opacity(0.7))
+                                    .child(if cx.reduce_motion() {
+                                        div().child(label).into_any_element()
+                                    } else {
+                                        crate::activity::shimmer(
+                                            label,
+                                            self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                                        )
+                                    })
+                                    .when(turn < self.source.len(), |d| {
+                                        d.role(Role::Button).aria_label("Show activity").on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                cx.emit(MonoResponseAction::Activity(turn))
+                                            }),
+                                        )
                                     }),
-                                )
-                            }),
+                            ),
                     )
             })
             .into_any_element()

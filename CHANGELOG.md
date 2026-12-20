@@ -9,6 +9,47 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **UI/UX OpenBot/MausBot-grade — fase P0: fundación visual, mascotas plush,
+  keycaps y composer con personalidad** (`nc/native-1111977377332999-…`):
+  chrome estrictamente monocromo negro/gris/blanco (sin cambios en la
+  paleta); el color y la vida se concentran en las mascotas de los Bots.
+  - **Tokens de diseño tipados** (`crates/native-code-gpui/src/tokens.rs`):
+    escala de espaciado 2–32, radios 4–30 + pill, alturas de control
+    24/28/32/36/40, escala tipográfica 12–24 con sus line-heights, duraciones
+    120/160/200/240/300 ms, `PRESS_SCALE` 0.97 y las easings estándar
+    `cubic-bezier(0.23,1,0.32,1)` / `cubic-bezier(0.77,0,0.175,1)` sobre
+    `reveal::bezier`. Tests de orden, rangos, endpoints y monotonicidad.
+  - **Primitivas reutilizables** (`primitives.rs`): `keycap` estilo MausBot
+    (borde hairline + canto inferior + label semibold), `chip` de rol,
+    `skeleton` de carga que respira en el reloj compartido y se quieta con
+    reduced-motion, y `working_dots`: tres bolitas plush que saltan en
+    secuencia (960 ms, stagger 135 ms) en el color del bot.
+  - **Mascotas plush procedural** (`monos/avatar.rs` + core
+    `project_appearance.rs`): seis siluetas orgánicas nuevas — `blob`,
+    `mochi`, `bean`, `sprout`, `pebble`, `puff` — dibujadas como SVG
+    generado en tiempo de ejecución (contorno Catmull-Rom con wobble
+    determinista por kind, panza más clara y cara por estado: idle,
+    thinking, working, waiting, blocked y done con ojos X, arcos felices,
+    ceños y bocas propias). Se animan con el mismo reloj de pulso que los
+    avatares SVG (respiración, bounce, tilt, shake, blink) y se quietan con
+    reduced-motion. `MASCOTS` pasa de 10 a 16 entradas; `resolve_mascot`
+    acepta los nuevos nombres; `BOT_COLORS` + `bot_color(seed)` dan un color
+    vivo determinista por bot como fallback. Los pickers de avatar
+    (MonoMenu, Settings → Bots y Appearance de proyecto) muestran los 16 en
+    filas de 8 y siguen funcionando.
+  - **Tarjetas de pregunta con keycaps A/B/C/D** (`questions.rs`): las
+    opciones llevan keycap con letra (A–Z) en lugar del cuadrado numérico;
+    el teclado acepta letras además de los dígitos 1–9 de antes, y el pie
+    dice «Press A–D to choose».
+  - **Composer con copy humano**: el chat de un Bot muestra el placeholder
+    `Message <Bot>` (p. ej. `Message Brody`); el composer clásico conserva
+    «Ask, build, @ for references…» (`input::SESSION_PLACEHOLDER`).
+  - **Dots de «working» en el chat del Bot** (`transcript.rs`): la cabecera
+    de turno mono muestra las bolitas plush en el color del bot junto al
+    ticker de actividad mientras streamea.
+
+### Añadido (anterior)
+
 - **Email: rendimiento, imágenes, avatares y diseño premium** (`nc/email-perf`):
   - **Rendimiento**: pool de conexiones IMAP reutilizable (el primer `fetch_body`
     paga el handshake TCP+TLS+LOGIN; los siguientes reutilizan la sesión viva

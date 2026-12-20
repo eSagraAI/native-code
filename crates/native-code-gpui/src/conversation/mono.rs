@@ -660,12 +660,25 @@ impl Conversation {
         let mono = self.settings.mono.as_ref().unwrap().mono.clone();
         let status = self.bot_state();
         let name = mono.label();
+        // MausBot-grade copy: the composer addresses the bot by name.
+        self.input.update(cx, |input, cx| {
+            input.set_placeholder(format!("Message {name}"), cx)
+        });
         // MonoHeader's greeting: it shows only before the first message.
         let body = if !self.summary.has_messages {
             let greeting = div().flex().flex_col().items_center().justify_center().px_6().py_12()
                 .child(crate::monos::avatar::avatar(&mono.mascot, mono.color, status, 56., false))
                 .child(div().mt(px(-8.)).h(px(32.)).px(px(14.)).flex().items_center().rounded_full().border_1().border_color(content(0.14)).bg(content(0.06)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(name))
-                .child(div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))}));
+                .when(self.loading, |d| {
+                    // While the history loads, the greeting breathes as
+                    // skeletons instead of promising copy that is not ready.
+                    d.child(div().mt_3().flex().flex_col().items_center().gap(px(8.))
+                        .child(crate::primitives::skeleton("mono-greeting-skeleton-a", 280., 12.))
+                        .child(crate::primitives::skeleton("mono-greeting-skeleton-b", 216., 12.)))
+                })
+                .when(!self.loading, |d| {
+                    d.child(div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))}))
+                });
             div()
                 .flex_1()
                 .flex()
@@ -1528,5 +1541,45 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn the_mono_composer_addresses_the_bot_by_name(cx: &mut TestAppContext) {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let session = store.create("codex", "/project").unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| Conversation::new(session, store, cx))
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |chat, _, cx| {
+                let mono = Mono {
+                    name: "Brody".into(),
+                    ..Default::default()
+                };
+                chat.settings.mono = Some(native_code_core::agent::MonoContext {
+                    mono,
+                    root: PathBuf::from("/project"),
+                    executable: PathBuf::from("/bin/codex"),
+                });
+                cx.notify();
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        window
+            .update(visual, |chat, _, cx| {
+                assert_eq!(
+                    chat.input.read(cx).placeholder_text(),
+                    "Message Brody",
+                    "the composer addresses the bot by name"
+                );
+            })
+            .unwrap();
     }
 }
