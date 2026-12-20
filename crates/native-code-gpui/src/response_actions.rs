@@ -21,6 +21,11 @@ pub(crate) enum Request {
     Draft {
         send: bool,
     },
+    /// A confirmed `visual.send` control: the text goes to the chat as a
+    /// follow-up from this conversation.
+    SendText {
+        text: String,
+    },
     SaveTodo {
         turn: usize,
         text: String,

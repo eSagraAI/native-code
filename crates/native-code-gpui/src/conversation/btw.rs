@@ -474,6 +474,14 @@ impl Btw {
                 });
                 self.close(window, cx);
             }
+            ResponseRequest::SendText { text } => {
+                if self.input.read(cx).is_composing() {
+                    return;
+                }
+                self.input
+                    .update(cx, |input, cx| input.set_text(text.clone(), cx));
+                self.submit(cx);
+            }
             ResponseRequest::SaveTodo {
                 turn,
                 text,

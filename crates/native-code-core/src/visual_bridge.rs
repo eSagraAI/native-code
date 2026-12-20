@@ -48,24 +48,44 @@ Visuals you never place appear above your reply. Choose short, readable ids.
 Native components:
 visual.column(children,{gap?}), row(children,{gap?}), grid(children,{columns?,gap?})
 visual.card(children,{gap?}) groups a chart or stats on a raised panel.
+visual.section(title,children,{gap?}) titled group; collapsible(label,children,{open?,gap?})
+is a disclosure the user opens in the view.
 visual.text(text,{size?,color?})
+visual.markdown(text) renders a bounded Markdown subset (headings, emphasis,
+inline code, lists, quotes); keep it short.
 visual.stat(label,value,{detail?,delta?,trend?,better?,color?}): delta is a signed
 change such as '+12.4%'; trend is an array of numbers drawn as a sparkline;
 better:'lower' colors a falling delta as good (latency, errors, cost).
-visual.table(columns,rows)
-visual.chart('bar'|'line'|'area',[{label,values,color?}],{labels?,height?})
+visual.sparkline(values,{label?,color?}) is a bare trend line.
+visual.table(columns,rows,{sortable?,filterable?}): sortable headers and a
+filter field are drawn by the app; sorting never leaves the view.
+visual.chart('bar'|'stacked-bar'|'line'|'area',[{label,values,color?}],{labels?,height?})
 A single-series bar chart labels its latest bar; give each series its own color.
+visual.scatter([{label,points:[[x,y],...],color?}],{height?}) for correlated data.
 visual.gauge(label,value,{min?,max?,unit?,color?}) for a reading against a range.
 visual.donut([{label,value,color?}],{label?,value?}) for parts of a whole;
 label and value are written in the middle (default: the total).
 visual.heatmap(rows,{rows?,columns?,color?}): rows is an array of equal-length
 number arrays, such as weekdays by weeks; labels are optional.
 visual.progress(label,value,{max?,detail?,color?})
+visual.timeline([{title,detail?,time?,color?}]) for chronological events.
+visual.flow([{id,label,color?}],[{from,to,label?}],{height?}) for boxed
+diagrams; the app lays the nodes out in layers.
+visual.image('data:image/png;base64,...',{alt?,width?,height?}) for small
+embedded pictures; remote URLs are rejected.
+visual.mockup('app'|'browser'|'mobile'|'terminal',children,{title?,gap?}) frames
+children as an app window, browser, phone or terminal; visual.terminal(lines,{title?})
+is the quick form for terminal output.
+visual.diff(before,after) renders a line diff of two texts.
 visual.button(label,onClick,{disabled?}), toggle(label,value,onChange)
+visual.checkbox(label,value,onChange), radio(label,options,selectedIndex,onChange)
 visual.slider(label,value,min,max,onChange,{step?}), tabs(labels,selected,onChange)
 visual.input(label,value,onChange,{placeholder?}), select(label,options,selectedIndex,onChange)
 Input handlers receive a string (up to 4096 bytes); select handlers receive an index.
 Select and input labels are not shown: make options and placeholders self-explanatory.
+visual.send(label,text,onClick?) asks the user to confirm sending text to this
+conversation as a follow-up message; the app shows a confirmation first and
+never sends without it. Use it for forms and "apply these settings" actions.
 visual.canvas(shapes,{width?,height?})
 Canvas shapes: visual.rect(x,y,w,h,{color?}), circle(x,y,r,{color?}),
 line(x1,y1,x2,y2,{color?,width?}), polyline([[x,y],...],{color?,width?}),
@@ -90,8 +110,16 @@ supporting prose in the conversation.
 The sandbox has no DOM, network, files, timers, imports, or external libraries.
 No HTML, SVG markup, or shader code. Source is limited to 64 KiB; keep
 scripts compact. Check validates execution, the initial component tree, and representative controls;
-it does not capture a screenshot. Fix errors before publishing. Set a concise
+it returns a compact summary (node and handler counts, component kinds), not the
+tree, and does not capture a screenshot. Fix errors before publishing. Set a concise
 title for the published visual. Never expose capability environment variables.
+
+Updating and removing: visual_show with an id replaces what the chat shows for
+that id (the newest publication wins), and visual_update requires the id.
+visual_remove with an id stops every publication of it from rendering. Reuse
+requestId only to retry an uncertain call, never for a new publication.
+User choices inside a visual (control state) are remembered per conversation
+and restored when the transcript reloads.
 "#;
 
 /// The system-prompt rule for when to reach for a visual or artifact. Only
@@ -303,9 +331,6 @@ impl Server {
 }
 
 fn valid_document(document: &VisualDocument) -> Result<(), String> {
-    if document.source.len() > MAX_SOURCE_BYTES {
-        return Err("Visual source exceeds 64 KiB".into());
-    }
     if document.id.is_empty()
         || document.id.len() > 96
         || !document
@@ -316,6 +341,13 @@ fn valid_document(document: &VisualDocument) -> Result<(), String> {
         return Err(
             "Visual id must be 1–96 ASCII letters, numbers, underscores, or hyphens".into(),
         );
+    }
+    // A tombstone only carries its id; it removes earlier publications.
+    if document.removed {
+        return Ok(());
+    }
+    if document.source.len() > MAX_SOURCE_BYTES {
+        return Err("Visual source exceeds 64 KiB".into());
     }
     if document.title.chars().count() > 160 {
         return Err("Visual title exceeds 160 characters".into());
@@ -552,13 +584,14 @@ fn serve(mut stream: TcpStream, hub: &Hub) -> Result<(), String> {
     writeln!(stream, "{response}").map_err(|e| e.to_string())
 }
 
-/// Local validation never requires an active session capability.
+/// Local validation never requires an active session capability. The reply is
+/// a compact summary of the tree, never the whole spec.
 pub fn check(source: &str) -> Result<Value, String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err("Visual source exceeds 64 KiB".into());
     }
     let tree = visual::check(source)?;
-    Ok(json!({"ok":true,"tree":tree}))
+    Ok(json!({"ok":true,"summary":visual::summarize(&tree)}))
 }
 
 fn publication_capability(
@@ -611,10 +644,10 @@ fn exchange(endpoint: SocketAddr, wire: &Wire) -> Result<Value, String> {
     Ok(response)
 }
 
-fn publish_with_environment(
-    input: Value,
-    environment: &HashMap<String, String>,
-) -> Result<Value, String> {
+fn document_from_input(
+    input: &Value,
+    require_id: bool,
+) -> Result<(VisualDocument, String), String> {
     if !input.is_object() {
         return Err("Visual input must be an object".into());
     }
@@ -623,45 +656,98 @@ fn publish_with_environment(
             return Err(format!("{field} must be a string"));
         }
     }
+    let request_id = request_id_from(input)?;
     let source = input["source"]
         .as_str()
         .ok_or("source must be a JavaScript string")?;
-    let request_id = input["requestId"]
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
-    if request_id.is_empty() || request_id.len() > 128 {
-        return Err("Request id must contain 1–128 bytes".into());
-    }
-    let document_id = Sha256::digest(request_id.as_bytes())
-        .iter()
-        .take(16)
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let document = VisualDocument {
-        id: input["id"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("visual-{document_id}")),
-        title: input["title"].as_str().unwrap_or("Visual").to_owned(),
-        source: source.to_owned(),
+    let id = match input["id"].as_str() {
+        Some(id) => id.to_owned(),
+        None if require_id => return Err("Provide the id of the visual to update".into()),
+        None => {
+            let document_id = Sha256::digest(request_id.as_bytes())
+                .iter()
+                .take(16)
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            format!("visual-{document_id}")
+        }
     };
+    Ok((
+        VisualDocument {
+            id,
+            title: input["title"].as_str().unwrap_or("Visual").to_owned(),
+            source: source.to_owned(),
+            removed: false,
+        },
+        request_id,
+    ))
+}
+
+fn publish_document(
+    document: VisualDocument,
+    request_id: String,
+    environment: &HashMap<String, String>,
+    with_embed: bool,
+) -> Result<Value, String> {
     valid_document(&document)?;
     let (endpoint, session, token) = publication_capability(environment)?;
-    let embed_line = embed(&document);
     let wire = Wire {
         session,
         token,
         request_id,
-        document: Some(document),
+        document: Some(document.clone()),
         artifact: None,
     };
     let mut response = exchange(endpoint, &wire)?;
-    response["embed"] = json!(embed_line);
-    response["placement"] = json!(
-        "Put the embed line on its own line in your final reply, where this visual belongs. Do not describe or restate the visual around it."
-    );
+    if with_embed && !document.removed {
+        response["embed"] = json!(embed(&document));
+        response["placement"] = json!(
+            "Put the embed line on its own line in your final reply, where this visual belongs. Do not describe or restate the visual around it."
+        );
+    }
     Ok(response)
+}
+
+fn publish_with_environment(
+    input: Value,
+    environment: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let (document, request_id) = document_from_input(&input, false)?;
+    publish_document(document, request_id, environment, true)
+}
+
+/// Update the visual with this id in place; the newest publication wins.
+fn update_with_environment(
+    input: Value,
+    environment: &HashMap<String, String>,
+) -> Result<Value, String> {
+    let (document, request_id) = document_from_input(&input, true)?;
+    publish_document(document, request_id, environment, true)
+}
+
+/// Remove every publication of this id with a tombstone.
+fn remove_with_environment(
+    input: Value,
+    environment: &HashMap<String, String>,
+) -> Result<Value, String> {
+    if !input.is_object() {
+        return Err("Visual input must be an object".into());
+    }
+    if input.get("id").is_some_and(|value| !value.is_string()) {
+        return Err("id must be a string".into());
+    }
+    let request_id = request_id_from(&input)?;
+    let id = input["id"]
+        .as_str()
+        .ok_or("Provide the id of the visual to remove")?
+        .to_owned();
+    let document = VisualDocument {
+        id,
+        title: String::new(),
+        source: String::new(),
+        removed: true,
+    };
+    publish_document(document, request_id, environment, false)
 }
 
 fn request_id_from(input: &Value) -> Result<String, String> {
@@ -778,7 +864,7 @@ pub fn client(args: &[String]) -> Result<Value, String> {
         .filter(|a| !matches!(a.as_str(), "help" | "--help" | "-h"))
     else {
         return Ok(
-            json!({"help":format!("Usage: native-code visual docs\n       native-code visual check|show --input FILE [--title TITLE] [--id ID]\nFILE is JavaScript source, or JSON with source/title/id/requestId. Use - for stdin.\n{DOCUMENTATION}")}),
+            json!({"help":format!("Usage: native-code visual docs\n       native-code visual check|show --input FILE [--title TITLE] [--id ID]\n       native-code visual update --id ID --input FILE [--title TITLE]\n       native-code visual remove --id ID [--request-id ID]\nFILE is JavaScript source, or JSON with source/title/id/requestId. Use - for stdin.\n{DOCUMENTATION}")}),
         );
     };
     if action == "docs" {
@@ -787,8 +873,11 @@ pub fn client(args: &[String]) -> Result<Value, String> {
         }
         return Ok(documentation());
     }
-    if !matches!(action.as_str(), "check" | "show") {
-        return Err("Expected visual docs, visual check or visual show".into());
+    if !matches!(action.as_str(), "check" | "show" | "update" | "remove") {
+        return Err(
+            "Expected visual docs, visual check, visual show, visual update or visual remove"
+                .into(),
+        );
     }
     let mut input = None;
     let mut title = None;
@@ -833,7 +922,11 @@ pub fn client(args: &[String]) -> Result<Value, String> {
             _ => return Err(format!("Unknown visual argument: {arg}")),
         }
     }
-    let mut input = input.ok_or("Pass --input FILE or --json JSON")?;
+    let mut input = match input {
+        Some(input) => input,
+        None if action == "remove" => json!({}),
+        None => return Err("Pass --input FILE or --json JSON".into()),
+    };
     if !input.is_object() {
         return Err("Visual input must be an object".into());
     }
@@ -846,14 +939,15 @@ pub fn client(args: &[String]) -> Result<Value, String> {
     if let Some(request_id) = request_id {
         input["requestId"] = request_id.into();
     }
-    if action == "check" {
-        check(
+    match action.as_str() {
+        "check" => check(
             input["source"]
                 .as_str()
                 .ok_or("source must be a JavaScript string")?,
-        )
-    } else {
-        publish_with_environment(input, &current_environment())
+        ),
+        "show" => publish_with_environment(input, &current_environment()),
+        "update" => update_with_environment(input, &current_environment()),
+        _ => remove_with_environment(input, &current_environment()),
     }
 }
 
@@ -1014,7 +1108,9 @@ fn documentation() -> Value {
         "documentation": DOCUMENTATION,
         "cli": {
             "check": "native-code visual check --input FILE",
-            "show": "native-code visual show --input FILE --title TITLE"
+            "show": "native-code visual show --input FILE --title TITLE",
+            "update": "native-code visual update --id ID --input FILE [--title TITLE]",
+            "remove": "native-code visual remove --id ID"
         }
     })
 }
@@ -1073,8 +1169,14 @@ pub fn tool_definitions() -> Vec<Value> {
     let properties = json!({"source":{"type":"string","description":"JavaScript function body using the native visual SDK"}});
     let mut show_properties = properties.clone();
     show_properties["title"] = json!({"type":"string","maxLength":160});
-    show_properties["id"] = json!({"type":"string","maxLength":96,"description":"Optional document identifier. A new request appends a new visual; reuse requestId to retry a publication."});
+    show_properties["id"] = json!({"type":"string","maxLength":96,"description":"Optional document identifier. A new request appends a new visual; reuse requestId to retry a publication. Reusing an id replaces what the chat shows for it."});
     show_properties["requestId"] = json!({"type":"string","maxLength":128,"description":"Reuse when retrying an uncertain publication"});
+    let mut update_properties = show_properties.clone();
+    update_properties["id"] = json!({"type":"string","maxLength":96,"description":"The id of the visual to update; the newest publication wins in the chat"});
+    let remove_properties = json!({
+        "id": {"type":"string","maxLength":96,"description":"The id of the visual to remove from the chat"},
+        "requestId": {"type":"string","maxLength":128,"description":"Reuse when retrying an uncertain removal"}
+    });
     let artifact_publish = json!({
         "kind": {"type":"string","enum":["document","code","mermaid","visual","image"]},
         "title": {"type":"string","maxLength":200},
@@ -1099,6 +1201,8 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({"name":"visual_docs","description":"Read the native visual SDK reference, examples and styling rules before building an inline chart, diagram or visualizer. Does not publish.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"visual_check","description":"Validate a native visual program and representative controls without publishing. Returns its component tree. Read visual_docs for the SDK reference.","inputSchema":{"type":"object","properties":properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"visual_show","description":"Publish a native visual (chart, stat row, diagram, interactive explainer) inline in this conversation. Use it for data with a trend, comparison or breakdown, and whenever the user asks for a visual. Returns an embed line: put it on its own line in your final reply where the visual belongs, between the sentences it supports. Read visual_docs first; validate with visual_check.","inputSchema":{"type":"object","properties":show_properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
+        json!({"name":"visual_update","description":"Update the visual with this id in this conversation: the newest publication replaces what the chat shows for that id, so a chart or mockup can evolve during the turn. Requires the id visual_show returned. Read visual_docs first; validate with visual_check.","inputSchema":{"type":"object","properties":update_properties,"required":["source","id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
+        json!({"name":"visual_remove","description":"Remove the visual with this id from this conversation. Use it when a visual is no longer wanted; earlier publications of the id stop rendering.","inputSchema":{"type":"object","properties":remove_properties,"required":["id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}}),
         json!({"name":"artifact_docs","description":"Read the native artifacts guide: kinds (document, code, mermaid, visual, image), fields, versions and streaming. Does not publish.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"artifact_publish","description":"Publish a durable native artifact into this conversation: a card appears in the chat and in the Artifacts viewer with version history. Use for reports, guides, code files, Mermaid diagrams, interactive visuals and images the user will revisit. Read artifact_docs for fields.","inputSchema":{"type":"object","properties":artifact_publish,"required":["kind","title","body"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
         json!({"name":"artifact_update","description":"Update one of this thread's artifacts by id: send any changed title, summary, language or body. streaming:true updates the current version in place; streaming:false finalizes it, and a later change creates a new version. Read artifact_docs first.","inputSchema":{"type":"object","properties":artifact_update,"required":["id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
@@ -1122,6 +1226,8 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
                     .ok_or("source must be a JavaScript string".into())
                     .and_then(check),
                 "visual_show" => publish_with_environment(input, environment),
+                "visual_update" => update_with_environment(input, environment),
+                "visual_remove" => remove_with_environment(input, environment),
                 "artifact_docs" => Ok(artifact_documentation()),
                 "artifact_publish" => publish_artifact_input(input, environment, false),
                 "artifact_update" => publish_artifact_input(input, environment, true),
@@ -1283,7 +1389,7 @@ mod tests {
         );
         let response = mcp_response(json!({"id":2,"method":"tools/call","params":{"name":"visual_show","arguments":input()}}), &environment).unwrap();
         assert_eq!(response["result"]["isError"], true);
-        assert_eq!(tool_definitions().len(), 6);
+        assert_eq!(tool_definitions().len(), 8);
         assert_eq!(acp_servers(&environment), json!([]));
     }
 
@@ -1499,5 +1605,137 @@ mod tests {
         assert_eq!(acp[0]["name"], "native_code_visual");
         assert_eq!(acp[0]["env"].as_array().unwrap().len(), 4);
         assert_eq!(mcp_server(&environment).unwrap()["command"], "/test/app");
+    }
+
+    #[test]
+    fn check_returns_a_compact_summary_instead_of_the_tree() {
+        let result =
+            check("return () => visual.column([visual.text('a'), visual.button('Go', () => {})]);")
+                .unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["summary"]["nodes"], 3);
+        assert_eq!(result["summary"]["handlers"], 1);
+        assert!(result["summary"]["kinds"]["button"].is_number());
+        assert!(result.get("tree").is_none());
+        assert!(result.to_string().len() < 512);
+    }
+
+    #[test]
+    fn update_and_remove_require_ids_and_publish_through_the_capability() {
+        let environment = HashMap::new();
+        // Missing ids fail locally, before any capability or network use.
+        assert!(update_with_environment(
+            json!({"source": "return () => visual.text('x');"}),
+            &environment
+        )
+        .unwrap_err()
+        .contains("id"));
+        assert!(remove_with_environment(json!({}), &environment)
+            .unwrap_err()
+            .contains("id"));
+        assert!(remove_with_environment(json!({"id": 4}), &environment)
+            .unwrap_err()
+            .contains("string"));
+
+        let server = Server::start(85).unwrap();
+        let environment = server.environment(std::path::Path::new("/test/app"));
+        let child = environment.clone();
+        let worker = std::thread::spawn(move || {
+            update_with_environment(
+                json!({
+                    "id": "chart-1",
+                    "title": "Updated",
+                    "source": "return () => visual.text('new');",
+                    "requestId": "update-1"
+                }),
+                &child,
+            )
+        });
+        let publication = server
+            .publications
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        let document = publication.document.clone().unwrap();
+        assert_eq!(document.id, "chart-1");
+        assert!(!document.removed);
+        publication
+            .reply
+            .send(Ok(json!({"id":"chart-1","updated":true})))
+            .unwrap();
+        let result = worker.join().unwrap().unwrap();
+        assert_eq!(result["result"]["updated"], true);
+        assert!(result["embed"].as_str().unwrap().contains("visual:chart-1"));
+
+        let child = environment.clone();
+        let worker = std::thread::spawn(move || {
+            remove_with_environment(json!({"id": "chart-1", "requestId": "remove-1"}), &child)
+        });
+        let publication = server
+            .publications
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        let document = publication.document.clone().unwrap();
+        assert_eq!(document.id, "chart-1");
+        assert!(document.removed);
+        assert!(document.source.is_empty());
+        publication
+            .reply
+            .send(Ok(json!({"id":"chart-1","removed":true})))
+            .unwrap();
+        let result = worker.join().unwrap().unwrap();
+        assert_eq!(result["result"]["removed"], true);
+        // A removal carries no embed line.
+        assert!(result.get("embed").is_none());
+        // Retrying the same request id returns the receipt, not a new tombstone.
+        let retry = remove_with_environment(
+            json!({"id": "chart-1", "requestId": "remove-1"}),
+            &environment,
+        )
+        .unwrap();
+        assert_eq!(retry["result"]["removed"], true);
+        assert!(server.drain().is_empty());
+    }
+
+    #[test]
+    fn cli_supports_update_and_remove() {
+        // The CLI reads the process environment; clear any live capability so
+        // the test never publishes into a running session, then restore it.
+        let keys = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABLE];
+        let saved: Vec<_> = keys
+            .iter()
+            .map(|key| (key, std::env::var(key).ok()))
+            .collect();
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        let result = std::panic::catch_unwind(|| {
+            // Validation happens locally; without a capability the error names the session.
+            let error = client(&[
+                "update".into(),
+                "--id".into(),
+                "chart-1".into(),
+                "--json".into(),
+                r#"{"source":"return () => visual.text('x');"}"#.into(),
+            ])
+            .unwrap_err();
+            assert!(error.contains("running Native Code session"));
+            let error = client(&["remove".into(), "--id".into(), "chart-1".into()]).unwrap_err();
+            assert!(error.contains("running Native Code session"));
+            let error = client(&[
+                "update".into(),
+                "--json".into(),
+                r#"{"source":"return () => visual.text('x');"}"#.into(),
+            ])
+            .unwrap_err();
+            assert!(error.contains("id"));
+            assert!(client(&["remove".into(), "--bogus".into()]).is_err());
+            assert!(client(&["bogus".into()]).is_err());
+        });
+        for (key, value) in saved {
+            if let Some(value) = value {
+                std::env::set_var(key, value);
+            }
+        }
+        result.unwrap();
     }
 }
