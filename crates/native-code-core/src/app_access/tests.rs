@@ -269,6 +269,7 @@ fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
         projects: vec!["/work/other".into(), "/work/repo".into()],
         ..Default::default()
     };
+    let root = Path::new("/data/monos");
     let answer = format!(
         "Findings:\r\n{}THE CONCLUSION",
         "line of detail\r\n".repeat(1500)
@@ -299,7 +300,10 @@ fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
         let session = store.create("codex", "/work/repo").unwrap();
         store.write_rows(session.id, 0, &transcript.rows).unwrap();
         let rows = store.load(session.id).unwrap().rows;
-        let call = read_call(session.id, mono.session_project(&session.cwd).as_deref());
+        let call = read_call(
+            session.id,
+            mono.session_project(root, &session.cwd).as_deref(),
+        );
         let report = completion_report(&rows, TurnEnd::Unknown, call.as_ref(), 12000);
         assert!(report.chars().count() <= 12000);
         let (marker, tail) = report.split_once("\n\n").unwrap();
@@ -313,7 +317,7 @@ fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
         let mut input: Value = serde_json::from_str(json).unwrap();
         // The host's path: validate, resolve the Mono project, filter by cwd.
         crate::mono::api::validate("sessions.read", &input).unwrap();
-        let project = mono.project(input["project"].as_str()).unwrap();
+        let project = mono.project(root, input["project"].as_str()).unwrap();
         assert!(store
             .sessions()
             .unwrap()
@@ -333,9 +337,9 @@ fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
         assert_eq!(format!("{cut}{tail}"), expected, "shared store: {shared}");
     }
     // A session outside the Mono's projects can't be read, so no call is offered.
-    assert_eq!(mono.session_project("/elsewhere"), None);
+    assert_eq!(mono.session_project(root, "/elsewhere"), None);
     assert_eq!(
-        mono.session_project("repo"),
+        mono.session_project(root, "repo"),
         None,
         "a name match isn't the session's cwd"
     );

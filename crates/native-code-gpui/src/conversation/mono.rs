@@ -42,7 +42,7 @@ fn greeting_suggestions(mono: &Mono) -> Vec<String> {
     }) {
         suggestions.push(format!("Summarize what's happening in {project}"));
     } else {
-        suggestions.push("How do I give you a project to work on?".into());
+        suggestions.push("What can you do in your workspace?".into());
     }
     suggestions.push("What can you do?".into());
     suggestions.push("Help me plan a task".into());
@@ -117,6 +117,14 @@ impl Conversation {
     #[cfg(test)]
     pub(crate) fn mono_set_stopping(&mut self, stopping: bool) {
         self.stopping = stopping;
+    }
+    pub(crate) fn mono_history_ready(&self) -> bool {
+        self.history_ready()
+    }
+    /// Whether the last settled turn succeeded, with its status text for an
+    /// actionable delegation failure when it did not.
+    pub(crate) fn mono_outcome_status(&self) -> (bool, String) {
+        (self.status == "Ready", self.status.clone())
     }
     pub(crate) fn mono_external_pending(&self) -> bool {
         self.mono_ui.external.is_some()
@@ -271,7 +279,18 @@ impl Conversation {
         self.settings.mono_sent_at = message.sent_at;
         self.settings.internal_message = message.internal;
         self.settings.attachments = message.attachments.iter().map(PathBuf::from).collect();
-        self.launch_prompt(message.text.clone(), cx);
+        let prompt = match &message.delegation {
+            Some(delegation) if delegation.is_reply => format!(
+                "[Bot delegation reply from {}]\n{} answered the message you delegated through Native Code. Integrate this reply for the user; do not relay it back automatically.\n\n{}",
+                delegation.from.name, delegation.from.name, message.text
+            ),
+            Some(delegation) => format!(
+                "[Bot delegation from {}]\n{} (another Bot) sent you this message through Native Code's monos.send. Answer it directly and concisely; your final reply is delivered back to {} automatically. Delegate back only if the work truly needs it.\n\n{}",
+                delegation.from.name, delegation.from.name, delegation.from.name, message.text
+            ),
+            None => message.text.clone(),
+        };
+        self.launch_prompt(prompt, cx);
         true
     }
     pub(crate) fn mono_rows<'a>(&self, cx: &'a App) -> &'a [native_code_core::transcript::Row] {
@@ -359,6 +378,25 @@ impl Conversation {
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
+        self.mono_post_inner(role, text, true, cx)
+    }
+    /// Appends a card row without emitting `SessionChanged`, so Monos can
+    /// reconcile delegation cards while dispatching without re-entering
+    /// `chat_changed`. The transcript and store are updated like `mono_post`.
+    pub(crate) fn mono_append_card(
+        &mut self,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.mono_post_inner("mono-card", value.to_string(), false, cx)
+    }
+    fn mono_post_inner(
+        &mut self,
+        role: &str,
+        text: String,
+        emit: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if !self.history_ready() {
             self.load(cx);
             return Err("Conversation history is loading; retry the report when ready".into());
@@ -387,7 +425,9 @@ impl Conversation {
         self.transcript
             .update(cx, |t, cx| t.patch(at, posted.rows, cx));
         self.summary.has_messages = true;
-        cx.emit(SessionChanged);
+        if emit {
+            cx.emit(SessionChanged);
+        }
         cx.notify();
         Ok(())
     }
@@ -698,7 +738,7 @@ impl Conversation {
                         .child(crate::primitives::skeleton("mono-greeting-skeleton-b", 216., 12.)))
                 })
                 .when(!self.loading, |d| {
-                    let copy = div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))});
+                    let copy = div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"I work in my own workspace. Ask me anything, or add projects in my settings when you want me in a repo.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))});
                     // Suggestion chips prefill the composer, ready to send.
                     let suggestions = div()
                         .mt_4()
@@ -846,7 +886,11 @@ impl Conversation {
                                                     .text_size(px(13.))
                                                     .text_color(content(0.6))
                                                     .child(if message.internal {
-                                                        "Completion update".into()
+                                                        message
+                                                            .delegation
+                                                            .as_ref()
+                                                            .map(|delegation| delegation.label())
+                                                            .unwrap_or_else(|| "Completion update".into())
                                                     } else {
                                                         message.text.clone()
                                                     })
@@ -1655,8 +1699,8 @@ mod tests {
         assert!(
             suggestions
                 .iter()
-                .any(|suggestion| suggestion.contains("project")),
-            "without projects the chips explain how to add one: {suggestions:?}"
+                .any(|suggestion| suggestion.contains("workspace")),
+            "without projects the chips point at its own workspace: {suggestions:?}"
         );
         mono.projects = vec!["/work/atlas-app".into()];
         let suggestions = greeting_suggestions(&mono);

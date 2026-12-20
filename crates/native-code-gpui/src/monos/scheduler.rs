@@ -1585,9 +1585,12 @@ impl Monos {
             .unwrap_or_else(|| "codex".into());
         let store = self.store.clone();
         let target = id.to_string();
+        let workspace = mono::workspace(&self.root, &mono.id);
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
-            let cwd = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            let cwd = workspace.to_string_lossy().into_owned();
+            std::fs::create_dir_all(&workspace)
+                .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
             let mut s = db.create(&provider, &cwd)?;
             s.title = format!("{} · {}", mono.label(), name);
             db.title(s.id, &s.title)?;
@@ -1670,6 +1673,7 @@ impl Monos {
                             internal: true,
                             error: None,
                             attachments: Vec::new(),
+                            delegation: None,
                         };
                         view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
                     }
@@ -1703,6 +1707,7 @@ impl Monos {
                 internal: true,
                 error: None,
                 attachments: Vec::new(),
+                delegation: None,
             };
             view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
             return;
