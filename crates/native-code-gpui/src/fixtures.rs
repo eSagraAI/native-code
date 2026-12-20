@@ -120,6 +120,7 @@ pub(crate) fn visuals() -> Transcript {
             id: id.into(),
             title: title.into(),
             source: source.into(),
+            removed: false,
         };
         transcript.begin("visual");
         transcript.append(&serde_json::to_string(&document).unwrap());
@@ -185,6 +186,7 @@ pub(crate) fn visual_story() -> Transcript {
             id: id.into(),
             title: title.into(),
             source: source.into(),
+            removed: false,
         };
         let input = serde_json::json!({"title": title, "source": source}).to_string();
         transcript.begin("tool");

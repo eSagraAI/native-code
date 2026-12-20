@@ -191,6 +191,7 @@ mod tests {
             id: id.into(),
             title: "Interactive result".into(),
             source: "return () => visual.text('Ready');".into(),
+            removed: false,
         }
     }
 

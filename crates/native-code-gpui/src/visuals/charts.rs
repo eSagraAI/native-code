@@ -12,7 +12,7 @@ use gpui::{
     AnyElement, App, Bounds, FontWeight, Hsla, IntoElement, Pixels, SharedString, Window, canvas,
     div, point, prelude::*, px,
 };
-use native_code_core::visual::{ChartKind, Series, Slice, ThemeColor};
+use native_code_core::visual::{ChartKind, PointSeries, Series, Slice, ThemeColor};
 
 /// Axis type: the shared mono caption.
 fn axis() -> Label {
@@ -112,7 +112,8 @@ fn cartesian(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let bars = matches!(kind, ChartKind::Bar);
+    let bars = matches!(kind, ChartKind::Bar | ChartKind::StackedBar);
+    let stacked = matches!(kind, ChartKind::StackedBar);
     let count = series
         .iter()
         .map(|s| s.values.len())
@@ -122,8 +123,24 @@ fn cartesian(
     if count == 0 {
         return;
     }
-    let values = series.iter().flat_map(|s| s.values.iter().copied());
-    let scale = Scale::nice(values, !matches!(kind, ChartKind::Line));
+    // A stacked bar's height is its categories' sum, so the scale reads sums.
+    let scale = if stacked {
+        Scale::nice(
+            (0..count).map(|i| {
+                series
+                    .iter()
+                    .filter_map(|s| s.values.get(i))
+                    .copied()
+                    .sum::<f64>()
+            }),
+            true,
+        )
+    } else {
+        Scale::nice(
+            series.iter().flat_map(|s| s.values.iter().copied()),
+            !matches!(kind, ChartKind::Line),
+        )
+    };
     let ticks = scale.ticks();
     let tick_labels: Vec<String> = ticks.iter().map(|t| scale.label(*t)).collect();
     let longest = tick_labels.iter().map(|l| l.len()).max().unwrap_or(1) as f32;
@@ -228,15 +245,29 @@ fn cartesian(
                 content(0.04),
             ));
         }
-        bar_marks(
-            series, count, &scale, &grid, band, hovered, motion, window, cx,
-        );
+        if stacked {
+            stacked_marks(
+                series, count, &scale, &grid, band, hovered, motion, window, cx,
+            );
+        } else {
+            bar_marks(
+                series, count, &scale, &grid, band, hovered, motion, window, cx,
+            );
+        }
         if let Some(i) = hovered {
-            let peak = series
-                .iter()
-                .filter_map(|s| s.values.get(i))
-                .copied()
-                .fold(f64::MIN, f64::max);
+            let peak = if stacked {
+                series
+                    .iter()
+                    .filter_map(|s| s.values.get(i))
+                    .copied()
+                    .sum()
+            } else {
+                series
+                    .iter()
+                    .filter_map(|s| s.values.get(i))
+                    .copied()
+                    .fold(f64::MIN, f64::max)
+            };
             readout(
                 &title(i),
                 &rows(i),
@@ -434,6 +465,68 @@ fn bar_marks(
             cx,
         );
     }
+}
+
+/// Stacked bars: each category's series accumulate from the axis, sharing one
+/// column instead of sitting side by side.
+#[allow(clippy::too_many_arguments)]
+fn stacked_marks(
+    series: &[Series],
+    count: usize,
+    scale: &Scale,
+    grid: &Grid,
+    band: f32,
+    hovered: Option<usize>,
+    motion: Motion,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let plot_h = grid.rows as f32 * CELL;
+    let wide = ((band * 0.7).min(MAX_BAR) / CELL).round().max(1.) as i32;
+    let row_of = |v: f64| ((scale.depth(v) * plot_h) / CELL).round() as i32;
+    let zero = row_of(scale.min.max(0.).min(scale.max));
+    // Per category, the row span of each series' segment; and the category
+    // each column belongs to.
+    let mut categories: Vec<Vec<(i32, i32, usize)>> = Vec::with_capacity(count);
+    let mut columns: Vec<Option<usize>> = vec![None; grid.cols.max(0) as usize];
+    for i in 0..count {
+        let rise = motion.at((i as f32 * 30.).min(360.), 700., window, cx);
+        let start = ((band * (i as f32 + 0.5)) / CELL - wide as f32 / 2.).round() as i32;
+        for col in start..start + wide {
+            if let Some(slot) = columns.get_mut(col as usize) {
+                *slot = Some(i);
+            }
+        }
+        let edge = |v: f64| zero + ((row_of(v) - zero) as f32 * rise).round() as i32;
+        let mut segments = Vec::new();
+        let mut cumulative = 0f64;
+        for (j, s) in series.iter().enumerate() {
+            let Some(value) = s.values.get(i) else {
+                continue;
+            };
+            let before = cumulative;
+            cumulative += *value;
+            let (a, b) = (edge(before), edge(cumulative));
+            segments.push((a.min(b), a.max(b), j));
+        }
+        categories.push(segments);
+    }
+    let colors: Vec<Hsla> = series.iter().map(|s| color(&s.color)).collect();
+    let fade = (grid.rows as f32 * BAR_FADE).max(1.);
+    grid.paint(window, |col, row| {
+        let category = columns.get(col as usize).copied().flatten()?;
+        let (top, _, j) = categories
+            .get(category)?
+            .iter()
+            .find(|(top, bottom, _)| row >= *top && row < *bottom)
+            .copied()?;
+        let depth = (row - top) as f32;
+        let mut tone = BAR_LEVEL - (BAR_LEVEL - BAR_FLOOR) * (depth / fade).min(1.);
+        if hovered == Some(category) {
+            tone = 0.5 + tone * 0.5;
+        }
+        (row == top || inked(col, row, tone)).then_some(colors[j])
+    });
 }
 
 /// The sparkline under a stat: a line over bands that step lighter downward.
@@ -1049,5 +1142,126 @@ mod tests {
         assert_eq!(super::split_delta("-3"), Some(("-3", "")));
         assert_eq!(super::split_delta("requests per day"), None);
         assert_eq!(super::split_delta("+ more"), None);
+    }
+}
+
+/// A scatter plot: each series' `[x, y]` points as markers over shared axes.
+pub(super) fn scatter(
+    series: Vec<PointSeries>,
+    height: f32,
+    motion: Motion,
+    id: SharedString,
+) -> AnyElement {
+    let legend = (series.len() > 1).then(|| {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_x_4()
+            .gap_y_1()
+            .children(series.iter().map(|s| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.))
+                    .font_family(crate::fonts::mono())
+                    .text_color(content(0.6))
+                    .child(swatch(color(&s.color)))
+                    .child(s.label.clone())
+            }))
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            hoverable(id).w_full().h(px(height)).child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                            scatter_marks(&series, bounds, motion, window, cx)
+                        })
+                    },
+                )
+                .size_full(),
+            ),
+        )
+        .children(legend)
+        .into_any_element()
+}
+
+fn scatter_marks(
+    series: &[PointSeries],
+    bounds: Bounds<Pixels>,
+    motion: Motion,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let xs: Vec<f64> = series
+        .iter()
+        .flat_map(|s| s.points.iter().map(|p| p[0]))
+        .collect();
+    let ys: Vec<f64> = series
+        .iter()
+        .flat_map(|s| s.points.iter().map(|p| p[1]))
+        .collect();
+    if xs.is_empty() {
+        return;
+    }
+    let x_scale = Scale::nice(xs, false);
+    let y_scale = Scale::nice(ys, false);
+    let width = bounds.size.width.as_f32();
+    let height = bounds.size.height.as_f32();
+    let (left, top, bottom) = (38., 8., 20.);
+    let plot_w = (width - left - 8.).max(10.);
+    let plot_h = (height - top - bottom).max(10.);
+    let origin = bounds.origin + point(px(left), px(top));
+    let span = |scale: &Scale| (scale.max - scale.min).max(f64::EPSILON);
+    let x_of = |v: f64| ((v - x_scale.min) / span(&x_scale)) as f32 * plot_w;
+    let y_of = |v: f64| plot_h - ((v - y_scale.min) / span(&y_scale)) as f32 * plot_h;
+    for tick in y_scale.ticks() {
+        let y = y_of(tick).round();
+        window.paint_quad(gpui::fill(
+            Bounds::new(
+                origin + point(px(0.), px(y)),
+                gpui::size(px(plot_w), px(1.)),
+            ),
+            content(0.07),
+        ));
+        axis().paint(
+            &y_scale.label(tick),
+            origin + point(px(-6.), px(y)),
+            Align::Right,
+            window,
+            cx,
+        );
+    }
+    for tick in x_scale.ticks() {
+        axis().paint(
+            &x_scale.label(tick),
+            origin + point(px(x_of(tick).round()), px(plot_h + 13.)),
+            Align::Center,
+            window,
+            cx,
+        );
+    }
+    // Points arrive left to right, like the line charts draw in.
+    let reach = motion.at(0., 700., window, cx) * plot_w;
+    for s in series {
+        let tint = color(&s.color);
+        for p in &s.points {
+            let x = x_of(p[0]);
+            if x > reach {
+                continue;
+            }
+            marker(
+                window,
+                origin + point(px(x), px(y_of(p[1]))),
+                2. * CELL,
+                tint,
+            );
+        }
     }
 }

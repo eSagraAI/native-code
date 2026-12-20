@@ -204,6 +204,7 @@ impl ArtifactBody {
                     id: format!("artifact-{}", sanitize_id(id)),
                     title: "Artifact visual".into(),
                     source: body.to_owned(),
+                    removed: false,
                 };
                 let visual = cx.new(|cx| {
                     let mut view = crate::visuals::VisualView::new(document, cx);

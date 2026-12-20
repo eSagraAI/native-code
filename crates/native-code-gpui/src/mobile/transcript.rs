@@ -944,6 +944,7 @@ mod tests {
             id: "phone-example".into(),
             title: "Capacity explorer".into(),
             source: "return () => visual.text('Example');".into(),
+            removed: false,
         };
         let rows = vec![
             row("user", "Show capacity"),

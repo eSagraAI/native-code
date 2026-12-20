@@ -91,6 +91,25 @@ impl VisualRuntime {
         self.call("dispatch", Some((handler, &payload)))
     }
 
+    /// Reapply a bounded event log after the initial render so a reloaded view
+    /// recovers the state the user chose. Events name the control by its tree
+    /// path ("root/2/0"), not by handler id, because handlers are re-registered
+    /// on every render. Each event is validated against the current tree like a
+    /// live one; a stale log simply stops replaying.
+    pub fn replay(&mut self, events: &[(String, serde_json::Value)]) -> Result<Node, String> {
+        let mut tree = self.render()?;
+        for (path, value) in events.iter().take(64) {
+            let Some(handler) = handler_at(&tree, path).map(str::to_owned) else {
+                break;
+            };
+            match self.dispatch(&handler, value.clone()) {
+                Ok(next) => tree = next,
+                Err(_) => break,
+            }
+        }
+        Ok(tree)
+    }
+
     fn call(&mut self, method: &str, event: Option<(&str, &str)>) -> Result<Node, String> {
         if self.stopped {
             return Err("Visual stopped after an execution error; reload it to continue".into());
@@ -130,7 +149,10 @@ fn validate_event(node: &Node, id: &str, value: &serde_json::Value) -> Option<Re
         Node::Column { children, .. }
         | Node::Row { children, .. }
         | Node::Grid { children, .. }
-        | Node::Card { children, .. } => {
+        | Node::Card { children, .. }
+        | Node::Section { children, .. }
+        | Node::Collapsible { children, .. }
+        | Node::Mockup { children, .. } => {
             return children
                 .iter()
                 .find_map(|child| validate_event(child, id, value));
@@ -143,11 +165,17 @@ fn validate_event(node: &Node, id: &str, value: &serde_json::Value) -> Option<Re
             }
             value.is_null()
         }
-        Node::Toggle { handler, .. } if handler == id => value.is_boolean(),
+        Node::Send { handler, .. } if handler == id => value.is_null(),
+        Node::Toggle { handler, .. } | Node::Checkbox { handler, .. } if handler == id => {
+            value.is_boolean()
+        }
         Node::Input { handler, .. } if handler == id => {
             value.as_str().is_some_and(|s| s.len() <= 4096)
         }
         Node::Select {
+            handler, options, ..
+        } if handler == id => value.as_u64().is_some_and(|v| v < options.len() as u64),
+        Node::Radio {
             handler, options, ..
         } if handler == id => value.as_u64().is_some_and(|v| v < options.len() as u64),
         Node::Tabs {
@@ -192,7 +220,10 @@ fn collect_probes(node: &Node, probes: &mut Vec<(String, serde_json::Value)>) {
         Node::Column { children, .. }
         | Node::Row { children, .. }
         | Node::Grid { children, .. }
-        | Node::Card { children, .. } => {
+        | Node::Card { children, .. }
+        | Node::Section { children, .. }
+        | Node::Collapsible { children, .. }
+        | Node::Mockup { children, .. } => {
             for child in children {
                 collect_probes(child, probes);
             }
@@ -202,9 +233,18 @@ fn collect_probes(node: &Node, probes: &mut Vec<(String, serde_json::Value)>) {
             disabled: false,
             ..
         } => probes.push((handler.clone(), json!(null))),
-        Node::Toggle { handler, value, .. } => probes.push((handler.clone(), json!(!value))),
+        Node::Send { handler, .. } => probes.push((handler.clone(), json!(null))),
+        Node::Toggle { handler, value, .. } | Node::Checkbox { handler, value, .. } => {
+            probes.push((handler.clone(), json!(!value)))
+        }
         Node::Input { handler, value, .. } => probes.push((handler.clone(), json!(value))),
         Node::Select {
+            handler,
+            options,
+            selected,
+            ..
+        } => probes.push((handler.clone(), json!((selected + 1) % options.len()))),
+        Node::Radio {
             handler,
             options,
             selected,
@@ -223,6 +263,42 @@ fn collect_probes(node: &Node, probes: &mut Vec<(String, serde_json::Value)>) {
             probes.push((handler.clone(), json!(max)));
         }
         _ => {}
+    }
+}
+
+/// The current handler of the interactive control at a tree path such as
+/// "root/2/0", where each segment after `root` is a child index. Layout
+/// containers pass through; any other node ends the walk.
+pub fn handler_at<'a>(node: &'a Node, path: &str) -> Option<&'a str> {
+    let mut parts = path.split('/');
+    if parts.next() != Some("root") {
+        return None;
+    }
+    let mut current = node;
+    for part in parts {
+        let index = part.parse::<usize>().ok()?;
+        current = match current {
+            Node::Column { children, .. }
+            | Node::Row { children, .. }
+            | Node::Grid { children, .. }
+            | Node::Card { children, .. }
+            | Node::Section { children, .. }
+            | Node::Collapsible { children, .. }
+            | Node::Mockup { children, .. } => children.get(index)?,
+            _ => return None,
+        };
+    }
+    match current {
+        Node::Button { handler, .. }
+        | Node::Toggle { handler, .. }
+        | Node::Input { handler, .. }
+        | Node::Select { handler, .. }
+        | Node::Slider { handler, .. }
+        | Node::Tabs { handler, .. }
+        | Node::Checkbox { handler, .. }
+        | Node::Radio { handler, .. }
+        | Node::Send { handler, .. } => Some(handler),
+        _ => None,
     }
 }
 

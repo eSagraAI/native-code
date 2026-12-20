@@ -6,6 +6,7 @@ fn document(source: &str) -> VisualDocument {
         id: "native-test".into(),
         title: "Native visual".into(),
         source: source.into(),
+        removed: false,
     }
 }
 fn first_text(node: &Option<Node>) -> &str {
