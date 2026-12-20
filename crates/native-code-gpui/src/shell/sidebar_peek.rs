@@ -128,8 +128,11 @@ impl Shell {
 
     fn peek_contains(&self, position: Point<Pixels>) -> bool {
         let (x, y) = (position.x.as_f32(), position.y.as_f32());
-        x >= PEEK_INSET
-            && x <= PEEK_INSET + self.workspace.sidebar_width
+        // The Focused layout's icon rail always heads the chrome, so the
+        // peeked column slides out from behind its right edge.
+        let rail = self.icon_rail_drawn_width();
+        x >= rail + PEEK_INSET
+            && x <= rail + PEEK_INSET + self.workspace.sidebar_width
             && y >= TITLE_BAR_HEIGHT
             && y <= self.viewport_height - PEEK_INSET
     }
@@ -151,8 +154,12 @@ impl Shell {
     }
 
     fn peek_pointer(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let edge =
-            event.position.x.as_f32() <= PEEK_EDGE && event.position.y.as_f32() > TITLE_BAR_HEIGHT;
+        // With the icon rail present the window's left edge belongs to it;
+        // the peek edge is the strip just past the rail's right boundary.
+        let rail = self.icon_rail_drawn_width();
+        let edge = event.position.x.as_f32() >= rail
+            && event.position.x.as_f32() <= rail + PEEK_EDGE
+            && event.position.y.as_f32() > TITLE_BAR_HEIGHT;
         if edge && event.pressed_button.is_none() {
             self.set_peek(true, cx);
             return;
@@ -280,7 +287,9 @@ impl Shell {
             // Closing, it lets the pointer through to the workspace.
             .when(self.peek_open(), |d| d.occlude())
             .absolute()
-            .left(px(PEEK_INSET - PEEK_DRIFT * (1. - progress)))
+            .left(px(
+                self.icon_rail_drawn_width() + PEEK_INSET - PEEK_DRIFT * (1. - progress)
+            ))
             .top(px(TITLE_BAR_HEIGHT))
             .bottom(px(PEEK_INSET))
             .w(px(self.workspace.sidebar_width))
