@@ -16,6 +16,22 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Memoria de Bots: estructura e índice FTS5 (2026-12-20)
+
+Memoria local-first con Markdown + metadatos, búsqueda híbrida derivada en
+SQLite FTS5, guardas de escritura y tools de memoria ampliadas.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** tras formatear. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK**. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (corregidos `collapsible_match`, `manual_range_contains`, y `importance`/`pin` en la validación de `api.rs`). |
+| Tests core completos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev` | **OK** — 921 passed, 0 failed, 2 ignored. |
+| Tests GPUI dirigidos | `cargo test … -p native-code-gpui --profile native-dev -- monos::` y `memory_actions_carry_metadata_pin_fit_and_ranked_search` | **OK** — 70 passed en el filtro; el test de memoria (validación numérica/booleana) corregido y en verde (1 passed). |
+
+No se reejecutó la suite completa de GPUI en esta pasada tras los ajustes de
+validación.
+
 ## Email: rendimiento, imágenes, avatares y diseño (2026-12-20)
 
 Optimización a fondo del módulo de Email (`crates/native-code-core/src/email/`
