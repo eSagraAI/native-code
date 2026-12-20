@@ -35,6 +35,9 @@ pub(crate) struct Preferences {
     /// Email tools exposed to agents by default (opt-in: read-only tools plus
     /// draft saving; no tool ever sends mail).
     pub email_enabled: bool,
+    /// Connected-app tools exposed to agents by default (opt-in: reaches the
+    /// user's external apps through Composio or direct MCP).
+    pub connectors_enabled: bool,
     /// Cua Driver permission mode: "standard" or "bounded".
     pub computer_permission_mode: String,
     /// Non-intrusive background-only mode: no focus steal, real pointer or
@@ -175,6 +178,7 @@ impl Default for Preferences {
             sandbox_enabled: true,
             vault_enabled: false,
             email_enabled: false,
+            connectors_enabled: false,
             computer_permission_mode: "standard".into(),
             computer_background_only: true,
             computer_use_preview: true,

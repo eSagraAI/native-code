@@ -16,6 +16,73 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Conectores (apps conectadas) (2026-12-20)
+
+Sobre `dev` (`f88965c`) en `nc/native-7136910797608742-1797790445857`, Windows
+10/11 x64, Rust 1.100.1, Node 24.22.3. Implementación nueva sin tocar el perfil
+real del usuario: los tests usan directorios temporales, Vault con passphrase de
+fixture, transporte Composio simulado y binarios/entorno falsos; no se usaron
+credenciales reales de Composio, GitHub ni Google y no se abrió ningún
+navegador.
+
+**Cambios.**
+- **Core (`crates/native-code-core/src/connectors/`):** catálogo curado (34
+  apps), `ComposioClient` REST v3.1 aislado tras `HttpTransport` (`ureq` real +
+  `MockTransport` + test loopback), flujo OAuth `POST /tool_router/session` +
+  `POST /tool_router/session/{id}/link`, listado/borrado de connected accounts,
+  búsqueda acotada (`GET /tools`) y ejecución (`POST /tools/execute/{slug}` con
+  `version: latest`), errores accionables y redacción de la API key. Detección
+  directa inyectable: GitHub por entorno o `gh auth token`; Google Workspace
+  por `GOOGLE_OAUTH_CLIENT_ID/SECRET`, `GOOGLE_CLIENT_SECRET_PATH` o
+  `~/.config/workspace-mcp/client_secret.json` + `uvx`, con ADC/`gcloud`
+  informados. `ConnectorsService` global guarda la API key en el Vault
+  (`Composio API key`), persiste solo preferencias de backend y resuelve
+  fallback Auto/Direct/Composio. Tools `connectors_docs/list/search/execute/
+  connect/test/set_backend` con confirmación obligatoria (`confirm: true`) para
+  acciones de escritura/envío/borrado y bloqueo de ejecución Composio en apps
+  servidas por MCP directo.
+- **Bridge e inyección (`connectors_bridge.rs`, `provider.rs`,
+  `provider/acp.rs`, `runtime.rs`, `main.rs`):** MCP stdio `connectors-mcp`
+  (`native_code_connectors`), CLI `native-code connectors ...`, entorno efímero
+  con descriptores directos sin secretos + variables referenciadas, helpers
+  Claude (`${VAR}` en `--mcp-config`), Codex (`bearer_token_env_var`/
+  `env_vars`) y ACP (HTTP/stdio), `cli_hint` para Pi/Omp/OpenCode. Capacidad
+  `Connectors` opt-in en `capabilities.rs` (global/hilo/Bot) y preferencia
+  `connectors_enabled`.
+- **UI (`settings/pages/connectors.rs`, `settings/model.rs`):** Settings →
+  Connectors con interruptor, campo de API key enmascarado y guardado en Vault,
+  detección directa, buscador, filtro por categoría, tarjetas con estado y
+  backend, selector Auto/Direct MCP/Composio y acciones Conectar/Desconectar/
+  Probar; icono `share`; `connectors` añadido a la búsqueda de Settings.
+- **Docs:** `docs/CONNECTORS.md` (APIs y fuentes web consultadas, seguridad,
+  límites), `ARCHITECTURE.md`, `CHANGELOG.md` y esta sección.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.1, Node 24.22.3):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets` | **OK** (core + gpui, todos los targets). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets -- -D warnings` | **OK** (exit 0). |
+| Tests core conectores | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core connectors` | **OK** — 31 passed, 0 failed (catálogo, HTTP mock + loopback, Composio, detección directa con `gh`/`uvx`/`gcloud` falsos, Vault, servicio/fallback, bridge/inyección, tools e integración). |
+| Tests capacidades | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core capabilities` | **OK** — 5 passed, 0 failed (incluye precedencia hilo → Bot → global con `Connectors`). |
+| Menú de herramientas del hilo | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml thread_tools` | **OK** — 3 passed, 0 failed (interruptor de Connectors incluido). |
+| Tests UI Settings | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml settings::layout_tests` | **OK** — 7 passed, 0 failed (2 nuevos de Connectors: página, toggle, campo clave, detección, tarjetas, filtro, estados, backend y acciones). |
+| Suite core completa | `cargo test --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core` | **1024 passed, 1 failed, 2 ignored** — el fallo (`browser_bridge::tests::capability_routes_tools_and_rejects_wrong_session_or_token`, «expression is required») es ajeno y preexistente; en aislamiento pasa (1 passed). |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones (archivos obligatorios, versión, sin workflows, includes, enlaces Markdown y secretos). |
+| Verificación visual / arranque aislado | `native-code.exe --dev-data --fixture` con `NATIVE_CODE_DATA_DIR` temporal propio (PID propio, detenido tras 5 s) y después `--dev-data --check-data` | **Parcial** — el proceso arrancó y permaneció vivo 5 s, creó `<data>/connectors`, `<data>/vault`, `<data>/sandbox`, `<data>/browser`, `<data>/computer` y `<data>/email`; `--check-data` salió 0 con 1 sesión de fixture. No se inspeccionó visualmente la página en pantalla; la UI se cubre con los tests GPUI dirigidos. Perfil real no tocado. |
+
+**No ejecutado / límites.**
+- Sin credenciales reales de Composio, GitHub ni Google: no se validó el flujo
+  OAuth real ni la ejecución real de acciones contra las APIs externas; todo se
+  probó con mocks HTTP, loopback y binarios/entorno falsos.
+- `workspace-mcp` directo requiere `uvx` y cliente OAuth de Google Cloud; ADC
+  solo se detecta e informa.
+- La confirmación de acciones destructivas/envío es de dos pasos
+  (`CONFIRMATION REQUIRED` → `confirm: true`), no un formulario modal nativo.
+- La suite GPUI completa no se ejecutó por tiempo; se ejecutaron los módulos
+  dirigidos tocados (Settings y menú de herramientas del hilo).
+
 ## F5 — Releases, instalador NSIS y auto-update propio (2026-12-20)
 
 Sobre `dev` (`c81b61c`) en `nc/native-4808703632506515-1797777330782`, Windows

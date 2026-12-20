@@ -530,6 +530,7 @@ impl Shell {
                 sandbox: self.workspace.preferences.sandbox_enabled,
                 vault: self.workspace.preferences.vault_enabled,
                 email: self.workspace.preferences.email_enabled,
+                connectors: self.workspace.preferences.connectors_enabled,
             },
         );
         native_code_core::computer::configure_global(native_code_core::computer::ComputerConfig {
