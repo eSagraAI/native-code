@@ -667,7 +667,7 @@ impl Protocol {
                             return Ok(events);
                         }
                         let (policy, _, sandbox, reviewer) = self.codex_access();
-                        let mut params = json!({"threadId":id,"input":self.request.codex_input(),
+                        let mut params = json!({"threadId":id,"input":self.request.codex_input()?,
                             "approvalPolicy":policy,"sandboxPolicy":sandbox,"approvalsReviewer":reviewer});
                         if let Some(effort) = &self.request.settings.effort {
                             params["effort"] = effort.clone().into();

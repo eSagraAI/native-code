@@ -585,18 +585,29 @@ fn parts(request: &Request) -> Result<Vec<Value>, String> {
         parts.push(json!({"type":"text","text":request.prompt}));
     }
     for path in &request.settings.attachments {
-        let mime = crate::composer::image_mime(path)
-            .map(str::to_owned)
-            .or_else(|| {
-                std::fs::read(path)
-                    .ok()
-                    .filter(|bytes| !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok())
-                    .map(|_| "text/plain".into())
-            });
-        if let Some(mime) = mime {
+        let filename = path.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(mime) = crate::composer::image_mime(path) {
+            if crate::composer::direct_image_mime(path).is_some() {
+                let file = url::Url::from_file_path(path)
+                    .map_err(|_| "OpenCode attachment path must be absolute")?;
+                parts.push(
+                    json!({"type":"file","mime":mime,"filename":filename,"url":file.as_str()}),
+                );
+            } else {
+                let image = crate::composer::image_payload(path)?
+                    .ok_or_else(|| format!("{} is not a readable image", path.display()))?;
+                let url = format!("data:{};base64,{}", image.mime, image.base64);
+                parts.push(json!({"type":"file","mime":image.mime,"filename":filename,"url":url}));
+            }
+        } else if std::fs::read(path)
+            .ok()
+            .is_some_and(|bytes| !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok())
+        {
             let file = url::Url::from_file_path(path)
                 .map_err(|_| "OpenCode attachment path must be absolute")?;
-            parts.push(json!({"type":"file","mime":mime,"filename":path.file_name().unwrap_or_default().to_string_lossy(),"url":file.as_str()}));
+            parts.push(
+                json!({"type":"file","mime":"text/plain","filename":filename,"url":file.as_str()}),
+            );
         }
     }
     Ok(parts)
@@ -689,5 +700,71 @@ impl Read for HttpBody {
             self.separator = true;
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(cwd: &Path, attachments: Vec<PathBuf>) -> Request {
+        Request {
+            kind: Kind::OpenCode,
+            binary: "unused".into(),
+            cwd: cwd.into(),
+            prompt: "Inspect these".into(),
+            provider_id: None,
+            model: Some("p/m".into()),
+            settings: Settings {
+                attachments,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn prompt_parts_keep_direct_images_and_convert_clipboard_bitmaps() {
+        let temp = tempfile::tempdir().unwrap();
+        let png = temp.path().join("image.png");
+        std::fs::write(&png, [137, 80, 78, 71]).unwrap();
+        let bmp = temp.path().join("screenshot.bmp");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
+            .write_to(
+                &mut std::fs::File::create(&bmp).unwrap(),
+                image::ImageFormat::Bmp,
+            )
+            .unwrap();
+        let text = temp.path().join("notes.txt");
+        std::fs::write(&text, "plain context").unwrap();
+        let parts = parts(&request(
+            temp.path(),
+            vec![png.clone(), bmp.clone(), text.clone()],
+        ))
+        .unwrap();
+        assert_eq!(parts[0], json!({"type":"text","text":"Inspect these"}));
+        let png_part = parts
+            .iter()
+            .find(|part| part["filename"] == "image.png")
+            .unwrap();
+        assert_eq!(png_part["mime"], "image/png");
+        assert!(png_part["url"].as_str().unwrap().starts_with("file:"));
+        let bmp_part = parts
+            .iter()
+            .find(|part| part["filename"] == "screenshot.bmp")
+            .unwrap();
+        assert_eq!(bmp_part["mime"], "image/png");
+        let url = bmp_part["url"].as_str().unwrap();
+        assert!(url.starts_with("data:image/png;base64,"));
+        let expected = crate::composer::image_payload(&bmp).unwrap().unwrap();
+        assert_eq!(
+            url.strip_prefix("data:image/png;base64,").unwrap(),
+            expected.base64
+        );
+        let text_part = parts
+            .iter()
+            .find(|part| part["filename"] == "notes.txt")
+            .unwrap();
+        assert_eq!(text_part["mime"], "text/plain");
+        assert!(text_part["url"].as_str().unwrap().starts_with("file:"));
     }
 }

@@ -9,6 +9,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
+#[cfg(test)]
+mod attachment_tests;
 pub(crate) mod contributions;
 #[cfg(all(test, unix))]
 mod follow_up_tests;
@@ -125,6 +127,15 @@ fn run_turn_using(
             .ok()
             .and_then(|s| s.data_dir().map(std::path::Path::to_path_buf));
     }
+    // A handoff whose previous message never reached the provider keeps that
+    // message's images with the next accepted turn.
+    if let Some(handoff) = &settings.handoff {
+        for path in &handoff.attachments {
+            if !settings.attachments.contains(path) {
+                settings.attachments.push(path.clone());
+            }
+        }
+    }
     let source_account = settings.account.id.clone();
     let user_request = prompt.clone();
     let mut transcript = Transcript::default();
@@ -143,6 +154,7 @@ fn run_turn_using(
     let mut visual_introduction = None;
     let mut prepared_handoff = None;
     let mut handoff_accepted = false;
+    let mut turn_attachments = Vec::new();
     // SessionReview's recorded turn: its project and id, once the baseline is taken.
     let mut checkpoint: Option<(String, String)> = None;
     let mut created_worktree = None;
@@ -754,6 +766,7 @@ fn run_turn_using(
                 None
             };
         let _connectors_bridge = &connectors_bridge;
+        turn_attachments = settings.attachments.clone();
         let request = Request {
             kind,
             binary,
@@ -1166,11 +1179,28 @@ fn run_turn_using(
         } else {
             // This accepted user message never reached the incoming provider.
             // Carry it with the ready packet when the user continues later.
-            if !user_request.trim().is_empty() {
+            let mut carried = user_request.trim().to_owned();
+            let missing: Vec<_> = turn_attachments
+                .iter()
+                .filter(|path| !ready.attachments.contains(path))
+                .cloned()
+                .collect();
+            ready.attachments.extend(missing.iter().cloned());
+            if !carried.is_empty() || !missing.is_empty() {
+                if carried.is_empty() {
+                    carried = "The user attached files.".into();
+                }
+                for path in &missing {
+                    let marker = format!("Attached file: {}", path.display());
+                    if !carried.contains(&marker) {
+                        carried.push_str("\n\n");
+                        carried.push_str(&marker);
+                    }
+                }
                 ready
                     .brief
                     .push_str("\n\nAfter the switch, before this message, the user also sent:\n\n");
-                ready.brief.push_str(&user_request);
+                ready.brief.push_str(&carried);
             }
             Some(ready)
         }

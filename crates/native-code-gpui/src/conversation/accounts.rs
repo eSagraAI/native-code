@@ -307,6 +307,7 @@ impl Conversation {
                         brief: native_code_core::response::handoff(
                             this.transcript.read(cx).source_rows(),
                         ),
+                        ..Default::default()
                     });
                 } else if let Some(id) = &this.summary.provider_id {
                     native_code_core::provider::forget_session(
