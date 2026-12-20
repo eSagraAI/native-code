@@ -102,12 +102,30 @@
   y el contador es `Shell::sidebar_unread_count`.
 - `crates/native-code-gpui/src/shell/sidebar_list.rs` construye la navegación
   izquierda del layout Focused como un árbol único con dos secciones:
-  **Bots** (siempre visible, sin filtrar por proyecto) y **Projects &
+  - **Bots** (siempre visible, sin filtrar por proyecto) y **Projects &
   threads** (un grupo colapsable por proyecto con sus hilos, Pinned, Folders
   y fechas). El selector de proyecto de la cabecera y su `MenuTarget::Header`
   ya no existen; las acciones del proyecto (New thread, Open project, Switch
   worktree, Theme colors, Background image) viven en la cabecera de cada
   grupo (`MenuTarget::Project { rail: false }`).
+- **La conversación del Bot es de primera clase** (`monos/mod.rs`,
+  `conversation/mono.rs`): abrir un Bot (`Monos::open`, desde el dock, el
+  rail, la tarjeta o el panel flotante) oculta antes el flotante si lo
+  hubiera y aterriza en su chat del workspace; el historial se restaura
+  completo tras reiniciar y `Monos::chat_pending` pinta avatar + nombre,
+  skeletons mientras carga y «Try again» si falla, nunca un panel en blanco.
+  `Shell::dock_send_bot` encola el mensaje con `Monos::dock_send` y llama a
+  `dock_land_bot` (trae la ventana al frente y abre la conversación) en vez
+  de abrir un panel flotante sin foco. El trabajo de un Bot (chat propio,
+  runs de hábitos y sesiones lanzadas) se reconoce con `Monos::owns_session`
+  y queda fuera de `Shell::live_agents`: un Bot ocupado se lee en su estado
+  (`bot_state`), nunca como «1 thread working». El popover **Perfil del Bot**
+  (`monos/profile.rs`, `mono-profile`) muestra avatar Bloub grande con estado,
+  edita nombre y rol en vivo (`Mono.role`, `monos.*` lo acepta), lista
+  proyectos con quitar, modelo/harness, memoria, actividad y acciones; se abre
+  desde `mono-profile-button` en la barra superior del chat o desde el menú de
+  la tarjeta. El chat vacío ofrece chips de sugerencias generados por sus
+  proyectos (`greeting_suggestions`) que rellenan y enfocan el composer.
 - La sección Bots usa `Monos::sidebar_rail` (`monos/mod.rs`), que lista el
   roster completo (no archivados) sin depender del proyecto activo; la
   asignación de proyectos de cada Bot sigue siendo dato interno de gestión.

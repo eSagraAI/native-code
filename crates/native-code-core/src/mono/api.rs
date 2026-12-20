@@ -42,8 +42,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "diary.add" => "text",
         "monos.list" => "includeArchived",
         "monos.read" | "monos.archive" | "monos.restore" => "id",
-        "monos.create" => "name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
-        "monos.update" => "id name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
+        "monos.create" => "name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
+        "monos.update" => "id name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
         _ => return Err("Unknown app action. Run app help".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
@@ -164,6 +164,17 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     if let Some(name) = input.get("name") {
         if name.as_str().is_none_or(|s| s.chars().count() > 40) {
             return Err("name must be at most 40 characters".into());
+        }
+    }
+    if let Some(role) = input.get("role") {
+        if role
+            .as_str()
+            .is_none_or(|s| s.chars().count() > crate::mono::MAX_ROLE_CHARS)
+        {
+            return Err(format!(
+                "role must be at most {} characters",
+                crate::mono::MAX_ROLE_CHARS
+            ));
         }
     }
     if let Some(mascot) = input.get("mascot") {
@@ -342,6 +353,18 @@ mod tests {
         assert!(validate("monos.create", &json!({"maxActiveSessions": 21})).is_err());
         assert!(validate("monos.create", &json!({"heartbeatMinutes": 2})).is_err());
         assert!(validate("monos.create", &json!({"name": "x".repeat(41)})).is_err());
+        assert!(validate("monos.create", &json!({"role": "Reviews pull requests"})).is_ok());
+        assert!(validate(
+            "monos.update",
+            &json!({"id": "m1", "role": "Reviews pull requests"})
+        )
+        .is_ok());
+        assert!(validate(
+            "monos.create",
+            &json!({"role": "x".repeat(crate::mono::MAX_ROLE_CHARS + 1)})
+        )
+        .is_err());
+        assert!(validate("monos.create", &json!({"role": 12})).is_err());
         assert!(validate(
             "monos.create",
             &json!({"subsessions": {"harness": "codex", "other": "x"}})

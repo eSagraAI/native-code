@@ -260,6 +260,39 @@ fn subsessions_normalize_away_when_everything_is_inherited() {
 }
 
 #[test]
+fn a_bots_role_is_trimmed_capped_and_survives_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("native.sqlite")).unwrap();
+    let mut roster = Roster::default();
+    let id = roster.create(Vec::new()).id.clone();
+    {
+        let mono = roster.get_mut(&id).unwrap();
+        mono.role = format!("  {}  ", "x".repeat(MAX_ROLE_CHARS * 2));
+        mono.normalize();
+        assert_eq!(mono.role.chars().count(), MAX_ROLE_CHARS);
+        assert!(!mono.role.starts_with(' '));
+    }
+    roster.save(&db).unwrap();
+    let loaded = Roster::load(&db).unwrap();
+    assert_eq!(
+        loaded.get(&id).unwrap().role.chars().count(),
+        MAX_ROLE_CHARS
+    );
+    // An empty role is not serialized, and a roster saved before roles
+    // existed still loads.
+    let value = serde_json::to_value(Mono::default()).unwrap();
+    assert!(value.get("role").is_none());
+    let legacy: Mono = serde_json::from_value(serde_json::json!({
+        "id": "m1",
+        "name": "Atlas",
+        "mascot": "ghost",
+        "color": 0xe25a9e
+    }))
+    .unwrap();
+    assert_eq!(legacy.role, "");
+}
+
+#[test]
 fn diary_travels_in_context_and_archive_and_limits_survive_restart() {
     let temp = tempfile::tempdir().unwrap();
     let db = Store::open(&temp.path().join("native.sqlite")).unwrap();

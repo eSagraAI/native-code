@@ -15,7 +15,7 @@ pub(super) struct Floating {
     /// The Mono whose composer last received focus here.
     focused: Option<String>,
     /// Focus the composer on the first render after a user-initiated open.
-    /// Automatic opens (a dock send) must not steal focus.
+    /// Opens without focus must not steal it from the current app.
     focus_on_open: bool,
     window_configured: bool,
     activation: Option<Subscription>,
@@ -637,8 +637,9 @@ impl Monos {
         }
     }
     /// Opens (or raises) a Mono's floating chat. `focus` is true for an
-    /// explicit user action and false when the dock opens it automatically
-    /// after sending, so it never steals focus from the current app.
+    /// explicit user action; false reveals the panel without taking focus
+    /// from the current app. A dock send no longer opens the panel: it lands
+    /// in the workspace conversation instead.
     pub(crate) fn open_floating(&mut self, id: String, focus: bool, cx: &mut Context<Self>) {
         if self.roster.get(&id).is_none() {
             return;

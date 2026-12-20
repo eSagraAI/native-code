@@ -30,6 +30,24 @@ pub(crate) struct QueueChanged {
 }
 impl EventEmitter<QueueChanged> for Conversation {}
 impl EventEmitter<Submitted> for Conversation {}
+
+/// The empty chat's suggestion chips: openers for a fresh conversation,
+/// shaped by the Bot's projects. Clicking one prefill the composer.
+fn greeting_suggestions(mono: &Mono) -> Vec<String> {
+    let mut suggestions = Vec::new();
+    if let Some(project) = mono.projects.first().and_then(|path| {
+        std::path::Path::new(path)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+    }) {
+        suggestions.push(format!("Summarize what's happening in {project}"));
+    } else {
+        suggestions.push("How do I give you a project to work on?".into());
+    }
+    suggestions.push("What can you do?".into());
+    suggestions.push("Help me plan a task".into());
+    suggestions
+}
 impl Conversation {
     #[cfg(test)]
     pub(crate) fn queue_test_focus(&self, id: &str, index: usize) -> gpui::FocusHandle {
@@ -669,6 +687,9 @@ impl Conversation {
             let greeting = div().flex().flex_col().items_center().justify_center().px_6().py_12()
                 .child(crate::monos::avatar::avatar(&mono.mascot, mono.color, status, 56., false))
                 .child(div().mt(px(-8.)).h(px(32.)).px(px(14.)).flex().items_center().rounded_full().border_1().border_color(content(0.14)).bg(content(0.06)).text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+                .when(!mono.role.trim().is_empty(), |d| {
+                    d.child(div().mt_2().max_w(px(384.)).text_center().text_size(px(12.5)).line_height(px(18.)).text_color(content(0.6)).child(mono.role.clone()))
+                })
                 .when(self.loading, |d| {
                     // While the history loads, the greeting breathes as
                     // skeletons instead of promising copy that is not ready.
@@ -677,7 +698,46 @@ impl Conversation {
                         .child(crate::primitives::skeleton("mono-greeting-skeleton-b", 216., 12.)))
                 })
                 .when(!self.loading, |d| {
-                    d.child(div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))}))
+                    let copy = div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))});
+                    // Suggestion chips prefill the composer, ready to send.
+                    let suggestions = div()
+                        .mt_4()
+                        .max_w(px(480.))
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap(px(8.))
+                        .children(greeting_suggestions(&mono).into_iter().map(|suggestion| {
+                            let text = suggestion.clone();
+                            div()
+                                .id(SharedString::from(format!("mono-greeting-suggestion-{suggestion}")))
+                                .debug_selector({
+                                    let suggestion = suggestion.clone();
+                                    move || format!("mono-greeting-suggestion-{suggestion}")
+                                })
+                                .role(Role::Button)
+                                .px(px(12.))
+                                .py(px(6.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(content(0.14))
+                                .bg(content(0.04))
+                                .text_size(px(12.))
+                                .text_color(content(0.75))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(content(0.09)).text_color(content(1.)))
+                                .child(suggestion)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.input.update(cx, |input, cx| {
+                                        input.set_text(text.clone(), cx)
+                                    });
+                                    let focus = this.input.read(cx).focus_handle(cx);
+                                    window.focus(&focus, cx);
+                                    cx.notify();
+                                }))
+                                .into_any_element()
+                        }));
+                    d.child(copy).child(suggestions)
                 });
             div()
                 .flex_1()
@@ -1585,5 +1645,27 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[test]
+    fn the_empty_chat_suggests_openers_shaped_by_the_bots_projects() {
+        let mut mono = Mono::default();
+        let suggestions = greeting_suggestions(&mono);
+        assert_eq!(suggestions.len(), 3);
+        assert!(
+            suggestions
+                .iter()
+                .any(|suggestion| suggestion.contains("project")),
+            "without projects the chips explain how to add one: {suggestions:?}"
+        );
+        mono.projects = vec!["/work/atlas-app".into()];
+        let suggestions = greeting_suggestions(&mono);
+        assert_eq!(suggestions.len(), 3);
+        assert_eq!(suggestions[0], "Summarize what's happening in atlas-app");
+        assert!(
+            suggestions
+                .iter()
+                .any(|suggestion| suggestion == "What can you do?")
+        );
     }
 }

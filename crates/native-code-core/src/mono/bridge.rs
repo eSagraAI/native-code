@@ -40,8 +40,8 @@ chat.card {type:"pr",repo?,number,note?} / {type:"session",sessionId,note?} / {t
 cards.list {limit?}; cards.dismiss {id}
 diary.read {limit?}; diary.add {text}
 monos.list {includeArchived?}; monos.read {id}
-monos.create {name?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?}
-monos.update {id,name?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?}
+monos.create {name?,role?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?}
+monos.update {id,name?,role?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?}
 monos.archive {id}; monos.restore {id}
 Ordinary Operator sessions are visible in project history. Bot launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
 sessions.start workspaceMode is current or worktree; continue an existing session with sessions.send instead of starting duplicates.

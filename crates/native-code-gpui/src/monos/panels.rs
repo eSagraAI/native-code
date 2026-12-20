@@ -1137,7 +1137,12 @@ impl LookEditor {
     }
 }
 impl Monos {
-    fn open_settings_look(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_settings_look(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(mono) = self.roster.get(id).cloned() else {
             return;
         };
@@ -1234,6 +1239,7 @@ impl Monos {
     }
     pub(super) fn topbar(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let id = mono.id.clone();
+        let profile = mono.id.clone();
         div()
             .absolute()
             .top_0()
@@ -1241,6 +1247,13 @@ impl Monos {
             .h(px(40.))
             .flex()
             .items_center()
+            .child(
+                icon_button("mono-profile-button", "Bot profile", "account-user")
+                    .debug_selector(|| "mono-profile-button".into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_profile(&profile, window, cx);
+                    })),
+            )
             .child(
                 icon_button("mono-settings", "Bot settings", "settings")
                     .debug_selector(|| "mono-settings".into())
@@ -2542,6 +2555,7 @@ impl Monos {
             return;
         };
         let archived = mono.archived;
+        self.profile = None;
         let editor = cx.new(|cx| LookEditor::new(mono, cx));
         let focus = editor.read(cx).name.focus_handle(cx);
         let changed = cx.subscribe(&editor, |this, _, event: &LookChanged, cx| {
@@ -2563,6 +2577,9 @@ impl Monos {
                 vec![
                     MenuItem::Custom(AnyView::from(editor), focus.clone()),
                     MenuItem::Separator,
+                    MenuAction::new("profile", "Profile")
+                        .icon("account-user")
+                        .into(),
                     MenuAction::new("background", "Background image")
                         .icon("image-add")
                         .into(),
@@ -2587,6 +2604,7 @@ impl Monos {
             this.menu = None;
             if let MenuEvent::Picked(action, _) = event {
                 match action.as_ref() {
+                    "profile" => this.open_profile(&target, w, cx),
                     "background" => this.open_background(&target, w, cx),
                     "archive" => this.archive_mono(&target, true, cx),
                     "restore" => this.archive_mono(&target, false, cx),
