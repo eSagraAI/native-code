@@ -451,6 +451,19 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Email: cuelgue de la app al abrir un mensaje (deadlock del store)**:
+  `EmailService::should_auto_show_images` retenía el `Mutex` del store y
+  llamaba dentro a `images_allowed_for_message`, `images_allowed_for_account`
+  e `images_allowed_for_sender`, que vuelven a bloquear el mismo mutex no
+  reentrante; el hilo de UI llamaba a este método al seleccionar un mensaje
+  desde la vista Email y la ventana se congelaba (AppHang del sistema). Ahora
+  resuelve las tres preferencias bajo el mismo guard sin re-bloquearlo.
+  Además, `fetch_remote_images` suelta el guard antes de la descarga IMAP (que
+  podía bloquear la UI durante la petición de red) y la vista Email lee la
+  preferencia de imágenes y el auto-mostrado en la tarea de fondo, no en el
+  hilo de UI. Test de regresión en core
+  (`auto_show_images_reads_preferences_without_deadlocking`).
+
 - **Tests preexistentes de GPUI en verde**: se corrigieron las seis pruebas
   que fallaban de forma determinista en `main`: el menú Thread tools ahora
   espera Email desactivado por defecto; el fixture de To-dos espera 7 tarjetas
