@@ -31,12 +31,12 @@ const EFFECTS: [(&str, &str); 6] = [
 ];
 fn effect_description(effect: &str) -> &'static str {
     match effect {
-        "dither" => "Rebuilds the artwork with a dithered color palette.",
-        "ascii" => "Recreates the artwork with colored characters on black.",
-        "halftone" => "Recreates the artwork with colored print dots on black.",
-        "scanlines" => "Adds a pronounced horizontal display-line texture.",
-        "gradient-blur" => "Blurs and fades the artwork into the background below.",
-        _ => "Shows the original artwork.",
+        "dither" => "Dithered palette",
+        "ascii" => "Colored characters",
+        "halftone" => "Print dots",
+        "scanlines" => "Display lines",
+        "gradient-blur" => "Soft fade",
+        _ => "Original artwork",
     }
 }
 
@@ -99,7 +99,7 @@ impl SettingsView {
             Some("theme"),
             true,
             "Theme",
-            Some("System follows the OS appearance.".into()),
+            None,
             vec![self.segmented(
                 "theme",
                 "Theme",
@@ -129,7 +129,7 @@ impl SettingsView {
             Some("workspace-theme"),
             false,
             "Workspace theme",
-            Some("Choose a color preset.".into()),
+            None,
             vec![self.select(
                 "workspace-theme",
                 "Workspace theme",
@@ -162,14 +162,14 @@ impl SettingsView {
             Some("accent-color"),
             false,
             "Accent color",
-            Some("Used for the composer send button and your message bubbles.".into()),
+            Some("Send button and your bubbles.".into()),
             vec![accent_picker],
         ));
         theme.push(self.row(
             Some("diff-colors"),
             false,
             "Diff colors",
-            Some("Colorblind and High contrast use blue and orange for changes.".into()),
+            None,
             vec![self.segmented(
                 "diff-colors",
                 "Diff colors",
@@ -185,86 +185,85 @@ impl SettingsView {
         ));
         let mut page = vec![self.group(None, true, "Theme", None, None, theme)];
         let color = vec![
-                self.row(
-                    Some("hue"),
-                    true,
-                    "Hue",
-                    Some("Base hue for the window and main-pane surfaces.".into()),
-                    vec![self.slider(SliderKind::Hue, format!("{}°", p.theme_hue), false, cx)],
-                ),
-                self.row(
-                    Some("saturation"),
+            self.row(
+                Some("hue"),
+                true,
+                "Hue",
+                None,
+                vec![self.slider(SliderKind::Hue, format!("{}°", p.theme_hue), false, cx)],
+            ),
+            self.row(
+                Some("saturation"),
+                false,
+                "Saturation",
+                None,
+                vec![self.slider(
+                    SliderKind::Saturation,
+                    format!("{}%", p.theme_saturation),
                     false,
-                    "Saturation",
-                    Some("How strongly the hue tints the interface. Zero keeps it neutral.".into()),
-                    vec![self.slider(
-                        SliderKind::Saturation,
-                        format!("{}%", p.theme_saturation),
-                        false,
-                        cx,
-                    )],
-                ),
-                self.row(
-                    Some("dark-lightness"),
-                    false,
-                    "Dark-mode lightness",
-                    Some(if light {
-                        "This only affects dark mode. Your dark-mode value is preserved.".into()
-                    } else {
-                        "Base brightness of the dark theme. Lower values are darker; zero is true black.".into()
-                    }),
-                    vec![self.slider(
-                        SliderKind::DarkLightness,
-                        format!("{}%", p.theme_dark_lightness),
-                        light,
-                        cx,
-                    )],
-                ),
-            ];
-        page.push(self.group(None, false, "Color", None, None, color));
+                    cx,
+                )],
+            ),
+            self.row(
+                Some("dark-lightness"),
+                false,
+                "Dark-mode lightness",
+                Some(if light {
+                    "Dark mode only.".into()
+                } else {
+                    "Base dark-mode brightness.".into()
+                }),
+                vec![self.slider(
+                    SliderKind::DarkLightness,
+                    format!("{}%", p.theme_dark_lightness),
+                    light,
+                    cx,
+                )],
+            ),
+        ];
+        let color_group = self.group(None, false, "Color", None, None, color);
         let translucency = vec![
-                self.row(
-                    Some("sidebar-opacity"),
-                    true,
-                    "Sidebar opacity",
-                    Some("Applies to the project rail and the other glass panes.".into()),
-                    vec![self.slider(
-                        SliderKind::SidebarOpacity,
-                        format!("{}%", p.sidebar_opacity),
-                        light,
-                        cx,
-                    )],
-                ),
-                self.row(
-                    Some("main-pane-glass"),
-                    false,
+            self.row(
+                Some("sidebar-opacity"),
+                true,
+                "Sidebar opacity",
+                None,
+                vec![self.slider(
+                    SliderKind::SidebarOpacity,
+                    format!("{}%", p.sidebar_opacity),
+                    light,
+                    cx,
+                )],
+            ),
+            self.row(
+                Some("main-pane-glass"),
+                false,
+                "Main pane glass",
+                Some("Glass behind sessions and editors.".into()),
+                vec![self.toggle(
+                    "main-pane-glass",
                     "Main pane glass",
-                    Some("Extend the translucent treatment to the main pane behind sessions and editors.".into()),
-                    vec![self.toggle(
-                        "main-pane-glass",
-                        "Main pane glass",
-                        p.body_glass,
-                        light,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.body_glass = on),
-                    )],
-                ),
-            ];
+                    p.body_glass,
+                    light,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.body_glass = on),
+                )],
+            ),
+        ];
         page.push(self.group(
             None,
             false,
             "Translucency",
-            Some(if light {
-                "Translucency is available in dark mode.".into()
+            if light {
+                Some("Dark mode only.".into())
             } else {
-                "How much of the desktop shows through Native Code.".into()
-            }),
+                None
+            },
             None,
             translucency,
         ));
         page.push(self.chat_background_card(cx));
         page.push(self.chat_backdrop_card(cx));
-        page.push(self.theme_file_card(cx));
         let scale_options = UI_SCALE_PERCENTS
             .iter()
             .map(|percent| {
@@ -280,7 +279,7 @@ impl SettingsView {
                 Some("inset-layout"),
                 true,
                 "Layout",
-                Some("Classic keeps everything in one sidebar. Focused adds a project switcher, workspace tabs and a right panel.".into()),
+                Some("Classic is one sidebar; Focused adds tabs and a right panel.".into()),
                 vec![self.segmented(
                     "inset-layout",
                     "Layout",
@@ -294,7 +293,7 @@ impl SettingsView {
                 Some("interface-scale"),
                 false,
                 "Interface scale",
-                Some("Zoom the whole interface. You can also use Ctrl+=, Ctrl+-, and Ctrl+0 (Cmd on macOS).".into()),
+                None,
                 vec![self.select(
                     "interface-scale",
                     "Interface scale",
@@ -313,37 +312,39 @@ impl SettingsView {
                 Some("chat-text-scale"),
                 false,
                 "Chat text size",
-                Some("Scale the conversation's text only — markdown, code and bubbles. The interface chrome stays put.".into()),
-                vec![self.select(
-                    "chat-text-scale",
-                    "Chat text size",
-                    &Preferences::normalize_chat_text_scale(p.chat_text_scale).to_string(),
-                    CHAT_TEXT_SCALE_PERCENTS
-                        .iter()
-                        .map(|percent| {
-                            (
-                                percent.to_string(),
-                                SharedString::from(format!("{percent}%")),
-                                None,
-                            )
-                        })
-                        .collect(),
-                    None,
-                    cx,
-                    |this, v, cx| {
-                        if let Ok(v) = v.parse() {
-                            this.update(cx, |p| {
-                                p.chat_text_scale = Preferences::normalize_chat_text_scale(v)
+                Some("Conversation text only.".into()),
+                vec![
+                    self.select(
+                        "chat-text-scale",
+                        "Chat text size",
+                        &Preferences::normalize_chat_text_scale(p.chat_text_scale).to_string(),
+                        CHAT_TEXT_SCALE_PERCENTS
+                            .iter()
+                            .map(|percent| {
+                                (
+                                    percent.to_string(),
+                                    SharedString::from(format!("{percent}%")),
+                                    None,
+                                )
                             })
-                        }
-                    },
-                )],
+                            .collect(),
+                        None,
+                        cx,
+                        |this, v, cx| {
+                            if let Ok(v) = v.parse() {
+                                this.update(cx, |p| {
+                                    p.chat_text_scale = Preferences::normalize_chat_text_scale(v)
+                                })
+                            }
+                        },
+                    ),
+                ],
             ),
             self.row(
                 Some("show-excluded-files"),
                 false,
                 "Show excluded files",
-                Some("Show files and folders Git excludes, such as build output and dependencies, in the explorer.".into()),
+                Some("Include Git-ignored files in Explorer.".into()),
                 vec![self.toggle(
                     "show-excluded-files",
                     "Show excluded files",
@@ -361,11 +362,7 @@ impl SettingsView {
                     Some("new-layout-style"),
                     false,
                     "Workspace style",
-                    Some(if cfg!(target_os = "macos") {
-                        "Choose a rounded card or a full-height boxy workspace. ⌘⌥L switches between them.".into()
-                    } else {
-                        "Choose a rounded card or a full-height boxy workspace. Ctrl+Alt+L switches between them.".into()
-                    }),
+                    None,
                     vec![self.segmented(
                         "new-layout-style",
                         "Workspace style",
@@ -382,6 +379,17 @@ impl SettingsView {
             );
         }
         page.push(self.group(None, false, "Layout", None, None, layout));
+        let theme_file = self.theme_file_card(cx);
+        page.push(self.disclosure(
+            "appearance-advanced",
+            "Advanced",
+            None,
+            vec![
+                div().p_3().child(color_group).into_any_element(),
+                div().p_3().pt_0().child(theme_file).into_any_element(),
+            ],
+            cx,
+        ));
         page
     }
 
@@ -753,12 +761,12 @@ impl SettingsView {
         rows.push(
             div()
                 .px_4()
-                .pb_4()
+                .pb_3()
                 .text_size(px(11.))
-                .line_height(px(17.875))
-                .text_color(content(0.45))
+                .line_height(px(16.))
+                .text_color(content(0.4))
                 .child(SharedString::from(
-                    "Monochrome and static, so reduced motion holds it still. A thread picks its own kind from the Thread tools menu; a leading image background combines at half strength.",
+                    "A thread can override this from Thread tools.",
                 ))
                 .into_any_element(),
         );
@@ -776,38 +784,31 @@ impl SettingsView {
     fn theme_file_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let rows = vec![
             div()
-                .p_4()
+                .px_4()
+                .py(px(11.))
                 .flex()
+                .items_center()
                 .gap_2()
                 .child(
                     secondary_button("export-theme", "Export theme", false, false)
+                        .debug_selector(|| "export-theme".into())
                         .child("Export…")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportTheme))),
                 )
                 .child(
                     secondary_button("import-theme", "Import theme", false, false)
+                        .debug_selector(|| "import-theme".into())
                         .child("Import…")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTheme))),
                 )
-                .into_any_element(),
-            div()
-                .px_4()
-                .pb_4()
-                .text_size(px(11.))
-                .line_height(px(17.875))
-                .text_color(content(0.45))
-                .child(SharedString::from(
-                    "Save these Appearance settings as a versioned JSON file, or load one. Invalid files are rejected with a readable error and change nothing.",
-                ))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(content(0.38))
+                        .child("Versioned JSON"),
+                )
                 .into_any_element(),
         ];
-        self.group(
-            Some("theme-file"),
-            false,
-            "Theme file",
-            Some("Take your theme with you, or share it.".into()),
-            None,
-            rows,
-        )
+        self.group(Some("theme-file"), true, "Theme file", None, None, rows)
     }
 }

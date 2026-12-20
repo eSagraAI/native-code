@@ -29,10 +29,6 @@ pub(crate) struct ComputerState {
     pub poll: Option<Task<()>>,
     pub refresh_task: Option<Task<()>>,
     pub generation: u64,
-    /// "Engine and diagnostics" disclosure; closed by default.
-    pub diagnostics_open: bool,
-    /// "Requirements, limits and provenance" disclosure; closed by default.
-    pub requirements_open: bool,
 }
 
 /// Semantic tint for a probe or daemon status string (`ok`, `warn`, `fail`…).
@@ -101,64 +97,6 @@ fn source_label(source: CapabilitySource) -> &'static str {
     }
 }
 
-/// Disclosure trigger: chevron plus title, with an optional summary badge
-/// pushed to the right. It doubles as the `group` title while the section is
-/// open, so the open and closed states read as the same section header.
-fn disclosure_header(
-    id: &'static str,
-    title: &'static str,
-    open: bool,
-    summary: Option<AnyElement>,
-    cx: &mut Context<SettingsView>,
-    toggle: impl Fn(&mut SettingsView, &mut Context<SettingsView>) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .debug_selector(move || format!("settings-{id}"))
-        .role(Role::Button)
-        .aria_label(title)
-        .aria_expanded(open)
-        .flex()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .flex_1()
-        .cursor_pointer()
-        .rounded_md()
-        .px(px(6.))
-        .py(px(3.))
-        .text_color(content(0.85))
-        .hover(|s| s.bg(content(0.05)).text_color(content(1.)))
-        .child(
-            icon(
-                if open {
-                    "chevron-down"
-                } else {
-                    "chevron-right"
-                },
-                14.,
-            )
-            .text_color(content(0.45)),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.))
-                .line_height(px(19.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .when_some(summary, |d, badge| {
-            d.child(div().ml_auto().flex_shrink_0().pl(px(8.)).child(badge))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            toggle(this, cx);
-            cx.notify();
-        }))
-        .into_any_element()
-}
-
 impl SettingsView {
     fn computer_service(
         &self,
@@ -172,33 +110,6 @@ impl SettingsView {
             permission_mode: self.prefs.computer_permission_mode.clone(),
             background_only: self.prefs.computer_background_only,
             preview: self.prefs.computer_use_preview,
-        }
-    }
-
-    /// A `group` whose header is a disclosure trigger: while closed only the
-    /// header line renders; open, it renders the full group card.
-    #[allow(clippy::too_many_arguments)]
-    fn disclosure_section(
-        &self,
-        group_id: Option<&'static str>,
-        first: bool,
-        header_id: &'static str,
-        title: &'static str,
-        description: Option<SharedString>,
-        open: bool,
-        summary: Option<AnyElement>,
-        rows: Vec<AnyElement>,
-        cx: &mut Context<Self>,
-        toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let header = disclosure_header(header_id, title, open, summary, cx, toggle);
-        if open {
-            self.group(group_id, first, header, description, None, rows)
-        } else {
-            div()
-                .when(!first, |d| d.pt_8())
-                .child(div().pb(px(2.)).child(header))
-                .into_any_element()
         }
     }
 
@@ -822,7 +733,7 @@ impl SettingsView {
                 Some("computer-permission-mode"),
                 true,
                 "Permission mode",
-                Some("Standard is Cua Driver's promptless local mode: OS security prompts, foreign process termination and logged-in browser profiles stay protected. Bounded allows only Notepad and Character Map from a deny-by-default manifest.".into()),
+                Some("Standard protects the OS and logged-in profiles; Bounded allows Notepad and Character Map only.".into()),
                 vec![self.segmented(
                     "computer-permission-mode",
                     "Permission mode",
@@ -838,8 +749,8 @@ impl SettingsView {
             self.row(
                 Some("computer-background-only"),
                 false,
-                "Background only (non-intrusive)",
-                Some("Recommended. Agents act through UI Automation and posted window input with Cua Driver's cursor overlay: no focus steal, no real mouse movement. Off allows foreground fallback only when a background action cannot land.".into()),
+                "Background only",
+                Some("No focus steal or real mouse; foreground fallback when off.".into()),
                 vec![self.toggle(
                     "computer-background-only",
                     "Background only",
@@ -855,11 +766,11 @@ impl SettingsView {
             self.row(
                 Some("computer-preview"),
                 false,
-                "Live preview while the agent works",
-                Some("Show a floating picture-in-picture capture of the window the agent is acting on. Capture runs only while the card is visible during a Computer Use turn.".into()),
+                "Live preview",
+                Some("Floating capture while a turn runs.".into()),
                 vec![self.toggle(
                     "computer-preview",
-                    "Live preview while the agent works",
+                    "Live preview",
                     p.computer_use_preview,
                     false,
                     cx,
@@ -870,10 +781,34 @@ impl SettingsView {
                 )],
             ),
             self.row(
+                Some("connectors-enabled"),
+                false,
+                "Connector tools",
+                Some("Connected apps for agents. Apps and the Composio key live in Marketplace.".into()),
+                vec![
+                    secondary_button("open-marketplace", "Open Marketplace", false, false)
+                        .debug_selector(|| "settings-open-marketplace".into())
+                        .child(icon("marketplace", 13.).text_color(content(0.6)))
+                        .child("Open Marketplace")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(SettingsEvent::OpenMarketplace)
+                        }))
+                        .into_any_element(),
+                    self.toggle(
+                        "connectors-tools",
+                        "Connector tools",
+                        p.connectors_enabled,
+                        false,
+                        cx,
+                        |this, on, cx| this.update(cx, |p| p.connectors_enabled = on),
+                    ),
+                ],
+            ),
+            self.row(
                 Some("browser-enabled"),
                 false,
                 "Integrated browser",
-                Some("Allow the integrated browser panel and its browser_* tools by default. Threads and Bots can override this; each session keeps its own isolated profile.".into()),
+                Some("Browser panel and browser_* tools.".into()),
                 vec![self.toggle(
                     "browser-enabled",
                     "Integrated browser",
@@ -896,22 +831,15 @@ impl SettingsView {
             thread_rows.push(self.capability_row(target, false, ix == 0, cx));
         }
         if threads.is_empty() {
-            thread_rows.push(note(
-                "No threads yet. Open a conversation and its capability overrides appear here and in the composer's Tools menu.",
-            ));
+            thread_rows.push(note("No threads yet."));
         } else {
-            thread_rows.push(note(
-                "Precedence: thread → Bot → global default. Inherit keeps the next level; On/Off force it for this thread only.",
-            ));
+            thread_rows.push(note("Thread → Bot → global. Inherit keeps the next level."));
         }
         page.push(self.group(
             Some("capability-threads"),
             false,
             "Threads",
-            Some(
-                "Per-conversation overrides for Browser and Computer Use tools, on top of the global defaults."
-                    .into(),
-            ),
+            Some("Per-thread overrides.".into()),
             None,
             thread_rows,
         ));
@@ -927,7 +855,7 @@ impl SettingsView {
                     "No projects yet".into()
                 } else {
                     format!(
-                        "Works on {} · Bot default override{}",
+                        "Works on {}{}",
                         mono.projects.join(", "),
                         if mono.show { "" } else { " · hidden launches" }
                     )
@@ -938,22 +866,15 @@ impl SettingsView {
             bot_rows.push(self.capability_row(&target, true, ix == 0, cx));
         }
         if monos.is_empty() {
-            bot_rows.push(note(
-                "No Bots yet. Create a Bot and its Browser / Computer Use defaults appear here and apply to its chats.",
-            ));
+            bot_rows.push(note("No Bots yet."));
         } else {
-            bot_rows.push(note(
-                "Bot overrides apply to the Bot's chat and its launched/scheduled sessions unless a thread sets its own override.",
-            ));
+            bot_rows.push(note("Bot defaults apply unless a thread overrides them."));
         }
         page.push(self.group(
             Some("capability-bots"),
             false,
             "Bots",
-            Some(
-                "What each Bot can use by default in its chats. The chat's Tools menu switches override these per thread."
-                    .into(),
-            ),
+            Some("Per-Bot defaults.".into()),
             None,
             bot_rows,
         ));
@@ -1056,17 +977,14 @@ impl SettingsView {
                 let doctor_hint = if loading {
                     "Running diagnostics…".to_owned()
                 } else {
-                    "Refresh diagnostics to probe the interactive session, UI Automation and window enumeration.".to_owned()
+                    "Probe desktop, UI Automation and windows.".to_owned()
                 };
                 engine_rows.push(self.row(None, false, "Doctor", Some(doctor_hint.into()), vec![]));
             }
             let allowlist = if status.bounded_apps.is_empty() {
-                "No allowlisted apps detected on this machine (Bounded mode allows only Notepad and Character Map).".to_owned()
+                "Only Notepad and Character Map.".to_owned()
             } else {
-                format!(
-                    "{} — other apps are refused by the manifest.",
-                    status.bounded_apps.join(", ")
-                )
+                format!("{} · others refused.", status.bounded_apps.join(", "))
             };
             engine_rows.push(self.row(
                 None,
@@ -1076,9 +994,7 @@ impl SettingsView {
                 vec![],
             ));
         } else {
-            engine_rows.push(note(
-                "Computer Use status is unavailable until the desktop shell initializes.",
-            ));
+            engine_rows.push(note("Status loads with the desktop shell."));
         }
         // Actions, grouped: runtime operations first, reference utilities after.
         let restart_disabled = busy.is_some() || !p.computer_use_enabled || !engine_supported;
@@ -1161,48 +1077,48 @@ impl SettingsView {
             let (label, tint) = engine_badge(&s.engine);
             status_badge(label, tint, false)
         });
-        let diagnostics_open = self.computer.diagnostics_open;
-        page.push(self.disclosure_section(
-            Some("computer-engine"),
-            false,
-            "computer-engine-disclosure",
-            "Engine and diagnostics",
-            Some("Real state of the private Cua Driver runtime, doctor probes and version provenance. The machine-wide daemon (if any) is reported but never used or modified.".into()),
-            diagnostics_open,
-            diagnostics_summary,
-            engine_rows,
-            cx,
-            |this, _cx| this.computer.diagnostics_open = !this.computer.diagnostics_open,
-        ));
-
-        // --- Requirements, limits and provenance (disclosure) ----------------
-        let requirement_rows = vec![
+        let subheading = |text: &'static str| {
+            div()
+                .px_4()
+                .pt_3()
+                .pb_1()
+                .text_size(px(10.5))
+                .line_height(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(0.38))
+                .child(text)
+                .into_any_element()
+        };
+        let mut advanced_rows = vec![subheading("Engine and diagnostics")];
+        advanced_rows.extend(engine_rows);
+        advanced_rows.push(subheading("Requirements, limits and provenance"));
+        advanced_rows.extend([
             self.row(
                 None,
                 true,
                 "Requirements",
-                Some("Windows 10/11 x64 with an attached interactive desktop session and UI Automation. No administrator rights or machine-wide daemon: Native Code runs a private `cua-driver mcp --direct` process and stops it when disabled or when the app exits.".into()),
+                Some("Windows 10/11 x64 with an attached desktop and UI Automation. Private `cua-driver mcp --direct` runtime; no admin rights or daemon.".into()),
                 vec![],
             ),
             self.row(
                 None,
                 false,
-                "Background vs. a “copy” of the desktop",
-                Some("Windows has no public per-app compositor that clones a desktop without a hypervisor, RDP session or signed virtual-display driver, so Native Code does not fake a VM. The real desktop is observed; background delivery targets one window at a time through UI Automation and posted window messages, and captures never touch the user's focus or real cursor. Cua Driver's cursor overlay shows where the agent acts.".into()),
+                "Background vs. a copy",
+                Some("Observes the real desktop. Background delivery targets one window via UI Automation; no VM clone.".into()),
                 vec![],
             ),
             self.row(
                 None,
                 false,
                 "Known limits",
-                Some("Chromium/Electron content, some UWP controls and certain modifier chords refuse background input (`background_unavailable`). Only with Background only off may the agent retry those exact actions in the foreground; desktop-scope input and bring-to-front stay blocked in background-only mode. Bounded mode admits only Notepad and Character Map.".into()),
+                Some("Some Chromium/Electron and UWP controls reject background input. Foreground retry only when Background only is off.".into()),
                 vec![],
             ),
             self.row(
                 None,
                 false,
                 "Preview and privacy",
-                Some("The PiP card streams downscaled captures (~640 px, adaptive low FPS, latest frame only) only while visible during a Computer Use turn; closing it or ending the turn stops capture. Tool screenshots save under the app data `computer/screenshots/` folder (80-file bound). Cua Driver telemetry is disabled for Native Code's runtime.".into()),
+                Some("PiP streams downscaled captures only while visible during a turn. Screenshots stay under `computer/screenshots/` (80-file bound).".into()),
                 vec![],
             ),
             self.row(
@@ -1211,27 +1127,20 @@ impl SettingsView {
                 "Provenance and license",
                 Some(
                     format!(
-                        "Cua Driver {} is MIT-licensed (Copyright Cua AI, Inc.). Native Code downloads the official GitHub release archive pinned to SHA-256 {} and verifies cua-driver.exe against its published SHA-256 before use. No Python or Node is required at runtime.",
-                        native_code_core::computer::PINNED_VERSION,
-                        native_code_core::computer::RELEASE_ZIP_SHA256
+                        "Cua Driver {} · MIT (Cua AI, Inc.) · SHA-256 verified.",
+                        native_code_core::computer::PINNED_VERSION
                     )
                     .into(),
                 ),
                 vec![],
             ),
-        ];
-        let requirements_open = self.computer.requirements_open;
-        page.push(self.disclosure_section(
-            None,
-            false,
-            "computer-requirements-disclosure",
-            "Requirements, limits and provenance",
-            None,
-            requirements_open,
-            None,
-            requirement_rows,
+        ]);
+        page.push(self.disclosure(
+            "computer-advanced",
+            "Advanced",
+            diagnostics_summary,
+            advanced_rows,
             cx,
-            |this, _cx| this.computer.requirements_open = !this.computer.requirements_open,
         ));
         page
     }

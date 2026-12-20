@@ -120,6 +120,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Inbox", OpenInbox),
             MenuItem::action("Email", OpenEmail),
             MenuItem::action("To-dos", OpenTodos),
+            MenuItem::action("Marketplace", OpenMarketplace),
             MenuItem::action("Toggle Terminal", ToggleTerminal),
             MenuItem::action("Switch Model…", SwitchModel),
             MenuItem::separator(),

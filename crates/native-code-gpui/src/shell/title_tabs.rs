@@ -193,6 +193,7 @@ impl Shell {
                 app_views::AppView::Artifacts => self.open_artifacts(window, cx),
                 app_views::AppView::Automations => self.open_automations(window, cx),
                 app_views::AppView::Email => self.open_email(window, cx),
+                app_views::AppView::Marketplace => self.open_marketplace(window, cx),
             },
             TitleTab::Session(id) => {
                 let focus = self.workspace.tab_focus(*id);

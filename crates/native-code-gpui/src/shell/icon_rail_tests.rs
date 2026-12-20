@@ -56,6 +56,7 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
         "icon-rail-todos",
         "icon-rail-artifacts",
         "icon-rail-automations",
+        "icon-rail-marketplace",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
@@ -92,6 +93,126 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
     // Settings has a single entry: the secondary column's footer row.
     assert!(visual.debug_bounds("icon-rail-settings").is_none());
     assert!(visual.debug_bounds("sidebar-settings").is_some());
+}
+
+#[gpui::test]
+fn marketplace_lives_in_the_icon_rail_and_the_classic_sidebar(cx: &mut TestAppContext) {
+    use crate::workspace::{AppView, TitleTab};
+    bind(cx);
+    let (window, _, _) = window(cx);
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let rail = visual.debug_bounds("icon-rail-marketplace").unwrap();
+    visual.simulate_click(rail.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    window
+        .read_with(visual, |shell, cx| {
+            assert_eq!(shell.active_app_view, Some(AppView::Marketplace));
+            assert_eq!(shell.app_view_label(), Some("Marketplace"));
+            assert!(shell.marketplace.is_some());
+            assert!(
+                shell
+                    .workspace
+                    .title_order
+                    .contains(&TitleTab::App(AppView::Marketplace))
+            );
+            assert!(shell.marketplace.as_ref().is_some_and(|view| {
+                let view = view.read(cx);
+                view.connectors.loaded
+                    || view.connectors.loading
+                    || view.connectors.snapshot.is_some()
+            }));
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("marketplace").is_some());
+    // The same rail icon closes it; the keyboard shortcut opens it again.
+    let rail = visual.debug_bounds("icon-rail-marketplace").unwrap();
+    visual.simulate_click(rail.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .read_with(visual, |shell, _| assert_eq!(shell.active_app_view, None))
+        .unwrap();
+    visual.dispatch_action(OpenMarketplace);
+    visual.run_until_parked();
+    window
+        .read_with(visual, |shell, _| {
+            assert_eq!(shell.active_app_view, Some(AppView::Marketplace))
+        })
+        .unwrap();
+    // Classic layout: expanded sidebar navigation lists Marketplace.
+    window
+        .update(visual, |shell, window, cx| {
+            shell.close_app_view(window, cx);
+            shell.workspace.classic_layout = true;
+            shell.workspace.project_rail_open = true;
+            shell.layout_changed(cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let entry = visual
+        .debug_bounds("sidebar-navigation-Marketplace")
+        .unwrap();
+    visual.simulate_click(entry.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .read_with(visual, |shell, _| {
+            assert_eq!(shell.active_app_view, Some(AppView::Marketplace))
+        })
+        .unwrap();
+    // Collapsed (compact) project rail keeps the Marketplace icon reachable.
+    window
+        .update(visual, |shell, window, cx| {
+            shell.close_app_view(window, cx);
+            shell.workspace.project_rail_open = false;
+            shell.layout_changed(cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let compact = visual.debug_bounds("rail-view-marketplace").unwrap();
+    visual.simulate_click(compact.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .read_with(visual, |shell, _| {
+            assert_eq!(shell.active_app_view, Some(AppView::Marketplace))
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("marketplace").is_some());
+}
+
+#[gpui::test]
+fn settings_connector_capability_opens_marketplace(cx: &mut TestAppContext) {
+    use crate::workspace::AppView;
+    bind(cx);
+    let (window, _, _) = window(cx);
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(visual, |shell, window, cx| {
+            shell.open_settings(crate::settings::Section::ComputerUse, window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let open = visual.debug_bounds("settings-open-marketplace").unwrap();
+    visual.simulate_click(open.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .read_with(visual, |shell, _| {
+            assert!(
+                shell.settings.is_none(),
+                "Settings gives way to Marketplace"
+            );
+            assert_eq!(shell.active_app_view, Some(AppView::Marketplace));
+        })
+        .unwrap();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("marketplace").is_some());
 }
 
 #[gpui::test]

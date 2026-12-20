@@ -12,7 +12,7 @@ impl SettingsView {
             Some("show-archived"),
             true,
             "Show archived in the sidebar",
-            Some("Keep archived conversations listed alongside the active ones.".into()),
+            None,
             vec![self.toggle(
                 "show-archived",
                 "Show archived in the sidebar",
@@ -162,7 +162,7 @@ impl SettingsView {
                 None,
                 true,
                 "Archived projects",
-                Some("Archive a project from the rail to keep its chats without listing it in the sidebar.".into()),
+                Some("Hidden from the sidebar; chats are kept.".into()),
                 None,
                 projects,
             ),

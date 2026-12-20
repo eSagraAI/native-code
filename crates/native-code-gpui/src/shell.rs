@@ -159,6 +159,7 @@ actions!(
         OpenInbox,
         OpenEmail,
         OpenTodos,
+        OpenMarketplace,
         CheckForUpdates,
         MinimizeWindow,
         ZoomWindow,
@@ -235,6 +236,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-p"), GoToFile, context),
         KeyBinding::new(&format!("{modifier}-shift-p"), OpenCommandPalette, context),
         KeyBinding::new(&format!("{modifier}-,"), OpenSettings, context),
+        KeyBinding::new(&format!("{modifier}-shift-m"), OpenMarketplace, context),
         KeyBinding::new(&format!("{modifier}-w"), CloseTab, context),
         KeyBinding::new(&format!("{modifier}-shift-w"), CloseAllTabs, context),
         KeyBinding::new(
@@ -769,6 +771,7 @@ pub(crate) struct Shell {
     inbox: Option<Entity<crate::inbox::Inbox>>,
     email: Option<Entity<crate::email::Email>>,
     automations: Option<Entity<crate::automations::Automations>>,
+    marketplace: Option<Entity<crate::marketplace::Marketplace>>,
     active_app_view: Option<app_views::AppView>,
     app_view_events: Vec<Subscription>,
     automation_state: automation_runs::State,
@@ -1225,6 +1228,7 @@ impl Shell {
             inbox: None,
             email: None,
             automations: None,
+            marketplace: None,
             active_app_view: None,
             app_view_events: Vec::new(),
             automation_state: Default::default(),
@@ -9404,6 +9408,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
             .on_action(cx.listener(|this, _: &OpenEmail, window, cx| this.open_email(window, cx)))
             .on_action(cx.listener(|this, _: &OpenTodos, window, cx| this.open_todos(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenMarketplace, window, cx| {
+                this.open_marketplace(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
                 this.notification_state
                     .updater

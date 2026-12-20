@@ -16,7 +16,6 @@ pub(crate) enum Section {
     Providers,
     Sandbox,
     Mcp,
-    Connectors,
     Skills,
     Monos,
     Inbox,
@@ -44,7 +43,6 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Providers,
             Section::Sandbox,
             Section::Mcp,
-            Section::Connectors,
             Section::Skills,
             Section::Monos,
         ],
@@ -61,7 +59,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 17] = [
+    pub(crate) const ALL: [Section; 16] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -72,7 +70,6 @@ impl Section {
         Section::Providers,
         Section::Sandbox,
         Section::Mcp,
-        Section::Connectors,
         Section::Skills,
         Section::Monos,
         Section::Inbox,
@@ -92,7 +89,6 @@ impl Section {
             Section::Providers => "providers",
             Section::Sandbox => "sandbox",
             Section::Mcp => "mcp",
-            Section::Connectors => "connectors",
             Section::Skills => "skills",
             Section::Monos => "monos",
             Section::Inbox => "inbox",
@@ -113,7 +109,6 @@ impl Section {
             Section::Providers => "Providers",
             Section::Sandbox => "Sandbox Providers",
             Section::Mcp => "MCP",
-            Section::Connectors => "Connectors",
             Section::Skills => "Skills",
             Section::Monos => "Bots",
             Section::Inbox => "Inbox",
@@ -124,47 +119,22 @@ impl Section {
     }
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Section::General => {
-                "The build you are running, how Native Code reaches you, and the panels it shows."
-            }
-            Section::Connections => "Connect your machines and run agents remotely through SSH.",
-            Section::Appearance => {
-                "Theme, tint, translucency, workspace layout, and conversation backgrounds."
-            }
-            Section::Keybindings => {
-                "Every shortcut the workspace handles, from the app menu and the key handler."
-            }
-            Section::Vault => {
-                "The encrypted secrets vault: entries, the master key, auto-lock, and encrypted exports."
-            }
-            Section::Chat => {
-                "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
-            }
-            Section::ComputerUse => {
-                "Native Windows Computer Use and the integrated browser: enablement, permissions, diagnostics and per-thread or per-Bot access."
-            }
-            Section::Providers => {
-                "Provider accounts, agent CLIs Native Code can drive, and the model new sessions start with."
-            }
-            Section::Sandbox => {
-                "Cloud sandboxes your agents can create, run commands in and move files through, with the keys kept on this machine."
-            }
-            Section::Mcp => "Find MCP servers across providers and manage their connections.",
-            Section::Connectors => {
-                "Connected apps for agents: GitHub, Google Workspace, Slack, Notion, Linear, Jira, Microsoft 365 and more through Composio or direct MCP."
-            }
-            Section::Skills => {
-                "Discover and manage file skills from project, personal, and harness folders."
-            }
-            Section::Monos => "The resident bots beside your tabs, and which projects have one.",
-            Section::Inbox => {
-                "Manage Inbox services and notification preferences for each project."
-            }
-            Section::Email => {
-                "Your email accounts, their IMAP and SMTP servers, and the rules that filter incoming mail."
-            }
-            Section::Archive => "Projects and conversations you have archived.",
-            Section::Worktrees => "Manage additional worktrees for each project.",
+            Section::General => "App, workspace and updates.",
+            Section::Connections => "Remote machines and phones.",
+            Section::Appearance => "Theme, tint, layout and backgrounds.",
+            Section::Keybindings => "Shortcuts for every action.",
+            Section::Vault => "Encrypted secrets, auto-lock and exports.",
+            Section::Chat => "Transcript, composer, editor and review.",
+            Section::ComputerUse => "Computer Use, browser and agent capabilities.",
+            Section::Providers => "Accounts, CLIs and default models.",
+            Section::Sandbox => "Cloud sandboxes and provider keys.",
+            Section::Mcp => "MCP servers and connections.",
+            Section::Skills => "File skills from project, personal and harness folders.",
+            Section::Monos => "Bots beside your tabs.",
+            Section::Inbox => "Inbox services and notifications.",
+            Section::Email => "Accounts, servers and filtering rules.",
+            Section::Archive => "Archived projects and conversations.",
+            Section::Worktrees => "Extra worktrees for each project.",
         }
     }
     fn keywords(self) -> &'static str {
@@ -193,9 +163,6 @@ impl Section {
             Section::Mcp => {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
             }
-            Section::Connectors => {
-                "connectors connected apps composio mcp direct github gmail google workspace calendar drive docs sheets slack notion linear jira microsoft 365 discord figma dropbox stripe trello oauth api key"
-            }
             Section::Skills => "skill instructions prompt",
             Section::Monos => "bot resident agent avatar claim project title bar",
             Section::Inbox => {
@@ -221,7 +188,6 @@ impl Section {
             Section::Providers => "bot",
             Section::Sandbox => "cloud-upload",
             Section::Mcp => "globe",
-            Section::Connectors => "share",
             Section::Skills => "sparkles",
             Section::Monos => "bot",
             Section::Inbox => "inbox-hi",
@@ -257,24 +223,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Mcp,
         "MCP servers",
         "claude tools connections oauth authenticate login add remove",
-    ),
-    (
-        "connectors-apps",
-        Section::Connectors,
-        "Connected apps",
-        "connectors composio mcp direct github gmail google calendar drive docs sheets slack notion linear jira microsoft 365 discord figma dropbox stripe trello oauth",
-    ),
-    (
-        "connectors-composio-key",
-        Section::Connectors,
-        "Composio API key",
-        "composio api key vault oauth backend aggregator",
-    ),
-    (
-        "connectors-direct",
-        Section::Connectors,
-        "Direct MCP detection",
-        "github gh auth token google cloud workspace-mcp uvx adc gcloud",
     ),
     (
         "monos-enabled",

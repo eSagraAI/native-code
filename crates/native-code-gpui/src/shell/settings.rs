@@ -242,6 +242,7 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
+                SettingsEvent::OpenMarketplace => this.open_marketplace(window, cx),
                 SettingsEvent::ManageInboxProvider(provider) => {
                     this.open_inbox(window, cx);
                     if let Some(inbox) = &this.inbox {
@@ -979,10 +980,10 @@ mod tests {
             (page.left()
                 - card.left()
                 - (card.size.width - px(8.) - px(1024.)).max(px(0.)) / 2.
-                - px(33.))
+                - px(29.))
             .abs()
                 < px(1.),
-            "React's 32px page padding plus the card border: page={page:?}, frame={card:?}"
+            "Compact 28px page padding plus the card border: page={page:?}, frame={card:?}"
         );
         assert!(visual.debug_bounds("settings-toggle-sounds").is_some());
         assert!(visual.debug_bounds("sidebar-content").is_none());
@@ -997,7 +998,6 @@ mod tests {
             "settings-nav-providers",
             "settings-nav-sandbox",
             "settings-nav-mcp",
-            "settings-nav-connectors",
             "settings-nav-skills",
             "settings-nav-monos",
             "settings-nav-inbox",
@@ -1083,6 +1083,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn settings_search_opens_an_advanced_disclosure(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::input::bind(cx);
+            crate::popover::bind(cx);
+        });
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| shell.open_settings(Section::Chat, w, cx))
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(
+            visual
+                .debug_bounds("settings-toggle-bot-activity")
+                .is_none()
+        );
+        let search = visual.debug_bounds("settings-search").unwrap();
+        visual.simulate_click(search.center(), Default::default());
+        visual.simulate_input("bot activity");
+        visual.run_until_parked();
+        let result = visual
+            .debug_bounds("settings-result-0")
+            .expect("Bot activity is searchable");
+        visual.simulate_click(result.center(), Default::default());
+        visual.run_until_parked();
+        assert!(
+            visual
+                .debug_bounds("settings-toggle-bot-activity")
+                .is_some(),
+            "choosing the search result opens Chat's Advanced disclosure"
+        );
+        assert!(
+            visual
+                .debug_bounds("settings-disclosure-chat-advanced")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
     fn bot_activity_setting_toggles_and_persists(cx: &mut TestAppContext) {
         cx.update(super::super::bind_keys);
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -1097,6 +1138,12 @@ mod tests {
                 assert!(shell.workspace.preferences.show_bot_activity);
             })
             .unwrap();
+        // Bot activity lives in Chat's compact Advanced disclosure.
+        let disclosure = visual
+            .debug_bounds("settings-disclosure-chat-advanced")
+            .expect("Chat settings exposes its Advanced disclosure");
+        visual.simulate_click(disclosure.center(), Default::default());
+        visual.run_until_parked();
         let toggle = visual
             .debug_bounds("settings-toggle-bot-activity")
             .expect("Chat settings exposes the Bot activity toggle");
