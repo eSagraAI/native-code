@@ -51,6 +51,7 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 mailparse = "0.19"
 html5ever = "0.40"
 markup5ever_rcdom = "0.40"
+md-5 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }

@@ -9,6 +9,42 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Email: rendimiento, imágenes, avatares y diseño premium** (`nc/email-perf`):
+  - **Rendimiento**: pool de conexiones IMAP reutilizable (el primer `fetch_body`
+    paga el handshake TCP+TLS+LOGIN; los siguientes reutilizan la sesión viva
+    verificada con NOOP, con reap de sesiones idle > 5 min), `account_statuses`
+    batched en 3 queries (antes N+1 por cuenta), `get_detail` en una sola query
+    JOINada con caché del `RenderDoc` parseado (repeat reads ~3.5× más rápidos),
+    prefetch de avatares al cargar la lista, y patch in-place del modelo de
+    render tras descargar imágenes (sin re-leer de SQLite). Benchmark en
+    `email::store::tests::perf_probe_hot_paths`: `account_statuses` 69 µs,
+    `get_detail` cacheado 35 µs, página de 50 mensajes 1.2 ms (8000 filas).
+  - **Imágenes**: las `cid:` ahora se resuelven contra los adjuntos inline del
+    mensaje (antes fallaban silenciosamente), los data URIs raster seguros
+    (png/jpeg/gif/webp; svg y text/html siguen bloqueados) se decodifican a la
+    caché, y la preferencia «Mostrar imágenes» se **persiste** por mensaje, por
+    remitente de confianza («Always for this sender») y por cuenta, con
+    auto-carga al abrir el mensaje cuando el usuario lo permitió. Botón «Hide
+    images» para revocar.
+  - **Avatares**: módulo `email/avatar.rs` con gravatar (MD5 del email
+    normalizado), favicon del dominio como fallback, y avatar generado
+    determinista (iniciales sobre gris derivado del hash SHA-256, saturación
+    ≤ 4% para mantener el tema monocromo). Caché en disco en
+    `<data>/email/avatar-cache/`, prefetch al cargar la lista y descarga en
+    background. Solo se piden fotos remotas cuando la cuenta permite imágenes
+    remotas (mismo switch de privacidad).
+  - **Diseño**: avatares reales en lista y panel de lectura, skeletons de carga
+    en la lista de mensajes, empty states con icono + título + pista, badges de
+    no leído/adjunto/estrella refinados, y jerarquía tipográfica mejorada —
+    todo dentro de la paleta monocroma negro/gris/blanco.
+
+### Rendimiento
+
+- **Email**: ver la entrada «Email: rendimiento, imágenes, avatares y diseño
+  premium» en «Añadido» para el detalle completo de las optimizaciones.
+
+### Añadido (anterior)
+
 - **Cliente de correo nativo (sección Email)**: cliente IMAP/SMTP real en Rust
   (crates `imap` + `native-tls` y `lettre`, con TLS implícito y STARTTLS) como
   nueva vista `AppView::Email` en el rail/sidebar junto a Inbox, To-dos,

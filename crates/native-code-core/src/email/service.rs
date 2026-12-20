@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 static GLOBAL: OnceLock<Arc<EmailService>> = OnceLock::new();
@@ -48,10 +49,23 @@ fn vault_entry_name(address: &str) -> String {
 /// The max bytes read for one attachment or remote image.
 const MAX_DOWNLOAD_BYTES: u64 = 25 * 1024 * 1024;
 
+/// How long a pooled IMAP session may sit idle before it is closed.
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// One cached IMAP session with its last-use instant.
+struct PooledSession {
+    session: ImapSession,
+    last_used: Instant,
+}
+
 pub struct EmailService {
     store: Mutex<EmailStore>,
     root: PathBuf,
     syncing: Mutex<HashMap<String, bool>>,
+    /// Live IMAP sessions keyed by account id, reused across operations so
+    /// fetch_body / set_flags / move / delete skip the TCP+TLS+LOGIN
+    /// handshake after the first call.
+    pool: Mutex<HashMap<String, PooledSession>>,
 }
 
 impl EmailService {
@@ -59,11 +73,13 @@ impl EmailService {
     pub fn start(root: PathBuf) -> Result<Self, String> {
         std::fs::create_dir_all(root.join("attachments")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(root.join("image-cache")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(root.join("avatar-cache")).map_err(|e| e.to_string())?;
         let store = EmailStore::open(&root.join(DB_FILE))?;
         Ok(Self {
             store: Mutex::new(store),
             root,
             syncing: Mutex::new(HashMap::new()),
+            pool: Mutex::new(HashMap::new()),
         })
     }
 
@@ -215,6 +231,51 @@ impl EmailService {
         Ok((account.username.clone(), password))
     }
 
+    /// Runs `f` against a pooled IMAP session for `account`. The first call
+    /// pays the TCP+TLS+LOGIN handshake; subsequent calls reuse the live
+    /// session (verified with NOOP). Sessions idle past `POOL_IDLE_TIMEOUT`
+    /// are reaped, and a failed operation drops the session rather than
+    /// risking a half-finished command state.
+    fn with_session<T>(
+        &self,
+        account: &EmailAccount,
+        f: impl FnOnce(&mut ImapSession) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let (username, password) = self.credentials(account)?;
+        let pooled = {
+            let mut pool = self
+                .pool
+                .lock()
+                .map_err(|_| "Email pool lock poisoned".to_owned())?;
+            pool.retain(|_, p| p.last_used.elapsed() < POOL_IDLE_TIMEOUT);
+            pool.remove(&account.id)
+        };
+        let mut session = match pooled {
+            Some(p) => {
+                let mut session = p.session;
+                if session.noop().is_ok() {
+                    session
+                } else {
+                    imap_client::login(&account.imap, &username, &password)?
+                }
+            }
+            None => imap_client::login(&account.imap, &username, &password)?,
+        };
+        let result = f(&mut session);
+        if result.is_ok() {
+            if let Ok(mut pool) = self.pool.lock() {
+                pool.insert(
+                    account.id.clone(),
+                    PooledSession {
+                        session,
+                        last_used: Instant::now(),
+                    },
+                );
+            }
+        }
+        result
+    }
+
     // ---- queries ----
 
     pub fn folders(&self, account_id: &str) -> Result<Vec<FolderView>, String> {
@@ -268,7 +329,8 @@ impl EmailService {
 
     /// Downloads and stores the full body of a message (headers were already
     /// synced). Sanitizes the HTML and builds the render model. Local-only
-    /// rows (offline drafts) already carry their body.
+    /// rows (offline drafts) already carry their body. Uses the connection
+    /// pool so repeat fetches skip the IMAP handshake.
     pub fn fetch_body(&self, message_id: i64) -> Result<MessageDetail, String> {
         let (account, folder_path, uid, pending) = {
             let store = self.store()?;
@@ -293,13 +355,11 @@ impl EmailService {
                 .message(message_id)?
                 .ok_or_else(|| format!("No message {message_id}"));
         }
-        let (username, password) = self.credentials(&account)?;
-        let mut session = imap_client::login(&account.imap, &username, &password)?;
-        let raw = session
-            .select(&folder_path)
-            .and_then(|_| session.fetch_full(uid));
-        let _ = session.logout();
-        let raw = raw?;
+        let raw = self.with_session(&account, |session| {
+            session
+                .select(&folder_path)
+                .and_then(|_| session.fetch_full(uid))
+        })?;
         let parsed = mime::parse_message(&raw)?;
         self.store_parsed_body(message_id, &parsed)?;
         self.message(message_id)?
@@ -393,37 +453,34 @@ impl EmailService {
         if EmailStore::is_pending_uid(uid) {
             return Ok(());
         }
-        // Best-effort server update; the local change already applied.
-        if let Ok((username, password)) = self.credentials(&account) {
-            if let Ok(mut session) = imap_client::login(&account.imap, &username, &password) {
-                if session.select(&folder_path).is_ok() {
-                    let mut add_atoms = String::new();
-                    let mut remove_atoms = String::new();
-                    if let Some(seen) = seen {
-                        if seen {
-                            add_atoms.push_str("\\Seen");
-                        } else {
-                            remove_atoms.push_str("\\Seen");
-                        }
-                    }
-                    if let Some(flagged) = flagged {
-                        if flagged {
-                            if !add_atoms.is_empty() {
-                                add_atoms.push(' ');
-                            }
-                            add_atoms.push_str("\\Flagged");
-                        } else {
-                            if !remove_atoms.is_empty() {
-                                remove_atoms.push(' ');
-                            }
-                            remove_atoms.push_str("\\Flagged");
-                        }
-                    }
-                    let _ = session.store_flags(uid, add_atoms.trim(), remove_atoms.trim());
+        // Best-effort server update over the pooled session; the local
+        // change already applied.
+        let _ = self.with_session(&account, |session| {
+            session.select(&folder_path)?;
+            let mut add_atoms = String::new();
+            let mut remove_atoms = String::new();
+            if let Some(seen) = seen {
+                if seen {
+                    add_atoms.push_str("\\Seen");
+                } else {
+                    remove_atoms.push_str("\\Seen");
                 }
-                let _ = session.logout();
             }
-        }
+            if let Some(flagged) = flagged {
+                if flagged {
+                    if !add_atoms.is_empty() {
+                        add_atoms.push(' ');
+                    }
+                    add_atoms.push_str("\\Flagged");
+                } else {
+                    if !remove_atoms.is_empty() {
+                        remove_atoms.push(' ');
+                    }
+                    remove_atoms.push_str("\\Flagged");
+                }
+            }
+            session.store_flags(uid, add_atoms.trim(), remove_atoms.trim())
+        });
         Ok(())
     }
 
@@ -459,17 +516,16 @@ impl EmailService {
             let _ = store.refresh_folder_counters(target_folder_id);
             return Ok(());
         }
-        let (username, password) = self.credentials(&account)?;
-        let mut session = imap_client::login(&account.imap, &username, &password)?;
-        session.select(&source_path)?;
-        session.copy(uid, &target_path)?;
-        session.delete(uid)?;
-        let store = self.store()?;
-        let _ = store.delete_message(message_id);
-        let _ = store.refresh_folder_counters(target_folder_id);
-        let _ = sync::sync_one_folder(&store, &mut session, &account, &target_path);
-        let _ = session.logout();
-        Ok(())
+        self.with_session(&account, |session| {
+            session.select(&source_path)?;
+            session.copy(uid, &target_path)?;
+            session.delete(uid)?;
+            let store = self.store()?;
+            let _ = store.delete_message(message_id);
+            let _ = store.refresh_folder_counters(target_folder_id);
+            let _ = sync::sync_one_folder(&store, session, &account, &target_path);
+            Ok(())
+        })
     }
 
     /// Moves a message to a special folder (archive/trash).
@@ -510,11 +566,10 @@ impl EmailService {
             )
         };
         if !pending {
-            let (username, password) = self.credentials(&account)?;
-            let mut session = imap_client::login(&account.imap, &username, &password)?;
-            session.select(&folder_path)?;
-            session.delete(uid)?;
-            let _ = session.logout();
+            self.with_session(&account, |session| {
+                session.select(&folder_path)?;
+                session.delete(uid)
+            })?;
         }
         let store = self.store()?;
         store.delete_message(message_id)?;
@@ -833,13 +888,12 @@ impl EmailService {
             .store()?
             .attachment_part_index(attachment_id)?
             .unwrap_or(0);
-        let (username, password) = self.credentials(&account)?;
-        let mut session = imap_client::login(&account.imap, &username, &password)?;
-        let raw = session
-            .select(&folder_path)
-            .and_then(|_| session.fetch_full(uid));
-        let _ = session.logout();
-        let parsed = mime::parse_message(&raw?)?;
+        let raw = self.with_session(&account, |session| {
+            session
+                .select(&folder_path)
+                .and_then(|_| session.fetch_full(uid))
+        })?;
+        let parsed = mime::parse_message(&raw)?;
         let part = parsed
             .attachments
             .get(part_index)
@@ -860,8 +914,10 @@ impl EmailService {
     }
 
     /// Downloads the remote images of a message into the image cache and
-    /// updates the stored render model with the local paths. Returns the
-    /// url → path mapping.
+    /// updates the stored render model with the local paths. Handles three
+    /// image sources: http(s) URLs (network fetch), `cid:` references
+    /// (resolved from the message's inline attachments) and safe `data:`
+    /// URIs (decoded from the URL itself). Returns the url → path mapping.
     pub fn fetch_remote_images(&self, message_id: i64) -> Result<Vec<(String, PathBuf)>, String> {
         let detail = self
             .message(message_id)?
@@ -870,9 +926,64 @@ impl EmailService {
             return Ok(Vec::new());
         };
         let urls = doc.remote_images();
+        // Inline attachments keyed by Content-ID for cid: resolution. Owned
+        // (cid → (bytes, content_type)) so nothing borrows the parsed message.
+        let cid_attachments: HashMap<String, (Vec<u8>, String)> = {
+            let store = self.store()?;
+            let summary = store
+                .get_summary(message_id)
+                .ok()
+                .flatten()
+                .ok_or_else(|| format!("No message {message_id}"))?;
+            let folder = store
+                .get_folder(summary.folder_id)
+                .ok()
+                .flatten()
+                .ok_or_else(|| "Message folder is gone".to_owned())?;
+            let account = store
+                .get_account(&summary.account_id)
+                .ok()
+                .flatten()
+                .ok_or_else(|| "Message account is gone".to_owned())?;
+            if EmailStore::is_pending_uid(summary.uid) {
+                HashMap::new()
+            } else {
+                match self.with_session(&account, |session| {
+                    session
+                        .select(&folder.path)
+                        .and_then(|_| session.fetch_full(summary.uid))
+                }) {
+                    Ok(raw) => match mime::parse_message(&raw) {
+                        Ok(parsed) => parsed
+                            .attachments
+                            .into_iter()
+                            .filter_map(|a| {
+                                a.cid
+                                    .clone()
+                                    .map(|cid| (cid, (a.data.clone(), a.content_type.clone())))
+                            })
+                            .collect(),
+                        Err(_) => HashMap::new(),
+                    },
+                    Err(_) => HashMap::new(),
+                }
+            }
+        };
         let mut mapping: Vec<(String, PathBuf)> = Vec::new();
         for url in urls {
-            match download_image(&self.root, &url) {
+            let result = if let Some(cid) = url.strip_prefix("cid:") {
+                cid_attachments
+                    .get(cid)
+                    .map(|(data, content_type)| {
+                        write_cached_image(&self.root, &url, data, content_type)
+                    })
+                    .unwrap_or_else(|| Err("cid not found".into()))
+            } else if url.starts_with("data:") {
+                decode_data_image(&self.root, &url)
+            } else {
+                download_image(&self.root, &url)
+            };
+            match result {
                 Ok(path) => mapping.push((url, path)),
                 Err(_) => continue, // one broken image never blocks the rest
             }
@@ -922,6 +1033,131 @@ impl EmailService {
 
     pub fn delete_rule(&self, id: &str) -> Result<bool, String> {
         self.store()?.delete_rule(id)
+    }
+
+    // ---- image preferences (persisted) ----
+
+    /// Whether remote images load automatically for `account_id`. The
+    /// per-account opt-out lives in Settings → Email; the default is false
+    /// (blocked) so trackers never fire without consent.
+    pub fn images_allowed_for_account(&self, account_id: &str) -> bool {
+        self.store()
+            .ok()
+            .and_then(|store| {
+                store
+                    .get_meta(&format!("images_allowed:{account_id}"))
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|value| value == "1")
+    }
+
+    /// Sets the per-account auto-load-images preference.
+    pub fn set_images_allowed_for_account(
+        &self,
+        account_id: &str,
+        allowed: bool,
+    ) -> Result<(), String> {
+        self.store()?.set_meta(
+            &format!("images_allowed:{account_id}"),
+            if allowed { "1" } else { "0" },
+        )
+    }
+
+    /// Whether the user asked to see images for one specific message.
+    pub fn images_allowed_for_message(&self, message_id: i64) -> bool {
+        self.store()
+            .ok()
+            .and_then(|store| {
+                store
+                    .get_meta(&format!("show_images:msg:{message_id}"))
+                    .ok()
+                    .flatten()
+            })
+            .is_some_and(|value| value == "1")
+    }
+
+    /// Persists the per-message "show images" choice so it survives restarts.
+    pub fn set_images_allowed_for_message(
+        &self,
+        message_id: i64,
+        allowed: bool,
+    ) -> Result<(), String> {
+        self.store()?.set_meta(
+            &format!("show_images:msg:{message_id}"),
+            if allowed { "1" } else { "0" },
+        )
+    }
+
+    /// Whether images from `sender_addr` are always shown (trusted sender).
+    pub fn images_allowed_for_sender(&self, account_id: &str, sender_addr: &str) -> bool {
+        let key = format!(
+            "show_images:sender:{account_id}:{}",
+            sender_addr.to_ascii_lowercase()
+        );
+        self.store()
+            .ok()
+            .and_then(|store| store.get_meta(&key).ok().flatten())
+            .is_some_and(|value| value == "1")
+    }
+
+    /// Adds or removes a trusted sender for automatic image loading.
+    pub fn set_images_allowed_for_sender(
+        &self,
+        account_id: &str,
+        sender_addr: &str,
+        allowed: bool,
+    ) -> Result<(), String> {
+        let key = format!(
+            "show_images:sender:{account_id}:{}",
+            sender_addr.to_ascii_lowercase()
+        );
+        self.store()?
+            .set_meta(&key, if allowed { "1" } else { "0" })
+    }
+
+    /// Resolves whether images should load for a message without asking:
+    /// account-level opt-in, trusted sender, or a per-message yes.
+    pub fn should_auto_show_images(&self, message_id: i64) -> bool {
+        let Ok(store) = self.store() else {
+            return false;
+        };
+        let Ok(Some(summary)) = store.get_summary(message_id) else {
+            return false;
+        };
+        if self.images_allowed_for_message(message_id) {
+            return true;
+        }
+        if self.images_allowed_for_account(&summary.account_id) {
+            return true;
+        }
+        self.images_allowed_for_sender(&summary.account_id, &summary.from_addr)
+    }
+
+    // ---- avatars ----
+
+    /// The avatar cache directory (`<root>/avatar-cache/`).
+    pub fn avatar_cache_dir(&self) -> PathBuf {
+        self.root.join("avatar-cache")
+    }
+
+    /// Resolves the avatar for a sender. Remote photo lookup is allowed when
+    /// the account opted into remote images (same privacy switch as message
+    /// images: no unexpected network requests to gravatar/favicon servers).
+    pub fn resolve_avatar(
+        &self,
+        account_id: &str,
+        name: &str,
+        address: &str,
+    ) -> super::avatar::Avatar {
+        let allow_remote = self.images_allowed_for_account(account_id);
+        super::avatar::resolve(&self.avatar_cache_dir(), name, address, allow_remote)
+    }
+
+    /// Downloads and caches the remote avatar photo for a sender. Called by
+    /// the UI when it sees `Avatar::photo_url` and remote images are allowed.
+    pub fn fetch_avatar(&self, address: &str, url: &str) -> Result<PathBuf, String> {
+        super::avatar::download_avatar(&self.avatar_cache_dir(), address, url)
     }
 }
 
@@ -980,7 +1216,27 @@ fn download_image(root: &Path, url: &str) -> Result<PathBuf, String> {
     if !content_type.starts_with("image/") {
         return Err(format!("Not an image: {content_type}"));
     }
-    let extension = match content_type.as_str() {
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_DOWNLOAD_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Image read: {error}"))?;
+    write_cached_image(root, url, &bytes, &content_type)
+}
+
+/// Writes image bytes into the cache under a content-hash name derived from
+/// the source URL, returning the path. No-op when already cached.
+fn write_cached_image(
+    root: &Path,
+    url: &str,
+    bytes: &[u8],
+    content_type: &str,
+) -> Result<PathBuf, String> {
+    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+        return Err("Image too large".into());
+    }
+    let extension = match content_type {
         "image/png" => "png",
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
@@ -998,14 +1254,60 @@ fn download_image(root: &Path, url: &str) -> Result<PathBuf, String> {
     if path.exists() {
         return Ok(path);
     }
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(MAX_DOWNLOAD_BYTES)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("Image read: {error}"))?;
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Decodes a safe `data:image/*;base64,` URI into the image cache.
+fn decode_data_image(root: &Path, url: &str) -> Result<PathBuf, String> {
+    use base64::Engine;
+    let Some(comma) = url.find(',') else {
+        return Err("Malformed data URI".into());
+    };
+    let meta = &url[..comma];
+    let data = &url[comma + 1..];
+    let content_type = meta
+        .trim_start_matches("data:")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        content_type.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        return Err(format!("Unsafe data image type: {content_type}"));
+    }
+    let is_base64 = meta.to_ascii_lowercase().contains(";base64");
+    let bytes = if is_base64 {
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|e| format!("data URI base64: {e}"))?
+    } else {
+        // Percent-decoded raw bytes.
+        percent_decode(data)?
+    };
+    write_cached_image(root, url, &bytes, &content_type)
+}
+
+/// Minimal percent-decoder for non-base64 data URIs.
+fn percent_decode(input: &str) -> Result<Vec<u8>, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .map_err(|_| "Bad percent escape".to_owned())?;
+            let byte = u8::from_str_radix(hex, 16).map_err(|_| "Bad percent escape".to_owned())?;
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Ok(out)
 }
 
 /// Sets `local_path` on every image inline whose url was downloaded.

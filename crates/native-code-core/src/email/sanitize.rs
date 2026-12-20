@@ -171,6 +171,24 @@ fn safe_image_url(url: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
+/// True when a `data:` URI is a safe raster image (png/jpeg/gif/webp). SVG
+/// and anything text-like stay blocked: they can carry script.
+fn safe_data_image_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|ch| ch.is_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    [
+        "data:image/png",
+        "data:image/jpeg",
+        "data:image/gif",
+        "data:image/webp",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
+}
+
 fn escape_text(text: &str, out: &mut String) {
     for ch in text.chars() {
         match ch {
@@ -484,6 +502,17 @@ impl Builder {
             }
             return;
         }
+        if safe_data_image_url(&src) {
+            // Safe raster data URIs render inline without a network fetch;
+            // the pane materializes them into the image cache on demand.
+            self.inlines.push(RenderInline::Image {
+                url: src,
+                alt,
+                cid: None,
+                local_path: None,
+            });
+            return;
+        }
         if safe_image_url(&src) {
             self.remote_images.push(src.clone());
             self.inlines.push(RenderInline::Image {
@@ -690,12 +719,31 @@ mod tests {
     }
 
     #[test]
-    fn data_urls_are_blocked() {
+    fn unsafe_data_urls_are_blocked_safe_raster_allowed() {
+        // SVG and text/html data URIs stay blocked (script carriers).
         let result = sanitize_html(
             r#"<img src="data:image/svg+xml;base64,PHN2Zz4="><a href="data:text/html;base64,PHNjcmlwdD4=">x</a>"#,
         );
         assert!(result.remote_images.is_empty());
         assert!(!result.html.contains("data:"));
+        // Safe raster data URIs become render-model images (not remote).
+        let result =
+            sanitize_html(r#"<p><img src="data:image/png;base64,iVBORw0KGgo=" alt="pixel"></p>"#);
+        assert!(result.remote_images.is_empty());
+        let images: Vec<&RenderInline> = result
+            .doc
+            .blocks
+            .iter()
+            .flat_map(|block| match block {
+                RenderBlock::Paragraph { inlines } => inlines.iter().collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .filter(|inline| matches!(inline, RenderInline::Image { .. }))
+            .collect();
+        assert_eq!(images.len(), 1);
+        assert!(
+            matches!(images[0], RenderInline::Image { url, .. } if url.starts_with("data:image/png"))
+        );
     }
 
     #[test]
