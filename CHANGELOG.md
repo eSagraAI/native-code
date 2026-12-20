@@ -159,6 +159,27 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Navegación izquierda en rail de iconos + columna Bots/Hilos** (layout
+  Focused, redondeado y boxy): nueva columna primaria de 52 px
+  (`shell/icon_rail.rs`) con la marca de Native Code arriba y los destinos
+  reales de la app como iconos — Bots/Hilos (alterna la columna secundaria,
+  `⌘B`), Search (`⌘K`), Inbox, Email, To-dos, Artifacts, Automations y
+  Settings al pie (`⌘,`) — con tooltip, estado activo monocromo (píldora +
+  barra), insignias de contador (To-dos, Artifacts) y punto de no leídos
+  (Inbox). Los destinos respetan los mismos interruptores del menú Sidebar
+  options que antes. La columna secundaria gana cabecera propia: campo de
+  búsqueda que filtra Bots, hilos y proyectos (comparte la query que ya
+  filtraba la lista), botón **New** (`⌘T`) y pestañas **All / Unread** con
+  contador; «Unread» lista solo hilos con turno terminado sin ver y Bots con
+  respuestas sin leer, oculta los grupos de proyecto vacíos y persiste en
+  `Workspace::sidebar_unread_only`. Las filas de navegación con etiqueta del
+  sidebar (New/Inbox/Email/…) se retiran de la lista: sus destinos viven ahora
+  en el rail y la cabecera. El layout clásico no cambia (conserva su project
+  rail con modo compacto de 48 px); el peek de la columna colapsada, el handle
+  de redimensión, `navigation_width` y el auto-hide por ancho (`fit_sidebar`)
+  se ajustan para contar los 52 px del rail. Tests nuevos en
+  `shell/icon_rail_tests.rs` y expectativas actualizadas en los tests de
+  sidebar existentes.
 - **Sidebar principal unificado: Bots globales y proyectos con sus hilos**:
   el sidebar izquierdo deja de depender del selector de proyecto de la
   cabecera (desaparecen el botón y el menú `Switch project`, `Switch worktree`,

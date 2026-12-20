@@ -86,6 +86,24 @@ mascots (antes una fila de diez).
 Prueba visual con instancia aislada/captura: **no ejecutada** en esta sesión
 (entorno sin ventana interactiva); queda pendiente para revisión humana.
 
+## Sidebar: rail de iconos + columna Bots/Hilos (2026-12-20)
+
+El layout Focused estrena un rail primario de 52 px con la marca, los destinos
+reales como iconos (Bots/Hilos, Search, Inbox, Email, To-dos, Artifacts,
+Automations y Settings al pie) y la columna secundaria con búsqueda, botón
+**New** y pestañas **All / Unread**, manteniendo la lista unificada de Bots y
+proyectos con sus hilos. El layout clásico conserva su rail de proyectos.
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato Rust | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK**. |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — sin avisos (corregido `single_match` en `shell/icon_rail.rs`). |
+| Tests dirigidos del rail | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- icon_rail` | **OK** — 7 passed, 0 failed. |
+| Tests de sidebar/shell relacionados | `cargo test … -- sidebar` y `main_pane_covers_a_fixed_sidebar_with_a_clipped_fade` | **OK** — 50 passed en el filtro y el fallo detectado corregido: la rama redondeada contaba dos veces el ancho del rail (`shell/layout.rs`), el test vuelve a verde (1 passed). |
+
+No se ejecutó la suite completa de GPUI ni prueba visual en esta pasada.
+
 ## Email: rendimiento, imágenes, avatares y diseño (2026-12-20)
 
 Optimización a fondo del módulo de Email (`crates/native-code-core/src/email/`
