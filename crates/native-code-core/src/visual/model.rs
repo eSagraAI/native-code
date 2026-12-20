@@ -4,12 +4,20 @@ use serde::{Deserialize, Serialize};
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
 pub const MAX_NODES: usize = 512;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct VisualDocument {
     pub id: String,
     pub title: String,
     pub source: String,
+    /// A tombstone removes every earlier publication of the same id. Removed
+    /// documents carry no program; only their id is validated.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub removed: bool,
 }
 
 impl VisualDocument {
@@ -24,6 +32,9 @@ impl VisualDocument {
             return Err(
                 "Visual id must contain 1–96 ASCII letters, digits, underscores or hyphens".into(),
             );
+        }
+        if self.removed {
+            return Ok(());
         }
         if self.title.trim().is_empty() || self.title.chars().count() > 160 {
             return Err("Visual title must contain 1–160 characters".into());
@@ -76,6 +87,8 @@ pub enum TextSize {
 #[serde(rename_all = "snake_case")]
 pub enum ChartKind {
     Bar,
+    #[serde(rename = "stacked-bar")]
+    StackedBar,
     Line,
     Area,
 }
@@ -142,6 +155,12 @@ pub enum Node {
     Table {
         columns: Vec<String>,
         rows: Vec<Vec<String>>,
+        /// The host draws sortable headers; sorting never leaves the view.
+        #[serde(default)]
+        sortable: bool,
+        /// The host draws a filter field above the table.
+        #[serde(default)]
+        filterable: bool,
     },
     Chart {
         chart_type: ChartKind,
@@ -210,6 +229,77 @@ pub enum Node {
         selected: usize,
         handler: String,
     },
+    /// A titled group of children.
+    Section {
+        title: String,
+        children: Vec<Node>,
+        gap: f32,
+    },
+    /// A disclosure the user opens and closes in the view; no round trip.
+    Collapsible {
+        label: String,
+        children: Vec<Node>,
+        open: bool,
+        gap: f32,
+    },
+    /// A bounded Markdown subset (headings, emphasis, code, lists, quotes).
+    Markdown {
+        text: String,
+    },
+    /// A `data:image/*;base64` picture; no remote URLs.
+    Image {
+        src: String,
+        alt: Option<String>,
+        width: Option<f32>,
+        height: Option<f32>,
+    },
+    Timeline {
+        events: Vec<TimelineEvent>,
+    },
+    /// A boxed flow diagram laid out in layers by the host.
+    Flow {
+        nodes: Vec<FlowNode>,
+        edges: Vec<FlowEdge>,
+        height: f32,
+    },
+    Checkbox {
+        label: String,
+        value: bool,
+        handler: String,
+    },
+    Radio {
+        label: String,
+        options: Vec<String>,
+        selected: usize,
+        handler: String,
+    },
+    /// A device or window frame around its children.
+    Mockup {
+        variant: MockupKind,
+        title: Option<String>,
+        children: Vec<Node>,
+        gap: f32,
+    },
+    /// Line-based before/after differences.
+    Diff {
+        lines: Vec<DiffLine>,
+    },
+    Sparkline {
+        label: Option<String>,
+        values: Vec<f64>,
+        color: ThemeColor,
+    },
+    Scatter {
+        series: Vec<PointSeries>,
+        height: f32,
+    },
+    /// A button whose text the user can send to the conversation as a
+    /// follow-up, after an explicit confirmation in the view.
+    Send {
+        label: String,
+        text: String,
+        handler: String,
+    },
     Canvas {
         width: f32,
         height: f32,
@@ -258,6 +348,69 @@ pub enum Shape {
         text: String,
         color: ThemeColor,
     },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MockupKind {
+    App,
+    Browser,
+    Mobile,
+    Terminal,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimelineEvent {
+    pub title: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub time: Option<String>,
+    #[serde(default)]
+    pub color: ThemeColor,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowNode {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub color: ThemeColor,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointSeries {
+    pub label: String,
+    pub points: Vec<[f64; 2]>,
+    #[serde(default)]
+    pub color: ThemeColor,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffLine {
+    pub kind: DiffKind,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -325,6 +478,189 @@ impl Node {
                 children
                     .iter()
                     .try_for_each(|n| n.validate_with(depth + 1, budget))?;
+            }
+            Self::Section {
+                title,
+                children,
+                gap,
+            } => {
+                budget.text(title, 256)?;
+                bounded(*gap as f64, 0., 48., "layout gap")?;
+                children
+                    .iter()
+                    .try_for_each(|n| n.validate_with(depth + 1, budget))?;
+            }
+            Self::Collapsible {
+                label,
+                children,
+                gap,
+                ..
+            } => {
+                budget.text(label, 256)?;
+                bounded(*gap as f64, 0., 48., "layout gap")?;
+                children
+                    .iter()
+                    .try_for_each(|n| n.validate_with(depth + 1, budget))?;
+            }
+            Self::Mockup {
+                title,
+                children,
+                gap,
+                ..
+            } => {
+                if let Some(title) = title {
+                    budget.text(title, 160)?;
+                }
+                bounded(*gap as f64, 0., 48., "layout gap")?;
+                children
+                    .iter()
+                    .try_for_each(|n| n.validate_with(depth + 1, budget))?;
+            }
+            Self::Markdown { text } => budget.text(text, 16_384)?,
+            Self::Image {
+                src,
+                alt,
+                width,
+                height,
+            } => {
+                let mime = src
+                    .strip_prefix("data:image/")
+                    .and_then(|rest| rest.split(";base64,").next())
+                    .unwrap_or("");
+                if src.len() > 512 * 1024
+                    || !src.contains(";base64,")
+                    || !matches!(mime, "png" | "jpeg" | "jpg" | "webp" | "gif")
+                {
+                    return Err(
+                        "Images must be data:image/(png|jpeg|webp|gif);base64 URLs under 512 KiB"
+                            .into(),
+                    );
+                }
+                if let Some(alt) = alt {
+                    budget.text(alt, 256)?;
+                }
+                for dimension in [width, height].into_iter().flatten() {
+                    bounded(*dimension as f64, 16., 1600., "image dimension")?;
+                }
+            }
+            Self::Timeline { events } => {
+                if events.is_empty() || events.len() > 64 {
+                    return Err("Timelines need 1–64 events".into());
+                }
+                for event in events {
+                    budget.text(&event.title, 256)?;
+                    if let Some(detail) = &event.detail {
+                        budget.text(detail, 1024)?;
+                    }
+                    if let Some(time) = &event.time {
+                        budget.text(time, 64)?;
+                    }
+                }
+            }
+            Self::Flow {
+                nodes,
+                edges,
+                height,
+            } => {
+                bounded(*height as f64, 120., 900., "flow height")?;
+                if nodes.is_empty() || nodes.len() > 32 || edges.len() > 64 {
+                    return Err("Flows need 1–32 nodes and at most 64 edges".into());
+                }
+                for node in nodes {
+                    if node.id.is_empty()
+                        || node.id.len() > 64
+                        || !node
+                            .id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                    {
+                        return Err(
+                            "Flow node ids must be 1–64 ASCII letters, digits, underscores or hyphens"
+                                .into(),
+                        );
+                    }
+                    budget.text(&node.label, 256)?;
+                }
+                let unique = nodes
+                    .iter()
+                    .map(|node| &node.id)
+                    .collect::<std::collections::HashSet<_>>();
+                if unique.len() != nodes.len() {
+                    return Err("Flow node ids must be unique".into());
+                }
+                for edge in edges {
+                    if !unique.contains(&edge.from) || !unique.contains(&edge.to) {
+                        return Err("Flow edges must reference existing nodes".into());
+                    }
+                    if let Some(label) = &edge.label {
+                        budget.text(label, 128)?;
+                    }
+                }
+            }
+            Self::Checkbox { label, handler, .. } => {
+                budget.text(label, 256)?;
+                validate_handler(handler)?;
+            }
+            Self::Radio {
+                label,
+                options,
+                selected,
+                handler,
+            } => {
+                budget.text(label, 256)?;
+                if options.is_empty() || options.len() > 12 || *selected >= options.len() {
+                    return Err("Radio needs 1–12 options and a valid selected index".into());
+                }
+                for option in options {
+                    budget.text(option, 256)?;
+                }
+                validate_handler(handler)?;
+            }
+            Self::Diff { lines } => {
+                if lines.is_empty() || lines.len() > 512 {
+                    return Err("Diffs need 1–512 lines".into());
+                }
+                for line in lines {
+                    budget.text(&line.text, 2048)?;
+                }
+            }
+            Self::Sparkline { label, values, .. } => {
+                if let Some(label) = label {
+                    budget.text(label, 256)?;
+                }
+                if values.len() < 2 {
+                    return Err("Sparklines need at least 2 values".into());
+                }
+                points(values, budget)?;
+            }
+            Self::Scatter { series, height } => {
+                bounded(*height as f64, 120., 900., "scatter height")?;
+                if series.is_empty() || series.len() > 8 {
+                    return Err("Scatters need 1–8 series".into());
+                }
+                for series in series {
+                    budget.text(&series.label, 256)?;
+                    if series.points.is_empty() || series.points.len() > 512 {
+                        return Err("Scatter series need 1–512 points".into());
+                    }
+                    budget.vertices += series.points.len();
+                    if budget.vertices > 32_768 {
+                        return Err("Visual data point budget exceeded".into());
+                    }
+                    for point in &series.points {
+                        bounded(point[0], -1e12, 1e12, "scatter x")?;
+                        bounded(point[1], -1e12, 1e12, "scatter y")?;
+                    }
+                }
+            }
+            Self::Send {
+                label,
+                text,
+                handler,
+            } => {
+                budget.text(label, 256)?;
+                budget.text(text, 4096)?;
+                validate_handler(handler)?;
             }
             Self::Grid {
                 children,
@@ -435,7 +771,7 @@ impl Node {
                 bounded(*max, 1e-9, 1e12, "progress max")?;
                 bounded(*value, 0., *max, "progress value")?;
             }
-            Self::Table { columns, rows } => {
+            Self::Table { columns, rows, .. } => {
                 if columns.is_empty() || columns.len() > 24 || rows.len() > 250 {
                     return Err("Table needs 1–24 columns and at most 250 rows".into());
                 }
@@ -592,6 +928,112 @@ impl Node {
         }
         Ok(())
     }
+}
+
+impl Node {
+    /// The serde `kind` tag, for compact summaries and debugging.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Column { .. } => "column",
+            Self::Row { .. } => "row",
+            Self::Grid { .. } => "grid",
+            Self::Card { .. } => "card",
+            Self::Text { .. } => "text",
+            Self::Stat { .. } => "stat",
+            Self::Table { .. } => "table",
+            Self::Chart { .. } => "chart",
+            Self::Gauge { .. } => "gauge",
+            Self::Donut { .. } => "donut",
+            Self::Heatmap { .. } => "heatmap",
+            Self::Progress { .. } => "progress",
+            Self::Button { .. } => "button",
+            Self::Toggle { .. } => "toggle",
+            Self::Input { .. } => "input",
+            Self::Select { .. } => "select",
+            Self::Slider { .. } => "slider",
+            Self::Tabs { .. } => "tabs",
+            Self::Section { .. } => "section",
+            Self::Collapsible { .. } => "collapsible",
+            Self::Markdown { .. } => "markdown",
+            Self::Image { .. } => "image",
+            Self::Timeline { .. } => "timeline",
+            Self::Flow { .. } => "flow",
+            Self::Checkbox { .. } => "checkbox",
+            Self::Radio { .. } => "radio",
+            Self::Mockup { .. } => "mockup",
+            Self::Diff { .. } => "diff",
+            Self::Sparkline { .. } => "sparkline",
+            Self::Scatter { .. } => "scatter",
+            Self::Send { .. } => "send",
+            Self::Canvas { .. } => "canvas",
+            Self::Scene { .. } => "scene",
+        }
+    }
+
+    fn children(&self) -> Option<&[Node]> {
+        match self {
+            Self::Column { children, .. }
+            | Self::Row { children, .. }
+            | Self::Grid { children, .. }
+            | Self::Card { children, .. }
+            | Self::Section { children, .. }
+            | Self::Collapsible { children, .. }
+            | Self::Mockup { children, .. } => Some(children),
+            _ => None,
+        }
+    }
+
+    fn interactive(&self) -> bool {
+        matches!(
+            self,
+            Self::Button { .. }
+                | Self::Toggle { .. }
+                | Self::Input { .. }
+                | Self::Select { .. }
+                | Self::Slider { .. }
+                | Self::Tabs { .. }
+                | Self::Checkbox { .. }
+                | Self::Radio { .. }
+                | Self::Send { .. }
+        )
+    }
+}
+
+/// A compact description of a component tree for tool replies. The full spec
+/// stays out of the conversation; the model gets counts, not the tree.
+#[derive(Clone, Debug, Serialize)]
+pub struct Summary {
+    pub nodes: usize,
+    pub depth: usize,
+    pub handlers: usize,
+    pub bytes: usize,
+    pub kinds: std::collections::BTreeMap<String, usize>,
+}
+
+pub fn summarize(node: &Node) -> Summary {
+    fn walk(node: &Node, depth: usize, summary: &mut Summary) {
+        summary.nodes += 1;
+        summary.depth = summary.depth.max(depth);
+        *summary.kinds.entry(node.kind().to_owned()).or_default() += 1;
+        if node.interactive() {
+            summary.handlers += 1;
+        }
+        if let Some(children) = node.children() {
+            for child in children {
+                walk(child, depth + 1, summary);
+            }
+        }
+    }
+    let mut summary = Summary {
+        nodes: 0,
+        depth: 0,
+        handlers: 0,
+        bytes: 0,
+        kinds: Default::default(),
+    };
+    walk(node, 1, &mut summary);
+    summary.bytes = serde_json::to_vec(node).map_or(0, |json| json.len());
+    summary
 }
 
 /// Data points count against the shared vertex budget.

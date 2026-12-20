@@ -28,9 +28,9 @@ con una indicación de abrirlo en escritorio.
   remotas ni en chats de Bots (allí pide el visual en lenguaje natural). Si se
   rechaza, el borrador y los adjuntos se conservan.
 - Un agente con sesión activa recibe las herramientas MCP `visual_docs`,
-  `visual_check` y `visual_show` cuando el proveedor admite herramientas
-  inyectadas. Las descripciones son resúmenes breves; la API completa se obtiene
-  con `visual_docs`.
+  `visual_check`, `visual_show`, `visual_update` y `visual_remove` cuando el
+  proveedor admite herramientas inyectadas. Las descripciones son resúmenes
+  breves; la API completa se obtiene con `visual_docs`.
 - Claude Code recibe una guía breve en su prompt de sistema añadido y Codex en
   sus instrucciones de desarrollador cuando el puente visual de la sesión está
   configurado. Las herramientas de sesión `native_code_visual` de Claude se permiten
@@ -54,6 +54,31 @@ con una indicación de abrirlo en escritorio.
 4. Llama a `visual_show` con `{ "title": "Título descriptivo corto", "source": "..." }`
    durante el turno actual. Un `id` opcional identifica una publicación.
 5. Añade texto de apoyo sin repetir lo que el visual ya explica.
+
+### Actualizar y retirar
+
+- `visual_show` con el `id` de una publicación anterior crea una publicación
+  nueva que sustituye a la anterior: en el chat solo se dibuja la más reciente
+  de cada `id`.
+- `visual_update` exige `id` y publica la nueva versión; los controles del
+  programa nuevo empiezan con el estado inicial salvo que la nueva versión
+  conserve los mismos controles.
+- `visual_remove` publica un tombstone con ese `id`: todas sus publicaciones
+  dejan de renderizarse en el chat (y en móvil). Reutilizar `requestId` solo
+  vale para reintentar una llamada incierta.
+
+### Controles con estado
+
+- El estado local del programa (`visual.state`) es efímero mientras la vista
+  está viva.
+- Las elecciones del usuario en los controles (botones, pestañas, selects,
+  sliders, inputs, checkboxes, radios, collapsibles, envíos) se recuerdan en
+  memoria por conversación y se reproducen al recargar el transcript: una
+  vista recreada arranca con las mismas elecciones. No se escriben en el
+  transcript; al reiniciar la aplicación se parte de los valores iniciales.
+- `visual.send(label, texto, onClick?)` es un botón que, tras confirmarlo el
+  usuario en una tarjeta aparte, envía `texto` a la conversación como mensaje
+  de seguimiento (nunca se envía sin confirmación).
 
 `visual_check` ejecuta el programa y valida el árbol de componentes nativos y los
 controles representativos; no genera una captura. Publicar valida de nuevo antes
@@ -111,20 +136,25 @@ programas largos dentro de su panel.
 
 | Componente | Firma |
 | --- | --- |
-| Layout | `column(children, {gap})`, `row(children, {gap})`, `grid(children, {columns, gap})` |
-| Texto | `text(value, {size, color})`, `stat(label, value, {detail, color})` |
-| Datos | `table(columns, rows)`, `chart(type, series, {labels, height})` |
-| Acciones | `button(label, handler, {disabled})`, `toggle(label, value, handler)` |
+| Layout | `column(children, {gap})`, `row(children, {gap})`, `grid(children, {columns, gap})`, `section(title, children, {gap})`, `collapsible(label, children, {open, gap})` |
+| Texto | `text(value, {size, color})`, `stat(label, value, {detail, color})`, `markdown(text)` |
+| Datos | `table(columns, rows, {sortable, filterable})`, `chart(type, series, {labels, height})`, `sparkline(values, {label, color})`, `scatter(series, {height})`, `gauge(...)`, `donut(...)`, `heatmap(...)`, `progress(...)` |
+| Tiempo | `timeline(events)`, `flow(nodes, edges, {height})` |
+| Mockups | `mockup('app'|'browser'|'mobile'|'terminal', children, {title, gap})`, `terminal(lines, {title})`, `diff(before, after)` |
+| Imagen | `image(dataUrl, {alt, width, height})` (solo `data:image/*;base64,`) |
+| Acciones | `button(label, handler, {disabled})`, `toggle(label, value, handler)`, `checkbox(label, value, handler)`, `send(label, text, onClick)` |
 | Valores | `slider(label, value, min, max, handler, {step})`, `input(label, value, handler, {placeholder})` |
-| Elección | `tabs(labels, selectedIndex, handler)`, `select(label, options, selectedIndex, handler)` |
+| Elección | `tabs(labels, selectedIndex, handler)`, `select(label, options, selectedIndex, handler)`, `radio(label, options, selectedIndex, handler)` |
 | Dibujo | `canvas(shapes, {width, height})` |
 | Geometría | `scene(objects, {width, height, camera})` |
 
 Todas las funciones pertenecen a `visual`. Los objetos de opciones y sus campos
 son opcionales salvo cuando el componente necesita el valor. Los tipos de
-gráfico son `bar`, `line` y `area`. Cada serie lleva `label`, `values` numéricos
-y un `color` semántico opcional; todas las series tienen la misma longitud y, si
-se pasan `labels`, también coinciden en longitud.
+gráfico son `bar`, `stacked-bar`, `line` y `area`. Cada serie lleva `label`,
+`values` numéricos y un `color` semántico opcional; todas las series tienen la
+misma longitud y, si se pasan `labels`, también coinciden en longitud. Las
+tablas con `sortable` y/o `filterable` ordenan y filtran en la vista sin salir
+de ella.
 
 El dibujo en lienzo usa `rect`, `circle`, `line`, `polyline` y `label`. Las
 coordenadas se refieren al ancho y alto declarados del lienzo y la app escala el
@@ -176,9 +206,11 @@ El código fuente del visual se guarda como un mensaje dedicado del transcript,
 incluidos los programas divididos entre bloques de almacenamiento. Su fila nativa
 queda fuera de la actividad de herramientas plegada. Un transcript cargado
 mantiene como máximo ocho intérpretes visuales, descartando las vistas pintadas
-menos recientemente cuando hace falta. Reabrir una vista descartada o reiniciar
-la app recrea el estado inicial del programa; el estado de los controles no se
-escribe en la conversación.
+menos recientemente cuando hace falta. Reabrir una vista descartada recrea el
+estado inicial del programa en esa vista; el transcript que se recarga
+reproduce las elecciones de controles guardadas en memoria para la
+conversación, y reiniciar la app parte de los valores iniciales. El estado de
+los controles no se escribe en el transcript.
 
 Cada intérprete tiene un presupuesto de **16 MiB** de memoria y un límite de
 **60 ms** de ejecución por llamada. El código fuente está limitado a **64 KiB**,

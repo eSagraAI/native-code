@@ -569,6 +569,7 @@ mod panel_tests {
                 "// {}\nreturn () => visual.text('Ready');",
                 "sample ".repeat(800)
             ),
+            removed: false,
         };
         let mut transcript = Transcript::default();
         transcript.begin("visual");

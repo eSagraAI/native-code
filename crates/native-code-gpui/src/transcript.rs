@@ -673,6 +673,9 @@ pub(crate) struct TranscriptView {
     source_bytes: usize,
     attachment_images: HashMap<String, gpui::Entity<attachments::Photo>>,
     visuals: HashMap<usize, visuals::CachedVisual>,
+    /// Control-event logs of this conversation's visuals by visual id: a view
+    /// recreated on reload replays them so the user's choices survive.
+    visual_state: HashMap<String, Vec<(String, serde_json::Value)>>,
     store: Option<crate::runtime::Database>,
     artifact_cards: HashMap<usize, artifact_rows::CachedArtifact>,
     /// Visual ids the answers place in their prose.
@@ -2595,6 +2598,7 @@ impl TranscriptView {
             source_bytes: 0,
             attachment_images: HashMap::new(),
             visuals: HashMap::new(),
+            visual_state: HashMap::new(),
             store: None,
             artifact_cards: HashMap::new(),
             placed: HashSet::new(),
@@ -3036,6 +3040,7 @@ impl TranscriptView {
             "transcript patches must be contiguous"
         );
         let known = self.source.len();
+        let previous_latest = visuals::latest_publications(&self.source);
         for (ix, row) in rows.into_iter().enumerate() {
             let ix = start + ix;
             let bytes = row.text.capacity().saturating_add(row.role.capacity());
@@ -3049,6 +3054,64 @@ impl TranscriptView {
                 self.source.push(row);
             }
             self.source_bytes = self.source_bytes.saturating_add(bytes);
+        }
+        // New publications (updates or tombstones) change which row of an id
+        // renders: refresh the caches and rebuild from the earliest row that
+        // showed the previous publication or placed it in prose.
+        let mut affected: Vec<String> = Vec::new();
+        let mut scan = start;
+        while scan < self.source.len() {
+            let mut end = scan + 1;
+            while end < self.source.len() && !self.source[end].first {
+                end += 1;
+            }
+            if self.source[scan].role == "visual" {
+                let text: String = self.source[scan..end]
+                    .iter()
+                    .map(|row| row.text.as_str())
+                    .collect();
+                if let Ok(document) =
+                    serde_json::from_str::<native_code_core::visual::VisualDocument>(&text)
+                {
+                    self.published.remove(&document.id);
+                    if document.removed || previous_latest.contains_key(&document.id) {
+                        self.visual_state.remove(&document.id);
+                    }
+                    if !affected.contains(&document.id) {
+                        affected.push(document.id);
+                    }
+                }
+            }
+            scan = end;
+        }
+        let mut affected_start = None;
+        if !affected.is_empty() {
+            for block in 0..self.source.len() {
+                if !self.source[block].first {
+                    continue;
+                }
+                let mut block_end = block + 1;
+                while block_end < self.source.len() && !self.source[block_end].first {
+                    block_end += 1;
+                }
+                let block_text: String = self.source[block..block_end]
+                    .iter()
+                    .map(|row| row.text.as_str())
+                    .collect();
+                let shown = self.source[block].role == "visual"
+                    && serde_json::from_str::<native_code_core::visual::VisualDocument>(
+                        &block_text,
+                    )
+                    .is_ok_and(|document| affected.contains(&document.id));
+                let placed_in = self.source[block].role == "assistant"
+                    && affected
+                        .iter()
+                        .any(|id| block_text.contains(&format!("](visual:{id})")));
+                if shown || placed_in {
+                    affected_start =
+                        Some(affected_start.map_or(block, |earliest: usize| earliest.min(block)));
+                }
+            }
         }
         self.visuals.retain(|&start, _| {
             self.source
@@ -3225,6 +3288,7 @@ impl TranscriptView {
         } else {
             start
         };
+        let start = affected_start.map_or(start, |earlier| start.min(earlier));
         self.rebuild(start, cx);
     }
     fn rebuild(&mut self, start: usize, cx: &mut Context<Self>) {
@@ -3402,6 +3466,7 @@ impl TranscriptView {
         } else {
             phases::collect(&self.source, source_start, self.streaming)
         };
+        let latest_visuals = visuals::latest_publications(&self.source);
         let mut at = source_start;
         let mut turn = 0;
         let mut turn_end = 0;
@@ -3673,27 +3738,38 @@ impl TranscriptView {
                     serde_json::from_str::<native_code_core::visual::VisualDocument>(&text)
                         .ok()
                         .filter(|document| document.validate().is_ok());
-                // An answer that places the visual draws it in its prose. While
-                // the turn runs, the call that published it stands for it, so
-                // it never appears above the answer and then jumps into it.
-                let elsewhere = document.as_ref().is_some_and(|document| {
-                    self.placed.contains(&document.id) || (self.streaming && at >= self.live_start)
-                });
-                if !elsewhere {
-                    let body = match document {
-                        Some(document) => Body::Visual(Arc::new(document)),
-                        None => Body::Plain("This visual could not be loaded.".into()),
-                    };
-                    self.rows.push(UiRow {
-                        key: (0, 0),
-                        body,
-                        message,
-                        first: false,
-                        last: false,
-                        work: false,
-                        work_tail: false,
-                        thought_phase: None,
+                // Only the effective (newest) publication of an id renders;
+                // superseded rows and tombstones render nothing.
+                let current = match &document {
+                    Some(document) => {
+                        !document.removed && latest_visuals.get(&document.id) == Some(&at)
+                    }
+                    None => true,
+                };
+                if current {
+                    // An answer that places the visual draws it in its prose. While
+                    // the turn runs, the call that published it stands for it, so
+                    // it never appears above the answer and then jumps into it.
+                    let elsewhere = document.as_ref().is_some_and(|document| {
+                        self.placed.contains(&document.id)
+                            || (self.streaming && at >= self.live_start)
                     });
+                    if !elsewhere {
+                        let body = match document {
+                            Some(document) => Body::Visual(Arc::new(document)),
+                            None => Body::Plain("This visual could not be loaded.".into()),
+                        };
+                        self.rows.push(UiRow {
+                            key: (0, 0),
+                            body,
+                            message,
+                            first: false,
+                            last: false,
+                            work: false,
+                            work_tail: false,
+                            thought_phase: None,
+                        });
+                    }
                 }
             } else if matches!(role.as_str(), "mono-card" | "mono-note") {
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)

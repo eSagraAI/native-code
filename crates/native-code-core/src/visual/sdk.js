@@ -88,14 +88,16 @@
       return {kind: "progress", label: text(label), value, max: o.max ?? 100,
         detail: o.detail == null ? null : text(o.detail), color: color(o)};
     },
-    table(columns, rows) {
+    table(columns, rows, o) {
+      o = options(o, ["sortable", "filterable"]);
       assert(Array.isArray(columns) && Array.isArray(rows), "Table columns and rows must be arrays");
       return {kind: "table", columns: columns.map(text), rows: rows.map(row => {
         assert(Array.isArray(row), "Table rows must be arrays"); return row.map(text);
-      })};
+      }), sortable: o.sortable ?? false, filterable: o.filterable ?? false};
     },
     chart(chart_type, series, o) {
       o = options(o, ["labels", "height"]);
+      assert(["bar", "stacked-bar", "line", "area"].includes(chart_type), "Chart type must be bar, stacked-bar, line or area");
       assert(Array.isArray(series), "Chart series must be an array");
       return {kind: "chart", chart_type, labels: (o.labels ?? []).map(text), height: o.height ?? 240,
         series: series.map((s, i) => {
@@ -133,6 +135,109 @@
       assert(Array.isArray(labels), "Tab labels must be an array");
       return {kind: "tabs", labels: labels.map(text), selected,
         handler: register(fn, v => Number.isInteger(v) && v >= 0 && v < labels.length)};
+    },
+    section(title, nodes, o) {
+      o = options(o, ["gap"]);
+      return {kind: "section", title: text(title), children: children(nodes), gap: o.gap ?? 12};
+    },
+    collapsible(label, nodes, o) {
+      o = options(o, ["open", "gap"]);
+      return {kind: "collapsible", label: text(label), children: children(nodes),
+        open: o.open ?? false, gap: o.gap ?? 8};
+    },
+    markdown(value) {
+      return {kind: "markdown", text: text(value)};
+    },
+    image(src, o) {
+      o = options(o, ["alt", "width", "height"]);
+      assert(typeof src === "string" && src.startsWith("data:image/") && src.includes(";base64,"),
+        "Images must be data:image/*;base64 URLs");
+      return {kind: "image", src, alt: o.alt == null ? null : text(o.alt),
+        width: o.width ?? null, height: o.height ?? null};
+    },
+    timeline(events) {
+      assert(Array.isArray(events), "Timeline events must be an array");
+      return {kind: "timeline", events: events.map(e => {
+        options(e, ["title", "detail", "time", "color"]);
+        return {title: text(e.title), detail: e.detail == null ? null : text(e.detail),
+          time: e.time == null ? null : text(e.time), color: e.color ?? "accent"};
+      })};
+    },
+    flow(nodes, edges, o) {
+      o = options(o, ["height"]);
+      assert(Array.isArray(nodes) && Array.isArray(edges), "Flow nodes and edges must be arrays");
+      return {kind: "flow", height: o.height ?? 260,
+        nodes: nodes.map(n => {
+          options(n, ["id", "label", "color"]);
+          return {id: text(n.id), label: text(n.label), color: n.color ?? "accent"};
+        }),
+        edges: edges.map(e => {
+          options(e, ["from", "to", "label"]);
+          return {from: text(e.from), to: text(e.to), label: e.label == null ? null : text(e.label)};
+        })};
+    },
+    checkbox(label, value, fn) {
+      return {kind: "checkbox", label: text(label), value,
+        handler: register(fn, v => typeof v === "boolean")};
+    },
+    radio(label, labels, selected, fn) {
+      assert(Array.isArray(labels), "Radio options must be an array");
+      return {kind: "radio", label: text(label), options: labels.map(text), selected,
+        handler: register(fn, v => Number.isInteger(v) && v >= 0 && v < labels.length)};
+    },
+    mockup(variant, nodes, o) {
+      o = options(o, ["title", "gap"]);
+      assert(["app", "browser", "mobile", "terminal"].includes(variant),
+        "Mockup variant must be app, browser, mobile or terminal");
+      return {kind: "mockup", variant, title: o.title == null ? null : text(o.title),
+        children: children(nodes), gap: o.gap ?? 8};
+    },
+    terminal(lines, o) {
+      o = options(o, ["title"]);
+      assert(Array.isArray(lines), "Terminal lines must be an array");
+      return api.mockup("terminal", lines.map(line => api.text(line, {size: "small"})), o);
+    },
+    diff(before, after) {
+      const a = text(before).split("\n"), b = text(after).split("\n");
+      assert(a.length <= 512 && b.length <= 512, "Diff inputs are limited to 512 lines");
+      const width = b.length + 1;
+      const dp = Array.from({length: a.length + 1}, () => new Uint16Array(width));
+      for (let i = a.length - 1; i >= 0; i--) {
+        for (let j = b.length - 1; j >= 0; j--) {
+          dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+        }
+      }
+      const lines = [];
+      let i = 0, j = 0;
+      while (i < a.length && j < b.length) {
+        if (a[i] === b[j]) { lines.push({kind: "context", text: a[i]}); i++; j++; }
+        else if (dp[i + 1][j] >= dp[i][j + 1]) { lines.push({kind: "removed", text: a[i]}); i++; }
+        else { lines.push({kind: "added", text: b[j]}); j++; }
+      }
+      while (i < a.length) { lines.push({kind: "removed", text: a[i++]}); }
+      while (j < b.length) { lines.push({kind: "added", text: b[j++]}); }
+      assert(lines.length <= 512, "Diffs are limited to 512 lines");
+      return {kind: "diff", lines};
+    },
+    sparkline(values, o) {
+      o = options(o, ["label", "color"]);
+      assert(Array.isArray(values), "Sparkline values must be an array");
+      return {kind: "sparkline", label: o.label == null ? null : text(o.label),
+        values, color: color(o)};
+    },
+    scatter(series, o) {
+      o = options(o, ["height"]);
+      assert(Array.isArray(series), "Scatter series must be an array");
+      return {kind: "scatter", height: o.height ?? 240,
+        series: series.map((s, i) => {
+          options(s, ["label", "points", "color"]);
+          assert(Array.isArray(s.points), "Scatter points must be an array of [x, y]");
+          return {label: text(s.label), points: s.points, color: s.color ?? `series${i % 6 + 1}`};
+        })};
+    },
+    send(label, value, fn) {
+      return {kind: "send", label: text(label), text: text(value),
+        handler: register(typeof fn === "function" ? fn : () => {}, v => v === null)};
     },
     canvas(shapes, o) {
       o = options(o, ["width", "height"]);

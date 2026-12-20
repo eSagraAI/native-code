@@ -278,6 +278,7 @@ fn document_metadata_and_primitive_mesh_are_validated() {
         id: "chart-1".into(),
         title: "Chart".into(),
         source: "return () => visual.text('ok');".into(),
+        removed: false,
     };
     assert!(doc.validate().is_ok());
     doc.id = "../escape".into();
@@ -323,4 +324,134 @@ fn dashboard_components_render_and_reject_invalid_data() {
     ] {
         assert!(check(source).is_err(), "accepted {source}");
     }
+}
+
+#[test]
+fn genui_components_render_and_reject_invalid_data() {
+    let tree = check(
+        r#"return () => visual.column([
+            visual.section('Overview', [visual.text('Body')]),
+            visual.collapsible('Details', [visual.markdown('**bold** and `code`')], {open: true}),
+            visual.image('data:image/png;base64,iVBORw0KGgo=', {alt: 'pixel'}),
+            visual.timeline([{title: 'Shipped', time: 'Monday', detail: 'v2'}]),
+            visual.flow(
+              [{id: 'a', label: 'Start'}, {id: 'b', label: 'End'}],
+              [{from: 'a', to: 'b', label: 'next'}]),
+            visual.checkbox('Enabled', true, () => {}),
+            visual.radio('Pick', ['a', 'b'], 0, () => {}),
+            visual.mockup('browser', [visual.text('Page')], {title: 'example.test'}),
+            visual.terminal(['$ run', 'ok']),
+            visual.diff('one\ntwo', 'one\nthree'),
+            visual.sparkline([1, 3, 2], {label: 'Trend'}),
+            visual.scatter([{label: 'pts', points: [[1, 2], [3, 4]]}]),
+            visual.chart('stacked-bar', [{label: 'a', values: [1, 2]}, {label: 'b', values: [3, 4]}]),
+            visual.table(['k', 'v'], [['a', '1']], {sortable: true, filterable: true}),
+            visual.send('Apply', 'Use these settings', () => {}),
+        ]);"#,
+    )
+    .unwrap();
+    let summary = summarize(&tree);
+    assert!(summary.nodes >= 15);
+    assert!(summary.handlers >= 3);
+    assert_eq!(summary.kinds.get("section"), Some(&1));
+    assert_eq!(summary.kinds.get("stacked-bar"), None);
+    assert!(summary.kinds.contains_key("chart"));
+    for source in [
+        "return () => visual.image('https://example.test/x.png');",
+        "return () => visual.image('data:image/svg+xml;base64,AAA');",
+        "return () => visual.flow([{id:'a',label:'A'}],[{from:'a',to:'missing'}]);",
+        "return () => visual.flow([{id:'a',label:'A'},{id:'a',label:'B'}],[]);",
+        "return () => visual.flow([],[]);",
+        "return () => visual.radio('Pick',[],0,()=>{});",
+        "return () => visual.radio('Pick',['a'],1,()=>{});",
+        "return () => visual.sparkline([1]);",
+        "return () => visual.scatter([{label:'s',points:[]}]);",
+        "return () => visual.scatter([{label:'s',points:[[1,NaN]]}]);",
+        "return () => visual.timeline([]);",
+        "return () => visual.diff('x\\n'.repeat(600), 'y');",
+        "return () => visual.send('Apply','x'.repeat(4097));",
+        "return () => visual.mockup('web',[]);",
+        "return () => visual.table(['a'],[['1']],{sortable:'yes'});",
+        "return () => visual.chart('pie',[{label:'a',values:[1]}]);",
+        "return () => visual.collapsible('L',[],{gap:99});",
+    ] {
+        assert!(check(source).is_err(), "accepted {source}");
+    }
+}
+
+#[test]
+fn new_controls_dispatch_and_replay_restores_chosen_state() {
+    let source = "const s=visual.state({on:false,pick:0,n:0});
+        return () => visual.column([
+            visual.text(s.on + ':' + s.pick + ':' + s.n),
+            visual.checkbox('On', s.on, v => { s.on = v; }),
+            visual.radio('Pick', ['a','b'], s.pick, v => { s.pick = v; }),
+            visual.send('Bump', 'n=' + s.n, () => { s.n++; }),
+        ]);";
+    let mut vm = runtime(source);
+    let first = vm.render().unwrap();
+    let value = |node: &Node| match node {
+        Node::Column { children, .. } => match &children[0] {
+            Node::Text { text, .. } => text.clone(),
+            _ => panic!("Expected text"),
+        },
+        _ => panic!("Expected column"),
+    };
+    assert_eq!(value(&first), "false:0:0");
+    // Events name controls by tree path; handler ids change on every render.
+    let events = vec![
+        ("root/1".to_owned(), json!(true)),
+        ("root/2".to_owned(), json!(1)),
+        ("root/3".to_owned(), json!(null)),
+    ];
+    let mut tree = first;
+    for (path, payload) in &events {
+        let handler = handler_at(&tree, path).unwrap().to_owned();
+        tree = vm.dispatch(&handler, payload.clone()).unwrap();
+    }
+    assert_eq!(value(&tree), "true:1:1");
+    // A fresh interpreter recovers the same state from the recorded events.
+    let mut restored = runtime(source);
+    restored.replay(&events).unwrap();
+    assert_eq!(value(&rendered(&mut restored)), "true:1:1");
+    // A stale log stops replaying instead of failing the view.
+    let mut stale_log = events.clone();
+    stale_log.push(("root/9".into(), json!(null)));
+    let mut stale = runtime(source);
+    stale.replay(&stale_log).unwrap();
+    assert_eq!(value(&rendered(&mut stale)), "true:1:1");
+    // Send payloads only accept null, like buttons.
+    let handler = handler_at(&tree, "root/3").unwrap().to_owned();
+    assert!(vm.dispatch(&handler, json!("text")).is_err());
+}
+
+fn rendered(vm: &mut VisualRuntime) -> Node {
+    vm.render().unwrap()
+}
+
+#[test]
+fn summaries_are_compact_and_tombstones_need_no_program() {
+    let tree =
+        check("return () => visual.column([visual.text('a'), visual.button('Go', () => {})]);")
+            .unwrap();
+    let summary = summarize(&tree);
+    assert_eq!(summary.nodes, 3);
+    assert_eq!(summary.depth, 2);
+    assert_eq!(summary.handlers, 1);
+    assert!(summary.bytes > 0);
+    assert_eq!(summary.kinds.get("button"), Some(&1));
+    let mut doc = VisualDocument {
+        id: "gone".into(),
+        title: String::new(),
+        source: String::new(),
+        removed: true,
+    };
+    assert!(doc.validate().is_ok());
+    doc.removed = false;
+    assert!(doc.validate().is_err());
+    // Old transcripts without the field still parse as live documents.
+    let old = r#"{"id":"v1","title":"T","source":"return () => visual.text('ok');"}"#;
+    let parsed: VisualDocument = serde_json::from_str(old).unwrap();
+    assert!(!parsed.removed);
+    assert!(parsed.validate().is_ok());
 }

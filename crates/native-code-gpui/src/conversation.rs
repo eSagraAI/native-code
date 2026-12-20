@@ -1852,6 +1852,14 @@ impl Conversation {
             ResponseRequest::QuoteSelection { text } => self.mono_quote(text, window, cx),
             ResponseRequest::EditLastTurn { turn } => self.begin_edit_last_turn(*turn, window, cx),
             ResponseRequest::Draft { send } => self.draft_action(*send, cx),
+            ResponseRequest::SendText { text } => {
+                if self.input.read(cx).is_composing() {
+                    return;
+                }
+                self.input
+                    .update(cx, |input, cx| input.set_text(text.clone(), cx));
+                self.send(cx);
+            }
             ResponseRequest::SaveTodo {
                 turn,
                 text,
