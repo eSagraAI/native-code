@@ -9,6 +9,51 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Marketplace en el rail de iconos** (`crates/native-code-gpui/src/marketplace/`,
+  `shell/icon_rail.rs`, `shell/project_rail.rs`, `shell/app_views.rs`,
+  `shell/title_tabs.rs`, `workspace.rs`, `assets/marketplace.svg`):
+  - Nuevo destino de primer nivel `AppView::Marketplace` con icono de tienda
+    propio, tooltip, estado activo monocromo e insignias coherentes con el
+    resto de herramientas; visible en el rail primario del layout Focused, en
+    la navegación del sidebar clásico y en el rail compacto colapsado.
+  - Pestaña de workspace en el layout Focused, atajo `Ctrl/Cmd+Shift+M`, entrada
+    en el menú View y en el command palette (`Open marketplace`).
+  - Página **Marketplace** con sección **Apps** (estructura lista para futuras
+    secciones de Plantillas de Bots y Skills, sin stubs): cabecera propia con
+    contador de apps conectadas, catálogo actual de 34 apps con búsqueda en
+    vivo, chips/secciones por categoría, vista previa y See all, rejilla 2→1
+    columnas con logos/monogramas, CTA Connect/Connected, popover por app con
+    Test/Disconnect y selector Auto/Direct MCP/Composio, skeleton, vacío,
+    error con reintento, busy/error por tarjeta y accesibilidad con
+    Enter/Espacio, roles, aria y reduced motion.
+  - La API key de Composio y su gestión (guardar en el Vault, probar, olvidar)
+    más la detección directa viven en el disclosure **Connection settings** de
+    la cabecera de Apps; **Add custom** sigue enlazando a Settings → MCP.
+  - Settings → Connectors se retira de la navegación: la capacidad global
+    **Connector tools** y el enlace **Open Marketplace** quedan en Settings →
+    Computer Use junto a los overrides por hilo y Bot.
+- **Simplificación visual de Settings** (`settings/widgets.rs`,
+  `settings/mod.rs`, `settings/model.rs`, `settings/pages/*`):
+  - Cabecera de página compacta con caption de una línea, grupos con tarjeta y
+    cabecera corta, filas más densas y navegación más sobria; los subtítulos
+    largos de sección se sustituyen por captions breves.
+  - Nueva primitiva `disclosure` con `aria-expanded` y estado colapsado por
+    defecto: **Advanced** agrupa opciones secundarias/experimentales o
+    destructivas en General (dock, bandeja, terminal), Chat (revelado,
+    grupos de tools, actividad de Bot, avatar, sesión vacía), Appearance
+    (sliders de color y theme file), Computer Use (diagnóstico del motor y
+    requisitos), Bots (rail, archivados), Providers (idle agents, hooks,
+    entrypoint experimental), Vault (generador, backup, passphrase).
+  - Se acortan textos de ayuda y notas en todas las páginas restantes
+    (Connections, Mobile, Sandbox, MCP, Skills, Keybindings, Archive,
+    Worktrees, Inbox), conservando avisos de seguridad/destructivos breves y
+    todos los controles persistidos, sin stubs.
+  - Tests GPUI actualizados y nuevos: Marketplace (catálogo, panel de
+    conexión, acciones, estados y rejilla), rail/atajo/sidebar clásico/rail
+    compacto, enlace Settings → Marketplace, disclosures de General,
+    Appearance y Bots, capacidad Connectors en Computer Use y ausencia de
+    Connectors en la navegación; docs `ARCHITECTURE`, `CONNECTORS`,
+    `CHANGELOG` y `VERIFICATION`.
 - **Bots sin proyectos con workspace propio y delegación visible entre Bots**
   (`crates/native-code-core/src/mono.rs`, `mono/delegation.rs`,
   `crates/native-code-gpui/src/monos/delegation.rs`, `monos/host.rs`,
@@ -169,6 +214,13 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     apps Store empaquetadas la activación puede adelantarse a la restauración
     best-effort de foco (observado igual en 0.76.3 y 0.81.1), mientras las
     acciones background posteriores no roban foco.
+- **Settings más compacto y sin la página Connectors**
+  (`settings/pages/connectors.rs` → `marketplace/mod.rs`,
+  `settings/widgets.rs`, `settings/model.rs`): las tarjetas, filas y cabeceras
+  de Settings reducen relleno y texto; el catálogo de conectores y la gestión
+  de la clave de Composio se mueven a Marketplace → Apps y Settings conserva
+  únicamente la capacidad global (`Connector tools`) con enlace a Marketplace
+  y los overrides por hilo/Bot.
 - **Revamp visual y UX de Settings → Connectors**
   (`crates/native-code-gpui/src/settings/pages/connectors.rs`,
   `settings/widgets.rs`, `settings/mod.rs`, `assets/connectors/*.svg`,

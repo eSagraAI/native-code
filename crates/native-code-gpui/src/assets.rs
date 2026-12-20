@@ -101,6 +101,7 @@ impl AssetSource for Assets {
    "pin"=>include_bytes!("../assets/hugeicons/pin.svg"),
    "pin-off"=>include_bytes!("../assets/hugeicons/pin-off.svg"),
    "share"=>include_bytes!("../assets/hugeicons/share.svg"),
+   "marketplace"=>include_bytes!("../assets/marketplace.svg"),
    "shield-alert"=>include_bytes!("../assets/hugeicons/shield-alert.svg"),
    "sliders"=>include_bytes!("../assets/hugeicons/sliders.svg"),
    "sparkles"=>include_bytes!("../assets/hugeicons/sparkles.svg"),

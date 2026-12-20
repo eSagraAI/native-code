@@ -27,7 +27,7 @@ impl SettingsView {
                 Some("show-remaining-usage"),
                 true,
                 "Show remaining usage",
-                Some("Show remaining capacity in usage meters.".into()),
+                None,
                 vec![self.toggle(
                     "show-remaining-usage",
                     "Show remaining usage",
@@ -41,7 +41,7 @@ impl SettingsView {
                 Some("mask-emails"),
                 false,
                 "Mask account emails",
-                Some("Hide email addresses until clicked.".into()),
+                None,
                 vec![self.toggle(
                     "mask-emails",
                     "Mask account emails",
@@ -112,12 +112,12 @@ impl SettingsView {
                 .or_else(|| models.first().map(|m| m.0.clone()));
             let description: SharedString = if is_installed {
                 let base = format!(
-                    "{} {} available.",
+                    "{} {}",
                     models.len(),
                     if models.len() == 1 { "model" } else { "models" }
                 );
                 if kind == Kind::MistralVibe {
-                    format!("{base} Sign-in is shared with the CLI (`vibe --setup`).").into()
+                    format!("{base} · sign-in via `vibe --setup`").into()
                 } else {
                     base.into()
                 }
@@ -332,7 +332,7 @@ impl SettingsView {
                 .flex_col()
                 .gap_3()
                 .px_4()
-                .py(px(14.))
+                .py(px(11.))
                 .child(header)
                 .child(
                     div()
@@ -409,7 +409,7 @@ impl SettingsView {
             Some("background-model"),
             true,
             "Background model",
-            Some("Writes session titles, worktree branch names, commit messages and pull requests. Automatic uses each session's provider and its quick model.".into()),
+            Some("Titles, branches, commits and pull requests.".into()),
             vec![self.select(
                 "background-model",
                 "Background model",
@@ -419,58 +419,95 @@ impl SettingsView {
                 cx,
                 |this, value, cx| {
                     this.update(cx, |p| {
-                        p.background_model = value.split_once(':').map(|(provider, model)| {
-                            ModelChoice {
+                        p.background_model =
+                            value.split_once(':').map(|(provider, model)| ModelChoice {
                                 provider: provider.into(),
                                 model: (!model.is_empty()).then(|| model.into()),
-                            }
-                        });
+                            });
                     })
                 },
             )],
         )];
-        let advanced=vec![
-            self.row(Some("idle-agents"),true,"Keep idle agents ready",Some("Keep up to this many idle agents running for faster follow-ups. Uses additional memory.".into()),vec![self.segmented("idle-agents","Keep idle agents ready",&p.idle_agents.to_string(),&[("0","None"),("1","1"),("2","2"),("3","3"),("5","5")],cx,|this,value,cx|if let Ok(value)=value.parse(){this.update(cx,|p|p.idle_agents=value)})]),
-            self.row(Some("claude-hooks"),false,"Claude Code hooks",Some("Run your configured Claude Code hooks. Changes apply on the next turn.".into()),vec![self.toggle("claude-hooks","Claude Code hooks",p.claude_hooks,false,cx,|this,on,cx|this.update(cx,|p|p.claude_hooks=on))]),
-            self.row(Some("claude-entrypoint"),false,"Identify as Native Code to Claude (experimental)",Some("Report Native Code as the client instead of the default sdk-cli, which community tests show uses the 5-hour limit up to ~2x faster. Anthropic hasn't confirmed this or whether relabeling is allowed. Applies to new sessions.".into()),vec![self.toggle("claude-entrypoint","Identify as Native Code to Claude",p.claude_entrypoint,false,cx,|this,on,cx|this.update(cx,|p|p.claude_entrypoint=on))])];
+        let advanced = vec![
+            self.row(
+                Some("idle-agents"),
+                true,
+                "Keep idle agents ready",
+                Some("Faster follow-ups; uses more memory.".into()),
+                vec![self.segmented(
+                    "idle-agents",
+                    "Keep idle agents ready",
+                    &p.idle_agents.to_string(),
+                    &[
+                        ("0", "None"),
+                        ("1", "1"),
+                        ("2", "2"),
+                        ("3", "3"),
+                        ("5", "5"),
+                    ],
+                    cx,
+                    |this, value, cx| {
+                        if let Ok(value) = value.parse() {
+                            this.update(cx, |p| p.idle_agents = value)
+                        }
+                    },
+                )],
+            ),
+            self.row(
+                Some("claude-hooks"),
+                false,
+                "Claude Code hooks",
+                Some("Run your configured hooks.".into()),
+                vec![self.toggle(
+                    "claude-hooks",
+                    "Claude Code hooks",
+                    p.claude_hooks,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.claude_hooks = on),
+                )],
+            ),
+            self.row(
+                Some("claude-entrypoint"),
+                false,
+                "Identify as Native Code to Claude (experimental)",
+                Some("Experimental client identity; applies to new sessions.".into()),
+                vec![self.toggle(
+                    "claude-entrypoint",
+                    "Identify as Native Code to Claude",
+                    p.claude_entrypoint,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.claude_entrypoint = on),
+                )],
+            ),
+        ];
         // Agent CLIs renders as a header plus one card per provider: the
         // cards sit as siblings under the same title block `group` draws,
         // each card keeping the group card's metrics (rounded_xl, hairline
         // border, content(0.03) fill) and the row's inner padding.
         let clis_header = div()
             .relative()
-            .pt_8()
+            .pt_6()
             .child(self.reveal_probe("agent-clis"))
             .child(
                 div()
                     .flex()
-                    .items_end()
-                    .gap_4()
-                    .pb(px(10.))
+                    .items_center()
+                    .gap_3()
+                    .pb(px(7.))
+                    .px(px(2.))
                     .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(19.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(1.))
-                                    .child("Agent CLIs"),
-                            )
-                            .child(
-                                div()
-                                    .mt_1()
-                                    .text_size(px(12.))
-                                    .line_height(px(19.5))
-                                    .text_color(content(0.45))
-                                    .child(
-                                        "Choose available agents and default models for new conversations.",
-                                    ),
-                            ),
+                        div().min_w_0().flex_1().child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(content(0.55))
+                                .child("Agent CLIs"),
+                        ),
                     )
-                    .child(div().flex_shrink_0().pb(px(2.)).child(action)),
+                    .child(div().flex_shrink_0().child(action)),
             )
             .into_any_element();
         let clis_cards = div()
@@ -484,36 +521,15 @@ impl SettingsView {
                 Some("provider-accounts"),
                 true,
                 "Accounts",
-                Some("Manage sign-ins and choose accounts for each project.".into()),
+                None,
                 Some(self.refresh_button("refresh-provider-accounts", "Refresh", cx)),
                 accounts,
             ),
-            self.group(
-                None,
-                false,
-                "Usage and privacy",
-                Some("How usage meters and account emails appear.".into()),
-                None,
-                usage,
-            ),
+            self.group(None, false, "Usage and privacy", None, None, usage),
             clis_header,
             clis_cards,
-            self.group(
-                None,
-                false,
-                "Background tasks",
-                Some("Small jobs Native Code runs with a model on your behalf.".into()),
-                None,
-                background,
-            ),
-            self.group(
-                None,
-                false,
-                "Advanced",
-                Some("Tune idle agents and the experimental Claude Code integration.".into()),
-                None,
-                advanced,
-            ),
+            self.group(None, false, "Background tasks", None, None, background),
+            self.disclosure("providers-advanced", "Advanced", None, advanced, cx),
         ]
     }
 }

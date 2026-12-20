@@ -41,10 +41,11 @@ enum RailDestination {
     Todos,
     Artifacts,
     Automations,
+    Marketplace,
 }
 
 impl RailDestination {
-    const MAIN: [Self; 7] = [
+    const MAIN: [Self; 8] = [
         Self::Bots,
         Self::Search,
         Self::Inbox,
@@ -52,6 +53,7 @@ impl RailDestination {
         Self::Todos,
         Self::Artifacts,
         Self::Automations,
+        Self::Marketplace,
     ];
 
     fn slug(self) -> &'static str {
@@ -63,6 +65,7 @@ impl RailDestination {
             Self::Todos => "todos",
             Self::Artifacts => "artifacts",
             Self::Automations => "automations",
+            Self::Marketplace => "marketplace",
         }
     }
 
@@ -75,6 +78,7 @@ impl RailDestination {
             Self::Todos => "To-dos",
             Self::Artifacts => "Artifacts",
             Self::Automations => "Automations",
+            Self::Marketplace => "Marketplace",
         }
     }
 
@@ -87,6 +91,7 @@ impl RailDestination {
             Self::Todos => AppView::Todos.icon(),
             Self::Artifacts => AppView::Artifacts.icon(),
             Self::Automations => AppView::Automations.icon(),
+            Self::Marketplace => AppView::Marketplace.icon(),
         }
     }
 
@@ -94,6 +99,7 @@ impl RailDestination {
         match self {
             Self::Bots => Some(format!("{MOD}B")),
             Self::Search => Some(format!("{MOD}K")),
+            Self::Marketplace => Some(format!("{MOD}⇧M")),
             _ => None,
         }
     }
@@ -109,7 +115,7 @@ impl RailDestination {
     /// navigation rows honored, so hiding a destination there hides its icon.
     fn visible(self, shell: &Shell) -> bool {
         match self {
-            Self::Bots | Self::Search | Self::Artifacts => true,
+            Self::Bots | Self::Search | Self::Artifacts | Self::Marketplace => true,
             Self::Inbox => shell.workspace.sidebar_inbox_visible,
             Self::Email => shell.workspace.sidebar_email_visible,
             Self::Todos => {
@@ -126,6 +132,7 @@ impl RailDestination {
             Self::Todos => Some(AppView::Todos),
             Self::Artifacts => Some(AppView::Artifacts),
             Self::Automations => Some(AppView::Automations),
+            Self::Marketplace => Some(AppView::Marketplace),
             _ => None,
         }
     }
@@ -155,6 +162,7 @@ impl Shell {
             AppView::Todos => self.open_todos(window, cx),
             AppView::Artifacts => self.open_artifacts(window, cx),
             AppView::Automations => self.open_automations(window, cx),
+            AppView::Marketplace => self.open_marketplace(window, cx),
         }
     }
 

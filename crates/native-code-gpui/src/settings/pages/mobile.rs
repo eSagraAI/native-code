@@ -382,8 +382,8 @@ impl SettingsView {
         // Below Your machines, set off as MobileSettings.tsx was.
         div()
             .relative()
-            .mt_10()
-            .pt_8()
+            .mt_8()
+            .pt_6()
             .border_t_1()
             .border_color(content(0.1))
             .child(self.reveal_probe("mobile-access"))
@@ -422,10 +422,10 @@ impl SettingsView {
                             ),
                     )
                     .child(paragraph(
-                        "Check on projects and conversations from the Native Code mobile app. Your phone connects straight to this desktop.",
+                        "Check projects and conversations from your phone. It connects straight to this desktop.",
                     ))
                     .child(
-                        paragraph("The iPhone app is in beta on TestFlight.")
+                        paragraph("iPhone beta on TestFlight.")
                             .flex()
                             .flex_wrap()
                             .gap_x_1()
@@ -520,7 +520,7 @@ impl SettingsView {
                 .text_center()
                 .text_size(px(13.))
                 .text_color(content(0.45))
-                .child("Pair your iPhone or Android phone to get started.")
+                .child("Pair a phone to get started.")
                 .into_any_element();
         }
         let last = status.devices.len() == 1;
@@ -713,7 +713,8 @@ impl SettingsView {
                 .flex_col()
                 .gap_3()
                 .child(paragraph(
-                    "On the same Wi-Fi, phones connect without any setup. To reach this desktop from anywhere else, it needs a public address. Keep the desktop awake.".into(),
+                    "Same Wi-Fi needs no setup. Elsewhere, set a public address or VPN address."
+                        .into(),
                 ))
                 .child(
                     div()
@@ -732,7 +733,7 @@ impl SettingsView {
                                 this.configure_mobile(enabled, on, remote.clone(), cx)
                             },
                         ))
-                        .child("Open the router port automatically"),
+                        .child("Open router port (UPnP)"),
                 )
                 .when(!status.router_status.is_empty(), |d| {
                     d.child(paragraph(status.router_status.clone().into()))
@@ -764,23 +765,19 @@ impl SettingsView {
                                         .child(field),
                                 )
                                 .child(
-                                    secondary_button(
-                                        "mobile-save-remote",
-                                        "Save",
-                                        false,
-                                        !unsaved,
-                                    )
-                                    .child("Save")
-                                    .when(unsaved, |d| {
-                                        d.on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_remote_address(cx)
-                                        }))
-                                    }),
+                                    secondary_button("mobile-save-remote", "Save", false, !unsaved)
+                                        .child("Save")
+                                        .when(unsaved, |d| {
+                                            d.on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_remote_address(cx)
+                                            }))
+                                        }),
                                 ),
                         ),
                 )
                 .child(paragraph(
-                    "Automatic mapping needs a public IP. Otherwise, forward UDP port 38416 to this desktop or use a VPN address. Set the address before making a pairing code.".into(),
+                    "Auto mapping needs a public IP. Otherwise forward UDP 38416 or use a VPN."
+                        .into(),
                 ))
                 .child(
                     div()

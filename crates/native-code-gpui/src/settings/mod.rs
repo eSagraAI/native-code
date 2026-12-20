@@ -131,6 +131,8 @@ pub(crate) enum SettingsEvent {
     NewLayout(bool),
     NewLayoutBoxy(bool),
     Section(Section),
+    /// Navigate out of Settings to the Marketplace workspace destination.
+    OpenMarketplace,
     OpenSession(i64),
     Archive(i64, bool),
     Delete(i64),
@@ -307,11 +309,12 @@ pub(crate) struct SettingsView {
     accent_custom: Entity<Input>,
     accent_custom_open: bool,
     accent_anchor: AnchorSlot,
+    /// Collapsed-by-default "Advanced" disclosures, keyed by page section.
+    disclosures: HashMap<&'static str, bool>,
     mobile: pages::MobileState,
     computer: pages::ComputerState,
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
-    connectors: pages::ConnectorsState,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -461,11 +464,11 @@ impl SettingsView {
             accent_custom,
             accent_custom_open: false,
             accent_anchor: AnchorSlot::default(),
+            disclosures: HashMap::new(),
             mobile: pages::MobileState::default(),
             computer: pages::ComputerState::default(),
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
-            connectors: pages::ConnectorsState::default(),
             _subscriptions: subscriptions,
         };
         this.watch_mobile(cx);
@@ -473,7 +476,6 @@ impl SettingsView {
         this.watch_computer(cx);
         this.watch_sandbox(cx);
         this.watch_vault(cx);
-        this.watch_connectors(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
@@ -544,14 +546,12 @@ impl SettingsView {
             self.leave_connections(cx);
             self.leave_sandbox(cx);
             self.leave_vault(cx);
-            self.leave_connectors(cx);
             self.section = section;
             self.watch_mobile(cx);
             self.watch_connections(cx);
             self.watch_computer(cx);
             self.watch_sandbox(cx);
             self.watch_vault(cx);
-            self.watch_connectors(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }
@@ -624,6 +624,11 @@ impl SettingsView {
         if result.section != self.section {
             self.select_section(result.section, cx);
             cx.emit(SettingsEvent::Section(result.section));
+        }
+        if let Some(setting) = result.setting
+            && let Some(disclosure) = widgets::disclosure_for(setting)
+        {
+            self.disclosures.insert(disclosure, true);
         }
         self.revealed = result.setting.map(str::to_owned);
         self.pending_scroll = self.revealed.is_some();
@@ -981,13 +986,13 @@ pub(crate) fn nav(
             .gap_2()
             .rounded_md()
             .px_2()
-            .py(px(6.))
+            .py(px(5.))
             .cursor_pointer()
             .map(|d| {
                 if active {
-                    d.bg(content(0.1)).text_color(content(1.))
+                    d.bg(content(0.09)).text_color(content(1.))
                 } else {
-                    d.text_color(content(0.5))
+                    d.text_color(content(0.48))
                         .hover(|s| s.bg(content(0.05)).text_color(content(1.)))
                 }
             })
@@ -1004,8 +1009,8 @@ pub(crate) fn nav(
                     .min_w_0()
                     .flex_1()
                     .truncate()
-                    .text_size(px(14.))
-                    .line_height(px(17.5))
+                    .text_size(px(13.))
+                    .line_height(px(17.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(label),
             )
@@ -1036,7 +1041,7 @@ pub(crate) fn nav(
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap_5()
+                .gap_4()
                 .px_2()
                 .pt_2()
                 .pb_3()
@@ -1049,10 +1054,10 @@ pub(crate) fn nav(
                             div()
                                 .px_2()
                                 .pb_1()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
+                                .text_size(px(10.5))
+                                .line_height(px(14.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(content(0.35))
+                                .text_color(content(0.32))
                                 .child(*group),
                         )
                         .children(sections.iter().map(|&item| {
@@ -1192,22 +1197,15 @@ impl Render for SettingsView {
                                 .max_w(px(1024.))
                                 .map(|d| {
                                     if narrow {
-                                        d.px_5().pt_6().pb_16()
+                                        d.px_4().pt_4().pb(px(40.))
                                     } else {
-                                        d.px_8().pt_8().pb_16()
+                                        d.px_7().pt_6().pb(px(56.))
                                     }
                                 })
-                                .child(if self.section == Section::Connectors {
-                                    widgets::page_header_hero(
-                                        self.section.label(),
-                                        self.section.description(),
-                                    )
-                                } else {
-                                    widgets::page_header(
-                                        self.section.label(),
-                                        self.section.description(),
-                                    )
-                                })
+                                .child(widgets::page_header(
+                                    self.section.label(),
+                                    self.section.description(),
+                                ))
                                 .children(page),
                         )
                         .into_any_element(),

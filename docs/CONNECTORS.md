@@ -19,7 +19,8 @@ través de dos backends:
     `GOOGLE_CLIENT_SECRET_PATH` o `~/.config/workspace-mcp/client_secret.json`).
 
 Si no hay configuración directa (o el usuario elige Composio), la app usa
-Composio automáticamente. En Settings → **Connectors** se ve por dónde está
+Composio automáticamente. En **Marketplace → Apps** (destino propio del rail
+de iconos, el sidebar clásico y su modo compacto) se ve por dónde está
 conectada cada app (**Connected via Composio**, **Connected (MCP direct)** o
 **Not connected**) y se puede elegir backend **Auto / Direct MCP / Composio**
 cuando la app admite ambos.
@@ -33,7 +34,8 @@ cuando la app admite ambos.
 | --- | --- |
 | `crates/native-code-core/src/connectors/` | Motor: `catalog.rs` (catálogo curado de apps, categorías, slug de Composio y soporte directo), `types.rs` (vistas, preferencias, acciones, `DirectServer`), `direct.rs` (detección local testeable), `http.rs` (transporte `ureq` acotado + trait mockeable), `composio.rs` (cliente REST v3.1 aislado), `service.rs` (`ConnectorsService` global, Vault, snapshot, connect/disconnect/test/search/execute, apertura del navegador), `tools.rs`/`tool_spec.rs` (tools y guía de agentes). |
 | `crates/native-code-core/src/connectors_bridge.rs` | Capability efímera por turno: MCP stdio `native-code connectors-mcp` (servidor `native_code_connectors`), CLI `native-code connectors ...`, entorno de servidores MCP directos y helpers de inyección para Claude, Codex y ACP. |
-| `crates/native-code-gpui/src/settings/pages/connectors.rs` | Settings → Connectors: interruptor global, campo de API key de Composio (enmascarado), panel de detección directa, buscador/filtro por categoría, tarjetas de apps con estado, selector de backend y acciones Conectar / Desconectar / Probar. |
+| `crates/native-code-gpui/src/marketplace/mod.rs` | Marketplace → Apps (`AppView::Marketplace`, `Marketplace`): catálogo de apps, búsqueda/filtro por categoría, tarjetas con estado, acciones Conectar / Desconectar / Probar, backend por app y disclosure **Connection settings** en la cabecera de Apps con la API key de Composio y la detección MCP directa. |
+| `crates/native-code-gpui/src/settings/pages/computer.rs` | Capacidad global `Connectors` (toggle **Connector tools**), enlace **Open Marketplace** y overrides por hilo/Bot (`Capability::Connectors`). |
 | `crates/native-code-core/src/capabilities.rs` | Capacidad `Connectors` (opt-in global, override por hilo y por Bot, igual que Browser/Computer/Sandbox/Vault/Email). |
 | `crates/native-code-gpui/src/runtime.rs` | Arranca el bridge solo si la capacidad efectiva está activa; inyecta el entorno de la capability (y los secretos directos detectados) y el `cli_hint` en transportes sin MCP por turno. |
 | `crates/native-code-core/src/provider.rs`, `provider/acp.rs` | Inyectan `native_code_connectors` y los servidores MCP directos disponibles (`github`, `google_workspace`) más las instrucciones del sistema. |
@@ -209,35 +211,44 @@ Al listar correos con `GMAIL_FETCH_EMAILS`, conviene pasar `verbose: false`,
 respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
 64 KiB del bridge y se trunca. Verificado en un smoke test real con Gmail.
 
-## Settings → Connectors
+## Marketplace → Apps y capacidad en Settings
 
-- Interruptor global **Connector tools for agents** (`connectors_enabled`,
-  opt-in por defecto). Los overrides por hilo (menú Thread tools) y por Bot
-  (panel del Bot / Computer Use) reutilizan `capability:thread:connectors:toggle`
-  y `mono-tool-connectors-*`.
-- Cabecera hero con título y subtítulo, y catálogo de apps en primer plano.
-- Grupo **Composio**: campo de API key enmascarado (`set_secret(true)`), botones
-  Guardar (escribe/actualiza la entrada del Vault y limpia el campo), Probar
-  (`GET /toolkits?limit=1`) y Forget key (borra la entrada del Vault y limpia
-  la referencia local sin tocar la red), insignia de estado (Validated /
-  Validated · N toolkits tras Probar / Saved in Vault / Not configured) y aviso
-  accionable con acceso a Settings → Vault si el Vault está bloqueado o sin
-  inicializar.
-- Grupo **Direct MCP detection**: estado de GitHub y Google Cloud/Workspace con
-  detalle de fuente (sin secretos), ADC/gcloud detectados, botón Re-detect y
-  explicación breve de los modos **Auto** (prefiere Direct MCP si hay
-  credenciales locales y cae a Composio), **Direct MCP** (solo credenciales
-  locales) y **Composio** (siempre cuenta/API key de Composio).
+- **Marketplace** es un destino de primer nivel (`AppView::Marketplace`):
+  icono `marketplace` en el rail de iconos junto a Automations, entrada en la
+  navegación del sidebar clásico y en el rail compacto, pestaña de workspace,
+  atajo `Ctrl/Cmd+Shift+M`, entrada en el menú View y en el command palette.
+  La página tiene una sección **Apps** preparada para futuras secciones
+  (Plantillas de Bots / Skills) sin secciones vacías ni stubs.
+- **Capacidad Connectors en Settings → Computer Use**: se conserva el toggle
+  global **Connector tools** (`connectors_enabled`, opt-in por defecto), el
+  enlace **Open Marketplace** y los overrides por hilo y por Bot
+  (`capability:thread:connectors:toggle`, `mono-tool-connectors-*`). La antigua
+  página Settings → Connectors ya no existe en la navegación.
+- La cabecera de **Apps** muestra `N connected · M available`, **Add custom**
+  (abre Settings → MCP) y la acción **Connection settings**, que despliega el
+  panel con:
+  - **Composio**: campo de API key enmascarado (`set_secret(true)`), botones
+    Guardar (escribe/actualiza la entrada del Vault y limpia el campo), Probar
+    (`GET /toolkits?limit=1`) y Forget key (borra la entrada del Vault y limpia
+    la referencia local sin tocar la red), insignia de estado (Validated /
+    Validated · N toolkits tras Probar / Saved in Vault / Not configured) y aviso
+    accionable con acceso a Settings → Vault si el Vault está bloqueado o sin
+    inicializar.
+  - **Direct MCP detection**: estado de GitHub y Google Cloud/Workspace con
+    detalle de fuente (sin secretos), ADC/gcloud detectados, botón Re-detect y
+    explicación breve de los modos **Auto** (prefiere Direct MCP si hay
+    credenciales locales y cae a Composio), **Direct MCP** (solo credenciales
+    locales) y **Composio** (siempre cuenta/API key de Composio).
 - **Catálogo de apps**:
   - Barra de búsqueda ancha y redondeada con icono de lupa que filtra en vivo
-    por nombre, id, descripción, categoría y slug; botón sutil **Add custom**
-    que enlaza a Settings → MCP para conectores personalizados.
+    por nombre, id, descripción, categoría y slug; botón **Add custom** en la
+    cabecera de Apps que enlaza a Settings → MCP para conectores personalizados.
   - Chips de categoría con contador real y secciones por categoría con su
     contador y enlace **See all ›** / **‹ All apps**; las categorías largas
     muestran 4 tarjetas de vista previa y el resto al entrar en la categoría.
     Si la búsqueda deja una sola sección se oculta el ruido de chips y una sola
     tarjeta ocupa una columna.
-  - Rejilla flexible de 2 columnas en Settings ancho y 1 columna en estrecho.
+  - Rejilla flexible de 2 columnas en Marketplace ancho y 1 columna en estrecho.
     Cada tarjeta lleva el logo de marca vectorial embebido
     (`assets/connectors/*.svg`; GitHub, Gmail, Google Calendar/Drive/Docs/
     Sheets, Slack, Notion, Linear, Jira, Microsoft 365, Discord, Figma,

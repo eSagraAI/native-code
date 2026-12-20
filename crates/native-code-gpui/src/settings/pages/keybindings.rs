@@ -19,6 +19,12 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
+        command: "App: Marketplace",
+        keys: "⌘⇧M",
+        when: "Always",
+        fixed: false,
+    },
+    Binding {
         command: "App: Search",
         keys: "⌘K",
         when: "Always",
@@ -468,7 +474,7 @@ impl SettingsView {
             };
             children.push(
                 div()
-                    .h(px(44.))
+                    .h(px(38.))
                     .flex()
                     .items_center()
                     .border_b_1()
@@ -575,7 +581,14 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
-        vec![self.group(None,true,"Shortcuts",Some("Click a shortcut to record new keys. Press Delete while recording to disable it.".into()),Some(action),children)]
+        vec![self.group(
+            None,
+            true,
+            "Shortcuts",
+            Some("Click to record keys; Delete disables.".into()),
+            Some(action),
+            children,
+        )]
     }
     fn binding_label(&self, row: &Binding) -> String {
         command_shortcut(&self.prefs, row.command).unwrap_or_else(|| "Disabled".into())

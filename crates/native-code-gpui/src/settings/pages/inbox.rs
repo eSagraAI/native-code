@@ -10,37 +10,37 @@ impl SettingsView {
             (
                 "github",
                 "GitHub",
-                "Pull requests, reviews, and issues, read through the GitHub CLI.",
+                "Pull requests, reviews and issues.",
                 "Connection",
-                "Install GitHub CLI from cli.github.com, run gh auth login in a terminal, then check again.",
+                "Install `gh`, run `gh auth login`, then check again.",
             ),
             (
                 "gitlab",
                 "GitLab",
-                "Merge requests from GitLab.com or a self-managed instance.",
+                "Merge requests.",
                 "Connection",
-                "Connect GitLab.com or a self-managed GitLab instance. Use a personal access token with API access; the token is stored locally and Disconnect deletes it.",
+                "Personal access token, stored locally.",
             ),
             (
                 "azuredevops",
                 "ADO",
-                "Pull requests and Boards work items from your ADO organization.",
+                "Pull requests and Boards work items.",
                 "Connection",
-                "Connect your ADO organization with a personal access token (Boards + Repos read & write for comments). The token is stored locally and Disconnect deletes it.",
+                "Personal access token, stored locally.",
             ),
             (
                 "jira",
                 "Jira",
-                "Jira Cloud issues from the projects you pick.",
+                "Jira Cloud issues.",
                 "Connection",
-                "Connect your Jira Cloud site with your email and an API token.",
+                "Site, email and API token.",
             ),
             (
                 "linear",
                 "Linear",
-                "Issues assigned to you, from the teams you pick.",
+                "Assigned issues.",
                 "API key",
-                "Create a personal API key in Linear → Settings → Security & Access. Disconnect deletes it.",
+                "Personal API key, stored locally.",
             ),
         ] {
             let (connected, connection_label) = self
@@ -57,15 +57,6 @@ impl SettingsView {
             let controls = if id == "github" {
                 vec![
                     status,
-                    secondary_button(
-                        "github-installation-guide",
-                        "Installation guide",
-                        false,
-                        false,
-                    )
-                    .child("Installation guide")
-                    .on_click(|_, _, cx| cx.open_url("https://cli.github.com/"))
-                    .into_any_element(),
                     secondary_button("github-check-again", "Check again", false, false)
                         .child("Check again")
                         .on_click(cx.listener(|_, _, _, cx| {
@@ -89,7 +80,7 @@ impl SettingsView {
                     .into_any_element(),
                 ]
             };
-            let row = self.row(None, false, label, Some(hint.into()), controls);
+            let row = self.row(None, true, label, Some(hint.into()), controls);
             page.push(
                 self.group(
                     Some(id),
