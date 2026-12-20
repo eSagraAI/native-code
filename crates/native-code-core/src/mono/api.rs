@@ -44,6 +44,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "monos.read" | "monos.archive" | "monos.restore" => "id",
         "monos.create" => "name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
         "monos.update" => "id name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
+        "monos.send" => "id name text threadId",
         _ => return Err("Unknown app action. Run app help".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
@@ -204,6 +205,33 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
                 "maxActiveSessions must be from 1 to {}",
                 crate::mono::MAX_ACTIVE_SESSIONS
             ));
+        }
+    }
+    if action == "monos.send" {
+        if input
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+            && input
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(|name| name.trim().is_empty())
+        {
+            return Err("monos.send needs id or name".into());
+        }
+        if input
+            .get("text")
+            .and_then(Value::as_str)
+            .is_none_or(|text| text.trim().is_empty() || text.len() > 240_000)
+        {
+            return Err("text must contain 1–240000 bytes".into());
+        }
+        if input
+            .get("threadId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.trim().is_empty() || id.len() > 128)
+        {
+            return Err("threadId must be a non-empty string of at most 128 bytes".into());
         }
     }
     if action == "diary.add"
@@ -373,6 +401,24 @@ mod tests {
         assert!(validate("monos.archive", &json!({"id": 12})).is_err());
         assert!(validate("monos.update", &json!({"id": "m1", "archived": true})).is_err());
         assert!(validate("monos.list", &json!({"includeArchived": "yes"})).is_err());
+        assert!(validate(
+            "monos.send",
+            &json!({"name": "Correo", "text": "Revisa el PR"})
+        )
+        .is_ok());
+        assert!(validate("monos.send", &json!({"id": "m2", "text": "Hola"})).is_ok());
+        assert!(validate("monos.send", &json!({"text": "Hola"})).is_err());
+        assert!(validate("monos.send", &json!({"name": "Correo", "text": "  "})).is_err());
+        assert!(validate(
+            "monos.send",
+            &json!({"name": "Correo", "text": "Hola", "threadId": ""})
+        )
+        .is_err());
+        assert!(validate(
+            "monos.send",
+            &json!({"name": "Correo", "text": "Hola", "extra": true})
+        )
+        .is_err());
         assert!(validate("cards.list", &json!({})).is_ok());
         assert!(validate("cards.dismiss", &json!({"id": "card-1"})).is_ok());
         assert!(validate("cards.dismiss", &json!({"id": 12})).is_err());

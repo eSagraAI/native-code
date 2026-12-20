@@ -11372,7 +11372,7 @@ mod tests {
         let mono = window
             .update(cx, |shell, w, cx| {
                 let manager = shell.mono_manager();
-                manager.update(cx, |m, cx| m.create(Vec::new(), w, cx));
+                manager.update(cx, |m, cx| m.create(w, cx));
                 manager.read(cx).active.clone().unwrap()
             })
             .unwrap();

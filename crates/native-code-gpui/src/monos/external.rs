@@ -11,10 +11,11 @@ use native_code_core::{
 use serde_json::{Value, json};
 
 /// Validates requested projects against the user's known projects and resolves
-/// them to their canonical paths. Omitted projects inherit every known project.
+/// them to their canonical paths. A new Bot starts without projects unless the
+/// caller assigns them explicitly.
 fn external_projects(input: &Value, known: &[String]) -> Result<Vec<String>, String> {
     let Some(requested) = input.get("projects").and_then(Value::as_array) else {
-        return Ok(known.to_vec());
+        return Ok(Vec::new());
     };
     let mut chosen = Vec::new();
     for path in requested {
@@ -146,7 +147,7 @@ impl Monos {
                 self.roster.create(projects);
                 let mut created = self.roster.monos[index].clone();
                 created.id = id.clone();
-                if let Err(error) = apply_mono_fields(&mut created, &input, &known, true) {
+                if let Err(error) = apply_mono_fields(&mut created, &input, &known) {
                     self.roster.monos.pop();
                     self.finish_call(call, Err(error), cx);
                     return;
@@ -171,7 +172,7 @@ impl Monos {
                     return;
                 }
                 let mut updated = existing;
-                if let Err(error) = apply_mono_fields(&mut updated, &input, &known, false) {
+                if let Err(error) = apply_mono_fields(&mut updated, &input, &known) {
                     self.finish_call(call, Err(error), cx);
                     return;
                 }

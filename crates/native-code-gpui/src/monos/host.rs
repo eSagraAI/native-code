@@ -59,11 +59,11 @@ fn parse_color(value: &str) -> Result<u32, String> {
 }
 /// Applies create/update fields, keeping assigned projects inside the caller's
 /// own project list so a Bot can never widen its scope through another Bot.
+/// A new Bot starts without assigned projects and works in its own workspace.
 pub(super) fn apply_mono_fields(
     mono: &mut Mono,
     input: &Value,
     caller_projects: &[String],
-    creating: bool,
 ) -> Result<(), String> {
     if let Some(name) = input.get("name").and_then(Value::as_str) {
         mono.name = name.trim().chars().take(40).collect();
@@ -99,8 +99,6 @@ pub(super) fn apply_mono_fields(
             chosen.push(allowed.clone());
         }
         mono.projects = chosen;
-    } else if creating {
-        mono.projects = caller_projects.to_vec();
     }
     if let Some(minutes) = input.get("heartbeatMinutes").and_then(Value::as_u64) {
         mono.heartbeat_minutes = minutes as u32;
@@ -490,7 +488,7 @@ impl Monos {
                 | "worktrees.list"
                 | "worktrees.create"
         ) {
-            match mono.project(input.get("project").and_then(Value::as_str)) {
+            match mono.project(&root, input.get("project").and_then(Value::as_str)) {
                 Ok(p) => p,
                 Err(e) => {
                     self.finish_call(call, Err(e), cx);
@@ -585,10 +583,19 @@ impl Monos {
                 };
                 let draft = flag(&input, "draft", false);
                 let request = call.request_id.clone();
+                let workspace_root = root.clone();
+                let workspace_id = mono.id.clone();
                 self.call_work(
                     call,
                     target,
                     move |store| {
+                        let workspace = mono::ensure_workspace(&workspace_root, &workspace_id)?;
+                        if native_code_core::files::path_key(&project)
+                            == native_code_core::files::path_key(&workspace.to_string_lossy())
+                        {
+                            std::fs::create_dir_all(&workspace)
+                                .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
+                        }
                         let models = if input.get("model").is_some()
                             || input.get("modelSettings").is_some()
                             || input.get("effort").is_some()
@@ -633,6 +640,7 @@ impl Monos {
                     .map(|owner| owner.read(cx).mono_session_views(cx))
                     .unwrap_or_default();
                 let mono = mono.clone();
+                let scope_root = root.clone();
                 self.call_work(
                     call,
                     target,
@@ -644,7 +652,7 @@ impl Monos {
                             .iter()
                             .filter(|s| {
                                 !hidden.contains(&s.id)
-                                    && mono.works_on(&s.cwd)
+                                    && mono.works_on(&scope_root, &s.cwd)
                                     && native_code_core::files::path_key(&s.cwd) == key
                             })
                             .collect();
@@ -676,6 +684,7 @@ impl Monos {
                     .map(|owner| owner.read(cx).mono_session_views(cx))
                     .unwrap_or_default();
                 let mono = mono.clone();
+                let scope_root = root.clone();
                 self.call_work(
                     call,
                     target,
@@ -695,11 +704,11 @@ impl Monos {
                             .into_iter()
                             .find(|s| s.id == session)
                             .ok_or("Session not found in the assigned projects")?;
-                        if hidden.contains(&session) || !mono.works_on(&summary.cwd) {
+                        if hidden.contains(&session) || !mono.works_on(&scope_root, &summary.cwd) {
                             return Err("Session is outside the assigned projects".into());
                         }
                         if let Some(requested) = input.get("project").and_then(Value::as_str) {
-                            let chosen = mono.project(Some(requested))?;
+                            let chosen = mono.project(&scope_root, Some(requested))?;
                             if native_code_core::files::path_key(&chosen)
                                 != native_code_core::files::path_key(&summary.cwd)
                             {
@@ -732,17 +741,18 @@ impl Monos {
                     })
                     .filter(|v| {
                         let cwd = &v.read(cx).summary.cwd;
-                        if !mono.works_on(cwd) {
+                        if !mono.works_on(&self.root, cwd) {
                             return false;
                         }
                         input
                             .get("project")
                             .and_then(Value::as_str)
                             .is_none_or(|requested| {
-                                mono.project(Some(requested)).is_ok_and(|chosen| {
-                                    native_code_core::files::path_key(&chosen)
-                                        == native_code_core::files::path_key(cwd)
-                                })
+                                mono.project(&self.root, Some(requested))
+                                    .is_ok_and(|chosen| {
+                                        native_code_core::files::path_key(&chosen)
+                                            == native_code_core::files::path_key(cwd)
+                                    })
                             })
                     });
                 let Some(view) = view else {
@@ -866,28 +876,36 @@ impl Monos {
                         native_code_core::files::path_key(p)
                             == native_code_core::files::path_key(&cwd)
                     })
-                    .cloned();
+                    .cloned()
+                    .or_else(|| {
+                        mono.project(&self.root, Some(&cwd)).ok().filter(|chosen| {
+                            native_code_core::files::path_key(chosen)
+                                == native_code_core::files::path_key(&cwd)
+                        })
+                    });
                 let project = match (input.get("project").and_then(Value::as_str), assigned) {
-                    (Some(requested), Some(assigned)) => match mono.project(Some(requested)) {
-                        Ok(chosen)
-                            if native_code_core::files::path_key(&chosen)
-                                == native_code_core::files::path_key(&assigned) =>
-                        {
-                            assigned
+                    (Some(requested), Some(assigned)) => {
+                        match mono.project(&self.root, Some(requested)) {
+                            Ok(chosen)
+                                if native_code_core::files::path_key(&chosen)
+                                    == native_code_core::files::path_key(&assigned) =>
+                            {
+                                assigned
+                            }
+                            Ok(_) => {
+                                self.finish_call(
+                                    call,
+                                    Err("Session is outside the chosen project".into()),
+                                    cx,
+                                );
+                                return;
+                            }
+                            Err(e) => {
+                                self.finish_call(call, Err(e), cx);
+                                return;
+                            }
                         }
-                        Ok(_) => {
-                            self.finish_call(
-                                call,
-                                Err("Session is outside the chosen project".into()),
-                                cx,
-                            );
-                            return;
-                        }
-                        Err(e) => {
-                            self.finish_call(call, Err(e), cx);
-                            return;
-                        }
-                    },
+                    }
                     (None, Some(assigned)) => assigned,
                     _ => {
                         self.finish_call(
@@ -967,7 +985,7 @@ impl Monos {
                         .and_then(|o| {
                             o.update(cx, |owner, cx| owner.mono_ensure_session(session, cx))
                         })
-                        .filter(|v| mono.works_on(&v.read(cx).summary.cwd));
+                        .filter(|v| mono.works_on(&root, &v.read(cx).summary.cwd));
                     let Some(view) = view else {
                         self.finish_call(
                             call,
@@ -984,10 +1002,9 @@ impl Monos {
                     });
                 }
                 if card["type"] == "pr" {
-                    let cwd =
-                        mono.projects.first().cloned().unwrap_or_else(|| {
-                            std::env::var("HOME").unwrap_or_else(|_| ".".into())
-                        });
+                    let cwd = mono
+                        .project(&root, None)
+                        .unwrap_or_else(|_| mono.workspace(&root).to_string_lossy().into_owned());
                     self.call_work(
                         call,
                         target,
@@ -1105,7 +1122,7 @@ impl Monos {
                 self.roster.create(Vec::new());
                 let mut created = self.roster.monos[index].clone();
                 created.id = id.clone();
-                if let Err(error) = apply_mono_fields(&mut created, &input, &mono.projects, true) {
+                if let Err(error) = apply_mono_fields(&mut created, &input, &mono.projects) {
                     self.roster.monos.pop();
                     self.finish_call(call, Err(error), cx);
                     return;
@@ -1124,7 +1141,7 @@ impl Monos {
                     return;
                 };
                 let mut updated = existing;
-                if let Err(error) = apply_mono_fields(&mut updated, &input, &mono.projects, false) {
+                if let Err(error) = apply_mono_fields(&mut updated, &input, &mono.projects) {
                     self.finish_call(call, Err(error), cx);
                     return;
                 }
@@ -1168,6 +1185,13 @@ impl Monos {
                     .map(mono_view)
                     .unwrap_or(Value::Null);
                 self.finish_call(call, Ok(view), cx);
+                return;
+            }
+            "monos.send" => {
+                let caller_id = mono.id.clone();
+                let request = call.request_id.clone();
+                let result = self.send_delegation(&caller_id, &input, &request, cx);
+                self.finish_call(call, result, cx);
                 return;
             }
             "cards.list" => {
@@ -1270,9 +1294,18 @@ impl Monos {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = mono.projects.clone();
+                let workspace_root = self.root.clone();
+                let workspace_id = mono.id.clone();
                 let todos_mutation = action.starts_with("todos.")
                     && !matches!(action.as_str(), "todos.list" | "todos.read");
                 self.call_work(call,target.clone(),move|store|{
+                    let workspace = mono::workspace(&workspace_root, &workspace_id);
+                    let in_workspace = native_code_core::files::path_key(&project)
+                        == native_code_core::files::path_key(&workspace.to_string_lossy());
+                    if action.starts_with("worktrees.") && in_workspace {
+                        std::fs::create_dir_all(&workspace)
+                            .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
+                    }
                     let value=match action.as_str(){
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
                         "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
@@ -1291,7 +1324,7 @@ if let Some(schedule)=input.get("schedule"){h.schedule=serde_json::from_value(sc
 if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=enabled;if enabled{h.next_run_at=h.schedule.next(now_ms())?;}}}Ok(json!(h))})?},
                         "notes.list"|"notes.read"|"notes.write"=>app::notes_action(&*locked(&store)?,caller,&request,&action,&input,&projects)?,
                         "todos.list"|"todos.read"|"todos.create"|"todos.update"|"todos.complete"|"todos.delete"=>app::todos_action(&*locked(&store)?,caller,&request,&action,&input,&projects)?,
-                        "worktrees.list"=>json!(native_code_core::git::snapshot(Path::new(&project))?.worktrees.iter().map(|w|json!({"path":w.path,"branch":w.branch,"head":w.head,"main":w.main})).collect::<Vec<_>>()),
+                        "worktrees.list"=>match native_code_core::git::snapshot(Path::new(&project)){Ok(snapshot)=>json!(snapshot.worktrees.iter().map(|w|json!({"path":w.path,"branch":w.branch,"head":w.head,"main":w.main})).collect::<Vec<_>>()),Err(_) if in_workspace=>json!([]),Err(e)=>return Err(e)},
                         "worktrees.create"=>{let branch=text(&input,"branch",240)?;let tree=native_code_core::git::create_project_worktree(Path::new(&project),&branch,input.get("base").and_then(Value::as_str),flag(&input,"existing",false))?;json!({"path":tree.path,"branch":tree.branch})},
                         _=>unreachable!(),
                     };Ok((value,if todos_mutation {Effect::Todos}else{Effect::None}))
@@ -1358,6 +1391,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             .upgrade()
             .map(|o| o.read(cx).mono_session_views(cx))
             .unwrap_or_default();
+        let workspace_root = self.root.clone();
         let mut ready = Vec::new();
         for mono in &self.roster.monos {
             if mono.archived {
@@ -1404,7 +1438,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                         children
                             .iter()
                             .map(|l| {
-                                let project = mono.session_project(&l.cwd);
+                                let project = mono.session_project(&workspace_root, &l.cwd);
                                 // Any turn started or settled since bumps updated_at.
                                 let generation = views
                                     .iter()

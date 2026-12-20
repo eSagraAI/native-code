@@ -450,7 +450,7 @@ fn run_turn_using(
             }
             let receipt = locked(&store)?.setting(&format!("mono-context:{}", summary.id))?;
             let rules = native_code_core::mono::files::content_hash(
-                &native_code_core::mono::instructions(&mono.mono, &mono.executable),
+                &native_code_core::mono::instructions(&mono.mono, &mono.root, &mono.executable),
             );
             let held_rules = receipt
                 .as_deref()
@@ -458,6 +458,7 @@ fn run_turn_using(
                 .and_then(|r| r["rules"].as_str().map(str::to_owned));
             let added = native_code_core::mono::context(
                 &mono.mono,
+                &mono.root,
                 &files,
                 &mono.executable,
                 native_code_core::mono::rules_in_system(

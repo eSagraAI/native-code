@@ -963,7 +963,7 @@ mod tests {
             .update(cx, |shell, w, cx| {
                 let manager = shell.mono_manager();
                 manager.update(cx, |m, cx| {
-                    m.create(Vec::new(), w, cx);
+                    m.create(w, cx);
                     m.dismiss_settings(w, cx);
                 });
                 let id = manager.read(cx).active.clone().unwrap();

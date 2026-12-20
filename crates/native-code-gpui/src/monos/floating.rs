@@ -251,15 +251,9 @@ impl Floating {
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         // Shown here in place of the chat that asked, as in
-                        // Tauri; the workspace keeps its own selection.
-                        let id = this.owner.update(cx, |owner, cx| {
-                            let projects = owner
-                                .roster
-                                .get(&this.selected)
-                                .map(|m| m.projects.clone())
-                                .unwrap_or_default();
-                            owner.create_floating(projects, cx)
-                        });
+                        // Tauri; the workspace keeps its own selection. New
+                        // Bots start without projects, in their own workspace.
+                        let id = this.owner.update(cx, |owner, cx| owner.create_floating(cx));
                         this.select(id, window, cx);
                     })),
             )
@@ -606,12 +600,8 @@ impl Monos {
     }
     /// Tauri's floating `create`: add a Mono without opening it in the
     /// workspace, so the panel that asked can show it.
-    pub(super) fn create_floating(
-        &mut self,
-        projects: Vec<String>,
-        cx: &mut Context<Self>,
-    ) -> String {
-        let id = self.roster.create(projects).id.clone();
+    pub(super) fn create_floating(&mut self, cx: &mut Context<Self>) -> String {
+        let id = self.roster.create(Vec::new()).id.clone();
         self.save(cx);
         self.ensure_chat(&id, cx);
         self.changed(cx);

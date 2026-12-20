@@ -1,11 +1,18 @@
 # Bots
 
 Un **Bot** (en el código, `Mono`) es un agente persistente con identidad propia
-—avatar, color, nombre y proyectos asignados— con el que el usuario habla como
-en una aplicación de mensajería. Vive en el sidebar, en pestañas, en ventanas
-flotantes y en el dock; puede delegar trabajo en sesiones en segundo plano,
-programar hábitos, revisar su entorno con *heartbeats* y mantener memoria y
-diario entre turnos.
+—avatar, color, nombre y, opcionalmente, proyectos asignados— con el que el
+usuario habla como en una aplicación de mensajería. Vive en el sidebar, en
+pestañas, en ventanas flotantes y en el dock; puede delegar trabajo en sesiones
+en segundo plano, hablar con otros Bots (`monos.send`), programar hábitos,
+revisar su entorno con *heartbeats* y mantener memoria y diario entre turnos.
+
+Los Bots **nacen sin proyectos asignados** y trabajan en su **propio workspace
+persistente**, creado bajo demanda en `<datos>/monos/<id>/workspace`. Ese
+directorio es el `cwd` de sus conversaciones nuevas y el proyecto por defecto
+de sus herramientas (`sessions.*`, `folders.*`, `worktrees.*`) cuando no tienen
+proyectos; los proyectos del usuario se añaden después desde el perfil, los
+ajustes o `monos.update`. Los chats ya existentes conservan su `cwd` guardado.
 
 ## Identidad y archivos
 
@@ -21,13 +28,23 @@ viven fuera de los repositorios, en `<datos>/monos/<id>/`:
 | `habits.json` | Hábitos programados, historial de las últimas 20 ejecuciones, estado de ejecución y error. |
 | `heartbeat.json` | Cursor del último heartbeat, propuestas recientes y racha silenciosa para el backoff. |
 | `memory/<tema>.md` | Notas temáticas bajo demanda (`memory.read`/`memory.add` con `topic`); `memory/archive.md` es el archivo. |
+| `workspace/` | Directorio de trabajo propio del Bot (cwd de su chat nuevo y proyecto por defecto sin proyectos asignados). Se crea on-demand. |
 
 Campos relevantes de `Mono`:
 
+- `projects`: proyectos asignados por el usuario. Al crear un Bot queda vacío
+  por defecto; `monos.create`/`bots.create` solo lo rellenan si se pasan
+  `projects` explícitos (validados contra los proyectos del llamante o los
+  conocidos por la app). `Mono::project(None)` devuelve el workspace propio
+  cuando no hay proyectos, `works_on` acepta siempre el workspace y
+  `session_project` resuelve sesiones que viven en él.
+- `delegations`: libreta persistente de hilos de delegación con otros Bots
+  (lado saliente/entrante, remitente y destinatario, texto, respuesta, estado
+  `sent`/`working`/`replied`/`failed`, salto, timestamps y mensajes de outbox).
 - `archived`: un Bot archivado conserva archivos, memoria, historial y
   proyectos, pero no aparece en el rail, no se puede abrir ni ejecutar, y no
   programa hábitos ni heartbeats. Se detienen su turno abierto, sus runs
-  programados y sus sub-agentes.
+  programados y sus sub-agentes. Tampoco se le puede enviar una delegación.
 - `maxActiveSessions` (1–20, por defecto 6): máximo de sub-agentes en segundo
   plano que puede tener corriendo a la vez. `sessions.start` responde con un
   error accionable al alcanzarlo.
@@ -51,15 +68,24 @@ Campos relevantes de `Mono`:
   no cuenta como «thread working» en el dock: se lee en el estado del Bot.
 - **Perfil** (`mono-profile-button` en la barra superior del chat o menú de la
   tarjeta): avatar Bloub grande con estado, nombre y rol editables en vivo,
-  proyectos asignados (con quitar), modelo/harness, memoria, actividad
-  reciente y accesos a los ajustes o archivar. Se cierra con `Escape`.
-- **Chat vacío**: chips de sugerencias según los proyectos del Bot que
-  rellenan el composer y le dan foco.
+  proyectos asignados (con quitar), **workspace propio** con la ruta y botones
+  para copiarla o abrir la carpeta, modelo/harness, memoria, actividad reciente
+  y accesos a los ajustes o archivar. Se cierra con `Escape`. La cabecera del
+  chat muestra además un chip de estado (`Thinking`, `Working`, `Needs you`,
+  `Blocked`) mientras el Bot no está ocioso.
+- **Chat vacío**: chips de sugerencias según los proyectos del Bot (o de su
+  workspace) que rellenan el composer y le dan foco.
+- **Mensajes de otro Bot**: las delegaciones entrantes se dibujan como
+  tarjetas con el avatar y nombre del remitente (`Leader - NativeCode → Correo`)
+  y estado, distintas de los mensajes del usuario; las respuestas de vuelta
+  llevan tarjeta «respondió a».
 
 ## Ciclo de vida
 
-- **Crear**: botón `+` del rail (`New bot`), `monos.create` desde la CLI/app de
-  un Bot, o `mono.create` desde la app móvil. `monos.create` deriva el id del
+- **Crear**: botón `+` del rail (`New bot`), `+` del panel flotante,
+  `monos.create` desde la CLI/app de un Bot, o `mono.create` desde la app móvil.
+  Todo Bot nuevo nace **sin proyectos** y con su workspace propio listo; la UI
+  ya no preasigna el proyecto activo. `monos.create` deriva el id del
   `sessionId` llamante y del `requestId`, de modo que un reintento devuelve el
   mismo Bot en lugar de duplicarlo.
 - **Editar**: menú de opciones del Bot (nombre, avatar, color, fondo), ajustes
@@ -108,9 +134,15 @@ Acciones disponibles:
 - `habits.list/add/update/run/remove`
 - `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
 - `monos.list {includeArchived?}`, `monos.read {id}`, `monos.create`, `monos.update`, `monos.archive`, `monos.restore`
+- `monos.send {id|name, text, threadId?}`: envía un mensaje visible a otro Bot como delegación
 
 Notas de seguridad y alcance:
 
+- Sin proyectos asignados, el proyecto por defecto es el workspace propio del
+  Bot (`<datos>/monos/<id>/workspace`); `sessions.start`, `sessions.list`,
+  `folders.*`, `worktrees.*` y las herramientas del Bot funcionan ahí sin
+  indicar `project`. Si hay varios proyectos asignados, las operaciones que
+  eligen destino siguen pidiendo `project`.
 - `workspaceMode` acepta solo `current` o `worktree`; `besideSessionId` exige
   `placement` `right`/`down`; `notifyOnComplete` no se admite en un borrador.
 - `sessions.send`/`sessions.draft` rechazan prompts que intenten activar
@@ -119,10 +151,13 @@ Notas de seguridad y alcance:
   cuando el Bot tiene varios proyectos; `sessions.list` y `sessions.start`
   siguen pidiendo `project` para elegir el destino.
 - `monos.create`/`monos.update` solo pueden asignar proyectos que ya tenga el
-  Bot llamante (si se omite `projects`, hereda los suyos). No se puede archivar
-  al Bot llamante; `monos.archive`/`monos.restore` lo gestiona el usuario o
-  otro Bot.
-- Un Bot archivado no puede usar su capability de app.
+  Bot llamante; al crear sin `projects` el Bot queda con la lista vacía (no
+  hereda los del llamante). No se puede archivar al Bot llamante;
+  `monos.archive`/`monos.restore` lo gestiona el usuario u otro Bot.
+- Un Bot archivado no puede usar su capability de app ni recibir `monos.send`.
+- `monos.send` rechaza enviarse a sí mismo, resuelve el destino por `id` o por
+  nombre único sin distinguir mayúsculas y encola el mensaje en el outbox del
+  destinatario con atribución del remitente.
 
 ## Orquestación multi-hilo y notificaciones
 
@@ -146,6 +181,42 @@ Notas de seguridad y alcance:
 - El límite de sub-agentes (`maxActiveSessions`) evita bucles de delegación y
   costes descontrolados; el error indica cuántos hay activos, el límite y que
   se puede esperar o usar `sessions.stop`.
+
+## Delegación entre Bots
+
+`monos.send {id|name, text, threadId?}` permite que un Bot delegue un mensaje
+en otro Bot del roster:
+
+- **Entrega y atribución**: el destino se resuelve por `id` o por nombre único
+  (sin distinguir mayúsculas); se rechazan el propio Bot y los archivados. El
+  mensaje se encola en el outbox del destinatario como mensaje interno con
+  metadatos `MessageDelegation` (hilo, remitente, destinatario, salto,
+  `is_reply`) y se registra en la libreta `delegations` de ambos Bots.
+- **Chat del destinatario**: antes de arrancar el turno se añade una tarjeta
+  `mono-card` de tipo `delegation` (`direction: incoming`) con avatar y nombre
+  del remitente, el texto y un chip de estado. El prompt del turno avisa de que
+  escribe otro Bot y que la respuesta final se relayará de vuelta.
+- **Chat del remitente**: se añade la tarjeta `delegation` saliente («Leader -
+  NativeCode sent to Correo») con estado `sent` → `working` → `replied` /
+  `failed` y acceso para abrir el chat del otro Bot.
+- **Respuesta**: cuando el destinatario termina su turno con texto, su
+  respuesta se guarda en la libreta, se actualiza la tarjeta entrante a
+  `replied`, se actualiza la saliente del remitente y se entrega una tarjeta
+  `delegation-reply` («Correo replied to Leader - NativeCode») en el chat del
+  remitente, además de encolar un mensaje interno que despierta al remitente
+  para integrar la respuesta.
+- **Anti-bucles e idempotencia**: las respuestas automáticas llevan
+  `is_reply: true` y no crean un registro entrante en el remitente, así que su
+  turno de integración nunca re-delega solo. Las cadenas están acotadas a
+  `MAX_DELEGATION_HOPS = 4`: continuar un hilo con `threadId` incrementa el
+  salto y se rechaza al alcanzar el límite; `monos.send` es idempotente por
+  `requestId`/hilo y un reintento no encola duplicados. Un turno interrumpido
+  por cierre se marca `failed` al recargar en vez de relayar una respuesta
+  vieja.
+- **Persistencia**: la libreta vive en el roster (`Mono.delegations`) y las
+  tarjetas son filas `mono-card` del transcript; ambas sobreviven a recargas y
+  se reconcilian al cargar el chat (`Monos::sync_delegation_cards`). Los estados
+  se reflejan en el dock/sidebar a través del estado normal del Bot.
 
 ## Hábitos y heartbeats
 
@@ -196,6 +267,7 @@ native-code app monos.create --json '{"name":"Revisor","projects":["/ruta/al/rep
 native-code app monos.update --json '{"id":"<bot-id>","maxActiveSessions":2}'
 native-code app monos.archive --json '{"id":"<bot-id>"}'
 native-code app monos.restore --json '{"id":"<bot-id>"}'
+native-code app monos.send --json '{"name":"Correo","text":"Revisa el PR 42 y resume hallazgos"}'
 native-code app diary.add --json '{"text":"Revisado el PR #42; queda un test pendiente."}'
 native-code app diary.read --json '{"limit":10}'
 native-code app cards.list --json '{}'

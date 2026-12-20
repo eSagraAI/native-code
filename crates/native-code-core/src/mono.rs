@@ -3,6 +3,7 @@
 pub mod api;
 pub mod bridge;
 pub mod cards;
+pub mod delegation;
 mod desktop;
 pub mod diary;
 pub mod files;
@@ -77,6 +78,11 @@ pub struct Mono {
     #[serde(default)]
     pub desktop_launch_ids: Vec<i64>,
     pub outbox: Vec<Message>,
+    /// Delegation threads this Bot takes part in: outgoing sends it started
+    /// and incoming delegations it received. Persisted with the roster so
+    /// statuses, cards and reply routing survive reloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegations: Vec<delegation::Delegation>,
     pub pending_reports: Vec<String>,
     pub habit_sessions: Vec<i64>,
     pub seen_rows: usize,
@@ -158,6 +164,7 @@ impl Default for Mono {
             desktop_document_ids: Vec::new(),
             desktop_launch_ids: Vec::new(),
             outbox: Vec::new(),
+            delegations: Vec::new(),
             pending_reports: Vec::new(),
             habit_sessions: Vec::new(),
             seen_rows: 0,
@@ -187,17 +194,31 @@ impl Mono {
             });
         format!("Bot{name}")
     }
-    pub fn works_on(&self, project: &str) -> bool {
+    /// The projects assigned to this Bot. Its own workspace is always
+    /// available as a working directory even without assigned projects.
+    pub fn works_on(&self, root: &Path, project: &str) -> bool {
+        let key = crate::files::path_key(project);
         self.projects
             .iter()
-            .any(|p| crate::files::path_key(p) == crate::files::path_key(project))
+            .any(|p| crate::files::path_key(p) == key)
+            || key == crate::files::path_key(&self.workspace(root).to_string_lossy())
     }
-    pub fn project(&self, requested: Option<&str>) -> Result<String, String> {
+    /// Resolves the project a session or tool call should use. A Bot with
+    /// assigned projects keeps its previous contract; without any, its own
+    /// workspace is the default target.
+    pub fn project(&self, root: &Path, requested: Option<&str>) -> Result<String, String> {
+        let workspace = self.workspace(root);
+        let workspace_path = workspace.to_string_lossy().into_owned();
+        let workspace_key = crate::files::path_key(&workspace_path);
         if let Some(requested) = requested {
+            let key = crate::files::path_key(requested);
+            if key == workspace_key || requested.trim().eq_ignore_ascii_case("workspace") {
+                return Ok(workspace_path);
+            }
             if let Some(path) = self
                 .projects
                 .iter()
-                .find(|path| crate::files::path_key(path) == crate::files::path_key(requested))
+                .find(|path| crate::files::path_key(path) == key)
             {
                 return Ok(path.clone());
             }
@@ -217,16 +238,21 @@ impl Mono {
         }
         match self.projects.as_slice() {
             [project] => Ok(project.clone()),
-            [] => Err("Add a project in this Bot's settings first".into()),
+            [] => Ok(workspace_path),
             _ => Err("This Bot has several projects; include project with its path".into()),
         }
     }
     /// The `project` that lets `sessions.read` see a session in `cwd`: it
     /// resolves the project like [`Self::project`], then needs an exact cwd match.
-    pub fn session_project(&self, cwd: &str) -> Option<String> {
-        self.project(Some(cwd))
+    pub fn session_project(&self, root: &Path, cwd: &str) -> Option<String> {
+        self.project(root, Some(cwd))
             .ok()
             .filter(|project| project == cwd)
+    }
+    /// This Bot's persistent working directory, created on demand under the
+    /// data directory. It is independent of assigned projects.
+    pub fn workspace(&self, root: &Path) -> PathBuf {
+        workspace(root, &self.id)
     }
     pub fn normalize(&mut self) {
         self.name = self.name.trim().chars().take(40).collect();
@@ -284,6 +310,9 @@ pub struct Message {
     pub error: Option<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// Present when another Bot queued this message as a delegation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<delegation::MessageDelegation>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -379,6 +408,19 @@ impl Roster {
     }
 }
 
+/// The Bot's own persistent workspace, under the Bot's data folder. It is
+/// created on demand and is the default cwd when the Bot has no projects.
+pub fn workspace(root: &Path, id: &str) -> PathBuf {
+    root.join(id).join("workspace")
+}
+
+/// Creates the Bot's workspace directory if needed and returns its path.
+pub fn ensure_workspace(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let dir = workspace(root, id);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
+    Ok(dir)
+}
+
 pub fn root(store: &Store) -> PathBuf {
     store
         .data_dir()
@@ -412,22 +454,28 @@ pub fn load_files(root: &Path, mono: &Mono) -> Result<files::AgentFiles, String>
 /// A Mono's standing rules: who it is, how it talks, and how it reaches the
 /// app. They change only with its projects or the app's location, so
 /// providers that take system instructions get them there, once per process.
-pub fn instructions(mono: &Mono, executable: &Path) -> String {
+pub fn instructions(mono: &Mono, root: &Path, executable: &Path) -> String {
     let cli = format!(
         "{} app",
         shlex::try_quote(&executable.to_string_lossy()).unwrap_or_default()
     );
+    let workspace = mono.workspace(root).to_string_lossy().into_owned();
     let projects = if mono.projects.is_empty() {
-        "No projects assigned yet. Ask the user to add projects in your settings before doing project work.".into()
+        format!(
+            "You have no assigned projects. Your own workspace is {workspace}: use it (or omit project, which defaults to it) for files and background sessions you need. Ask the user to add projects in your settings only for work in their repositories."
+        )
     } else {
-        mono.projects
-            .iter()
-            .map(|p| format!("- {p}"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        format!(
+            "Work only on the projects assigned to you:\n{}\n\nYour own workspace is also available at {workspace}.",
+            mono.projects
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
     };
     format!(
-        "You are {}, a persistent Mono in Native Code: an agent the user chats with like a person in a messaging app. Work only on the projects assigned to you:\n{projects}\n\n\
+        "You are {}, a persistent Mono in Native Code: an agent the user chats with like a person in a messaging app.\n{projects}\n\n\
 ## Be quick\n\
 This is a live chat, so speed matters more than thoroughness. Think only as much as the message needs:\n\
 - Greetings, thanks, small talk and simple questions: answer straight away in a sentence or two, with no deliberation and no tools.\n\
@@ -436,7 +484,7 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, archive, restore): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation.\n\n\
 ## Background sessions\n\
 Start one directly, without reading help first: the app tool with action sessions.start, or `{cli} sessions.start --json '{{\"project\":\"<assigned path>\",\"title\":\"<short title>\",\"prompt\":\"<complete instructions>\",\"notifyOnComplete\":true}}'`. Only prompt is required, plus project when you have several; the session inherits your harness and model. Choose another model only when it is clearly better for the work, avoid overlapping edits, and stay within your concurrent sub-agent limit. Prefer sessions.send to continue an existing session instead of starting duplicates. Once a launch is accepted, tell the user and end your turn; never poll delegated work. You will receive one completion report after every session in that turn's group stops: inspect and integrate the results, then reply with a brief summary, not the whole transcript. sessions.send supports notifyOnComplete:true. While sessions run, answer other messages and start other work if asked; the user can open the sessions you started from your details panel.\n\n\
 ## Soul, memory and habits\n\
@@ -476,6 +524,7 @@ pub fn rules_in_system(
 /// provider has no system instructions to hold them.
 pub fn context(
     mono: &Mono,
+    root: &Path,
     files: &files::AgentFiles,
     executable: &Path,
     rules_in_system: bool,
@@ -483,7 +532,7 @@ pub fn context(
     let rules = if rules_in_system {
         String::new()
     } else {
-        format!("{}\n\n", instructions(mono, executable))
+        format!("{}\n\n", instructions(mono, root, executable))
     };
     let diary = diary::context_for_dir(Path::new(&files.dir));
     let diary = if diary.is_empty() {

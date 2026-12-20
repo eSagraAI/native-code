@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::popover::Side;
-use gpui::FontWeight;
+use gpui::{ClipboardItem, FontWeight};
 
 /// Applied to the roster as the profile's fields change.
 pub(super) struct ProfileChanged {
@@ -360,6 +360,76 @@ impl Monos {
                 )
             });
 
+        let workspace_path = mono.workspace(&self.root);
+        let workspace_label = workspace_path.to_string_lossy().into_owned();
+        let workspace_root = self.root.clone();
+        let workspace_id = id.clone();
+        let workspace = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(section_label("Workspace"))
+            .child(
+                div()
+                    .debug_selector(|| "mono-profile-workspace".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(content(0.08))
+                    .bg(content(0.03))
+                    .px_2()
+                    .py_1p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(content(0.7))
+                            .child(workspace_label.clone()),
+                    )
+                    .child(
+                        icon_button("mono-profile-copy-workspace", "Copy workspace path", "copy")
+                            .on_click({
+                                let workspace_label = workspace_label.clone();
+                                cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        workspace_label.clone(),
+                                    ));
+                                })
+                            }),
+                    )
+                    .child(
+                        icon_button(
+                            "mono-profile-open-workspace",
+                            "Open workspace folder",
+                            "folder-open",
+                        )
+                        .on_click({
+                            let root = workspace_root.clone();
+                            let id = workspace_id.clone();
+                            cx.listener(move |_, _, _, _| {
+                                if let Ok(dir) =
+                                    native_code_core::mono::ensure_workspace(&root, &id)
+                                {
+                                    let _ = native_code_core::files::reveal_path(&dir);
+                                }
+                            })
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(content(0.4))
+                    .child(
+                        "Its own working folder, always available even without assigned projects.",
+                    ),
+            );
+
         let model = chat
             .as_ref()
             .map(|chat| chat.read(cx).mono_model_label().to_string())
@@ -647,6 +717,8 @@ impl Monos {
             .child(edit)
             .child(divider())
             .child(projects)
+            .child(divider())
+            .child(workspace)
             .child(divider())
             .child(details)
             .child(divider())

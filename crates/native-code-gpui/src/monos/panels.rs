@@ -1237,6 +1237,11 @@ impl Monos {
     /// second gear beside it: the same modal was one click away twice.
     pub(super) fn topbar(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let profile = mono.id.clone();
+        let state = self
+            .chats
+            .get(&mono.id)
+            .map(|view| view.read(cx).bot_state())
+            .unwrap_or("idle");
         div()
             .absolute()
             .top_0()
@@ -1244,6 +1249,33 @@ impl Monos {
             .h(px(40.))
             .flex()
             .items_center()
+            .gap_1()
+            .when(!matches!(state, "idle" | "done"), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "mono-chat-status".into())
+                        .mr_1()
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(content(0.1))
+                        .bg(content(0.05))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(11.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(content(0.6))
+                        .child(
+                            div()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(super::floating::status_fill(state, mono.color)),
+                        )
+                        .child(crate::shell::bot_word(state)),
+                )
+            })
             .child(
                 icon_button(
                     "mono-profile-button",

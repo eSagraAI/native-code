@@ -620,7 +620,7 @@ impl Protocol {
                             params["developerInstructions"] = format!(
                                 "{}\n\n{}",
                                 params["developerInstructions"].as_str().unwrap_or_default(),
-                                crate::mono::instructions(&mono.mono, &mono.executable)
+                                crate::mono::instructions(&mono.mono, &mono.root, &mono.executable)
                             )
                             .into();
                         }
@@ -1556,7 +1556,11 @@ fn launch_command(
             }
             let mut system = Vec::new();
             if let Some(mono) = settings.mono.as_ref().filter(|_| !settings.text_only) {
-                system.push(crate::mono::instructions(&mono.mono, &mono.executable));
+                system.push(crate::mono::instructions(
+                    &mono.mono,
+                    &mono.root,
+                    &mono.executable,
+                ));
             }
             if let Some(server) = visual_server {
                 servers.insert("native_code_visual".into(), server);

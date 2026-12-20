@@ -97,7 +97,7 @@ fn probe_prompt_path_cpu() {
     // 3. Las reglas del Bot se reconstruyen y hashean en cada turno.
     let mono = request.settings.mono.as_ref().unwrap();
     bench("mono::instructions+hash", 2_000, || {
-        let text = crate::mono::instructions(&mono.mono, &mono.executable);
+        let text = crate::mono::instructions(&mono.mono, &mono.root, &mono.executable);
         std::hint::black_box(crate::mono::files::content_hash(&text));
     });
 
@@ -109,7 +109,7 @@ fn probe_prompt_path_cpu() {
         std::hint::black_box(crate::mono::load_files(&root, &mono.mono).unwrap());
     });
     bench("mono::context+hash", 500, || {
-        let text = crate::mono::context(&mono.mono, &files, &mono.executable, false);
+        let text = crate::mono::context(&mono.mono, &mono.root, &files, &mono.executable, false);
         std::hint::black_box(crate::mono::files::content_hash(&text));
     });
 
@@ -118,7 +118,11 @@ fn probe_prompt_path_cpu() {
     // prompt, mcp-config y allowedTools.
     let env = &request.settings.environment;
     bench("claude_launch_assembly", 500, || {
-        let mut system: Vec<String> = vec![crate::mono::instructions(&mono.mono, &mono.executable)];
+        let mut system: Vec<String> = vec![crate::mono::instructions(
+            &mono.mono,
+            &mono.root,
+            &mono.executable,
+        )];
         let mut servers = serde_json::Map::new();
         let mut allowed: Vec<&str> = Vec::new();
         for (name, instructions, server, tools) in [

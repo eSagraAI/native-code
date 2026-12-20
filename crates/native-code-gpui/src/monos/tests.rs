@@ -324,7 +324,7 @@ fn each_mono_remembers_its_details_tab_and_open_session(cx: &mut TestAppContext)
         .update(cx, |_, w, cx| {
             s.manager.update(cx, |m, cx| {
                 m.card_action(&s.id, &action, cx);
-                m.create(vec![s.project.clone()], w, cx);
+                m.create(w, cx);
                 m.active.clone().unwrap()
             })
         })
@@ -404,7 +404,7 @@ fn a_card_switching_monos_shows_the_target_monos_habits(cx: &mut TestAppContext)
         .update(cx, |_, w, cx| {
             s.manager.update(cx, |m, cx| {
                 m.open(&s.id, w, cx);
-                m.create(vec![s.project.clone()], w, cx);
+                m.create(w, cx);
                 m.active.clone().unwrap()
             })
         })
@@ -493,7 +493,7 @@ fn a_document_deleted_by_the_desktop_while_its_mono_is_inactive_returns_to_docum
         .window
         .update(cx, |_, w, cx| {
             s.manager.update(cx, |m, cx| {
-                m.create(vec![s.project.clone()], w, cx);
+                m.create(w, cx);
                 m.active.clone().unwrap()
             })
         })
@@ -597,10 +597,18 @@ fn setup_with(cx: &mut TestAppContext, open: impl FnOnce(&std::path::Path) -> St
         .unwrap();
     let handle: gpui::AnyWindowHandle = window.into();
     handle
-        .update(cx, |_, w, cx| {
-            manager.update(cx, |m, cx| m.create(vec![project.clone()], w, cx))
-        })
+        .update(cx, |_, w, cx| manager.update(cx, |m, cx| m.create(w, cx)))
         .unwrap();
+    cx.run_until_parked();
+    // This fixture's Bot works on the temporary project; UI-created Bots
+    // start without projects.
+    manager.update(cx, |m, _| {
+        let Some(mono) = m.current() else { return };
+        let id = mono.id.clone();
+        if let Some(mono) = m.roster.get_mut(&id) {
+            mono.projects.push(project.clone());
+        }
+    });
     cx.run_until_parked();
     let (id, session, root) = cx.update(|cx| {
         let m = manager.read(cx);
@@ -616,6 +624,41 @@ fn setup_with(cx: &mut TestAppContext, open: impl FnOnce(&std::path::Path) -> St
         root,
         store,
     }
+}
+
+#[gpui::test]
+fn creating_a_bot_from_the_ui_leaves_projects_empty_and_uses_its_workspace(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, w, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.dismiss_settings(w, cx);
+                m.create(w, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (id, session, session_cwd) = cx.update(|cx| {
+        let m = s.manager.read(cx);
+        let mono = m.current().unwrap();
+        assert_ne!(mono.id, s.id);
+        assert!(
+            mono.projects.is_empty(),
+            "new Bots start without assigned projects"
+        );
+        assert!(matches!(m.settings, Some(SettingsSection::General)));
+        let chat = m.chats[&mono.id].read(cx);
+        (mono.id.clone(), chat.summary.id, chat.summary.cwd.clone())
+    });
+    let workspace = mono::workspace(&s.root, &id);
+    assert!(workspace.is_dir(), "the Bot workspace is created on demand");
+    assert_eq!(PathBuf::from(&session_cwd), workspace);
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert!(saved.get(&id).unwrap().projects.is_empty());
+    assert_eq!(saved.get(&id).unwrap().session_id, Some(session));
 }
 
 #[gpui::test]
@@ -657,9 +700,20 @@ fn call(
     input: Value,
     cx: &mut TestAppContext,
 ) -> mpsc::Receiver<Result<Value, String>> {
+    call_as(s, s.session, request, action, input, cx)
+}
+
+fn call_as(
+    s: &Setup,
+    session: i64,
+    request: &str,
+    action: &str,
+    input: Value,
+    cx: &mut TestAppContext,
+) -> mpsc::Receiver<Result<Value, String>> {
     let (reply, rx) = mpsc::channel();
     let call = mono::bridge::Call {
-        session: s.session,
+        session,
         request_id: request.into(),
         action: action.into(),
         input,
@@ -933,6 +987,7 @@ fn failed_completion_focus_scrolls_after_moving_between_windows(cx: &mut TestApp
                         sent_at: None,
                         error: Some("Long failure. ".repeat(500)),
                         attachments: Vec::new(),
+                        delegation: None,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -998,7 +1053,7 @@ fn floating_chat_leaves_the_workspace_selection_alone(cx: &mut TestAppContext) {
     let other = cx.update(|cx| {
         s.manager.update(cx, |m, cx| {
             let before = m.active.clone();
-            let id = m.create_floating(Vec::new(), cx);
+            let id = m.create_floating(cx);
             assert_eq!(
                 m.active, before,
                 "a panel's new Mono stays out of the workspace"
@@ -1150,10 +1205,7 @@ fn identity_and_context_editors_survive_switches_and_save_to_their_own_files(
     assert!(saved.hidden_sessions.contains(&s.session));
     let handle: gpui::AnyWindowHandle = s.window.into();
     handle
-        .update(cx, |_, w, cx| {
-            s.manager
-                .update(cx, |m, cx| m.create(vec![s.project.clone()], w, cx))
-        })
+        .update(cx, |_, w, cx| s.manager.update(cx, |m, cx| m.create(w, cx)))
         .unwrap();
     cx.run_until_parked();
     cx.update(|cx| {
@@ -1366,6 +1418,7 @@ fn internal_completion_queue_stays_hidden_until_delivery_fails(cx: &mut TestAppC
                     sent_at: None,
                     error: None,
                     attachments: Vec::new(),
+                    delegation: None,
                 });
                 // Keep the notification queued without starting a provider.
                 m.configure_chat(&s.id, cx);
@@ -1410,6 +1463,7 @@ fn long_completion_error_keeps_composer_in_view(cx: &mut TestAppContext) {
                     sent_at: None,
                     error: Some("Long failure message. ".repeat(500)),
                     attachments: Vec::new(),
+                    delegation: None,
                 });
                 m.configure_chat(&s.id, cx);
             });
@@ -1444,6 +1498,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
                         sent_at: None,
                         error: Some("Long failure. ".repeat(500)),
                         attachments: Vec::new(),
+                        delegation: None,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1512,6 +1567,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             sent_at: None,
             error: Some("new failure".into()),
             attachments: Vec::new(),
+            delegation: None,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -1643,6 +1699,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             sent_at: None,
             error: Some("Long failure. ".repeat(500)),
             attachments: Vec::new(),
+            delegation: None,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -1753,6 +1810,7 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
                 internal: false,
                 error: Some("Retry required".into()),
                 attachments: Vec::new(),
+                delegation: None,
             });
             m.save(cx);
             m.configure_chat(&s.id, cx);
@@ -2911,7 +2969,7 @@ fn completion_report_flags_an_interrupted_child_and_names_its_project(cx: &mut T
         let json = &json[..=json.find('}').unwrap()];
         let input: Value = serde_json::from_str(json).unwrap();
         native_code_core::mono::api::validate("sessions.read", &input).unwrap();
-        assert_eq!(mono.project(input["project"].as_str()).unwrap(), s.project);
+        assert_eq!(mono.project(&s.root, input["project"].as_str()).unwrap(), s.project);
         assert_eq!(input["sessionId"], child);
     });
 }
@@ -3159,9 +3217,112 @@ fn monos_actions_manage_bots_within_project_scope_and_archive(cx: &mut TestAppCo
     .try_recv()
     .unwrap()
     .unwrap();
-    assert_eq!(inherited["projects"], json!([s.project]));
+    assert_eq!(
+        inherited["projects"],
+        json!([]),
+        "new Bots start without projects and use their own workspace"
+    );
     assert_eq!(inherited["heartbeatMinutes"], 30);
     assert_eq!(inherited["maxActiveSessions"], 6);
+    let second_id = inherited["id"].as_str().unwrap();
+    let second = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(second_id).unwrap().clone());
+    assert!(second.projects.is_empty());
+    let second_session = second.session_id.expect("the new Bot has its own chat");
+    let second_workspace = mono::workspace(&s.root, second_id);
+    assert!(
+        second_workspace.exists(),
+        "the workspace is created on demand"
+    );
+    assert_eq!(
+        second.project(&s.root, None).unwrap(),
+        second_workspace.to_string_lossy()
+    );
+    assert_eq!(
+        second.project(&s.root, Some("workspace")).unwrap(),
+        second_workspace.to_string_lossy()
+    );
+    let chat_cwd = s
+        .manager
+        .read_with(cx, |m, cx| m.chats[second_id].read(cx).summary.cwd.clone());
+    assert_eq!(chat_cwd, second_workspace.to_string_lossy());
+    // sessions.start works without a project by targeting the Bot workspace.
+    let started = call_as(
+        &s,
+        second_session,
+        "start-in-workspace",
+        "sessions.start",
+        json!({"prompt": "Check the workspace", "draft": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        started["project"].as_str().unwrap(),
+        second_workspace.to_string_lossy()
+    );
+    let sessions = call_as(
+        &s,
+        second_session,
+        "list-workspace",
+        "sessions.list",
+        json!({}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        sessions["cwd"].as_str().unwrap(),
+        second_workspace.to_string_lossy()
+    );
+    assert!(
+        sessions["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["sessionId"] == started["sessionId"])
+    );
+    let worktree = call_as(
+        &s,
+        second_session,
+        "worktrees-workspace",
+        "worktrees.list",
+        json!({}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(
+        worktree.is_ok(),
+        "worktrees.list works in an empty workspace"
+    );
+    // Existing Bots keep their saved conversation cwd after reload.
+    let saved_cwd = s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().projects.clear();
+        let cwd = m.chats[&s.id].read(cx).summary.cwd.clone();
+        m.chats.remove(&s.id);
+        m.ensure_chat(&s.id, cx);
+        cwd
+    });
+    cx.run_until_parked();
+    let reloaded = s.manager.read_with(cx, |m, cx| {
+        let mono = m.roster.get(&s.id).unwrap();
+        (mono.session_id, m.chats[&s.id].read(cx).summary.cwd.clone())
+    });
+    assert_eq!(reloaded.0, Some(s.session));
+    assert_eq!(reloaded.1, saved_cwd);
+    // Restore the fixture Bot's project for the remaining assertions.
+    s.manager.update(cx, |m, cx| {
+        m.roster
+            .get_mut(&s.id)
+            .unwrap()
+            .projects
+            .push(s.project.clone());
+        m.configure_chat(&s.id, cx);
+    });
 
     let updated = call(
         &s,
@@ -3359,6 +3520,7 @@ fn cards_diary_and_multi_project_session_tools(cx: &mut TestAppContext) {
             let files = mono::load_files(&m.root, &mono).unwrap();
             let context = mono::context(
                 &mono,
+                &s.root,
                 &files,
                 std::path::Path::new("/bin/native-code"),
                 true,
@@ -3658,6 +3820,7 @@ fn memory_actions_carry_metadata_pin_fit_and_ranked_search(cx: &mut TestAppConte
             let files = mono::load_files(&m.root, &mono).unwrap();
             let first = mono::context(
                 &mono,
+                &s.root,
                 &files,
                 std::path::Path::new("/bin/native-code"),
                 true,
@@ -3666,6 +3829,7 @@ fn memory_actions_carry_metadata_pin_fit_and_ranked_search(cx: &mut TestAppConte
             let files = mono::load_files(&m.root, &mono).unwrap();
             let second = mono::context(
                 &mono,
+                &s.root,
                 &files,
                 std::path::Path::new("/bin/native-code"),
                 true,
@@ -3929,4 +4093,540 @@ fn bot_activity_preference_reaches_the_bot_chat(cx: &mut TestAppContext) {
         !transcript.read_with(cx, |t, _| t.activity_enabled()),
         "the Bot chat receives the setting change"
     );
+}
+
+fn create_test_bot(s: &Setup, request: &str, name: &str, cx: &mut TestAppContext) -> String {
+    let created = call(
+        s,
+        request,
+        "monos.create",
+        json!({"name": name, "heartbeatMinutes": 0}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    created["id"].as_str().unwrap().to_owned()
+}
+
+fn block_bot(s: &Setup, id: &str, cx: &mut TestAppContext) {
+    s.manager.update(cx, |m, cx| {
+        let chat = m.chats.get(id).cloned().expect("the Bot chat is loaded");
+        chat.update(cx, |view, _| {
+            // Stop before any provider I/O in tests.
+            view.settings.usage_limit = Some(Default::default());
+        });
+        m.configure_chat(id, cx);
+    });
+}
+
+fn delegation_cards(s: &Setup, id: &str, cx: &mut TestAppContext) -> Vec<Value> {
+    s.manager.read_with(cx, |m, cx| {
+        m.chats
+            .get(id)
+            .expect("the Bot chat is loaded")
+            .read(cx)
+            .mono_rows(cx)
+            .iter()
+            .filter(|row| row.role == "mono-card")
+            .filter_map(|row| serde_json::from_str::<Value>(&row.text).ok())
+            .filter(|value| {
+                matches!(
+                    value["type"].as_str(),
+                    Some("delegation" | "delegation-reply")
+                )
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn bots_send_delegations_with_visible_attribution_cards_and_idempotence(cx: &mut TestAppContext) {
+    use native_code_core::mono::delegation::{DelegationSide, DelegationStatus};
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().name = "Leader - NativeCode".into();
+        m.configure_chat(&s.id, cx);
+    });
+    block_bot(&s, &s.id, cx);
+    let correo = create_test_bot(&s, "delegation-create-correo", "Correo", cx);
+    block_bot(&s, &correo, cx);
+    let input = json!({"name": "correo", "text": "Revisa el PR 42 y resume hallazgos"});
+    let sent = call(&s, "delegation-send-1", "monos.send", input.clone(), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    let thread = sent["threadId"].as_str().unwrap().to_owned();
+    assert_eq!(sent["accepted"], true);
+    assert_eq!(sent["queued"], true);
+    assert_eq!(sent["id"], correo);
+    assert_eq!(sent["name"], "Correo");
+    assert_eq!(sent["hop"], 1);
+    assert_eq!(sent["status"], "sent");
+    // Retrying the same request replays the accepted result without queueing
+    // a second message.
+    let retry = call(&s, "delegation-send-1", "monos.send", input, cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry["threadId"], thread);
+    let self_send = call(
+        &s,
+        "delegation-self",
+        "monos.send",
+        json!({"id": s.id, "text": "Hola"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(
+        self_send
+            .unwrap_err()
+            .contains("cannot send a message to itself")
+    );
+    let missing = call(
+        &s,
+        "delegation-missing",
+        "monos.send",
+        json!({"name": "Nobody", "text": "Hola"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(missing.unwrap_err().contains("Bot not found"));
+    let retired = create_test_bot(&s, "delegation-create-retired", "Retired", cx);
+    block_bot(&s, &retired, cx);
+    call(
+        &s,
+        "delegation-archive",
+        "monos.archive",
+        json!({"id": retired}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let archived = call(
+        &s,
+        "delegation-archived",
+        "monos.send",
+        json!({"name": "Retired", "text": "Hola"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(archived.unwrap_err().contains("archived"));
+
+    let (leader, target) = s.manager.read_with(cx, |m, _| {
+        (
+            m.roster.get(&s.id).unwrap().clone(),
+            m.roster.get(&correo).unwrap().clone(),
+        )
+    });
+    let outgoing = leader
+        .delegations
+        .iter()
+        .find(|record| record.thread_id == thread && record.side == DelegationSide::Outgoing)
+        .expect("sender ledger record");
+    assert_eq!(outgoing.status, DelegationStatus::Sent);
+    assert_eq!(outgoing.from.name, "Leader - NativeCode");
+    assert_eq!(outgoing.to.id, correo);
+    assert_eq!(outgoing.text, "Revisa el PR 42 y resume hallazgos");
+    let incoming = target
+        .delegations
+        .iter()
+        .find(|record| record.thread_id == thread && record.side == DelegationSide::Incoming)
+        .expect("recipient ledger record");
+    assert_eq!(incoming.status, DelegationStatus::Sent);
+    assert_eq!(incoming.from.id, s.id);
+    assert_eq!(incoming.to.name, "Correo");
+    let queued: Vec<_> = target
+        .outbox
+        .iter()
+        .filter(|message| message.delegation.is_some())
+        .collect();
+    assert_eq!(
+        queued.len(),
+        1,
+        "the retried send did not queue a duplicate"
+    );
+    let delegation = queued[0].delegation.as_ref().unwrap();
+    assert_eq!(delegation.thread_id, thread);
+    assert_eq!(delegation.from.id, s.id);
+    assert_eq!(delegation.from.name, "Leader - NativeCode");
+    assert_eq!(delegation.to.id, correo);
+    assert_eq!(delegation.hop, 1);
+    assert!(!delegation.is_reply);
+    assert!(queued[0].internal);
+
+    // The recipient sees the sender's identity and raw message in a card
+    // distinct from a user bubble; the sender sees the outgoing delegation.
+    let recipient_cards = delegation_cards(&s, &correo, cx);
+    assert_eq!(recipient_cards.len(), 1);
+    let incoming_card = &recipient_cards[0];
+    assert_eq!(incoming_card["id"], format!("{thread}:1:in"));
+    assert_eq!(incoming_card["type"], "delegation");
+    assert_eq!(incoming_card["direction"], "incoming");
+    assert_eq!(incoming_card["from"]["name"], "Leader - NativeCode");
+    assert_eq!(incoming_card["from"]["id"], s.id);
+    assert_eq!(incoming_card["to"]["name"], "Correo");
+    assert_eq!(incoming_card["text"], "Revisa el PR 42 y resume hallazgos");
+    assert_eq!(incoming_card["status"], "sent");
+    let sender_cards = delegation_cards(&s, &s.id, cx);
+    assert_eq!(sender_cards.len(), 1);
+    let outgoing_card = &sender_cards[0];
+    assert_eq!(outgoing_card["id"], format!("{thread}:1:out"));
+    assert_eq!(outgoing_card["direction"], "outgoing");
+    assert_eq!(outgoing_card["from"]["name"], "Leader - NativeCode");
+    assert_eq!(outgoing_card["to"]["name"], "Correo");
+    assert_eq!(outgoing_card["status"], "sent");
+
+    // The cards and ledger survive a reload from the store.
+    cx.run_until_parked();
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert_eq!(
+        saved
+            .get(&s.id)
+            .unwrap()
+            .delegations
+            .iter()
+            .find(|record| record.thread_id == thread)
+            .unwrap()
+            .from
+            .name,
+        "Leader - NativeCode"
+    );
+    assert!(
+        saved
+            .get(&correo)
+            .unwrap()
+            .delegations
+            .iter()
+            .any(|record| record.thread_id == thread && record.side == DelegationSide::Incoming)
+    );
+    let recipient_session = target.session_id.unwrap();
+    let stored_rows = locked(&s.store)
+        .unwrap()
+        .load(recipient_session)
+        .unwrap()
+        .rows;
+    assert!(stored_rows.iter().any(|row| {
+        row.role == "mono-card"
+            && row.text.contains("\"type\":\"delegation\"")
+            && row.text.contains("\"direction\":\"incoming\"")
+            && row.text.contains("Leader - NativeCode")
+    }));
+
+    // Visual: the delegation card renders as a button card; opening it
+    // switches to the other Bot's chat.
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.dismiss_settings(window, cx);
+                m.open(&s.id, window, cx);
+                m.card_action(&s.id, &json!({"type":"open-bot","botId":correo}), cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let incoming_selector: &'static str =
+        Box::leak(format!("mono-delegation-header-{thread}:1:in").into_boxed_str());
+    assert!(
+        visual.debug_bounds(incoming_selector).is_some(),
+        "the recipient renders the incoming delegation card"
+    );
+    s.manager.read_with(cx, |m, _| {
+        assert_eq!(
+            m.active.as_deref(),
+            Some(correo.as_str()),
+            "the card opens the other Bot's chat"
+        );
+    });
+    let outgoing_selector: &'static str =
+        Box::leak(format!("mono-delegation-header-{thread}:1:out").into_boxed_str());
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.open(&s.id, window, cx);
+                m.open_profile(&s.id, window, cx);
+            });
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(
+        visual.debug_bounds("mono-delegation-card").is_some()
+            && visual.debug_bounds(outgoing_selector).is_some(),
+        "the sender renders its outgoing delegation card"
+    );
+    assert!(
+        visual.debug_bounds("mono-profile-workspace").is_some(),
+        "the profile shows the Bot's own workspace path"
+    );
+    s.manager.update(cx, |m, cx| {
+        m.profile = None;
+        cx.notify();
+    });
+}
+
+#[gpui::test]
+fn delegation_replies_route_back_once_and_never_auto_loop(cx: &mut TestAppContext) {
+    use native_code_core::mono::delegation::{DelegationSide, DelegationStatus};
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().name = "Leader - NativeCode".into();
+        m.configure_chat(&s.id, cx);
+    });
+    block_bot(&s, &s.id, cx);
+    let correo = create_test_bot(&s, "delegation-reply-correo", "Correo", cx);
+    block_bot(&s, &correo, cx);
+    let sent = call(
+        &s,
+        "delegation-reply-send",
+        "monos.send",
+        json!({"id": correo, "text": "Revisa el PR 42"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let thread = sent["threadId"].as_str().unwrap().to_owned();
+    let correo_session = s.manager.read_with(cx, |m, _| {
+        m.roster.get(&correo).unwrap().session_id.unwrap()
+    });
+    assert_ne!(correo_session, s.session);
+    // Take the message the runtime would consume out of the outbox.
+    let delivered = s.manager.update(cx, |m, _| {
+        let outbox = &mut m.roster.get_mut(&correo).unwrap().outbox;
+        let index = outbox
+            .iter()
+            .position(|message| message.delegation.is_some())
+            .expect("queued delegation");
+        outbox.remove(index)
+    });
+    let reply_text = "PR 42 revisado: sin bloqueos.";
+    let correo_chat = s.manager.read_with(cx, |m, _| m.chats[&correo].clone());
+    correo_chat.update(cx, |chat, cx| {
+        chat.mono_post("assistant", reply_text.into(), cx).unwrap()
+    });
+    s.manager.update(cx, |m, cx| {
+        let record = m
+            .roster
+            .get_mut(&correo)
+            .unwrap()
+            .delegations
+            .iter_mut()
+            .rev()
+            .find(|record| record.thread_id == thread && record.side == DelegationSide::Incoming)
+            .unwrap();
+        record.status = DelegationStatus::Working;
+        record.started_at = Some(native_code_core::time::now_ms());
+        m.inflight.insert(correo.clone(), delivered);
+        m.chat_changed(&correo, cx);
+    });
+    cx.run_until_parked();
+
+    let (leader, target) = s.manager.read_with(cx, |m, _| {
+        (
+            m.roster.get(&s.id).unwrap().clone(),
+            m.roster.get(&correo).unwrap().clone(),
+        )
+    });
+    let outgoing = leader
+        .delegations
+        .iter()
+        .find(|record| record.thread_id == thread && record.side == DelegationSide::Outgoing)
+        .unwrap();
+    assert_eq!(outgoing.status, DelegationStatus::Replied);
+    assert_eq!(outgoing.reply.as_deref(), Some(reply_text));
+    assert!(outgoing.reply_message_id.is_some());
+    let incoming = target
+        .delegations
+        .iter()
+        .find(|record| record.thread_id == thread && record.side == DelegationSide::Incoming)
+        .unwrap();
+    assert_eq!(incoming.status, DelegationStatus::Replied);
+    assert_eq!(incoming.reply.as_deref(), Some(reply_text));
+    assert!(
+        target.outbox.is_empty(),
+        "the recipient does not re-delegate its own reply"
+    );
+    let reply_messages: Vec<_> = leader
+        .outbox
+        .iter()
+        .filter(|message| message.delegation.is_some())
+        .collect();
+    assert_eq!(reply_messages.len(), 1);
+    let reply_meta = reply_messages[0].delegation.as_ref().unwrap();
+    assert!(reply_meta.is_reply);
+    assert_eq!(reply_meta.hop, 2);
+    assert_eq!(reply_meta.from.id, correo);
+    assert_eq!(reply_meta.from.name, "Correo");
+    assert_eq!(reply_meta.to.id, s.id);
+    assert_eq!(reply_messages[0].text, reply_text);
+
+    // The initiator's chat shows the outgoing card as Replied plus the
+    // reply-arrival card attributed to Correo.
+    let sender_cards = delegation_cards(&s, &s.id, cx);
+    let outgoing_card = sender_cards
+        .iter()
+        .find(|card| card["id"] == format!("{thread}:1:out"))
+        .expect("outgoing card");
+    assert_eq!(outgoing_card["status"], "replied");
+    let reply_card = sender_cards
+        .iter()
+        .find(|card| card["type"] == "delegation-reply")
+        .expect("reply card");
+    assert_eq!(reply_card["id"], format!("{thread}:1:reply"));
+    assert_eq!(reply_card["from"]["name"], "Correo");
+    assert_eq!(reply_card["from"]["id"], correo);
+    assert_eq!(reply_card["to"]["name"], "Leader - NativeCode");
+    assert_eq!(reply_card["text"], reply_text);
+    let recipient_cards = delegation_cards(&s, &correo, cx);
+    assert!(
+        recipient_cards
+            .iter()
+            .any(|card| card["id"] == format!("{thread}:1:in") && card["status"] == "replied")
+    );
+
+    // Now the initiator integrates the reply. It has no working incoming
+    // delegation, so its answer must not automatically bounce back.
+    let reply_message = s.manager.update(cx, |m, _| {
+        let outbox = &mut m.roster.get_mut(&s.id).unwrap().outbox;
+        let index = outbox
+            .iter()
+            .position(|message| {
+                message
+                    .delegation
+                    .as_ref()
+                    .is_some_and(|delegation| delegation.is_reply)
+            })
+            .expect("reply wake message");
+        outbox.remove(index)
+    });
+    let leader_chat = s.manager.read_with(cx, |m, _| m.chats[&s.id].clone());
+    leader_chat.update(cx, |chat, cx| {
+        chat.mono_post("assistant", "Integrado en el resumen.".into(), cx)
+            .unwrap()
+    });
+    s.manager.update(cx, |m, cx| {
+        m.inflight.insert(s.id.clone(), reply_message);
+        m.chat_changed(&s.id, cx);
+    });
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, _| {
+        assert!(
+            m.roster.get(&correo).unwrap().outbox.is_empty(),
+            "an automatic reply never starts another delegation loop"
+        );
+        let leader = m.roster.get(&s.id).unwrap();
+        assert!(
+            leader
+                .delegations
+                .iter()
+                .all(|record| record.side == DelegationSide::Outgoing),
+            "the wake turn creates no incoming delegation record"
+        );
+        assert!(
+            leader
+                .outbox
+                .iter()
+                .all(|message| message.delegation.is_none()),
+            "the integrated answer stays in the initiator's chat"
+        );
+        assert!(
+            leader
+                .delegations
+                .iter()
+                .filter(|record| record.thread_id == thread)
+                .count()
+                == 1,
+            "there is still exactly one outgoing record for the thread"
+        );
+    });
+}
+
+#[gpui::test]
+fn delegation_chain_hops_are_bounded(cx: &mut TestAppContext) {
+    use native_code_core::mono::delegation::{DelegationSide, MAX_DELEGATION_HOPS};
+    let s = setup(cx);
+    block_bot(&s, &s.id, cx);
+    let correo = create_test_bot(&s, "delegation-hop-correo", "Correo", cx);
+    block_bot(&s, &correo, cx);
+    let first = call(
+        &s,
+        "delegation-hop-1",
+        "monos.send",
+        json!({"id": correo, "text": "Primer mensaje"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let thread = first["threadId"].as_str().unwrap().to_owned();
+    assert_eq!(first["hop"], 1);
+    let mut hop = 1;
+    while hop + 1 < MAX_DELEGATION_HOPS {
+        let next = call(
+            &s,
+            &format!("delegation-hop-{}", hop + 1),
+            "monos.send",
+            json!({"id": correo, "text": format!("Seguimiento {hop}"), "threadId": thread}),
+            cx,
+        )
+        .try_recv()
+        .unwrap()
+        .unwrap();
+        hop += 1;
+        assert_eq!(next["hop"], hop);
+        assert_eq!(next["threadId"], thread);
+    }
+    let blocked = call(
+        &s,
+        "delegation-hop-limit",
+        "monos.send",
+        json!({"id": correo, "text": "Demasiado profundo", "threadId": thread}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(
+        blocked.unwrap_err().contains("Delegation chain limit"),
+        "continuing the thread past the hop bound is rejected"
+    );
+    let queued: Vec<_> = s.manager.read_with(cx, |m, _| {
+        m.roster
+            .get(&correo)
+            .unwrap()
+            .outbox
+            .iter()
+            .filter(|message| message.delegation.is_some())
+            .map(|message| message.delegation.as_ref().unwrap().hop)
+            .collect()
+    });
+    assert_eq!(queued, (1..=hop).collect::<Vec<_>>());
+    s.manager.read_with(cx, |m, _| {
+        let leader = m.roster.get(&s.id).unwrap();
+        let outgoing: Vec<_> = leader
+            .delegations
+            .iter()
+            .filter(|record| record.side == DelegationSide::Outgoing)
+            .map(|record| record.hop)
+            .collect();
+        assert_eq!(outgoing, (1..=hop).collect::<Vec<_>>());
+    });
+    let unknown = call(
+        &s,
+        "delegation-hop-unknown",
+        "monos.send",
+        json!({"id": correo, "text": "x", "threadId": "missing-thread"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(unknown.unwrap_err().contains("thread not found"));
 }

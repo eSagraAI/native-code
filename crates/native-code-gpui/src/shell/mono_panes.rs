@@ -246,9 +246,7 @@ mod tests {
         let (window, _, first) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell
-                    .mono_manager()
-                    .update(cx, |m, cx| m.create(Vec::new(), w, cx));
+                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
@@ -332,9 +330,7 @@ mod tests {
         let (window, _, first) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell
-                    .mono_manager()
-                    .update(cx, |m, cx| m.create(Vec::new(), w, cx));
+                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();

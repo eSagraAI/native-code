@@ -1062,11 +1062,8 @@ impl Shell {
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
-                                    let project = this.workspace.project.clone();
                                     if let Some(monos) = this.monos.clone() {
-                                        monos.update(cx, |monos, cx| {
-                                            monos.create(vec![project], window, cx)
-                                        });
+                                        monos.update(cx, |monos, cx| monos.create(window, cx));
                                     }
                                 })),
                         )
