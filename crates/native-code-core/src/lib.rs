@@ -52,6 +52,7 @@ pub mod tool;
 pub mod transcript;
 pub(crate) mod turn_hub;
 pub mod usage;
+pub mod usage_ledger;
 pub mod user_links;
 pub mod vault;
 pub mod vault_bridge;

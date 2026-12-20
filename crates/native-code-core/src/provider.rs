@@ -2183,6 +2183,59 @@ mod tests {
         }));
     }
     #[test]
+    fn codex_and_claude_result_frames_expose_real_token_metrics() {
+        let mut codex = protocol(Kind::Codex);
+        let usage = json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{
+            "last":{"totalTokens":2000,"inputTokens":1000,"outputTokens":25,"cachedInputTokens":900,"cacheWriteInputTokens":50},
+            "total":{"totalTokens":2000},"modelContextWindow":272000
+        }}});
+        let events = codex.frame(usage.clone(), &mut Vec::new()).unwrap();
+        let metrics = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Metrics(metrics) => Some(*metrics),
+                _ => None,
+            })
+            .expect("Codex emits token metrics");
+        assert_eq!(metrics.input_tokens, 1000);
+        assert_eq!(metrics.output_tokens, 25);
+        assert_eq!(metrics.cache_read_tokens, 900);
+        assert_eq!(metrics.cache_write_tokens, 50);
+        assert!((metrics.cache_hit_percent.unwrap() - 900. / (1000. + 50.) * 100.).abs() < 1e-9);
+        // Repeated cumulative totals do not re-emit the same reading.
+        let repeated = codex.frame(usage, &mut Vec::new()).unwrap();
+        assert!(repeated
+            .iter()
+            .all(|event| !matches!(event, Event::Metrics(_))));
+
+        let mut claude = protocol(Kind::Claude);
+        let events = claude
+            .frame(
+                json!({
+                    "type":"result",
+                    "is_error":false,
+                    "result":"Done",
+                    "usage":{"input_tokens":100,"output_tokens":25,"cache_read_input_tokens":900,"cache_creation_input_tokens":50}
+                }),
+                &mut Vec::new(),
+            )
+            .unwrap();
+        let metrics = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Metrics(metrics) => Some(*metrics),
+                _ => None,
+            })
+            .expect("Claude result exposes token metrics");
+        assert_eq!(metrics.input_tokens, 100);
+        assert_eq!(metrics.output_tokens, 25);
+        assert_eq!(metrics.cache_read_tokens, 900);
+        assert_eq!(metrics.cache_write_tokens, 50);
+        assert!(
+            (metrics.cache_hit_percent.unwrap() - 900. / (100. + 900. + 50.) * 100.).abs() < 1e-9
+        );
+    }
+    #[test]
     fn mistral_vibe_binary_override_wins_over_auto_detection() {
         let temp = tempfile::tempdir().unwrap();
         let binary = temp.path().join(if cfg!(windows) {

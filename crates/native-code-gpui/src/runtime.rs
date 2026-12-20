@@ -158,6 +158,13 @@ fn run_turn_using(
     // SessionReview's recorded turn: its project and id, once the baseline is taken.
     let mut checkpoint: Option<(String, String)> = None;
     let mut created_worktree = None;
+    // Captured before `settings` moves into the provider request.
+    let turn_bot = settings
+        .mono
+        .as_ref()
+        .map(|context| context.mono.name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    let turn_project = summary.cwd.clone();
     let mut context = locked(&store)
         .ok()
         .and_then(|s| s.context_usage(summary.id).ok().flatten())
@@ -950,7 +957,12 @@ fn run_turn_using(
                                 changed_id = Some(id);
                             }
                         }
-                        Event::Model(id) => model = Some(id),
+                        Event::Model(id) => {
+                            if let Some((_, info)) = &mut turn_receipt {
+                                info.model_id = Some(id.clone());
+                            }
+                            model = Some(id);
+                        }
                         Event::ConfigChanged {
                             model: changed_model,
                             model_settings,
@@ -1313,8 +1325,21 @@ fn run_turn_using(
         info.duration_known = true;
         info.completed_at = info.started_at.map(|_| completed);
         info.stopped = cancelled;
+        let usage = persistence::record_turn_usage(
+            &store,
+            summary.id,
+            &turn_project,
+            turn_bot.as_deref(),
+            turn,
+            &info,
+            &transcript,
+            turn_start,
+        );
         if let Err(error) = persistence::save_turn_receipt(&store, summary.id, turn, info) {
             status = format!("{status} · Saving turn metadata failed: {error}");
+        }
+        if let Err(error) = usage {
+            status = format!("{status} · Saving usage failed: {error}");
         }
     }
     if let Err(error) = handoff_save {

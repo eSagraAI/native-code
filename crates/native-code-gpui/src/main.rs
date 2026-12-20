@@ -105,6 +105,7 @@ mod traffic_lights;
 mod transcript;
 #[cfg(windows)]
 mod tray;
+mod usage_dashboard;
 mod usage_footer;
 mod vault_requests;
 mod visuals;

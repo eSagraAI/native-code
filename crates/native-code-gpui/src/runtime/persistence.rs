@@ -121,6 +121,103 @@ pub(super) fn save_turn_receipt(
     store.save_agent_settings(session, &settings)
 }
 
+/// Captures the settled turn in the local usage ledger. Missing provider
+/// metrics are still recorded (`has_token_data = false`) so the dashboard can
+/// disclose excluded turns per provider.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_turn_usage(
+    store: &Database,
+    session: i64,
+    project: &str,
+    bot_name: Option<&str>,
+    turn: usize,
+    info: &native_code_core::agent::TurnInfo,
+    transcript: &Transcript,
+    turn_start: usize,
+) -> Result<(), String> {
+    use native_code_core::usage_ledger::{PricingTable, Tokens, UsageRecord};
+    let store = locked(store)?;
+    let raw_model = info
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .or_else(|| Some(info.model.trim()).filter(|model| !model.is_empty()))
+        .unwrap_or("unknown");
+    let model = PricingTable::normalize_model(raw_model);
+    let model = if model.is_empty() {
+        "unknown".to_owned()
+    } else {
+        model
+    };
+    let harness = if info.provider.trim().is_empty() {
+        "unknown".to_owned()
+    } else {
+        info.provider.trim().to_owned()
+    };
+    let agent = bot_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            native_code_core::mono::Roster::load(&store)
+                .ok()
+                .and_then(|roster| {
+                    roster
+                        .owner_of_session(session)
+                        .map(|mono| mono.name.clone())
+                })
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or_else(|| "Main".into());
+    let completed = info
+        .completed_at
+        .or(info.started_at)
+        .unwrap_or_else(native_code_core::time::now_ms);
+    let at_ms = i64::try_from(completed).unwrap_or(i64::MAX);
+    let day = native_code_core::usage_ledger::local_day(at_ms);
+    let turn_key = info
+        .provider_turn_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("turn:{id}"))
+        .unwrap_or_else(|| format!("row:{turn}"));
+    let turning = transcript.rows.get(turn_start..).unwrap_or(&[]);
+    let user_messages = turning
+        .iter()
+        .filter(|row| row.first && row.role == "user")
+        .count() as u64;
+    let assistant_messages = turning
+        .iter()
+        .filter(|row| row.first && row.role == "assistant" && !row.text.trim().is_empty())
+        .count() as u64;
+    let metrics = info.metrics.filter(|metrics| metrics.reported());
+    let has_token_data = metrics.is_some();
+    let tokens = metrics.map(Tokens::from_metrics).unwrap_or_default();
+    let pricing = store
+        .usage_pricing()
+        .unwrap_or_else(|_| PricingTable::builtin());
+    let mut record = UsageRecord {
+        session_id: session,
+        turn_key,
+        at_ms,
+        day,
+        project: project.to_owned(),
+        agent,
+        model,
+        harness,
+        tokens,
+        user_messages,
+        assistant_messages,
+        has_token_data,
+        cost_usd: None,
+    };
+    record.estimate_cost(&pricing);
+    store.record_usage(&record)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +349,145 @@ mod tests {
         assert_eq!(saved.turns[&1].duration_ms, 9000);
         assert_eq!(saved.turns[&1].provider_turn_id.as_deref(), Some("turn-id"));
         assert_eq!(store.load(id).unwrap().rows, transcript.rows);
+    }
+
+    #[test]
+    fn turn_usage_ledger_records_tokens_messages_bot_model_cost_and_missing_providers() {
+        use native_code_core::{
+            agent::{TurnInfo, TurnMetrics},
+            usage_ledger::UsageRange,
+        };
+        let store = Arc::new(Mutex::new(
+            Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let session = locked(&store).unwrap().create("claude", "/repo").unwrap();
+        let mut transcript = Transcript::default();
+        transcript.begin("user");
+        transcript.append("Prompt");
+        transcript.begin("assistant");
+        transcript.append("Answer");
+        let completed = 1_797_806_400_000_u64;
+        let info = TurnInfo {
+            provider: "claude".into(),
+            model: "Sonnet".into(),
+            model_id: Some("claude:claude-sonnet-5".into()),
+            provider_turn_id: Some("turn-1".into()),
+            started_at: Some(completed - 1_000),
+            completed_at: Some(completed),
+            duration_ms: 1_000,
+            duration_known: true,
+            metrics: Some(TurnMetrics {
+                input_tokens: 1_000_000,
+                output_tokens: 500_000,
+                cache_read_tokens: 1_000_000,
+                cache_write_tokens: 0,
+                cache_hit_percent: Some(50.),
+            }),
+            ..Default::default()
+        };
+        record_turn_usage(
+            &store,
+            session.id,
+            "/repo",
+            Some("Memoria"),
+            1,
+            &info,
+            &transcript,
+            0,
+        )
+        .unwrap();
+        // Re-recording the same provider turn or session row is idempotent.
+        record_turn_usage(
+            &store,
+            session.id,
+            "/repo",
+            Some("Memoria"),
+            1,
+            &info,
+            &transcript,
+            0,
+        )
+        .unwrap();
+        let day = native_code_core::usage_ledger::local_day(completed as i64);
+        let summary = locked(&store)
+            .unwrap()
+            .usage_summary_between(UsageRange::Today, &day, &day)
+            .unwrap();
+        assert_eq!(summary.totals.turns, 1);
+        assert_eq!(summary.totals.tokens.input, 1_000_000);
+        assert_eq!(summary.totals.tokens.output, 500_000);
+        assert_eq!(summary.totals.tokens.cache_read, 1_000_000);
+        assert_eq!(summary.totals.user_messages, 1);
+        assert_eq!(summary.totals.assistant_messages, 1);
+        // Claude Sonnet 5: $2 input, $10 output, $0.20 cache read per MTok.
+        assert!((summary.totals.cost_usd - 7.2).abs() < 1e-9);
+        assert_eq!(summary.by_model[0].key, "claude-sonnet-5");
+        assert_eq!(summary.by_agent[0].key, "Memoria");
+        assert_eq!(summary.by_harness[0].key, "claude");
+
+        // A provider turn with no token metadata is stored for disclosure but
+        // excluded from totals.
+        let missing = TurnInfo {
+            provider: "mistral-vibe".into(),
+            model: "mistral-large-4".into(),
+            provider_turn_id: Some("turn-2".into()),
+            started_at: Some(completed),
+            completed_at: Some(completed + 1_000),
+            metrics: None,
+            ..Default::default()
+        };
+        record_turn_usage(
+            &store,
+            session.id,
+            "/repo",
+            Some("Memoria"),
+            2,
+            &missing,
+            &transcript,
+            0,
+        )
+        .unwrap();
+        let summary = locked(&store)
+            .unwrap()
+            .usage_summary_between(UsageRange::Today, &day, &day)
+            .unwrap();
+        assert_eq!(summary.totals.turns, 1);
+        assert_eq!(summary.missing.len(), 1);
+        assert_eq!(summary.missing[0].harness, "mistral-vibe");
+        assert_eq!(
+            native_code_core::usage_ledger::missing_usage_note(&summary.missing).unwrap(),
+            "Some turns with Mistral Vibe have no token data. These totals do not include them."
+        );
+
+        // Without an explicit Bot context, a Bot's own chat resolves from the roster.
+        let mut roster = native_code_core::mono::Roster::default();
+        let mono = roster.create(Vec::new());
+        let mono_id = mono.id.clone();
+        {
+            let mono = roster.get_mut(&mono_id).unwrap();
+            mono.name = "Developer".into();
+            mono.session_id = Some(session.id);
+        }
+        roster.save(&locked(&store).unwrap()).unwrap();
+        let mut bot_turn = info.clone();
+        bot_turn.provider_turn_id = Some("turn-3".into());
+        record_turn_usage(
+            &store,
+            session.id,
+            "/repo",
+            None,
+            3,
+            &bot_turn,
+            &transcript,
+            0,
+        )
+        .unwrap();
+        let summary = locked(&store)
+            .unwrap()
+            .usage_summary_between(UsageRange::Today, &day, &day)
+            .unwrap();
+        assert_eq!(summary.totals.turns, 2);
+        assert!(summary.by_agent.iter().any(|row| row.key == "Developer"));
     }
 
     #[test]

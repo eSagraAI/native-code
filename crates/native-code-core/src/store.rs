@@ -19,6 +19,7 @@ mod shared;
 mod side_threads;
 mod thread_files;
 mod todos;
+mod usage_ledger;
 use crate::transcript::{Row, Transcript};
 pub use edit::EditSnapshot;
 pub use legacy_import::native_model;
@@ -156,6 +157,7 @@ impl Store {
         }
         artifacts::ensure(&conn)?;
         todos::ensure(&conn)?;
+        usage_ledger::ensure(&conn)?;
         // Older native histories have completion times in their turn receipts.
         // Preserve unknown ages instead of stamping all old conversations now.
         let recorded = conn.prepare("SELECT s.id,a.value FROM native_sessions s JOIN native_settings a ON a.key='agent:'||s.id WHERE s.updated_at=0")

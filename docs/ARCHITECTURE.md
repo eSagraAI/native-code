@@ -503,6 +503,39 @@
   Connectors se retiró de Settings: el catálogo y la API key de Composio viven
   en Marketplace → Apps, y la capacidad global + overrides en Computer Use.
 
+## Uso, cuotas y contabilidad local
+
+- **Ledger local (`crates/native-code-core/src/usage_ledger/`,
+  `store/usage_ledger.rs`):** al cerrar cada turno local,
+  `runtime/persistence.rs` (`record_turn_usage`) captura los tokens reales que
+  ya reportan los frames de proveedor (`Event::Metrics`: input, output,
+  cache read y cache creation), el modelo resuelto (`Event::Model`), harness,
+  proyecto, Bot/agente propietario (contexto `MonoContext` o `Roster:
+  owner_of_session`), día local y mensajes de usuario/asistente del turno. Se
+  persiste en la tabla `usage_ledger` del SQLite sidecar nativo (nunca en el
+  esquema compartido de escritorio) con clave idempotente
+  `(session_id, turn_key)` y columnas `has_token_data` y `cost_usd`. Los turnos
+  sin métricas se guardan con `has_token_data = false`, se excluyen de totales
+  y alimentan la nota dinámica por proveedor. Los agregados del dashboard
+  (`UsageSummary`, `UsageRange`) salen de consultas SQL agrupadas e indexadas
+  por día/modelo/agente/harness; no se recalcula el transcript en cada render.
+- **Precios (`usage_ledger/pricing.rs`):** tabla USD/MTok por modelo con
+  fuentes oficiales documentadas (Anthropic, OpenAI, xAI, OpenCode Go, Gemini),
+  tarifas estándar de contexto corto y `None` cuando el modelo o una categoría
+  usada no tiene precio conocido (nunca coste cero inventado). Se puede
+  sobrescribir con JSON validado en el ajuste `usage-pricing`
+  (`Store::save_usage_pricing_override`).
+- **Popover y dashboard (`crates/native-code-gpui/src/usage_footer.rs`,
+  `usage_dashboard.rs`):** el chip muestra porcentaje restante y cuenta atrás
+  humanizada; el popover tiene cabecera con proveedor, refrescar y botón de
+  dashboard, filas grandes `Session`/`Daily`/`Weekly`/`Monthly` con barra y
+  `Resets in …`, estados de carga/conectado/sin conexión con CTA/error, y
+  conserva cuentas, resets bancarizados y sugerencias. El dashboard es un modal
+  global registrado por `Shell` (`usage_dashboard::install`) con rango
+  Today/7d/30d, gráfico de coste diario, totales de tokens/caché/mensajes y
+  desglose ordenable por Model/Agent/Day/Harness. Detalle y límites en
+  [`USAGE.md`](USAGE.md).
+
 ## Proveedores y transporte
 
 Los transportes viven en `crates/native-code-core/src/provider/` y reutilizan la

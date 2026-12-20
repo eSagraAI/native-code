@@ -9,6 +9,26 @@ use crate::{catalog, provider::Kind};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowKind {
+    Session,
+    Daily,
+    Weekly,
+    Monthly,
+    Other,
+}
+impl WindowKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Session => "Session",
+            Self::Daily => "Daily",
+            Self::Weekly => "Weekly",
+            Self::Monthly => "Monthly",
+            Self::Other => "Limit",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
     pub used_percent: f64,
@@ -16,6 +36,29 @@ pub struct Window {
     pub resets_at: Option<i64>,
 }
 impl Window {
+    pub fn kind(&self) -> WindowKind {
+        match self.minutes {
+            300 => WindowKind::Session,
+            1_440 => WindowKind::Daily,
+            10_080 => WindowKind::Weekly,
+            43_200 => WindowKind::Monthly,
+            _ => WindowKind::Other,
+        }
+    }
+    pub fn remaining_percent(&self) -> f64 {
+        100. - self.used_percent.clamp(0., 100.)
+    }
+    pub fn human_countdown(&self, now: i64) -> Option<String> {
+        self.resets_at
+            .map(|at| human_duration(at.saturating_sub(now)))
+    }
+    pub fn human_reset_label(&self, now: i64) -> String {
+        match self.resets_at {
+            Some(at) if at <= now => "Resets now".into(),
+            Some(at) => format!("Resets in {}", human_duration(at - now)),
+            None => "Reset time unavailable".into(),
+        }
+    }
     pub fn label(&self) -> String {
         match self.minutes {
             300 => "5h".into(),
@@ -347,6 +390,35 @@ pub fn now_ms() -> i64 {
         .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
 }
+/// Humanized countdown for the quota rows: "19 min", "1 h 37 min", "30 d 2 h".
+pub fn human_duration(ms: i64) -> String {
+    if ms <= 0 {
+        return "now".into();
+    }
+    let minutes = ms / 60_000;
+    if minutes == 0 {
+        return "< 1 min".into();
+    }
+    let hours = minutes / 60;
+    if hours >= 24 {
+        let days = hours / 24;
+        let rest = hours % 24;
+        if rest > 0 {
+            format!("{days} d {rest} h")
+        } else {
+            format!("{days} d")
+        }
+    } else if hours > 0 {
+        let rest = minutes % 60;
+        if rest > 0 {
+            format!("{hours} h {rest} min")
+        } else {
+            format!("{hours} h")
+        }
+    } else {
+        format!("{minutes} min")
+    }
+}
 pub fn duration(ms: i64) -> String {
     if ms <= 0 {
         return "now".into();
@@ -630,5 +702,57 @@ mod tests {
             resets_at: None,
         };
         assert_eq!(w.countdown(0), "5h");
+    }
+    #[test]
+    fn quota_rows_use_remaining_percent_named_windows_and_humanized_resets() {
+        for (minutes, kind, label) in [
+            (300, WindowKind::Session, "Session"),
+            (1_440, WindowKind::Daily, "Daily"),
+            (10_080, WindowKind::Weekly, "Weekly"),
+            (43_200, WindowKind::Monthly, "Monthly"),
+            (60, WindowKind::Other, "Limit"),
+        ] {
+            let w = Window {
+                used_percent: 14.,
+                minutes,
+                resets_at: Some(19 * 60_000),
+            };
+            assert_eq!(w.kind(), kind);
+            assert_eq!(w.kind().label(), label);
+            assert!((w.remaining_percent() - 86.).abs() < 1e-9);
+            assert_eq!(w.human_countdown(0).as_deref(), Some("19 min"));
+            assert_eq!(w.human_reset_label(0), "Resets in 19 min");
+            assert_eq!(w.human_reset_label(19 * 60_000), "Resets now");
+        }
+        assert_eq!(
+            Window {
+                used_percent: 120.,
+                minutes: 300,
+                resets_at: None,
+            }
+            .remaining_percent(),
+            0.
+        );
+        assert_eq!(
+            Window {
+                used_percent: 0.,
+                minutes: 10_080,
+                resets_at: None,
+            }
+            .human_reset_label(0),
+            "Reset time unavailable"
+        );
+        for (ms, expected) in [
+            (0, "now"),
+            (-5, "now"),
+            (30_000, "< 1 min"),
+            (19 * 60_000, "19 min"),
+            ((60 + 37) * 60_000, "1 h 37 min"),
+            (120 * 60_000, "2 h"),
+            ((30 * 24 + 2) * 3_600_000 + 5 * 60_000, "30 d 2 h"),
+            (30 * 24 * 3_600_000, "30 d"),
+        ] {
+            assert_eq!(human_duration(ms), expected);
+        }
     }
 }

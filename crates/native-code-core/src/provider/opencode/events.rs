@@ -919,3 +919,72 @@ pub(super) fn error_message(value: &Value) -> String {
         .unwrap_or("OpenCode session failed.")
         .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        let request = Request {
+            kind: Kind::OpenCode,
+            binary: PathBuf::from("opencode"),
+            cwd: PathBuf::from("/repo"),
+            prompt: String::new(),
+            provider_id: None,
+            model: None,
+            settings: Default::default(),
+        };
+        State::new(request, "session".into(), false)
+    }
+
+    #[test]
+    fn assistant_messages_aggregate_real_tokens_reasoning_and_cache_once() {
+        let mut state = state();
+        let message = json!({
+            "id": "msg-1",
+            "role": "assistant",
+            "agent": "build",
+            "providerID": "anthropic",
+            "modelID": "claude-sonnet-5",
+            "tokens": {
+                "input": 100,
+                "output": 20,
+                "reasoning": 5,
+                "cache": { "read": 900, "write": 50 }
+            }
+        });
+        let mut events = Vec::new();
+        state.message(&message, false, &mut events);
+        assert!(events.iter().any(
+            |event| matches!(event, Event::Model(model) if model == "anthropic/claude-sonnet-5")
+        ));
+        let metrics = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Metrics(metrics) => Some(*metrics),
+                _ => None,
+            })
+            .expect("OpenCode assistant message reports tokens");
+        assert_eq!(metrics.input_tokens, 100);
+        assert_eq!(metrics.output_tokens, 25);
+        assert_eq!(metrics.cache_read_tokens, 900);
+        assert_eq!(metrics.cache_write_tokens, 50);
+        assert!(
+            (metrics.cache_hit_percent.unwrap() - 900. / (100. + 900. + 50.) * 100.).abs() < 1e-9
+        );
+        // A redelivered message snapshot replaces the same id; totals do not double.
+        events.clear();
+        state.message(&message, false, &mut events);
+        let metrics = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Metrics(metrics) => Some(*metrics),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(metrics.input_tokens, 100);
+        assert_eq!(metrics.output_tokens, 25);
+        assert_eq!(metrics.cache_read_tokens, 900);
+        assert_eq!(metrics.cache_write_tokens, 50);
+    }
+}
