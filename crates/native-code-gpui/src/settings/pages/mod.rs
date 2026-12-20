@@ -4,6 +4,7 @@ mod archive;
 mod chat;
 mod computer;
 mod connections;
+mod connectors;
 mod email;
 mod general;
 mod inbox;
@@ -21,6 +22,7 @@ pub(super) use appearance::parse_hex;
 pub(crate) use appearance::{ACCENTS, swatch};
 pub(crate) use computer::ComputerState;
 pub(super) use connections::ConnectionsState;
+pub(crate) use connectors::ConnectorsState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
 pub(crate) use sandbox::SandboxState;
@@ -48,6 +50,7 @@ impl SettingsView {
             Section::Providers => self.providers_page(cx),
             Section::Sandbox => self.sandbox_page(cx),
             Section::Mcp => self.mcp_page(cx),
+            Section::Connectors => self.connectors_page(cx),
             Section::Skills => self.skills_page(cx),
             Section::Monos => self.monos_page(cx),
             Section::Inbox => self.inbox_page(cx),

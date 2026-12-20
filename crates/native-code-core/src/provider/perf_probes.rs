@@ -158,6 +158,12 @@ fn probe_prompt_path_cpu() {
                 crate::email_bridge::mcp_server(env),
                 crate::email_bridge::CLAUDE_ALLOWED_TOOLS,
             ),
+            (
+                "native_code_connectors",
+                crate::connectors_bridge::instructions(env, true),
+                crate::connectors_bridge::mcp_server(env),
+                crate::connectors_bridge::CLAUDE_ALLOWED_TOOLS,
+            ),
         ] {
             if let Some(instructions) = instructions {
                 system.push(instructions);

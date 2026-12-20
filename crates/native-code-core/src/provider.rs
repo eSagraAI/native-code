@@ -600,6 +600,16 @@ impl Protocol {
                             )
                             .into();
                         }
+                        if let Some(instructions) = crate::connectors_bridge::instructions(
+                            &self.request.settings.environment,
+                            false,
+                        ) {
+                            params["developerInstructions"] = format!(
+                                "{}\n\n{instructions}",
+                                params["developerInstructions"].as_str().unwrap_or_default()
+                            )
+                            .into();
+                        }
                         if let Some(mono) = self
                             .request
                             .settings
@@ -1478,6 +1488,7 @@ fn launch_command(
             crate::sandbox_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::vault_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::email_bridge::configure_codex(&mut command, &request.settings.environment);
+            crate::connectors_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::mono::bridge::configure_codex(
                 &mut command,
                 request.settings.mono.as_ref(),
@@ -1528,10 +1539,10 @@ fn launch_command(
             let visual_server = (!settings.text_only)
                 .then(|| crate::visual_bridge::mcp_server(&settings.environment))
                 .flatten();
-            let mut allowed = Vec::new();
+            let mut allowed: Vec<String> = Vec::new();
             if !settings.text_only && settings.access == AccessMode::ReadOnly {
                 command.args(["--tools", "Read,Glob,Grep,Bash"]);
-                allowed.push("Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)");
+                allowed.push("Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)".into());
             }
             let app_server = (!settings.text_only)
                 .then(|| {
@@ -1541,7 +1552,7 @@ fn launch_command(
             let mut servers = serde_json::Map::new();
             if let Some(server) = app_server {
                 servers.insert(crate::mono::bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS);
+                allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
             }
             let mut system = Vec::new();
             if let Some(mono) = settings.mono.as_ref().filter(|_| !settings.text_only) {
@@ -1549,7 +1560,7 @@ fn launch_command(
             }
             if let Some(server) = visual_server {
                 servers.insert("native_code_visual".into(), server);
-                allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS);
+                allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                 if let Some(instructions) =
                     crate::visual_bridge::instructions(&settings.environment, true)
                 {
@@ -1558,7 +1569,7 @@ fn launch_command(
             }
             if let Some(server) = crate::browser_bridge::mcp_server(&settings.environment) {
                 servers.insert(crate::browser_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::browser_bridge::CLAUDE_ALLOWED_TOOLS);
+                allowed.push(crate::browser_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                 if let Some(instructions) =
                     crate::browser_bridge::instructions(&settings.environment, true)
                 {
@@ -1567,7 +1578,7 @@ fn launch_command(
             }
             if let Some(server) = crate::computer_bridge::mcp_server(&settings.environment) {
                 servers.insert(crate::computer_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::computer_bridge::CLAUDE_ALLOWED_TOOLS);
+                allowed.push(crate::computer_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                 if let Some(instructions) =
                     crate::computer_bridge::instructions(&settings.environment, true)
                 {
@@ -1576,7 +1587,7 @@ fn launch_command(
             }
             if let Some(server) = crate::sandbox_bridge::mcp_server(&settings.environment) {
                 servers.insert(crate::sandbox_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::sandbox_bridge::CLAUDE_ALLOWED_TOOLS);
+                allowed.push(crate::sandbox_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                 if let Some(instructions) =
                     crate::sandbox_bridge::instructions(&settings.environment, true)
                 {
@@ -1585,7 +1596,7 @@ fn launch_command(
             }
             if let Some(server) = crate::vault_bridge::mcp_server(&settings.environment) {
                 servers.insert(crate::vault_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::vault_bridge::CLAUDE_ALLOWED_TOOLS);
+                allowed.push(crate::vault_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                 if let Some(instructions) =
                     crate::vault_bridge::instructions(&settings.environment, true)
                 {
@@ -1594,13 +1605,24 @@ fn launch_command(
             }
             if let Some(server) = crate::email_bridge::mcp_server(&settings.environment) {
                 servers.insert(crate::email_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::email_bridge::CLAUDE_ALLOWED_TOOLS);
+                allowed.push(crate::email_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                 if let Some(instructions) =
                     crate::email_bridge::instructions(&settings.environment, true)
                 {
                     system.push(instructions);
                 }
             }
+            for (name, server) in crate::connectors_bridge::claude_servers(&settings.environment) {
+                servers.insert(name, server);
+            }
+            if let Some(instructions) =
+                crate::connectors_bridge::instructions(&settings.environment, true)
+            {
+                system.push(instructions);
+            }
+            allowed.extend(crate::connectors_bridge::claude_allowed_tools(
+                &settings.environment,
+            ));
             if !system.is_empty() {
                 command.args(["--append-system-prompt", &system.join("\n\n")]);
             }

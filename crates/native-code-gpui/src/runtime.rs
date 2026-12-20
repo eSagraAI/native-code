@@ -727,6 +727,32 @@ fn run_turn_using(
             None
         };
         let _email_bridge = &email_bridge;
+        // Connected apps: the bridge exposes bounded Composio search/execute
+        // and the turn environment also carries direct MCP servers (GitHub,
+        // Google Workspace) when the user has them configured.
+        let connectors_bridge =
+            if !settings.text_only && !raw_native_command && capabilities.connectors {
+                match native_code_core::connectors_bridge::Server::start(summary.id) {
+                    Ok(bridge) => {
+                        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                        settings.environment.extend(bridge.environment(&executable));
+                        if fallback_hint {
+                            prompt = format!(
+                                "{}\n\n{prompt}",
+                                native_code_core::connectors_bridge::cli_hint(&executable)
+                            );
+                        }
+                        Some(bridge)
+                    }
+                    Err(error) => {
+                        log::warn!("Connectors are unavailable for this turn: {error}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+        let _connectors_bridge = &connectors_bridge;
         let request = Request {
             kind,
             binary,
