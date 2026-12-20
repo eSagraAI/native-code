@@ -1,8 +1,11 @@
 //! Compact semantic tool captions with clickable file targets.
+mod brands;
+mod connector;
 use super::{TranscriptView, tasks};
 use crate::theme::*;
 use gpui::{AnyElement, Context, Div, Role, Transformation, div, percentage, prelude::*, px, rgb};
 use native_code_core::tool::{CommandStep, ToolCall, ToolState};
+use std::time::{Duration, Instant};
 
 /// Shell plumbing that says nothing about what a chained command was for.
 fn is_noise(step: &CommandStep) -> bool {
@@ -45,6 +48,19 @@ fn search_pill() -> Div {
 }
 
 impl TranscriptView {
+    /// Track how long a live tool call took, when this view saw it start.
+    pub(super) fn tool_elapsed(&mut self, tool: &ToolCall) -> Option<Duration> {
+        if tool.state == ToolState::Running {
+            let entry = self
+                .tool_timings
+                .entry(tool.id.clone())
+                .or_insert_with(|| (Instant::now(), None));
+            return Some(entry.0.elapsed());
+        }
+        let entry = self.tool_timings.get_mut(&tool.id)?;
+        Some(*entry.1.get_or_insert_with(|| entry.0.elapsed()))
+    }
+
     /// `tiled`: the row leads with its own tile, so the line drops the
     /// inline logo a Native Code tool would otherwise carry.
     pub(super) fn tool(
@@ -136,8 +152,12 @@ impl TranscriptView {
                 .into_any_element();
         }
         let shown = tool.presentation_in(self.file_link_base.as_deref());
+        if let Some(connector) = shown.connector.clone() {
+            return self.connector_card(&tool, &connector, start, width, cx);
+        }
         let visual = tool.visual_step().is_some();
-        let failed = matches!(tool.state, ToolState::Failed | ToolState::Cancelled);
+        let failed = tool.state == ToolState::Failed;
+        let cancelled = tool.state == ToolState::Cancelled;
         let spinning = tool.state == ToolState::Running && !cx.reduce_motion();
         let is_search =
             matches!(shown.action.as_str(), "Find" | "Search") && !shown.target.is_empty();
@@ -465,8 +485,45 @@ impl TranscriptView {
                         .child("Running"),
                 )
             })
+            .when(tool.state == ToolState::Completed, |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("tool-completed-{start}"))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(icon("check", 13.).text_color(content(0.4))),
+                )
+            })
             .when(failed, |d| {
-                d.child(icon("close", 14.).text_color(rgb(0xff6467)).flex_shrink_0())
+                d.child(
+                    div()
+                        .debug_selector(move || format!("tool-failed-{start}"))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(rgb(0xf87171))
+                        .child(icon("close", 12.))
+                        .child("Failed"),
+                )
+            })
+            .when(cancelled, |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("tool-cancelled-{start}"))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(content(0.45))
+                        .child(icon("minus", 12.))
+                        .child("Cancelled"),
+                )
             })
             .when(has_detail, |d| {
                 let toggle_key = error_key.clone();

@@ -997,6 +997,7 @@ mod tests {
             "settings-nav-providers",
             "settings-nav-sandbox",
             "settings-nav-mcp",
+            "settings-nav-connectors",
             "settings-nav-skills",
             "settings-nav-monos",
             "settings-nav-inbox",
@@ -1078,6 +1079,50 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| assert_eq!(shell.sidebar_fraction, 1.))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn bot_activity_setting_toggles_and_persists(cx: &mut TestAppContext) {
+        cx.update(super::super::bind_keys);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| shell.open_settings(Section::Chat, w, cx))
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.workspace.preferences.show_bot_activity);
+            })
+            .unwrap();
+        let toggle = visual
+            .debug_bounds("settings-toggle-bot-activity")
+            .expect("Chat settings exposes the Bot activity toggle");
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(!shell.workspace.preferences.show_bot_activity);
+                let saved = shell.latest_state.lock().unwrap().clone();
+                let restored: Workspace = serde_json::from_str(&saved).unwrap();
+                assert!(
+                    !restored.preferences.show_bot_activity,
+                    "the toggle persists in the saved workspace"
+                );
+            })
+            .unwrap();
+        let toggle = visual.debug_bounds("settings-toggle-bot-activity").unwrap();
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.workspace.preferences.show_bot_activity);
+                let saved = shell.latest_state.lock().unwrap().clone();
+                let restored: Workspace = serde_json::from_str(&saved).unwrap();
+                assert!(restored.preferences.show_bot_activity);
+            })
             .unwrap();
     }
 

@@ -105,7 +105,6 @@ pub(crate) struct Monos {
     pub(crate) details: Entity<overview::Overview>,
     original_chrome: bool,
     overview_tab: OverviewTab,
-    overview_previous: OverviewTab,
     /// When the Overview tab last appeared for a Mono, so its graph draws in.
     dashboard_shown: Option<(String, std::time::Instant)>,
     /// Each Mono's contributions as last loaded, and those loading now.
@@ -151,8 +150,6 @@ pub(crate) struct Monos {
     visual_documents: HashMap<String, Entity<crate::visuals::VisualView>>,
     project_changes: changes::ProjectChanges,
     review: Option<Entity<crate::review::ReviewPane>>,
-    activity: Option<(String, Entity<crate::transcript::TranscriptView>)>,
-    activity_turn: Option<usize>,
     rail_ids: Vec<String>,
     running: HashMap<i64, RunningHabit>,
     active_run: Option<i64>,
@@ -462,7 +459,6 @@ impl Monos {
             details,
             original_chrome: false,
             overview_tab: OverviewTab::Overview,
-            overview_previous: OverviewTab::Overview,
             dashboard_shown: None,
             contributions: HashMap::new(),
             contributions_loading: HashSet::new(),
@@ -499,8 +495,6 @@ impl Monos {
             visual_documents: HashMap::new(),
             project_changes: Default::default(),
             review: None,
-            activity: None,
-            activity_turn: None,
             rail_ids: Vec::new(),
             running: HashMap::new(),
             active_run: None,
@@ -589,9 +583,20 @@ impl Monos {
         cx: &mut Context<Self>,
     ) {
         let was = self.prefs.monos;
+        let changed = self.prefs != prefs;
         self.prefs = prefs;
         if was && !self.prefs.monos {
             self.active = None;
+        }
+        if changed {
+            let prefs = self.prefs.clone();
+            for chat in self.chats.values() {
+                chat.update(cx, |chat, cx| {
+                    chat.transcript.update(cx, |transcript, cx| {
+                        transcript.apply_preferences(&prefs, cx)
+                    })
+                });
+            }
         }
         cx.notify();
     }
@@ -920,8 +925,12 @@ impl Monos {
                     .as_ref()
                     .map(|b| b.environment(view.read(cx).summary.id))
                     .unwrap_or_default();
+                let prefs = this.prefs.clone();
                 view.update(cx, |view, cx| {
                     view.configure_mono(mono, root, env, cx);
+                    view.transcript.update(cx, |transcript, cx| {
+                        transcript.apply_preferences(&prefs, cx)
+                    });
                     if let Some(settings) = settings {
                         let config = view.settings.mono.take();
                         let env = std::mem::take(&mut view.settings.environment);
@@ -1003,13 +1012,6 @@ impl Monos {
                         crate::transcript::MonoResponseAction::Queue { id, remove } => {
                             this.queue_changed(&source, id, *remove, cx)
                         }
-                        crate::transcript::MonoResponseAction::Activity(turn) => {
-                            this.activity_turn = Some(*turn);
-                            this.show_overview(cx);
-                            this.route = None;
-                            this.overview_tab = OverviewTab::Activity;
-                            cx.notify();
-                        }
                         crate::transcript::MonoResponseAction::Quote { text, window } => {
                             let target = target.clone();
                             let text = text.clone();
@@ -1083,7 +1085,13 @@ impl Monos {
                 .map(|b| b.environment(view.read(cx).summary.id))
                 .unwrap_or_default();
             let root = self.root.clone();
-            view.update(cx, |view, cx| view.configure_mono(mono, root, env, cx));
+            let prefs = self.prefs.clone();
+            view.update(cx, |view, cx| {
+                view.configure_mono(mono, root, env, cx);
+                view.transcript.update(cx, |transcript, cx| {
+                    transcript.apply_preferences(&prefs, cx)
+                });
+            });
         }
     }
     fn enqueue(
@@ -1278,7 +1286,6 @@ impl Monos {
             self.fields.retain(|k, _| k.starts_with("file:"));
             self.files = None;
             self.habits.clear();
-            self.activity_turn = None;
             self.memory_adding = false;
             self.memory_edit = None;
             self.settings = None;
