@@ -451,6 +451,11 @@
   Connect/Connected y popover por app con Test, Disconnect y selector de
   backend. El detalle de APIs, fuentes, seguridad y límites está en
   [`CONNECTORS.md`](CONNECTORS.md).
+- En el chat, las ejecuciones de conectores no se muestran como tools genéricas:
+  `tool/connectors.rs` resuelve app/marca y acción humana, y
+  `transcript/tools/connector.rs` dibuja la tarjeta premium (logo/monograma,
+  estado, duración y detalle colapsable redactado) tanto en el transcript
+  normal como dentro del panel inline de actividad de un Bot.
 
 ## Proveedores y transporte
 
@@ -541,6 +546,38 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   cabecera (`Error output`), y el estado de streaming ocupa la fila de acciones
   reservada con un spinner y una etiqueta que refleja la fase
   (`Thinking…`/`Streaming…`/`Working…`).
+- **Actividad inline de Bots** (`crates/native-code-gpui/src/transcript/activity_panel.rs`):
+  cada turno de un Bot guarda su propio estado abierto/cerrado (`activity_open`)
+  y, cuando está abierto, inserta una fila `Body::Activity` con clave estable
+  por turno al final del turno. La tarjeta tiene cabecera pulsable
+  `Activity · N steps` (botón con foco, Enter/Espacio, `aria-expanded`) con
+  estado general y por paso, contador y duración, y cuerpo de altura acotada
+  (máx. 280 px) con scroll propio que hospeda una `TranscriptView::activity`
+  hija: así las filas de tools, razonamiento, fases y tarjetas de conectores se
+  reutilizan sin duplicar renderers ni romper la virtualización del transcript
+  padre. El panel se refresca en vivo cuando llegan filas y se anima con
+  `Motion`/`Disclosure` respetando `reduce_motion`; en el sidebar derecho ya no
+  existe la pestaña Activity (`OverviewTab` conserva Overview, Sessions,
+  Habits, Documents, Changes y Browser). La preferencia persistida
+  `show_bot_activity` (Settings → Chat → «Bot activity», default `true`) se
+  propaga a los chats de Bot: desactivada oculta botón y panel inline, pero el
+  ticker de trabajo sigue indicando actividad.
+- **Tools de conectores** (`crates/native-code-core/src/tool/connectors.rs`,
+  `tool/presentation.rs`, `crates/native-code-gpui/src/transcript/tools/connector.rs`
+  y `transcript/tools/brands.rs`): `ToolPresentation.connector` resuelve
+  `connectors_execute` por `tool_slug` de Composio (prefijos Gmail, Slack,
+  Google Drive/Calendar/Docs/Sheets, Notion, Linear, Jira, GitHub, Microsoft
+  365/Teams, Outlook, Discord, Figma, Dropbox, Stripe, etc.) y tools MCP
+  directas (`mcp__github__*`, `github__*`, `google_workspace_*`) a una app con
+  nombre, monograma, acento y título humano en presente/participio según estado
+  (`Running`, `Completed`, `Failed`, `Cancelled`), con fallback neutral para
+  apps desconocidas. `transcript/tools.rs` pinta una tarjeta premium con logo
+  existente o monograma, spinner/shimmer/check/error, duración y detalle
+  colapsable acotado con slug, argumentos y salida resumidos y redactados
+  (nunca JSON gigante ni secretos); `activity.rs` titula las fases como
+  `Using/Used <app>`. La tabla de marcas del transcript es autocontenida y usa
+  solo assets ya registrados, para no acoplarse a la página Settings →
+  Connectors.
 - Los **artifacts** publicados desde un hilo se guardan en las tablas locales
   `artifacts`/`artifact_versions` y se referencian en el transcript con filas
   `artifact` (descriptor `ArtifactCardRef`). El chat dibuja una tarjeta nativa
@@ -606,9 +643,11 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
   (`scheduler.rs`, hasta tres runs en paralelo, uno por Bot, sin reclamar
   runs cuando la cuota del proveedor está agotada), notificaciones, gestión
   de archivos (alma, memoria, reset, borrado, archivo/restauración) y la
-  sincronización móvil. `shell/monos.rs` conecta el manager con el shell
-  (sesiones ocultas, grupos, lanzamientos de la app) y `settings/pages/monos.rs`
-  expone bots activos y archivados.
+  sincronización móvil. La actividad de cada turno se abre ahora inline en el
+  chat del Bot (`transcript/activity_panel.rs`), no en una pestaña del
+  overview; `shell/monos.rs` conecta el manager con el shell (sesiones ocultas,
+  grupos, lanzamientos de la app) y `settings/pages/monos.rs` expone bots
+  activos y archivados.
 - La orquestación de sub-agentes agrupa `Launch`s por turno de origen y emite
   un único informe combinado cuando terminan todas las sesiones del grupo;
   `monos.archive`/`monos.restore` detienen y reanudan actividad sin perder

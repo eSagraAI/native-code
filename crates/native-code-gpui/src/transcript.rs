@@ -1,3 +1,4 @@
+mod activity_panel;
 mod artifact_rows;
 pub(crate) use artifact_rows::OpenArtifact;
 pub(crate) mod attachments;
@@ -89,12 +90,8 @@ pub(crate) enum MonoResponseAction {
         text: String,
         window: gpui::AnyWindowHandle,
     },
-    Activity(usize),
     /// Retry or discard a message that was not sent.
-    Queue {
-        id: String,
-        remove: bool,
-    },
+    Queue { id: String, remove: bool },
 }
 impl gpui::EventEmitter<MonoResponseAction> for TranscriptView {}
 
@@ -188,6 +185,10 @@ enum Body {
     Actions {
         turn: usize,
         complete: bool,
+    },
+    /// A Bot turn's expanded inline activity panel.
+    Activity {
+        turn: usize,
     },
 }
 #[derive(Clone)]
@@ -571,6 +572,9 @@ fn reasoning_heading(text: &str) -> Option<String> {
 /// What a running tool is doing, in the user's words where we can tell.
 fn tool_status(tool: &ToolCall) -> String {
     let shown = tool.presentation();
+    if let Some(connector) = &shown.connector {
+        return format!("{} · {}…", connector.app_name, connector.title);
+    }
     let app = native_code_core::tool::app_tool(&tool.name)
         || shown
             .command
@@ -746,6 +750,8 @@ pub(crate) struct TranscriptView {
     collapse_groups: bool,
     /// Finished replies fold their work under "worked for".
     fold_work: bool,
+    /// Timing of each live tool call, keyed by the call's own id.
+    tool_timings: HashMap<String, (Instant, Option<std::time::Duration>)>,
     /// The chat text scale as a multiplier (1.0 at 100%): transcript content
     /// only, never the chrome. Set through [`Self::apply_preferences`].
     pub(crate) text_scale: f32,
@@ -771,6 +777,14 @@ pub(crate) struct TranscriptView {
     document: bool,
     /// A read-only document embedded in a card or viewer: no jump-to-tail pill.
     embedded: bool,
+    /// A read-only inline activity surface: no transcript insets or footer.
+    inline_activity: bool,
+    /// Setting: show the Bot's activity button and inline panel.
+    show_activity: bool,
+    /// Bot turns whose inline activity panel is expanded.
+    activity_open: HashSet<usize>,
+    /// Each open panel's child transcript, keyed by the turn row index.
+    activity_panels: HashMap<usize, Entity<TranscriptView>>,
     side_question: bool,
     pub(crate) file_link_base: Option<String>,
     expanded: HashSet<usize>,
@@ -831,7 +845,15 @@ impl TranscriptView {
     pub(crate) fn activity(rows: Vec<Row>, cx: &mut Context<Self>) -> Self {
         let mut view = Self::new();
         view.document = true;
+        view.embedded = true;
+        view.inline_activity = true;
+        view.collapse_groups = false;
+        view.list.set_follow_mode(FollowMode::Normal);
         view.patch(0, rows, cx);
+        view.list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
         view
     }
     /// AgentTranscript with `agentMascot`, `bottomAligned` and `inlineWork`.
@@ -1174,16 +1196,25 @@ impl TranscriptView {
                     })),
                 );
         }
-        actions = actions.child(
-            response_actions::button(
-                turn,
-                "mono-response-activity",
-                "Show activity",
-                "list-bullet",
-                false,
-            )
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(MonoResponseAction::Activity(turn)))),
-        );
+        if self.activity_enabled() {
+            let open = self.activity_open.contains(&turn);
+            actions = actions.child(
+                response_actions::button(
+                    turn,
+                    "mono-response-activity",
+                    if open {
+                        "Hide activity"
+                    } else {
+                        "Show activity"
+                    },
+                    "list-bullet",
+                    open,
+                )
+                .aria_expanded(open)
+                .debug_selector(move || format!("mono-response-activity-{turn}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_activity(turn, cx))),
+            );
+        }
         div()
             .id(("mono-turn-actions", turn))
             .relative()
@@ -1262,6 +1293,8 @@ impl TranscriptView {
         let Some((mascot, color, name)) = self.mono_look.clone() else {
             return div().into_any_element();
         };
+        let activity_open = self.activity_open.contains(&turn);
+        let activity_enabled = self.activity_enabled() && turn < self.source.len();
         // As a model's "Worked for" line: the Mono's mascot on a tile, then
         // its name.
         let pill = div()
@@ -1325,12 +1358,31 @@ impl TranscriptView {
                                             self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
                                         )
                                     })
-                                    .when(turn < self.source.len(), |d| {
-                                        d.role(Role::Button).aria_label("Show activity").on_click(
-                                            cx.listener(move |_, _, _, cx| {
-                                                cx.emit(MonoResponseAction::Activity(turn))
-                                            }),
-                                        )
+                                    .when(activity_enabled, |d| {
+                                        let label = if activity_open {
+                                            "Hide activity"
+                                        } else {
+                                            "Show activity"
+                                        };
+                                        d.role(Role::Button)
+                                            .aria_label(label)
+                                            .aria_expanded(activity_open)
+                                            .focusable()
+                                            .tab_stop(true)
+                                            .cursor_pointer()
+                                            .on_key_down(cx.listener(
+                                                move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                                    let key =
+                                                        event.keystroke.key.to_ascii_lowercase();
+                                                    if key == "enter" || key == "space" {
+                                                        this.toggle_activity(turn, cx);
+                                                        cx.stop_propagation();
+                                                    }
+                                                },
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_activity(turn, cx)
+                                            }))
                                     }),
                             ),
                     )
@@ -2643,6 +2695,7 @@ impl TranscriptView {
             smooth_reveal: true,
             collapse_groups: false,
             fold_work: true,
+            tool_timings: HashMap::new(),
             text_scale: 1.,
             search_match: None,
             highlights: HashMap::new(),
@@ -2663,6 +2716,10 @@ impl TranscriptView {
             target_action: None,
             document: false,
             embedded: false,
+            inline_activity: false,
+            show_activity: true,
+            activity_open: HashSet::new(),
+            activity_panels: HashMap::new(),
             side_question: false,
             file_link_base: None,
             expanded: HashSet::new(),
@@ -2731,10 +2788,24 @@ impl TranscriptView {
             && self.smooth_reveal == p.paced_reveal
             && self.collapse_groups == p.collapse_tool_groups
             && self.fold_work == p.fold_finished_work
+            && self.show_activity == p.show_bot_activity
             && (self.text_scale - text_scale).abs() < f32::EPSILON
         {
             return;
         }
+        if self.show_activity && !p.show_bot_activity {
+            let open: Vec<usize> = self.activity_open.drain().collect();
+            for turn in open {
+                if let Some(view) = self.activity_panels.get(&turn).cloned() {
+                    view.update(cx, |view, cx| {
+                        if view.streaming {
+                            view.streaming(false, cx);
+                        }
+                    });
+                }
+            }
+        }
+        self.show_activity = p.show_bot_activity;
         self.collapse_groups = p.collapse_tool_groups;
         self.fold_work = p.fold_finished_work;
         self.chat_layout = chat;
@@ -3297,6 +3368,7 @@ impl TranscriptView {
     }
     /// `rebuild` for a caller that notifies itself.
     fn rebuild_rows(&mut self, start: usize, cx: &mut Context<Self>) {
+        self.sync_activity_panels(cx);
         #[cfg(test)]
         {
             self.rebuild_passes += 1;
@@ -4100,14 +4172,15 @@ impl TranscriptView {
                 && end == turn_end
                 && !(self.mono && self.mono_next_run_continues(turn, turn_end))
             {
+                let action_turn = if self.mono {
+                    self.mono_group_start(turn)
+                } else {
+                    turn
+                };
                 self.rows.push(UiRow {
                     key: (at, usize::MAX - 1),
                     body: Body::Actions {
-                        turn: if self.mono {
-                            self.mono_group_start(turn)
-                        } else {
-                            turn
-                        },
+                        turn: action_turn,
                         complete: !self.streaming || end < self.source.len(),
                     },
                     message,
@@ -4117,6 +4190,21 @@ impl TranscriptView {
                     work_tail: false,
                     thought_phase: None,
                 });
+                if self.mono && self.show_activity && self.activity_open.contains(&action_turn) {
+                    self.rows.push(UiRow {
+                        // The turn's first non-prompt row is stable while the
+                        // turn streams, so the panel keeps one list row and
+                        // does not re-animate on every live event.
+                        key: (action_turn, usize::MAX),
+                        body: Body::Activity { turn: action_turn },
+                        message,
+                        first: false,
+                        last: false,
+                        work: false,
+                        work_tail: false,
+                        thought_phase: None,
+                    });
+                }
             }
             at = end;
         }
@@ -4140,6 +4228,7 @@ impl TranscriptView {
             self.rows[display_start..].sort_by_key(|row| {
                 let message = messages.get(row.message);
                 let pending = matches!(row.body, Body::Pending(_));
+                let activity = matches!(row.body, Body::Activity { .. });
                 let group = message
                     .map(|m| m.turn)
                     .or_else(|| pending.then_some(pending_group).flatten())
@@ -4147,6 +4236,7 @@ impl TranscriptView {
                 (
                     group,
                     !(pending || message.is_some_and(|m| m.role == "user")),
+                    activity,
                     row.key,
                 )
             });
@@ -4228,6 +4318,16 @@ impl TranscriptView {
         };
         self.phase_toggle = None;
         self.rows.extend(merged);
+        let visible_panels: HashSet<usize> = self
+            .rows
+            .iter()
+            .filter_map(|row| match row.body {
+                Body::Activity { turn } => Some(turn),
+                _ => None,
+            })
+            .collect();
+        self.activity_panels
+            .retain(|turn, _| self.activity_open.contains(turn) || visible_panels.contains(turn));
         self.windowed_phases = self
             .rows
             .iter()
@@ -4430,7 +4530,14 @@ impl TranscriptView {
         let mut cursor = 0;
         let source = &self.source;
         let windowed = &self.windowed_phases;
+        let show_activity = self.show_activity;
         let keep_old = |row: &UiRow, motions: &mut HashMap<_, Motion>| -> bool {
+            // Turning Bot activity off removes an open panel immediately,
+            // even while motion is enabled, instead of leaving an exit card.
+            if matches!(row.body, Body::Activity { .. }) && !show_activity {
+                motions.remove(&row.key);
+                return false;
+            }
             // "Show less" hides the rest of a message at once, as in React.
             if matches!(row.body, Body::Plain(_))
                 && wanted.contains(&(row.key.0, 16))
@@ -4518,6 +4625,7 @@ impl TranscriptView {
                             | Body::Reasoning
                             | Body::Interjection(_)
                             | Body::Artifact(_)
+                            | Body::Activity { .. }
                     )
                     || self.expanded.contains(&row.key.0)
                     || row.work
@@ -4629,7 +4737,12 @@ impl TranscriptView {
             }
         }
         for ix in removed.into_iter().rev() {
-            self.rows.remove(ix);
+            let row = self.rows.remove(ix);
+            if let Body::Activity { turn } = row.body
+                && !self.activity_open.contains(&turn)
+            {
+                self.activity_panels.remove(&turn);
+            }
             self.list.splice(ix..ix + 1, 0);
         }
         if let Some(key) = anchor
@@ -5110,7 +5223,6 @@ impl TranscriptView {
             Body::MonoDivider => mono_divider::render(),
             Body::Pending(_) | Body::Launch(_) | Body::SavedDraft => div().into_any_element(),
             Body::Actions { turn, complete } => {
-                // Tighten only a visible Mono reply followed by a user bubble;
                 // stacked user messages keep their existing spacing.
                 let before_user = self.mono
                     && ix > 0
@@ -5123,6 +5235,7 @@ impl TranscriptView {
                     });
                 self.response_actions(turn, complete, before_user, cx)
             }
+            Body::Activity { turn } => self.activity_panel_row(turn, message_start, cx),
             Body::WorkLine { turn, .. } if self.mono => self.mono_turn_header(turn, cx),
             Body::WorkLine { turn, expandable } => {
                 let live = self.streaming
@@ -5372,7 +5485,10 @@ impl TranscriptView {
                 // a second step joins it. It keeps spinning after it settles,
                 // until whatever comes next arrives, so the hand-off to the
                 // group header never drops the loader.
-                let tiled = group.is_none() && !call.is_milestone() && call.panel().is_none();
+                let tiled = group.is_none()
+                    && !call.is_milestone()
+                    && call.panel().is_none()
+                    && call.connector().is_none();
                 let loading =
                     tiled && (call.state == ToolState::Running || live) && !cx.reduce_motion();
                 div()
@@ -6076,6 +6192,9 @@ impl TranscriptView {
     // Only measure enough of the live turn to fill the viewport. Older history
     // stays virtualized, and a long reply needs no additional blank space.
     fn footer_height(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Pixels {
+        if self.inline_activity {
+            return px(8.);
+        }
         let mut remaining = 0.;
         if let Some(first) = self.anchor_row() {
             remaining = (f32::from(self.viewport.size.height) - TOP_INSET - BOTTOM_INSET).max(0.);
@@ -6155,7 +6274,7 @@ impl TranscriptView {
     /// Whether a tool group nobody has opened or closed shows its steps: a
     /// running one does, unless groups are set to stay collapsed.
     fn phase_opens(&self, active: bool) -> bool {
-        active && !self.collapse_groups
+        (active || self.inline_activity) && !self.collapse_groups
     }
     fn toggle_phase(&mut self, group: usize, open: bool, cx: &mut Context<Self>) {
         self.phase_toggle = Some(group);
@@ -6250,7 +6369,9 @@ impl Render for TranscriptView {
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::finish_selection))
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::finish_selection))
             .role(Role::Log)
-            .aria_label(if self.document {
+            .aria_label(if self.inline_activity {
+                "Bot activity"
+            } else if self.document {
                 "Note body"
             } else {
                 "Conversation transcript"
@@ -6303,7 +6424,7 @@ impl Render for TranscriptView {
                         }
                     }),
                 )
-                .pt(px(TOP_INSET))
+                .pt(px(if self.inline_activity { 0. } else { TOP_INSET }))
                 .size_full(),
             )
             .when(self.history_loading, |d| {
@@ -6527,7 +6648,7 @@ mod mono_status_tests {
                     serde_json::json!({"query":"native-code"})
                 )
             ]),
-            "Search repositories…"
+            "GitHub · Searching repositories…"
         );
     }
 }

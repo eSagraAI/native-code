@@ -14,7 +14,6 @@ pub(super) enum OverviewTab {
     Habits,
     Documents,
     Changes,
-    Activity,
     /// Integrated browser inside the Bot's details panel (capability-gated).
     Browser,
 }
@@ -47,14 +46,12 @@ impl Route {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PanelView {
     pub(super) tab: OverviewTab,
-    pub(super) previous: OverviewTab,
     pub(super) route: Option<Route>,
 }
 impl Default for PanelView {
     fn default() -> Self {
         Self {
             tab: OverviewTab::Overview,
-            previous: OverviewTab::Overview,
             route: None,
         }
     }
@@ -75,7 +72,6 @@ impl Monos {
         if let Some(id) = self.active.clone() {
             let view = PanelView {
                 tab: self.overview_tab,
-                previous: self.overview_previous,
                 route: self.route.clone(),
             };
             self.panel_views.insert(id, view);
@@ -128,7 +124,6 @@ impl Monos {
             }));
         }
         self.overview_tab = view.tab;
-        self.overview_previous = view.previous;
         self.overview_reveal = None;
         self.route = view.route;
     }
@@ -1274,9 +1269,6 @@ impl Monos {
         if self.overview_tab != tab {
             self.overview_reveal =
                 Some(crate::project_tabs::TabReveal::new(tab, self.overview_tab));
-            if tab != OverviewTab::Activity {
-                self.overview_previous = tab;
-            }
             self.overview_tab = tab;
             cx.notify();
         }
@@ -1399,7 +1391,6 @@ impl Monos {
                     OverviewTab::Habits => "mono-overview-Habits",
                     OverviewTab::Changes => "mono-overview-Changes",
                     OverviewTab::Browser => "mono-overview-Browser",
-                    OverviewTab::Activity => unreachable!(),
                 };
                 crate::project_tabs::tab_button(
                     id,
@@ -1437,21 +1428,6 @@ impl Monos {
                         })),
                 )
             })
-            .child(
-                icon_button("mono-activity", "Show activity", "list-bullet")
-                    .debug_selector(|| "mono-activity".into())
-                    .when(self.overview_tab == OverviewTab::Activity, |d| {
-                        d.bg(content(0.1))
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let tab = if this.overview_tab == OverviewTab::Activity {
-                            this.overview_previous
-                        } else {
-                            OverviewTab::Activity
-                        };
-                        this.select_overview(tab, cx);
-                    })),
-            )
             .into_any_element()
     }
     pub(super) fn overview_panel(
@@ -1482,7 +1458,6 @@ impl Monos {
             OverviewTab::Habits => self.habits_list(mono, cx),
             OverviewTab::Documents => self.document_list(mono, cx),
             OverviewTab::Changes => self.changes_list(mono, cx),
-            OverviewTab::Activity => self.activity_view(mono, cx),
             OverviewTab::Browser => {
                 let view = if let Some(view) = &self.browser_view {
                     view.clone()
@@ -1923,48 +1898,6 @@ impl Monos {
             Route::Habit(id) => self.habit_page(mono, Some(&id), window, cx),
             Route::NewHabit => self.habit_page(mono, None, window, cx),
         }
-    }
-    fn activity_view(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
-        let Some(chat) = self.chat() else {
-            return empty("Loading…");
-        };
-        // Response actions number turns across every loaded page.
-        let source = chat.read(cx).transcript.read(cx).history_rows();
-        let Some(start) = self.activity_turn.filter(|i| *i < source.len()) else {
-            return empty_state(
-                "list-bullet",
-                &format!(
-                    "Select the activity on one of {}’s messages to see each step it took.",
-                    mono.label()
-                ),
-            );
-        };
-        let end = source
-            .iter()
-            .enumerate()
-            .skip(start + 1)
-            .find(|(_, r)| r.is_prompt() && r.first)
-            .map(|(i, _)| i)
-            .unwrap_or(source.len());
-        let rows = source[start..end]
-            .iter()
-            .filter(|r| matches!(r.role.as_str(), "tool" | "reasoning"))
-            .cloned()
-            .collect::<Vec<_>>();
-        if rows.is_empty() {
-            return empty_state("list-bullet", "No activity in this turn yet.");
-        }
-        let key = mono::files::content_hash(&format!("{rows:?}"));
-        if self.activity.as_ref().is_none_or(|(old, _)| old != &key) {
-            self.activity = Some((
-                key,
-                cx.new(|cx| crate::transcript::TranscriptView::activity(rows, cx)),
-            ));
-        }
-        div()
-            .size_full()
-            .child(self.activity.as_ref().unwrap().1.clone())
-            .into_any_element()
     }
     pub(super) fn settings_modal(
         &mut self,

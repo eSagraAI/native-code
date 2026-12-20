@@ -555,7 +555,6 @@ fn an_unavailable_document_page_keeps_its_back_control(cx: &mut TestAppContext) 
 fn restored_panel_views_keep_only_pages_whose_subject_exists() {
     let view = |route| PanelView {
         tab: OverviewTab::Habits,
-        previous: OverviewTab::Overview,
         route: Some(route),
     };
     let missing = view(Route::Session(7)).restored(|_| false);
@@ -797,30 +796,32 @@ fn memory_editor_saves_with_enter_and_stays_open_for_the_next_fact(cx: &mut Test
 }
 
 #[gpui::test]
-fn overview_activity_returns_to_its_previous_tab_and_uses_the_shared_reveal(
-    cx: &mut TestAppContext,
-) {
+fn overview_tabs_use_the_shared_reveal_and_have_no_activity_destination(cx: &mut TestAppContext) {
     let s = setup(cx);
     s.window
         .update(cx, |_, window, cx| {
             s.manager.update(cx, |m, cx| {
                 m.select_overview(OverviewTab::Documents, cx);
                 assert!(m.overview_reveal.is_some());
-                m.select_overview(OverviewTab::Activity, cx);
-                assert!(m.overview_previous == OverviewTab::Documents);
-                m.select_overview(m.overview_previous, cx);
-                assert!(m.overview_tab == OverviewTab::Documents);
+                m.select_overview(OverviewTab::Habits, cx);
+                assert!(m.overview_tab == OverviewTab::Habits);
                 cx.set_reduce_motion(true);
                 assert!(
                     m.overview_reveal
                         .as_ref()
                         .unwrap()
-                        .progress(OverviewTab::Documents, window, cx)
+                        .progress(OverviewTab::Habits, window, cx)
                         .is_none()
                 );
             });
         })
         .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("mono-activity").is_none(),
+        "activity now lives inline in the chat, not in the details sidebar"
+    );
 }
 
 #[gpui::test]
@@ -1891,9 +1892,9 @@ fn details_tabs_share_the_session_titlebar_in_both_layouts(cx: &mut TestAppConte
             tabs.left(),
             panel.left() + px(if classic { 6. } else { 7. })
         );
-        let activity = visual.debug_bounds("mono-activity").unwrap();
         let search = visual.debug_bounds("titlebar-file-search").unwrap();
-        assert_eq!(search.left() - activity.right(), px(6.));
+        assert!(visual.debug_bounds("mono-activity").is_none());
+        assert!(tabs.right() <= search.left());
         assert_eq!(toggle.left() - search.right(), px(4.));
         assert!(tabs.bottom() <= panel.top() + px(if classic { TITLE_BAR_HEIGHT } else { 0. }));
         assert_eq!(
@@ -2005,7 +2006,7 @@ fn bot_browser_surface_follows_capability_and_persists_override(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn titlebar_details_tabs_switch_pages_and_keep_activity_and_habit_actions(cx: &mut TestAppContext) {
+fn titlebar_details_tabs_switch_pages_and_keep_habit_actions(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
     s.window
@@ -2042,15 +2043,17 @@ fn titlebar_details_tabs_switch_pages_and_keep_activity_and_habit_actions(cx: &m
     visual.run_until_parked();
     assert!(s.manager.read_with(visual, |m, _| m.route.is_none()
         && m.overview_tab == OverviewTab::Sessions));
-    for expected in [OverviewTab::Activity, OverviewTab::Sessions] {
-        let activity = visual.debug_bounds("mono-activity").unwrap();
-        visual.simulate_click(activity.center(), Default::default());
-        visual.run_until_parked();
-        assert!(
-            s.manager
-                .read_with(visual, |m, _| m.overview_tab == expected)
-        );
-    }
+    assert!(
+        visual.debug_bounds("mono-activity").is_none(),
+        "the details header no longer owns activity"
+    );
+    let sessions = visual.debug_bounds("mono-overview-Sessions").unwrap();
+    visual.simulate_click(sessions.center(), Default::default());
+    visual.run_until_parked();
+    assert!(
+        s.manager
+            .read_with(visual, |m, _| m.overview_tab == OverviewTab::Sessions)
+    );
 }
 
 #[gpui::test]
@@ -2086,10 +2089,10 @@ fn titlebar_divider_resizes_mono_details_and_closed_panels_keep_the_corner(
                 .left(),
             visual.debug_bounds("right-panel-frame").unwrap().left()
         );
-        let activity = visual.debug_bounds("mono-activity").unwrap();
+        let tabs = visual.debug_bounds("mono-overview-tabs").unwrap();
         let toggle = visual.debug_bounds("toggle-right-panel").unwrap();
         assert!(
-            activity.right() < toggle.left(),
+            tabs.right() < toggle.left(),
             "Mono controls fit the session sidebar's minimum width"
         );
     }
@@ -3905,4 +3908,25 @@ fn the_bots_history_is_complete_after_a_restart(cx: &mut TestAppContext) {
             "the Bot's answer survived the restart: {texts:?}"
         );
     });
+}
+
+#[gpui::test]
+fn bot_activity_preference_reaches_the_bot_chat(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let transcript = s
+        .manager
+        .read_with(cx, |m, cx| m.chat().unwrap().read(cx).transcript.clone());
+    assert!(
+        transcript.read_with(cx, |t, _| t.activity_enabled()),
+        "default keeps Bot activity visible"
+    );
+    let prefs = crate::settings::Preferences {
+        show_bot_activity: false,
+        ..Default::default()
+    };
+    s.manager.update(cx, |m, cx| m.set_preferences(prefs, cx));
+    assert!(
+        !transcript.read_with(cx, |t, _| t.activity_enabled()),
+        "the Bot chat receives the setting change"
+    );
 }

@@ -482,6 +482,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "worked for collapse tool calls reply inline expanded history turns",
     ),
     (
+        "bot-activity",
+        Section::Chat,
+        "Bot activity",
+        "bots monos activity inline steps ticker show hide",
+    ),
+    (
         "follow-up",
         Section::Chat,
         "Follow-up behavior",

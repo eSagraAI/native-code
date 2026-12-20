@@ -1,5 +1,8 @@
 //! Visual-only tool captions shared by restored desktop blocks and live tools.
-use super::{ToolCall, ToolState};
+use super::{
+    connectors::{self, ConnectorPresentation},
+    ToolCall, ToolState,
+};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +19,9 @@ pub struct ToolPresentation {
     /// Top-level `&&`/`||`/`;` steps of an opaque chained command. Empty unless
     /// the command really chains two or more steps.
     pub steps: Vec<CommandStep>,
+    /// A connector action (Composio `connectors_execute` or direct MCP tool),
+    /// when this call reaches an external app.
+    pub connector: Option<ConnectorPresentation>,
 }
 
 /// One step of a chained shell command, captioned like a standalone command.
@@ -84,6 +90,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            connector: None,
         };
     }
     if call.is_handoff() {
@@ -102,6 +109,19 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            connector: None,
+        };
+    }
+    if let Some(connector) = connectors::resolve(call) {
+        return ToolPresentation {
+            action: connector.app_name.clone(),
+            target: connector.title.clone(),
+            file_path: None,
+            start_line: None,
+            command: None,
+            description: None,
+            steps: Vec::new(),
+            connector: Some(connector),
         };
     }
     if let Some(step) = visual_tool(&call.name) {
@@ -143,6 +163,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            connector: None,
         };
     }
     if app_tool(&call.name) {
@@ -159,6 +180,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             command: None,
             description: None,
             steps: Vec::new(),
+            connector: None,
         };
     }
     let mut input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
@@ -240,6 +262,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         command,
         description: None,
         steps: Vec::new(),
+        connector: None,
     };
     if execute {
         shown.description = field(&["description"]).map(|d| d.lines().next().unwrap_or("").into());

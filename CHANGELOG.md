@@ -38,6 +38,57 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     límites; tests unitarios/mocks de catálogo, detección directa con binarios
     y entorno falsos, cliente Composio (mocks + loopback), servicio/Vault,
     bridge/inyección y UI de Settings; ARCHITECTURE y VERIFICATION actualizados.
+- **Actividad de los Bots inline en el chat y preferencia para ocultarla**
+  (`transcript/activity_panel.rs`, `transcript.rs`, `monos/mod.rs`,
+  `monos/panels.rs`, `settings/preferences.rs`, `settings/pages/chat.rs`):
+  - **Panel por turno:** pulsar el ticker de trabajo o «Show activity» abre y
+    cierra una tarjeta de actividad inline al pie de ese turno, sin cambiar el
+    sidebar derecho; el estado abierto/cerrado se recuerda por turno y se
+    actualiza en vivo mientras el Bot trabaja. Reutiliza las filas existentes
+    (`TranscriptView::activity`, `phases.rs`, `tools.rs`, incluido el render de
+    tools de conectores) dentro de una lista hija de altura acotada (máx. 280
+    px) con scroll propio, sin tocar la virtualización del transcript padre.
+  - **Estados y accesibilidad:** cabecera `Activity · N steps` con estado
+    general y por paso (running con spinner/shimmer, completed con check,
+    failed y cancelled), contador, duración cuando se conoce, detalle
+    desplegable, enlaces a ficheros/comandos existentes, foco/teclado
+    Enter/Espacio y ARIA (`aria-expanded`, etiquetas), apertura/cierre con
+    `Motion`/`Disclosure` respetando `reduce_motion` y paleta monocroma
+    claro/oscuro.
+  - **Sidebar limpio:** se retiran `OverviewTab::Activity`, `activity_view`, el
+    botón `mono-activity`, `overview_previous` y los campos `activity`/
+    `activity_turn`; Overview conserva Overview, Sessions, Habits, Documents,
+    Changes y Browser, y `TabReveal` sigue siendo el compartido.
+  - **Preferencia persistida:** `show_bot_activity` (default `true`, Settings →
+    Chat → «Bot activity») se propaga a los chats de Bot; al desactivarla se
+    ocultan el botón y el panel inline (el ticker sigue indicando trabajo) y se
+    cierran los paneles abiertos. Tests de default, toggle, persistencia,
+    apertura/cierre por turno, actualización en vivo, estados y fallback.
+- **Tarjetas premium de tools de conectores en el chat**
+  (`native-code-core/src/tool/connectors.rs`, `tool/presentation.rs`,
+  `native-code-gpui/src/transcript/tools/connector.rs`,
+  `transcript/tools/brands.rs`, `activity.rs`):
+  - **Resolución en core:** `ToolPresentation.connector` reconoce
+    `connectors_execute` (`tool_slug` de Composio por prefijo de toolkit:
+    Gmail, Slack, Google Drive/Calendar/Docs/Sheets, Notion, Linear, Jira,
+    GitHub, Microsoft 365/Teams, Outlook, Discord, Figma, Dropbox, Stripe...)
+    y tools MCP directas (`mcp__github__*`, `github__*`,
+    `google_workspace_*`/`mcp__google_workspace__*`), con app/monograma/acento
+    y título humano presente/participio por estado (running, completed,
+    failed, cancelled). Las apps desconocidas reciben marca neutral derivada
+    del prefijo.
+  - **Tarjeta en el transcript:** logo existente de la app (tabla propia y
+    autocontenida en `transcript/tools/brands.rs`, sin depender de
+    `assets/connectors/` ni editar `assets.rs`) o monograma neutral, línea
+    `Gmail · Searching mails…` / `Gmail · Searched mails`, spinner/shimmer,
+    check/error, duración medida en vivo, detalle colapsable con scroll
+    acotado (slug, argumentos y salida resumidos y redactados: nunca JSON
+    gigante ni secretos), y resumen de fase `Using/Used Gmail`. Se renderiza
+    igual en el chat normal y en el panel inline de actividad.
+  - **Tests:** slugs Gmail/Slack/GitHub y MCP directo, los cuatro estados,
+    fallback de app desconocida, redacción/límites de argumentos y salida,
+    duración, tarjeta y detalle colapsable en el chat y dentro de la
+    actividad, y resumen de fase.
 
 ### Cambiado
 

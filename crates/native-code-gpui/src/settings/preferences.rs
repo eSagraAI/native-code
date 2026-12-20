@@ -97,6 +97,8 @@ pub(crate) struct Preferences {
     /// A finished reply folds its work under "worked for"; off keeps the
     /// text and tool groups inline.
     pub fold_finished_work: bool,
+    /// Show a Bot's activity button and inline timeline in its chat.
+    pub show_bot_activity: bool,
     pub follow_up: String,
     pub model_controls: String,
     pub autocorrect: bool,
@@ -215,6 +217,7 @@ impl Default for Preferences {
             paced_reveal: true,
             collapse_tool_groups: false,
             fold_finished_work: true,
+            show_bot_activity: true,
             follow_up: "steer".into(),
             model_controls: "menu".into(),
             autocorrect: false,
@@ -525,5 +528,25 @@ mod chat_delight_tests {
         assert_eq!(restored.chat_backdrop, "none");
         assert_eq!(restored.chat_backdrop_intensity, 40);
         assert_eq!(restored.chat_background_dim, 30);
+    }
+
+    #[test]
+    fn bot_activity_defaults_on_and_persists_when_toggled() {
+        let fresh: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(
+            fresh.show_bot_activity,
+            "default keeps Bot activity visible"
+        );
+        assert!(Preferences::default().show_bot_activity);
+        let prefs = Preferences {
+            show_bot_activity: false,
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert!(saved.contains("\"show_bot_activity\":false"));
+        let restored: Preferences = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.show_bot_activity);
+        let back: Preferences = serde_json::from_str("{\"show_bot_activity\":true}").unwrap();
+        assert!(back.show_bot_activity);
     }
 }

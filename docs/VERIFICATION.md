@@ -76,6 +76,69 @@ con `--manifest-path crates/native-code-gpui/Cargo.toml`):
   mismos tokens semánticos y el contraste de las etiquetas verdes propias
   (`ok_ink`) se eligió para AA, pero no se capturó en vivo.
 
+## Actividad de Bots inline y tarjetas de conectores (2026-12-20)
+
+Sobre `dev` (`565213b`) en `nc/native-7319524515934566-1797794617599`, Windows
+10/11 x64, Rust 1.100.1, Node 24.22.3. Sin credenciales reales ni perfil real
+del usuario: los tests usan ventanas GPUI de prueba y un chat de Bot temporal.
+No se tocaron `email/`, `vault/`, `sandbox/`, `provider/`,
+`settings/pages/connectors.rs`, `settings/widgets.rs`, `assets.rs` ni
+`connectors/service.rs`; no se creó `assets/connectors/`.
+
+**Cambios.**
+- **Actividad inline de Bots (`transcript/activity_panel.rs`,
+  `transcript.rs`, `monos/mod.rs`, `monos/panels.rs`):** cada turno puede
+  abrir/cerrar su propia tarjeta `Body::Activity` inline (ticker de trabajo,
+  acción «Show activity» del turno o cabecera de la tarjeta). La cabecera
+  `Activity · N steps` muestra estado general y duración; el cuerpo acotado
+  (máx. 280 px) con scroll propio hospeda una `TranscriptView::activity` hija
+  que reutiliza `phases.rs`/`tools.rs` (incluidas las tarjetas de conectores)
+  y se refresca en vivo sin tocar la virtualización del transcript padre. Se
+  añadieron estados por paso (running/completed/failed/cancelled), foco,
+  Enter/Espacio, ARIA y `Motion`/`Disclosure` respetando `reduce_motion`. Se
+  eliminaron `OverviewTab::Activity`, `activity_view`, `mono-activity`,
+  `overview_previous`, `activity` y `activity_turn`; quedan Overview, Sessions,
+  Habits, Documents, Changes y Browser.
+- **Preferencia `show_bot_activity` (`settings/preferences.rs`,
+  `settings/pages/chat.rs`, `settings/model.rs`):** default `true`, toggle en
+  Settings → Chat → «Bot activity», persistida en `Workspace.preferences` y
+  propagada por `Monos::set_preferences` a los transcripts de los Bots. Al
+  desactivarla se ocultan botón y panel inline, se cierran los paneles abiertos
+  y el ticker sigue indicando trabajo.
+- **Tools de conectores premium (`native-code-core/src/tool/connectors.rs`,
+  `tool/presentation.rs`, `transcript/tools/connector.rs`,
+  `transcript/tools/brands.rs`, `activity.rs`):** resolución de
+  `connectors_execute` por `tool_slug` de Composio y de tools MCP directas
+  (`mcp__github__*`, `github__*`, `google_workspace_*`) a app/monograma/acento
+  y título humano por estado; tarjeta con logo/monograma, spinner/shimmer,
+  check/error, duración y detalle colapsable con slug, argumentos y salida
+  resumidos/redactados (sin JSON gigante ni secretos); fallback neutral para
+  apps desconocidas; resumen de fase `Using/Used <app>`. La tabla de marcas es
+  autocontenida y usa solo assets ya existentes.
+
+**Comprobaciones ejecutadas.**
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets` | **OK** (core + gpui, todos los targets). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0, sin warnings). |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** - 6 comprobaciones (incluye 703 archivos escaneados sin secretos). |
+| Tests core conectores | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core tool::connectors --lib` | **OK** - 7 passed (Gmail/Slack/GitHub/MCP directo, 4 estados, fallback neutral, redacción/límites y salida JSON gigante). |
+| Tests core completos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev` | **1035 passed, 1 failed, 2 ignored** - el fallo (`browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn`, «Invalid browser tool reply») es ajeno y pasa en aislamiento (1 passed). |
+| Tests GPUI transcript | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui transcript:: -- --test-threads=1` | **OK** - 160 passed, 0 failed (incluye actividad inline por turno, vivo, preferencia, estados, acción «Show activity», tarjeta de conector, fases y regresiones existentes). |
+| Tests GPUI Settings | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui settings:: -- --test-threads=1` | **OK** - 46 passed, 0 failed (37 de `settings::` + 9 de `shell::settings::`; incluye default/toggle/persistencia de `show_bot_activity` y Connectors). |
+| Tests GPUI Bots | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui monos::tests:: -- --test-threads=1` | **OK** - 61 passed, 0 failed (incluye propagación de la preferencia al chat del Bot y ausencia de la pestaña Activity en el overview). |
+| Tests fase de actividad | `cargo test ... activity::summary_tests` | **OK** - 1 passed (`Using/Used Gmail`). |
+| Suite GPUI completa | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev -- --test-threads=1` | **No completada por tiempo** - el comando se cortó a los 600 s tras 553 pruebas OK; en esa pasada `settings::layout_tests::connectors_page_shows_toggle_key_field_detection_and_app_cards` marcó FAILED (flaky ajeno a estos cambios), pero pasa en la pasada dirigida `settings::` (46/46). |
+
+**No ejecutado / límites.**
+- Sin credenciales reales de Composio, GitHub ni Google: no se ejecutaron
+  acciones reales contra apps externas; la presentación y redacción se verifican
+  con tests unitarios y de UI.
+- No se tocó el perfil real ni el Vault del usuario; los paneles se probaron con
+  ventanas de test y chats de Bot temporales.
+
 ## Conectores (apps conectadas) (2026-12-20)
 
 Sobre `dev` (`f88965c`) en `nc/native-7136910797608742-1797790445857`, Windows

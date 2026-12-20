@@ -136,15 +136,26 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
     let mut commands = 0;
     let mut agents = 0;
     let mut failed_agents = 0;
+    let mut connectors = 0;
+    let mut connector_apps: Vec<String> = Vec::new();
     let mut others = 0;
     let mut charts = 0;
     let mut chart_steps = 0;
     let mut current = "think";
     for tool in tools {
-        let (action, target) = tool.summary();
+        let connector = tool.connector();
+        let (action, target) = if connector.is_some() {
+            (String::new(), String::new())
+        } else if tool.panel().is_some() {
+            tool.summary()
+        } else {
+            let shown = tool.presentation();
+            (shown.action, shown.target)
+        };
         let visual = tool.visual_step();
         let kind = match action.as_str() {
             _ if visual.is_some() => "visual",
+            _ if connector.is_some() => "connector",
             "Read" | "List" | "Search" | "Find" => "research",
             "Edit" | "Write" => "edit",
             "Run" => "run",
@@ -161,6 +172,13 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
             chart_steps += 1;
             if step == native_code_core::tool::VisualStep::Show {
                 charts += 1;
+            }
+            continue;
+        }
+        if let Some(connector) = connector {
+            connectors += 1;
+            if !connector_apps.contains(&connector.app_name) {
+                connector_apps.push(connector.app_name);
             }
             continue;
         }
@@ -259,6 +277,14 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
                         format!("{charts} charts")
                     }
                 ),
+                "connector" => {
+                    let app = if connector_apps.len() == 1 {
+                        connector_apps[0].clone()
+                    } else {
+                        format!("{} apps", connector_apps.len())
+                    };
+                    format!("{} {}", if live { "Using" } else { "Used" }, app)
+                }
                 "agent" => format!(
                     "{} {}",
                     if live { "Running" } else { "Ran" },
@@ -289,6 +315,7 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
         (commands, "terminal"),
         (agents, "bot"),
         (read_calls + searches, "search"),
+        (connectors, "share"),
         (others, "terminal"),
         (chart_steps, "native-code"),
     ] {
@@ -447,5 +474,33 @@ mod shimmer_tests {
                 first = Some(current);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    fn connector(state: ToolState) -> ToolCall {
+        let mut call = ToolCall::new("c", "connectors_execute");
+        call.input = serde_json::json!({
+            "tool_slug": "GMAIL_FETCH_EMAILS",
+            "arguments": {"query": "invoice"}
+        })
+        .to_string();
+        call.state = state;
+        call
+    }
+
+    #[test]
+    fn connector_phases_read_as_using_or_used_the_app() {
+        assert_eq!(
+            summary(&[connector(ToolState::Running)], true).0,
+            "Using Gmail"
+        );
+        assert_eq!(
+            summary(&[connector(ToolState::Completed)], false).0,
+            "Used Gmail"
+        );
     }
 }
