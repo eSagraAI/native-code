@@ -181,6 +181,47 @@ fn launch_limit_reached(
 fn flag(v: &Value, key: &str, default: bool) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
+/// Parses the optional structured-metadata fields of memory.add/replace.
+/// `api::validate` has already checked shapes and enum values; this maps them
+/// onto the core patch type.
+fn meta_patch(input: &Value) -> Result<memory::MetaPatch, String> {
+    let mut patch = memory::MetaPatch::default();
+    if let Some(kind) = input.get("kind").and_then(Value::as_str) {
+        patch.kind = Some(
+            memory::Kind::parse(kind)
+                .ok_or("kind must be fact, preference, decision, project or procedure")?,
+        );
+    }
+    if let Some(scope) = input.get("scope").and_then(Value::as_str) {
+        patch.scope =
+            Some(memory::Scope::parse(scope).ok_or("scope must be bot, project or topic")?);
+    }
+    if let Some(source) = input.get("source").and_then(Value::as_str) {
+        patch.source = Some(
+            memory::Source::parse(source)
+                .ok_or("source must be user, bot, file, web, email or system")?,
+        );
+    }
+    if let Some(tags) = input.get("tags").and_then(Value::as_array) {
+        let mut parsed = Vec::new();
+        for tag in tags {
+            let tag = tag
+                .as_str()
+                .ok_or("tags must be an array of short strings")?;
+            parsed.push(
+                memory::meta::normalize_tag(tag).ok_or("tags must be short non-empty strings")?,
+            );
+        }
+        patch.tags = Some(parsed);
+    }
+    if let Some(importance) = input.get("importance").and_then(Value::as_u64) {
+        patch.importance = Some(importance.min(10) as u8);
+    }
+    if let Some(pin) = input.get("pin").and_then(Value::as_bool) {
+        patch.pinned = Some(pin);
+    }
+    Ok(patch)
+}
 pub(super) fn fingerprint(call: &Call) -> String {
     files::content_hash(&format!("{}:{}", call.action, call.input))
 }
@@ -1213,10 +1254,11 @@ impl Monos {
                 return;
             }
             "soul.read" | "soul.update" | "memory.read" | "memory.search" | "memory.add"
-            | "memory.replace" | "memory.remove" | "habits.list" | "habits.add"
-            | "habits.update" | "habits.run" | "habits.remove" | "notes.list" | "notes.read"
-            | "notes.write" | "todos.list" | "todos.read" | "todos.create" | "todos.update"
-            | "todos.complete" | "todos.delete" | "worktrees.list" | "worktrees.create" => {
+            | "memory.replace" | "memory.remove" | "memory.pin" | "memory.fit" | "habits.list"
+            | "habits.add" | "habits.update" | "habits.run" | "habits.remove" | "notes.list"
+            | "notes.read" | "notes.write" | "todos.list" | "todos.read" | "todos.create"
+            | "todos.update" | "todos.complete" | "todos.delete" | "worktrees.list"
+            | "worktrees.create" => {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let projects = mono.projects.clone();
@@ -1227,8 +1269,12 @@ impl Monos {
                         "soul.read"=>json!(files::read(&root,&target,None,"SOUL.md")?),
                         "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
                         "memory.read"=>json!(memory::read(&root,&target,input.get("topic").and_then(Value::as_str))?),
-                        "memory.search"=>json!(memory::search(&root,&target,&text(&input,"query",4000)?,input.get("since").and_then(Value::as_str))?),
-                        "memory.add"|"memory.replace"|"memory.remove"=>{let entry=if action=="memory.remove"{None}else{Some(memory::entry(&text(&input,"fact",4000)?,&memory::date(),input.get("until").and_then(Value::as_str))?)};let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::edit(&root,&target,input.get("topic").and_then(Value::as_str),|old|if action=="memory.add"{Ok(memory::add(old,entry.as_deref().unwrap()))}else{memory::replace(old,find,entry.as_deref(),&memory::date())})?;json!({"hash":hash})},
+                        "memory.search"=>{let limit=bounded(&input,"limit",20,1,50);json!(memory::search_with_limit(&root,&target,&text(&input,"query",4000)?,input.get("since").and_then(Value::as_str),limit)?)},
+                        "memory.add"=>{let patch=meta_patch(&input)?;let outcome=memory::add_fact(&root,&target,input.get("topic").and_then(Value::as_str),&text(&input,"fact",4000)?,input.get("until").and_then(Value::as_str),patch)?;json!(outcome)},
+                        "memory.replace"=>{let patch=meta_patch(&input)?;let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let outcome=memory::replace_fact(&root,&target,input.get("topic").and_then(Value::as_str),find,&text(&input,"fact",4000)?,input.get("until").and_then(Value::as_str),patch)?;json!(outcome)},
+                        "memory.remove"=>{let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::remove_fact(&root,&target,input.get("topic").and_then(Value::as_str),find)?;json!({"hash":hash,"removed":true})},
+                        "memory.pin"=>{let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let pinned=flag(&input,"pin",true);let (hash,pinned)=memory::set_pinned(&root,&target,input.get("topic").and_then(Value::as_str),find,pinned)?;json!({"hash":hash,"pinned":pinned})},
+                        "memory.fit"=>{let outcome=memory::fit_file(&root,&target,input.get("topic").and_then(Value::as_str))?;json!(outcome)},
                         "habits.list"=>json!(habits::load(&root,&target)?),
                         "habits.add"=>{let schedule:habits::Schedule=serde_json::from_value(input.get("schedule").cloned().ok_or("Provide schedule")?).map_err(|e|e.to_string())?;let h=Habit::new(text(&input,"name",480)?,text(&input,"instructions",32000)?,schedule,now_ms())?;habits::update(&root,&target,|all|{all.push(h.clone());Ok(())})?;json!(h)},
                         "habits.update"|"habits.run"|"habits.remove"=>{let id=text(&input,"id",128)?;habits::update(&root,&target,|all|{let index=all.iter().position(|h|h.id==id).ok_or("Habit not found")?;if action=="habits.remove"{all.remove(index);return Ok(json!({"removed":true}));}let h=&mut all[index];if action=="habits.run"{if h.running_since.is_some(){return Ok(json!({"id":h.id,"running":true,"alreadyRunning":true}));}h.run_requested=true;}else{if let Some(name)=input.get("name").and_then(Value::as_str){if name.trim().is_empty()||name.chars().count()>120{return Err("Invalid habit name".into());}h.name=name.trim().into();}

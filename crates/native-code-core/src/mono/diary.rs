@@ -22,7 +22,10 @@ pub struct Entry {
 }
 
 fn clean(text: &str) -> Result<String, String> {
-    let text = memory::redact(text)
+    // Diary notes travel in the prompt too, so forged context tags are
+    // neutralized exactly like in memory.
+    let text = memory::meta::neutralize_context_tags(text);
+    let text = memory::redact(&text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
