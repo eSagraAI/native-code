@@ -16,6 +16,50 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Chat — marcador de compactación, ancla del steer y estado de las tools (2026-12-20)
+
+Sobre `main` (`e9ab9b4`) en `nc/chat-ux-fixes`.
+
+**Causas y cambios.**
+- **`Idle compaction marker` en el chat**: OMP entrega la compactación en
+  reposo como un mensaje `custom` visible (`customType:
+  "idle-compaction-marker"`). `provider/pi.rs` lo convertía en
+  `Event::Interjection` y `interpreter` lo pintaba como tarjeta `Notice`
+  («Idle compaction marker · Shaken [cold] · 243K → 233K tokens»), repitiéndose
+  en cada sesión compactada. Ahora `transcript::hidden_marker` lo filtra en el
+  proveedor (no genera evento), en `runtime.rs` (no se persiste) y al leer
+  transcripts ya guardados en escritorio y móvil.
+- **Steer anclado arriba**: al aceptar un steer, `patch_view` trataba cualquier
+  prompt nuevo como el inicio de un turno y movía `anchor_turn` a ese prompt,
+  clavándolo arriba mientras la respuesta seguía debajo. Ahora un prompt
+  unido al turno activo (`joined_turn`, vía `turns`) no sustituye el ancla;
+  se lee en su sitio, debajo de lo ya dicho, y se mantiene el seguimiento del
+  final.
+- **Estado de las tools**: `Body::Phase` lleva `done`/`failed`; la cabecera
+  de un grupo muestra `hechos/total` mientras trabaja y un chip `Failed`/`N
+  failed` si alguna herramienta falló; cada fila de tool en marcha añade el
+  chip `Running` con spinner; y el indicador de streaming nombra la tool en
+  curso (`running_tool_label` → p. ej. «Reading file…») en vez de «Working…».
+- Tests nuevos/actualizados: `idle_compaction_markers_are_provider_bookkeeping_not_notices`
+  (core), caso `idle-compaction-marker` en
+  `omp_displayed_custom_messages_become_interjections_and_hidden_ones_are_ignored`,
+  `idle_compaction_markers_never_render_as_notices` y
+  `steered_prompts_read_in_flow_without_stealing_the_top_anchor` (GPUI).
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.0):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0). |
+| Tests core dirigidos | `cargo test … -p native-code-core --profile native-dev -- idle_compaction_markers_are_provider_bookkeeping_not_notices omp_displayed_custom_messages_become_interjections_and_hidden_ones_are_ignored` | **OK** — 2 passed, 0 failed. |
+| Tests core completos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev` | 987 passed, 1 failed (`browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn`, «Invalid browser tool reply», fallo intermitente preexistente bajo la suite en paralelo); **en aislamiento pasa** (1 passed en 2,02 s). |
+| Tests GPUI completos | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 1001 passed + 3 passed, 0 failed (137,78 s). |
+| Prueba visual real | `native-code.exe --dev-data --chat-fixture` con `NATIVE_CODE_DATA_DIR` temporal | **OK** — expandido el fold «Worked» y su grupo: cabecera con chip `Failed` y `6 steps`; fila `Search fn simulate_click…` con chip `Running`; sin tarjeta de `idle-compaction-marker`. |
+
+No se ejecutó `npm run check` completo ni una prueba real de un steer contra un
+proveedor vivo; el ancla del steer queda cubierta por el test GPUI actualizado.
+
 ## Email — fix del deadlock que colgaba la app al seleccionar un mensaje (2026-12-20)
 
 Sobre `main` (`78dd4c1`).

@@ -324,7 +324,7 @@ fn notice(rows: &[Row], at: usize, end: usize) -> Option<Value> {
         }
         "interjection" => serde_json::from_str::<Interjection>(&text)
             .ok()
-            .filter(|note| !note.text.trim().is_empty())
+            .filter(|note| !note.text.trim().is_empty() && !note.is_hidden_marker())
             .map(|note| json!({"type": "notice", "id": id, "text": note.text})),
         "visual" => {
             let document = serde_json::from_str::<native_code_core::visual::VisualDocument>(&text)

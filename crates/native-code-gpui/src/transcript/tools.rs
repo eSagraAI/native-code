@@ -138,6 +138,7 @@ impl TranscriptView {
         let shown = tool.presentation_in(self.file_link_base.as_deref());
         let visual = tool.visual_step().is_some();
         let failed = matches!(tool.state, ToolState::Failed | ToolState::Cancelled);
+        let spinning = tool.state == ToolState::Running && !cx.reduce_motion();
         let is_search =
             matches!(shown.action.as_str(), "Find" | "Search") && !shown.target.is_empty();
         let action = if is_search { "Search" } else { &shown.action };
@@ -434,6 +435,36 @@ impl TranscriptView {
                         }),
                 ),
             )
+            .when(tool.state == ToolState::Running, |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("tool-running-{start}"))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(11.))
+                        .line_height(px(14.))
+                        .text_color(content(0.55))
+                        .when(spinning, |d| {
+                            d.child(
+                                div()
+                                    .size(px(10.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(crate::session_mark::spinner(
+                                        gpui::SharedString::from(format!(
+                                            "tool-running-spinner:{start}:{}",
+                                            tool.id
+                                        )),
+                                        crate::pulse::Rate::Half,
+                                    )),
+                            )
+                        })
+                        .child("Running"),
+                )
+            })
             .when(failed, |d| {
                 d.child(icon("close", 14.).text_color(rgb(0xff6467)).flex_shrink_0())
             })
