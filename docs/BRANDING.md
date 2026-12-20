@@ -111,27 +111,34 @@ build no dependa de un navegador.
 
 ## Avatares de bot
 
-Los avatares de bots y de proyectos se generan con
-[`open-bot-avatar`](https://github.com/DominikScholz/open-bot-avatar) 0.5.2
-(MIT, Dominik Scholz). Las definiciones de `gallery/` seleccionadas se guardan
-en `scripts/bot-avatars/definitions/` y el generador produce máscaras SVG
-monocromas en `crates/native-code-gpui/assets/bots/<avatar>/` más la tabla
-`crates/native-code-gpui/src/monos/bot_assets.rs`.
+Los avatares de Bots son un **port nativo** de
+[`Bloub`](https://github.com/meowsora/bloub) (MIT, Copyright (c) 2026 Jérémy
+Perret / MeowSora; adapta Bloub v0.7.0 con arte original de NorbertBodziony).
+Consta de:
+- **Plush** (`plush:<personaje>`): los 6 personajes (`nexo`, `vita`, `cloe`,
+  `malu`, `yoshi`, `fred`) con sus texturas WebP reales en
+  `crates/native-code-gpui/assets/bloub/`, decodificadas una vez y recoloreadas
+  con el color del Bot mediante la rampa de tinte de Bloub; ojos vectoriales
+  proyectados, estados (`idle`, `thinking`, `working`, `waiting`, `blocked`,
+  `done`, `asleep`, `failed`…) y detalles propios (dots de pensamiento, `Z`s
+  de dormir, insignia de notificación).
+- **Planos** (`flat:<forma>`): las 14 formas (círculo, fantasma, pulpo, nube,
+  pebble, etc.) como perfiles radiales de 64 muestras con morphing por
+  interpolación, 16 expresiones y estados animados (pulso, pop, alerta, etc.).
 
-Cada avatar tiene seis estados: `idle`, `thinking`, `working`, `waiting`,
-`blocked` y `done`. Cada estado separa cuerpo, cintas (cuando existe) y ojos en
-capas que GPUI tiñe en tiempo de ejecución con el color del bot, de modo que
-cualquier color personalizado funciona sin regenerar recursos. La UI anima la
-pose con el reloj compartido de `pulse` y respeta `reduce_motion` y los listados
-estáticos. Los identificadores antiguos (`invader`, `robot`, `skull`, `crab`,
-`mushroom`, `dino`, `frog`) se migran a los nuevos al normalizar.
-
-Regeneración (requiere red solo para instalar la dependencia fijada):
-
-```sh
-npm ci --prefix scripts/bot-avatars
-npm run bots
-```
+La matemática pura vive en `crates/native-code-core/src/bloub.rs` (port sin
+dependencias de `src/core/*.ts` de Bloub); el render GPUI (contornos SVG,
+texturas y transformaciones) en `crates/native-code-gpui/src/monos/avatar.rs`
+y los bytes embebidos en `monos/bloub_assets.rs` más
+`crates/native-code-gpui/assets/bloub/`. El selector de avatar (Settings y
+panel del Bot) ofrece las filas Bloub con vista previa en vivo; los ids
+heredados (`invader`, `robot`, `skull`, `crab`, `mushroom`, `dino`, `frog`,
+`ghost`, `cloud`, `pebble`…) se resuelven a una forma o personaje Bloub
+determinista al normalizar (`project_appearance::resolve_mascot_id`), con
+expresión opcional separada por `~`. La UI anima la pose con el reloj
+compartido de `pulse` y respeta `reduce_motion` y los listados estáticos. La
+licencia y el origen están en `docs/licenses/LICENSE-BLOUB-MIT` y
+`docs/ATTRIBUTION.md`.
 
 ## Licencia y autoría
 

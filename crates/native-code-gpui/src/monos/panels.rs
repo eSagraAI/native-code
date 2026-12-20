@@ -488,6 +488,222 @@ struct LookEditor {
 }
 impl EventEmitter<LookChanged> for LookEditor {}
 impl EventEmitter<LookSubmitted> for LookEditor {}
+
+/// Compose a stored mascot string from an avatar id and an optional
+/// expression id (`<avatar>~<expression>`), preserving the current expression
+/// when only the avatar changes and vice versa.
+fn compose_mascot(avatar_id: &str, expression_id: Option<&str>) -> String {
+    match expression_id {
+        Some(expression) if !expression.is_empty() => {
+            format!(
+                "{avatar_id}{}{expression}",
+                native_code_core::project_appearance::EXPRESSION_SEPARATOR
+            )
+        }
+        _ => avatar_id.to_string(),
+    }
+}
+
+impl LookEditor {
+    /// The Bloub catalog rows: plush characters, flat shapes and resting
+    /// expressions, each with a live avatar preview. Added below the legacy
+    /// MASCOTS grid so existing pickers keep their layout; the selected cell
+    /// animates on the shared pulse clock.
+    fn bloub_controls(&self, cx: &mut Context<Self>, compact: bool) -> impl IntoElement {
+        use native_code_core::bloub::{ExpressionId, PlushCharacterId, ShapeId};
+        use native_code_core::project_appearance::split_mascot_expression;
+
+        let (current_avatar, current_expression) = split_mascot_expression(&self.mono.mascot);
+        let current_expression = current_expression.unwrap_or("");
+        let cell = if compact { 32.0 } else { 48.0 };
+        let avatar_side = if compact { 20.0 } else { 32.0 };
+        let color = self.mono.color;
+
+        // Resolve what the current mascot points at, so the right cell shows
+        // as selected even when the id is a legacy name.
+        let resolved = native_code_core::bloub::resolve_bloub_avatar(current_avatar);
+        let selected_plush = match resolved {
+            Some(native_code_core::bloub::BloubAvatar::Plush(c)) => Some(c),
+            _ => None,
+        };
+        let selected_flat = match resolved {
+            Some(native_code_core::bloub::BloubAvatar::Flat(s)) => Some(s),
+            _ => None,
+        };
+
+        let pick = |this: &mut Self, avatar_id: String, cx: &mut Context<Self>| {
+            let (_, expr) = split_mascot_expression(&this.mono.mascot);
+            this.mono.mascot = compose_mascot(&avatar_id, expr);
+            cx.emit(LookChanged {
+                mono: this.mono.clone(),
+            });
+            cx.notify();
+        };
+        let pick_expression = |this: &mut Self, expression_id: &str, cx: &mut Context<Self>| {
+            let (avatar, _) = split_mascot_expression(&this.mono.mascot);
+            this.mono.mascot = compose_mascot(avatar, Some(expression_id));
+            cx.emit(LookChanged {
+                mono: this.mono.clone(),
+            });
+            cx.notify();
+        };
+
+        let row_label = |text: &'static str| {
+            div()
+                .px_1()
+                .text_size(px(10.))
+                .text_color(content(0.4))
+                .child(text)
+        };
+
+        let button =
+            |id: gpui::ElementId,
+             label: String,
+             selected: bool,
+             mascot_id: String,
+             expression: Option<native_code_core::bloub::Expression>| {
+                let preview_id = mascot_id.clone();
+                div()
+                    .id(id)
+                    .role(Role::RadioButton)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .h(px(cell))
+                    .flex_1()
+                    .min_w_0()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(selected, |d| {
+                        d.bg(content(0.1)).border_1().border_color(content(0.2))
+                    })
+                    .when(!selected, |d| d.hover(|s| s.bg(content(0.06))))
+                    .child(match expression {
+                        Some(expr) => avatar::avatar_with_expression(
+                            &preview_id,
+                            color,
+                            "idle",
+                            avatar_side,
+                            !selected,
+                            expr,
+                        ),
+                        None => avatar::avatar(&preview_id, color, "idle", avatar_side, !selected),
+                    })
+            };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            // Plush characters.
+            .child(row_label("Plush"))
+            .child(
+                div()
+                    .id("mono-plush-options")
+                    .role(Role::RadioGroup)
+                    .aria_label("Plush character")
+                    .px_1()
+                    .flex()
+                    .gap_1()
+                    .children(
+                        PlushCharacterId::ALL
+                            .iter()
+                            .enumerate()
+                            .map(|(ix, character)| {
+                                let id = format!("plush:{}", character.id());
+                                let selected = selected_plush == Some(*character);
+                                button(
+                                    ("mono-plush", ix).into(),
+                                    character.id().to_string(),
+                                    selected,
+                                    id.clone(),
+                                    None,
+                                )
+                                .debug_selector(move || format!("mono-plush-{ix}"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| pick(this, id.clone(), cx)),
+                                )
+                            }),
+                    ),
+            )
+            // Flat shapes, two rows of seven.
+            .child(row_label("Flat"))
+            .child(
+                div()
+                    .id("mono-flat-options")
+                    .role(Role::RadioGroup)
+                    .aria_label("Flat shape")
+                    .px_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(ShapeId::ALL.chunks(7).enumerate().map(|(row, shapes)| {
+                        div().flex().gap_1().children(shapes.iter().enumerate().map(
+                            |(col, shape)| {
+                                let ix = row * 7 + col;
+                                let id = format!("flat:{}", shape.id());
+                                let selected = selected_flat == Some(*shape);
+                                button(
+                                    ("mono-flat", ix).into(),
+                                    shape.id().to_string(),
+                                    selected,
+                                    id.clone(),
+                                    None,
+                                )
+                                .debug_selector(move || format!("mono-flat-{ix}"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| pick(this, id.clone(), cx)),
+                                )
+                            },
+                        ))
+                    })),
+            )
+            // Resting expressions, two rows of eight.
+            .child(row_label("Expression"))
+            .child(
+                div()
+                    .id("mono-expression-options")
+                    .role(Role::RadioGroup)
+                    .aria_label("Expression")
+                    .px_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(
+                        ExpressionId::ALL
+                            .chunks(8)
+                            .enumerate()
+                            .map(|(row, expressions)| {
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .children(expressions.iter().enumerate().map(
+                                        |(col, expression)| {
+                                            let ix = row * 8 + col;
+                                            let selected = current_expression == expression.id();
+                                            let expr = expression.expression();
+                                            button(
+                                                ("mono-expression", ix).into(),
+                                                expression.id().to_string(),
+                                                selected,
+                                                current_avatar.to_string(),
+                                                Some(expr),
+                                            )
+                                            .debug_selector(move || format!("mono-expression-{ix}"))
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    pick_expression(this, expression.id(), cx)
+                                                }),
+                                            )
+                                        },
+                                    ))
+                            }),
+                    ),
+            )
+    }
+}
+
 impl LookEditor {
     fn new(mono: Mono, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
@@ -656,6 +872,7 @@ impl gpui::Render for LookEditor {
                                     }))
                             })),
                     )
+                    .child(self.bloub_controls(cx, true))
                     .child(
                         div()
                             .id("mono-color-options")
@@ -806,6 +1023,8 @@ impl LookEditor {
                         ))
                     })),
             )
+            .child(div().h(px(1.)).bg(content(0.1)))
+            .child(self.bloub_controls(cx, false))
             .child(div().h(px(1.)).bg(content(0.1)))
             .child(
                 div()

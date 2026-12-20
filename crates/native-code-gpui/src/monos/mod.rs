@@ -1,7 +1,7 @@
 //! Mono workspaces: one runtime per identity, shared by the rail, title tabs,
 //! overview, settings and floating windows.
 pub(crate) mod avatar;
-mod bot_assets;
+mod bloub_assets;
 pub(crate) mod cards;
 mod changes;
 mod color_picker;
