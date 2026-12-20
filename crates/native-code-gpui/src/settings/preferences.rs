@@ -73,6 +73,15 @@ pub(crate) struct Preferences {
     pub chat_background_scope: String,
     pub chat_background_empty: u32,
     pub chat_background_session: u32,
+    /// The readability veil dimmed over the chat background image, 0..100.
+    pub chat_background_dim: u32,
+    /// The ambient procedural backdrop behind every chat, by kind id
+    /// (`native_code_core::backdrop::BackdropKind`); threads can override it.
+    pub chat_backdrop: String,
+    /// The backdrop's strength, 0..100.
+    pub chat_backdrop_intensity: u32,
+    /// The chat transcript's text scale, 90..130 in steps of 5 (percent).
+    pub chat_text_scale: u32,
     pub collapsed_project_rail: String,
     pub ui_scale: u32,
     pub show_excluded_files: bool,
@@ -143,6 +152,9 @@ pub(crate) const UI_SCALE_PERCENTS: [u32; 16] = [
     50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200,
 ];
 
+/// The chat text scale steps, 90..130 in steps of 5 (percent).
+pub(crate) const CHAT_TEXT_SCALE_PERCENTS: [u32; 9] = [90, 95, 100, 105, 110, 115, 120, 125, 130];
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -187,6 +199,10 @@ impl Default for Preferences {
             chat_background_scope: "all".into(),
             chat_background_empty: 24,
             chat_background_session: 24,
+            chat_background_dim: 30,
+            chat_backdrop: "none".into(),
+            chat_backdrop_intensity: 40,
+            chat_text_scale: 100,
             collapsed_project_rail: "compact".into(),
             ui_scale: 100,
             show_excluded_files: false,
@@ -293,6 +309,30 @@ impl Preferences {
         }
     }
 
+    /// A chat text scale clamped into 90..130 and rounded to its step of 5,
+    /// so a saved or imported value always lands on a selectable step.
+    pub(crate) fn normalize_chat_text_scale(value: u32) -> u32 {
+        let clamped = value.clamp(
+            native_code_core::theme_file::TEXT_SCALE_MIN,
+            native_code_core::theme_file::TEXT_SCALE_MAX,
+        );
+        let step = native_code_core::theme_file::TEXT_SCALE_STEP;
+        (((clamped + step / 2) / step) * step).clamp(
+            native_code_core::theme_file::TEXT_SCALE_MIN,
+            native_code_core::theme_file::TEXT_SCALE_MAX,
+        )
+    }
+
+    /// The transcript's text scale as a multiplier: 1.0 at 100%.
+    pub(crate) fn chat_text_scale_factor(&self) -> f32 {
+        Self::normalize_chat_text_scale(self.chat_text_scale) as f32 / 100.
+    }
+
+    /// The global ambient backdrop kind; an unknown saved id paints none.
+    pub(crate) fn chat_backdrop_kind(&self) -> native_code_core::backdrop::BackdropKind {
+        native_code_core::backdrop::BackdropKind::from_id(&self.chat_backdrop).unwrap_or_default()
+    }
+
     pub(crate) fn wayland_decorations(&self, compositor: &str) -> Option<gpui::WindowDecorations> {
         (compositor == "Wayland").then_some(if self.wayland_window_decorations {
             gpui::WindowDecorations::Server
@@ -319,6 +359,10 @@ impl Preferences {
         self.chat_background_empty = d.chat_background_empty;
         self.chat_background_session = d.chat_background_session;
         self.chat_background_scope = d.chat_background_scope;
+        self.chat_background_dim = d.chat_background_dim;
+        self.chat_backdrop = d.chat_backdrop;
+        self.chat_backdrop_intensity = d.chat_backdrop_intensity;
+        self.chat_text_scale = d.chat_text_scale;
         self.diff_palette = d.diff_palette;
         self.chat_background_effect = d.chat_background_effect;
         self.chat_background = d.chat_background;
@@ -394,5 +438,88 @@ mod decoration_tests {
         assert!(!restored.wayland_window_decorations);
         restored.restore_appearance();
         assert!(restored.wayland_window_decorations);
+    }
+}
+
+#[cfg(test)]
+mod chat_delight_tests {
+    use super::*;
+
+    #[test]
+    fn the_chat_text_scale_clamps_and_lands_on_its_steps() {
+        for (input, expected) in [
+            (0, 90),
+            (85, 90),
+            (90, 90),
+            (93, 95),
+            (97, 95),
+            (98, 100),
+            (100, 100),
+            (112, 110),
+            (113, 115),
+            (130, 130),
+            (135, 130),
+            (200, 130),
+        ] {
+            assert_eq!(
+                Preferences::normalize_chat_text_scale(input),
+                expected,
+                "scale {input}"
+            );
+        }
+        for step in CHAT_TEXT_SCALE_PERCENTS {
+            assert_eq!(Preferences::normalize_chat_text_scale(step), step);
+        }
+    }
+
+    #[test]
+    fn the_scale_factor_and_backdrop_kind_read_safely() {
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.chat_text_scale_factor(), 1.);
+        prefs.chat_text_scale = 130;
+        assert_eq!(prefs.chat_text_scale_factor(), 1.3);
+        prefs.chat_text_scale = 90;
+        assert!((prefs.chat_text_scale_factor() - 0.9).abs() < 1e-6);
+        // A corrupt saved value still lands on a valid step.
+        prefs.chat_text_scale = 777;
+        assert_eq!(prefs.chat_text_scale_factor(), 1.3);
+        assert_eq!(
+            prefs.chat_backdrop_kind(),
+            native_code_core::backdrop::BackdropKind::None
+        );
+        prefs.chat_backdrop = "starfield".into();
+        assert_eq!(
+            prefs.chat_backdrop_kind(),
+            native_code_core::backdrop::BackdropKind::Starfield
+        );
+        prefs.chat_backdrop = "aurora".into();
+        assert_eq!(
+            prefs.chat_backdrop_kind(),
+            native_code_core::backdrop::BackdropKind::None
+        );
+    }
+
+    #[test]
+    fn the_new_fields_persist_and_restore_with_appearance() {
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.chat_text_scale, 100);
+        assert_eq!(prefs.chat_backdrop, "none");
+        assert_eq!(prefs.chat_backdrop_intensity, 40);
+        assert_eq!(prefs.chat_background_dim, 30);
+        prefs.chat_text_scale = 115;
+        prefs.chat_backdrop = "mesh".into();
+        prefs.chat_backdrop_intensity = 70;
+        prefs.chat_background_dim = 55;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let mut restored: Preferences = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.chat_text_scale, 115);
+        assert_eq!(restored.chat_backdrop, "mesh");
+        assert_eq!(restored.chat_backdrop_intensity, 70);
+        assert_eq!(restored.chat_background_dim, 55);
+        restored.restore_appearance();
+        assert_eq!(restored.chat_text_scale, 100);
+        assert_eq!(restored.chat_backdrop, "none");
+        assert_eq!(restored.chat_backdrop_intensity, 40);
+        assert_eq!(restored.chat_background_dim, 30);
     }
 }

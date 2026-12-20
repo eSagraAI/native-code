@@ -1,14 +1,15 @@
 //! AppearancePage, ChatBackgroundCard, workspace themes and AccentColorPicker.
 use crate::popover::{Align, Anchor, Side, popover};
 use crate::settings::{
-    SettingsEvent, SettingsView, SliderKind, preferences::UI_SCALE_PERCENTS,
-    widgets::secondary_button,
+    CHAT_TEXT_SCALE_PERCENTS, Preferences, SettingsEvent, SettingsView, SliderKind,
+    preferences::UI_SCALE_PERCENTS, widgets::secondary_button,
 };
 use crate::theme::*;
 use gpui::{
     AnyElement, Context, Focusable, Role, SharedString, Window, div, linear_color_stop,
     linear_gradient, prelude::*, px, rgb,
 };
+use native_code_core::backdrop::BackdropKind;
 
 /// ACCENT_COLOR_PRESETS, after the Default swatch.
 pub(crate) const ACCENTS: [(u32, &str); 6] = [
@@ -262,6 +263,8 @@ impl SettingsView {
             translucency,
         ));
         page.push(self.chat_background_card(cx));
+        page.push(self.chat_backdrop_card(cx));
+        page.push(self.theme_file_card(cx));
         let scale_options = UI_SCALE_PERCENTS
             .iter()
             .map(|percent| {
@@ -302,6 +305,36 @@ impl SettingsView {
                     |this, v, cx| {
                         if let Ok(v) = v.parse() {
                             this.update(cx, |p| p.ui_scale = v)
+                        }
+                    },
+                )],
+            ),
+            self.row(
+                Some("chat-text-scale"),
+                false,
+                "Chat text size",
+                Some("Scale the conversation's text only — markdown, code and bubbles. The interface chrome stays put.".into()),
+                vec![self.select(
+                    "chat-text-scale",
+                    "Chat text size",
+                    &Preferences::normalize_chat_text_scale(p.chat_text_scale).to_string(),
+                    CHAT_TEXT_SCALE_PERCENTS
+                        .iter()
+                        .map(|percent| {
+                            (
+                                percent.to_string(),
+                                SharedString::from(format!("{percent}%")),
+                                None,
+                            )
+                        })
+                        .collect(),
+                    None,
+                    cx,
+                    |this, v, cx| {
+                        if let Ok(v) = v.parse() {
+                            this.update(cx, |p| {
+                                p.chat_text_scale = Preferences::normalize_chat_text_scale(v)
+                            })
                         }
                     },
                 )],
@@ -640,12 +673,139 @@ impl SettingsView {
                     cx,
                 )],
             ));
+            rows.push(self.row(
+                None,
+                false,
+                "Background dim",
+                Some("The readability veil over the image; higher keeps the text calmer.".into()),
+                vec![self.slider(
+                    SliderKind::ChatBackgroundDim,
+                    format!("{}%", p.chat_background_dim),
+                    false,
+                    cx,
+                )],
+            ));
         }
         self.group(
             Some("chat-background"),
             false,
             "Chat background",
             Some("An image behind your chat panes. It stays on this device.".into()),
+            None,
+            rows,
+        )
+    }
+
+    /// The ambient procedural backdrop: one thumbnail per kind, the intensity
+    /// slider, and a note that each thread can override the kind from its
+    /// Thread tools menu.
+    fn chat_backdrop_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.prefs.clone();
+        let current = p.chat_backdrop_kind();
+        let picker = div()
+            .p_4()
+            .child(
+                div()
+                    .id("chat-backdrop-picker")
+                    .role(Role::RadioGroup)
+                    .aria_label("Chat backdrop")
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .children(BackdropKind::ALL.iter().enumerate().map(|(ix, kind)| {
+                        let selected = *kind == current;
+                        let id = kind.id();
+                        div()
+                            .id(("chat-backdrop", ix))
+                            .debug_selector(move || format!("chat-backdrop-{id}"))
+                            .role(Role::RadioButton)
+                            .aria_label(kind.label())
+                            .aria_selected(selected)
+                            .p(px(3.))
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(content(if selected { 0.55 } else { 0.08 }))
+                            .when(selected, |d| d.bg(content(0.06)))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(content(0.05)))
+                            .child(crate::backdrops::thumbnail(*kind))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update(cx, |p| p.chat_backdrop = id.into());
+                            }))
+                    })),
+            )
+            .into_any_element();
+        let mut rows = vec![picker];
+        if current != BackdropKind::None {
+            rows.push(self.row(
+                None,
+                false,
+                "Backdrop intensity",
+                Some("How strongly the pattern shows behind the conversation. It stays subtle so text keeps its contrast.".into()),
+                vec![self.slider(
+                    SliderKind::ChatBackdropIntensity,
+                    format!("{}%", p.chat_backdrop_intensity),
+                    false,
+                    cx,
+                )],
+            ));
+        }
+        rows.push(
+            div()
+                .px_4()
+                .pb_4()
+                .text_size(px(11.))
+                .line_height(px(17.875))
+                .text_color(content(0.45))
+                .child(SharedString::from(
+                    "Monochrome and static, so reduced motion holds it still. A thread picks its own kind from the Thread tools menu; a leading image background combines at half strength.",
+                ))
+                .into_any_element(),
+        );
+        self.group(
+            Some("chat-backdrop"),
+            false,
+            "Chat backdrop",
+            Some("A quiet procedural pattern behind every chat.".into()),
+            None,
+            rows,
+        )
+    }
+
+    /// Export/import of the Appearance settings as a versioned JSON theme file.
+    fn theme_file_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = vec![
+            div()
+                .p_4()
+                .flex()
+                .gap_2()
+                .child(
+                    secondary_button("export-theme", "Export theme", false, false)
+                        .child("Export…")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportTheme))),
+                )
+                .child(
+                    secondary_button("import-theme", "Import theme", false, false)
+                        .child("Import…")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTheme))),
+                )
+                .into_any_element(),
+            div()
+                .px_4()
+                .pb_4()
+                .text_size(px(11.))
+                .line_height(px(17.875))
+                .text_color(content(0.45))
+                .child(SharedString::from(
+                    "Save these Appearance settings as a versioned JSON file, or load one. Invalid files are rejected with a readable error and change nothing.",
+                ))
+                .into_any_element(),
+        ];
+        self.group(
+            Some("theme-file"),
+            false,
+            "Theme file",
+            Some("Take your theme with you, or share it.".into()),
             None,
             rows,
         )

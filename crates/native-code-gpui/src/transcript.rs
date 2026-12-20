@@ -739,6 +739,9 @@ pub(crate) struct TranscriptView {
     collapse_groups: bool,
     /// Finished replies fold their work under "worked for".
     fold_work: bool,
+    /// The chat text scale as a multiplier (1.0 at 100%): transcript content
+    /// only, never the chrome. Set through [`Self::apply_preferences`].
+    pub(crate) text_scale: f32,
     search_match: Option<(usize, String)>,
     highlights: HashMap<u64, Option<Arc<HighlightedDocument>>>,
     highlighting: HashSet<u64>,
@@ -2604,6 +2607,7 @@ impl TranscriptView {
             smooth_reveal: true,
             collapse_groups: false,
             fold_work: true,
+            text_scale: 1.,
             search_match: None,
             highlights: HashMap::new(),
             highlighting: HashSet::new(),
@@ -2685,11 +2689,13 @@ impl TranscriptView {
     ) {
         let chat = p.transcript_layout == "chat" || self.mono;
         let anchor_prompts = p.anchor_prompts && !self.mono;
+        let text_scale = p.chat_text_scale_factor();
         if self.chat_layout == chat
             && self.anchor_prompts == anchor_prompts
             && self.smooth_reveal == p.paced_reveal
             && self.collapse_groups == p.collapse_tool_groups
             && self.fold_work == p.fold_finished_work
+            && (self.text_scale - text_scale).abs() < f32::EPSILON
         {
             return;
         }
@@ -2698,6 +2704,7 @@ impl TranscriptView {
         self.chat_layout = chat;
         self.anchor_prompts = anchor_prompts;
         self.smooth_reveal = p.paced_reveal;
+        self.text_scale = text_scale;
         self.measurements.clear();
         if !self.anchor_prompts {
             self.anchor_turn = None;
@@ -4732,7 +4739,7 @@ impl TranscriptView {
                     .w_full()
                     .py(px(11.))
                     .pr_2()
-                    .child(markdown::code_lines_selected(
+                    .child(markdown::code_lines_selected_scaled(
                         &fence,
                         lines,
                         self.highlights.get(&key).and_then(|v| v.as_deref()),
@@ -4746,6 +4753,7 @@ impl TranscriptView {
                             self.messages[self.rows[ix].message].role == "assistant",
                             cx,
                         ),
+                        self.text_scale,
                     )),
             )
             .into_any_element()
@@ -5306,7 +5314,7 @@ impl TranscriptView {
                 } else if let Part::Visual { id, caption } = &md.part {
                     self.placed_visual(id, caption, cx)
                 } else {
-                    markdown::body_selected(
+                    markdown::body_selected_scaled(
                         md,
                         format!("md-{ix}").into(),
                         if reasoning {
@@ -5324,6 +5332,7 @@ impl TranscriptView {
                             self.text_selection(row.key, message_start, !user && !error, cx)
                         },
                         Some(&prepared),
+                        self.text_scale,
                     )
                     .into_any_element()
                 };
@@ -5409,6 +5418,9 @@ impl TranscriptView {
                 let clamp = user && first && collapsed && message_link.is_none();
                 // Images sent on their own need no bubble beneath them.
                 let bare = photo_body.is_some() && text.is_empty() && attachment_body.is_none();
+                // The bubble's text scales with the chat; measurement shapes
+                // the same size (see `prompt_lines`).
+                let text_scale = self.text_scale;
                 // `overflows`: hidden chunks, or more than four wrapped lines.
                 // React never clamps a message that shows a link preview.
                 let overflows = user
@@ -5434,8 +5446,8 @@ impl TranscriptView {
                         // AgentTranscript.tsx: text-sm (14px / 20px), px-3 py-2.
                         // Measurement shapes this font at the same size.
                         d.font(gpui::font(crate::fonts::UI))
-                            .text_size(PROMPT_TEXT_SIZE)
-                            .line_height(px(20.))
+                            .text_size(PROMPT_TEXT_SIZE * text_scale)
+                            .line_height(px(20. * text_scale))
                             .px(PROMPT_PAD_X * 0.5)
                             .pt(px(if first { 8. } else { 0. }))
                             .pb(px(if last { 8. } else { 0. }))
@@ -5964,7 +5976,7 @@ impl TranscriptView {
             column - px(2. * COLUMN_PAD)
         };
         let text = SharedString::from(text.trim_end().to_owned());
-        measurements::shape_prompt(text, Some(bubble - PROMPT_PAD_X), window)
+        measurements::shape_prompt(text, Some(bubble - PROMPT_PAD_X), window, self.text_scale)
             .map(|line| line.wrap_boundaries.len() + 1)
             .sum()
     }

@@ -365,6 +365,21 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
 
 ## Presentación del transcript
 
+- **Fase P2 (UI OpenBot/MausBot-grade — delight visual)**:
+  `crates/native-code-core/src/backdrop.rs` define los backdrops ambientales
+  procedurales (`BackdropKind`: None/Grain/Starfield/Halftone/Topography/Mesh)
+  con PRNG determinista por sesión, `BackdropOverride` por hilo y la
+  composición de intensidad/velo; `crates/native-code-gpui/src/backdrops.rs`
+  cachea la geometría cuantizada por tamaño (16 entradas thread-local) y la
+  pinta con los tokens del tema (miniaturas incluidas). La escala de texto del
+  chat (`chat_text_scale`, 90..130 % en pasos de 5) se normaliza en
+  `Preferences` y la aplican `transcript/measurements.rs`, `markdown.rs` y
+  `transcript/tasks.rs`. `crates/native-code-core/src/theme_file.rs` modela y
+  valida el tema JSON versionado (incluye `ThemeBackground` y
+  `chat_background_dim`); `settings/theme_file.rs` lo mapea a/desde
+  `Preferences` y `shell/settings.rs` implementa Export/Import con diálogos
+  nativos sin mutar en caso de rechazo. El override de backdrop por hilo se
+  guarda en SQLite y se ofrece en Thread tools.
 - **Fase P1 (UI OpenBot/MausBot-grade)**: el chat aplica la fundación de
   `tokens.rs`/`primitives.rs` sobre lo que ya existía (columna centrada de
   832 px —`theme::COLUMN`, compartida por transcript y composer vía
