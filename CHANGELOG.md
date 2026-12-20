@@ -9,6 +9,41 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **UI/UX OpenBot/MausBot-grade — fase P2: delight visual en el chat**
+  (`nc/native-7034006530963525-…`):
+  - **Backdrops ambientales procedurales** (`native-code-core/src/backdrop.rs`,
+    `crates/native-code-gpui/src/backdrops.rs`): seis variantes monocromas y
+    tenues (`None`, `Grain`, `Starfield`, `Halftone`, `Topography`, `Mesh`)
+    generadas con PRNG propio y deterministas por seed de sesión. La geometría
+    se cuantiza por tamaño y se cachea en un `thread_local` acotado (16
+    entradas) para no regenerar por frame; el color sale del tema activo y el
+    velo sobre imagen de fondo combina intensidades (`combined_intensity`).
+    Contraste AA verificado sobre el píxel más fuerte para texto de cuerpo.
+    Se eligen en Settings → Appearance (miniaturas por variante + slider de
+    intensidad 0..100) y por hilo desde el menú Thread tools con override
+    persistido en la base (`inherit` o una variante concreta); un id guardado
+    desconocido no pinta nada.
+  - **Escala de texto del chat** (`chat_text_scale`, 90..130 % en pasos de 5):
+    afecta solo al transcript/contenido (medidas de prompt, markdown, bloques
+    de código y tareas) y se normaliza siempre a un paso válido; control en
+    Settings → Appearance y persistencia en preferencias.
+  - **Temas JSON exportables/importables** (`native-code-core/src/theme_file.rs`,
+    `settings/theme_file.rs`): documento versionado (`format`, `version`) con
+    tema, paleta del workspace, acento, tono/saturación/luz, paleta de diff,
+    backdrop e intensidad, escala de texto y fondo de chat; validación campo
+    a campo con errores legibles y rechazo sin mutar preferencias. Export e
+    import desde Settings → Appearance con diálogos nativos; `ThemeBackground`
+    describe ruta local, efecto, ámbito, opacidades y velo.
+  - **Velo del fondo del chat** (`chat_background_dim`, 0..100): control del
+    oscurecido de legibilidad sobre la imagen de fondo existente, editable y
+    exportable en el tema.
+  - Tests: `backdrop` (6: geometría por variante, cache acotada, compuesto de
+    anillos del mesh bajo el alfa base, función del velo, contraste AA) y
+    `theme_file` (4: round-trip, reset de fondo, paleta desconocida, rango
+    inválido) en core; backdrops/theme/preferencias/menú por hilo (13
+    dirigidos) y suite GPUI completa en GPUI. Sin atajos de teclado para la
+    escala de texto en esta fase.
+
 - **UI/UX OpenBot/MausBot-grade — fase P1: el chat aplica la fundación P0**
   (`nc/native-3330068428681804-…`): la columna centrada de 832 px
   (`theme::COLUMN`, compartida por transcript y composer), la burbuja de

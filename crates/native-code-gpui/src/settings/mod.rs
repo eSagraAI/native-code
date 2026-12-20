@@ -12,13 +12,16 @@ mod pages;
 mod palettes;
 mod preferences;
 mod skill_document;
+pub(crate) mod theme_file;
 pub(crate) use palettes::{PALETTES, palette};
 pub(crate) mod widgets;
 
 pub(crate) use keymap::apply as apply_keybindings;
 pub(crate) use model::Section;
 pub(crate) use pages::{ACCENTS, command_shortcut, swatch};
-pub(crate) use preferences::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
+pub(crate) use preferences::{
+    CHAT_TEXT_SCALE_PERCENTS, ModelChoice, Preferences, UI_SCALE_PERCENTS,
+};
 
 use crate::{
     input::{self, Input},
@@ -134,6 +137,10 @@ pub(crate) enum SettingsEvent {
     UnarchiveProject(String),
     DeleteProject(String),
     ChooseBackground,
+    /// Appearance's theme file actions: save the current theme as JSON, or
+    /// load and validate one.
+    ExportTheme,
+    ImportTheme,
     RemoveWorktree {
         cwd: String,
         path: String,
@@ -175,6 +182,8 @@ pub(crate) enum SliderKind {
     SidebarOpacity,
     BackgroundEmpty,
     BackgroundSession,
+    ChatBackdropIntensity,
+    ChatBackgroundDim,
 }
 impl SliderKind {
     fn id(self) -> &'static str {
@@ -185,6 +194,8 @@ impl SliderKind {
             SliderKind::SidebarOpacity => "sidebar-opacity",
             SliderKind::BackgroundEmpty => "background-empty",
             SliderKind::BackgroundSession => "background-session",
+            SliderKind::ChatBackdropIntensity => "chat-backdrop-intensity",
+            SliderKind::ChatBackgroundDim => "chat-background-dim",
         }
     }
     fn label(self) -> &'static str {
@@ -195,6 +206,8 @@ impl SliderKind {
             SliderKind::SidebarOpacity => "Sidebar opacity",
             SliderKind::BackgroundEmpty => "Empty chat background visibility",
             SliderKind::BackgroundSession => "Session background visibility",
+            SliderKind::ChatBackdropIntensity => "Chat backdrop intensity",
+            SliderKind::ChatBackgroundDim => "Chat background dim",
         }
     }
     fn range(self) -> (u32, u32) {
@@ -204,6 +217,7 @@ impl SliderKind {
             SliderKind::DarkLightness => (0, 30),
             SliderKind::SidebarOpacity => (15, 100),
             SliderKind::BackgroundEmpty | SliderKind::BackgroundSession => (5, 65),
+            SliderKind::ChatBackdropIntensity | SliderKind::ChatBackgroundDim => (0, 100),
         }
     }
     fn get(self, p: &Preferences) -> u32 {
@@ -214,6 +228,8 @@ impl SliderKind {
             SliderKind::SidebarOpacity => p.sidebar_opacity,
             SliderKind::BackgroundEmpty => p.chat_background_empty,
             SliderKind::BackgroundSession => p.chat_background_session,
+            SliderKind::ChatBackdropIntensity => p.chat_backdrop_intensity,
+            SliderKind::ChatBackgroundDim => p.chat_background_dim,
         }
     }
     fn set(self, p: &mut Preferences, value: u32) {
@@ -224,6 +240,8 @@ impl SliderKind {
             SliderKind::SidebarOpacity => p.sidebar_opacity = value,
             SliderKind::BackgroundEmpty => p.chat_background_empty = value,
             SliderKind::BackgroundSession => p.chat_background_session = value,
+            SliderKind::ChatBackdropIntensity => p.chat_backdrop_intensity = value,
+            SliderKind::ChatBackgroundDim => p.chat_background_dim = value,
         }
     }
 }

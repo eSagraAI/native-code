@@ -74,6 +74,21 @@ const TWEEN_LENGTH: std::time::Duration = std::time::Duration::from_millis(360);
 pub(crate) fn configure(p: &crate::settings::Preferences, system_light: bool) -> bool {
     configure_project(p, None, system_light, false)
 }
+
+/// Test helper: save the painted tokens and restore them on drop, so a test
+/// can configure themes without leaking into its neighbours.
+#[cfg(test)]
+pub(crate) fn configure_for_test() -> impl Drop {
+    struct Restore(Option<Tokens>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TOKENS.with(|tokens| *tokens.borrow_mut() = self.0);
+            TARGET.with(|target| *target.borrow_mut() = None);
+            TWEEN.set(None);
+        }
+    }
+    Restore(TOKENS.with(|tokens| *tokens.borrow()))
+}
 /// Paint with `project`'s colors in place of the app-wide ones. With
 /// `animate`, a change of colors blends from what is on screen; call again
 /// each frame while [`tweening`] so the blend advances. Returns whether the

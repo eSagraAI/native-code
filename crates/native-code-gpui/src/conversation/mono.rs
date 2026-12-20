@@ -699,6 +699,10 @@ impl Conversation {
                 .into_any_element()
         };
         self.attachment_drop_target("mono-chat", cx)
+            .when_some(self.background_dim_veil(cx), |d, veil| d.child(veil))
+            .when_some(self.ambient_backdrop(cx), |d, backdrop| {
+                d.child(backdrop)
+            })
             .capture_action(cx.listener(|this, _: &input::Paste, _, cx| {
                 if this.paste_attachments(cx) {
                     cx.stop_propagation();

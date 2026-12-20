@@ -719,6 +719,20 @@ pub(crate) fn body(
 ) -> AnyElement {
     body_selected(row, id, tone, fade, now, None, None)
 }
+
+/// [`body`] at the chat's text scale (1.0 keeps the base sizes). Only the
+/// transcript uses this; other surfaces keep the base sizes.
+pub(crate) fn body_scaled(
+    row: &MarkdownRow,
+    id: SharedString,
+    tone: Tone,
+    fade: Option<&crate::reveal::WordFades>,
+    now: Instant,
+    scale: f32,
+) -> AnyElement {
+    body_selected_scaled(row, id, tone, fade, now, None, None, scale)
+}
+
 pub(crate) fn body_selected(
     row: &MarkdownRow,
     id: SharedString,
@@ -727,6 +741,20 @@ pub(crate) fn body_selected(
     now: Instant,
     selection: Option<TextSelection>,
     prepared: Option<&PreparedRow>,
+) -> AnyElement {
+    body_selected_scaled(row, id, tone, fade, now, selection, prepared, 1.)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn body_selected_scaled(
+    row: &MarkdownRow,
+    id: SharedString,
+    tone: Tone,
+    fade: Option<&crate::reveal::WordFades>,
+    now: Instant,
+    selection: Option<TextSelection>,
+    prepared: Option<&PreparedRow>,
+    scale: f32,
 ) -> AnyElement {
     // Share one logical row across its styled fragments. Selection boundaries
     // then span inline code and formatting without scanning transcript history.
@@ -739,8 +767,8 @@ pub(crate) fn body_selected(
     let mut body = div()
         .w_full()
         .min_w_0()
-        .text_size(px(14.))
-        .line_height(px(24.));
+        .text_size(px(14. * scale))
+        .line_height(px(24. * scale));
     match &row.part {
         Part::Text { runs, heading } => {
             let mut runs = std::borrow::Cow::Borrowed(runs.as_slice());
@@ -752,13 +780,13 @@ pub(crate) fn body_selected(
             let heading = if tone == Tone::Work { 0 } else { *heading };
             if heading > 0 {
                 body = body
-                    .text_size(px(match heading {
+                    .text_size(px((match heading {
                         1 => 22.,
                         2 => 18.,
                         _ => 16.,
-                    }))
+                    }) * scale))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(if heading == 1 { 30. } else { 27. }));
+                    .line_height(px((if heading == 1 { 30. } else { 27. }) * scale));
             }
             body.child(inline_selected(
                 &runs,
@@ -767,12 +795,12 @@ pub(crate) fn body_selected(
                 fade,
                 now,
                 row.word_start,
-                match heading {
+                (match heading {
                     1 => 22.,
                     2 => 18.,
                     0 => 14.,
                     _ => 16.,
-                },
+                }) * scale,
                 selection,
                 prepared.and_then(|prepared| prepared.inline.as_ref()),
             ))
@@ -823,7 +851,7 @@ pub(crate) fn body_selected(
             .child(
                 div()
                     .w_full()
-                    .min_w(px(columns.len() as f32 * 160.))
+                    .min_w(px(columns.len() as f32 * 160. * scale))
                     .flex()
                     .flex_col()
                     .children(cells.iter().enumerate().map(|(ix, cells)| {
@@ -837,13 +865,13 @@ pub(crate) fn body_selected(
                                 let cell = cells.get(col).map(Vec::as_slice).unwrap_or_default();
                                 div()
                                     .w(px(*width))
-                                    .min_w(px(160.))
+                                    .min_w(px(160. * scale))
                                     .flex_grow(*width)
                                     .flex_shrink_1()
                                     .px(px(10.))
                                     .py_2()
-                                    .text_size(px(12.))
-                                    .line_height(px(18.))
+                                    .text_size(px(12. * scale))
+                                    .line_height(px(18. * scale))
                                     .when(*header && ix == 0, |d| {
                                         d.font_weight(FontWeight::SEMIBOLD)
                                     })
@@ -860,7 +888,7 @@ pub(crate) fn body_selected(
                                         None,
                                         now,
                                         0,
-                                        12.,
+                                        12. * scale,
                                         selection.as_ref().map(|selection| {
                                             selection.offset(table_offset(&row.part, ix, col))
                                         }),
@@ -890,6 +918,7 @@ pub(crate) fn code_lines(
 ) -> Div {
     code_lines_selected(fence, range, highlighted, query, current, None)
 }
+
 pub(crate) fn code_lines_selected(
     fence: &Fence,
     range: Range<usize>,
@@ -897,6 +926,19 @@ pub(crate) fn code_lines_selected(
     query: &str,
     current: bool,
     selection: Option<TextSelection>,
+) -> Div {
+    code_lines_selected_scaled(fence, range, highlighted, query, current, selection, 1.)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn code_lines_selected_scaled(
+    fence: &Fence,
+    range: Range<usize>,
+    highlighted: Option<&HighlightedDocument>,
+    query: &str,
+    current: bool,
+    selection: Option<TextSelection>,
+    scale: f32,
 ) -> Div {
     let selection = selection.map(|selection| {
         selection.with_text(
@@ -916,7 +958,7 @@ pub(crate) fn code_lines_selected(
         .max()
         .unwrap_or(0);
     div()
-        .w(px(longest as f32 * 7.3 + 48.))
+        .w(px((longest as f32 * 7.3 + 48.) * scale))
         .min_w_full()
         .flex()
         .flex_col()
@@ -954,17 +996,17 @@ pub(crate) fn code_lines_selected(
             div()
                 .flex()
                 .min_w_full()
-                .line_height(px(20.))
-                .text_size(px(12.))
+                .line_height(px(20. * scale))
+                .text_size(px(12. * scale))
                 .font_family(crate::fonts::mono())
                 .when(fence.numbered, |d| {
                     d.child(
                         div()
-                            .w(px(24.))
+                            .w(px(24. * scale))
                             .mr_2()
                             .flex_shrink_0()
                             .text_right()
-                            .text_size(px(10.))
+                            .text_size(px(10. * scale))
                             .text_color(content(0.35))
                             .child((ix + fence.start_line).to_string()),
                     )

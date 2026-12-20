@@ -989,12 +989,13 @@ fn markdown_text(
         let rendered = if let markdown::Part::Code { fence, lines } = &row.part {
             view.code(fence.clone(), lines.clone(), fence.key as usize, cx)
         } else {
-            markdown::body(
+            markdown::body_scaled(
                 &row,
                 format!("agent-md:{identity}:{index}").into(),
                 tone,
                 None,
                 Instant::now(),
+                view.text_scale,
             )
         };
         body = body.child(

@@ -16,6 +16,54 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## UI/UX OpenBot/MausBot-grade — fase P2: delight visual (2026-12-20)
+
+Sobre `dev` (`a6a42c5`, con P0 y P1 integradas): backdrops ambientales
+procedurales, escala de texto del chat, temas JSON exportables/importables y
+velo configurable para el fondo del chat.
+
+**Cambios.**
+- `crates/native-code-core/src/backdrop.rs` + `backdrops.rs` (GPUI): seis
+  backdrops deterministas (`None`, `Grain`, `Starfield`, `Halftone`,
+  `Topography`, `Mesh`), geometría generada una vez y cacheada por variante,
+  seed y tamaño cuantizado (16 entradas, `thread_local`), pintada con el token
+  de contenido del tema; override por hilo persistido en la base y elegido en
+  Thread tools (`inherit` o una variante); visionado previo en Settings.
+- `settings/preferences.rs` + `pages/appearance.rs`: `chat_backdrop`,
+  `chat_backdrop_intensity` (0..100), `chat_text_scale` (90..130 en pasos de
+  5, normalizado) y `chat_background_dim` (0..100) con sus controles.
+- `crates/native-code-core/src/theme_file.rs` + `settings/theme_file.rs` +
+  `shell/settings.rs`: tema JSON versionado con validación campo a campo,
+  Export/Import por diálogos nativos, rechazo legible sin mutar preferencias
+  y round-trip cubierto.
+- `transcript/measurements.rs`, `transcript/tasks.rs` y `markdown.rs` aplican
+  la escala de texto del chat (solo transcript/contenido).
+
+**Correcciones de la revisión (cierre del hilo tras timeout de Mistral Vibe).**
+- Eliminado código muerto (`code_lines_scaled` en `markdown.rs`,
+  `mesh_center_alpha` pasa a `#[cfg(test)]` en `backdrops.rs`) que rompía
+  Clippy estricto por `dead_code`.
+- Clippy estricto: `is_multiple_of` en `theme_file.rs` (core), alias de tipo
+  para el mapa de la caché en `backdrops.rs`, `.into()` redundante en
+  `settings/theme_file.rs` y literales `Preferences { ..Default::default() }`
+  en tres tests en lugar de `Default` + asignaciones.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.0):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (tras quitar el código muerto). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0). |
+| Tests core dirigidos | `cargo test … -p native-code-core --profile native-dev -- backdrop theme_file` | **OK** — 10 passed, 0 failed. |
+| Tests GPUI dirigidos | `cargo test … -p native-code-gpui --profile native-dev -- backdrop chat_delight_tests theme_file` | **OK** — 13 passed, 0 failed. |
+| Suite GPUI completa | `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev` | **OK** — 986 passed, 0 failed (+ 3 passed del segundo binario de tests). |
+
+No se ejecutaron `npm run check` completo ni prueba visual interactiva; los
+atajos `Ctrl+=/-/0` para la escala de texto no se implementaron en esta fase
+(la escala se cambia en Settings → Appearance). No se tocaron backend de
+email/vault/sandbox ni la navegación.
+
 ## UI/UX OpenBot/MausBot-grade — fase P1: chat premium (2026-12-20)
 
 Sobre `dev` (`5699ddd`, con P0 ya integrada): el chat aplica la fundación visual
