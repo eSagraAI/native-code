@@ -365,6 +365,21 @@ de pensamiento (`configOptions.thinking`), elicitación de formulario para
 
 ## Presentación del transcript
 
+- **Fase P3 (UI OpenBot/MausBot-grade — avatares Bloub)**: los avatares de
+  Bots son un port nativo de Bloub. `crates/native-code-core/src/bloub.rs`
+  (sin dependencias) modela las 14 formas planas como perfiles radiales de 64
+  muestras (morphing por interpolación), las 16 expresiones, la proyección de
+  mirada 3D→2D, los estados `FlatState`/`PlushState` con su muestreo de pose,
+  los 6 personajes plush y la rampa de tinte gris→color;
+  `project_appearance::resolve_mascot_id` resuelve ids heredados/Bloub y la
+  expresión opcional `~`. `crates/native-code-gpui/src/monos/avatar.rs` pinta
+  el contorno vectorial y los ojos en cápsulas (plano) o las texturas WebP
+  reales embebidas desde `assets/bloub/` (plush, con `image` webp+png y
+  `smallvec`), con insignia de notificación, dots/Z y animaciones guiadas por
+  el reloj `pulse` (respeta `reduce_motion`). Los estados del Bot (idle,
+  thinking, working, waiting, blocked, done) se mapean a estados Bloub.
+  `monos/panels.rs` añade el selector con vista previa en vivo; el antiguo
+  generador `scripts/bot-avatars`/`assets/bots` y `bot_assets.rs` se retiraron.
 - **Fase P2 (UI OpenBot/MausBot-grade — delight visual)**:
   `crates/native-code-core/src/backdrop.rs` define los backdrops ambientales
   procedurales (`BackdropKind`: None/Grain/Starfield/Halftone/Topography/Mesh)

@@ -9,6 +9,35 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **UI/UX OpenBot/MausBot-grade — fase P3: mascotas Bloub-grade (plush +
+  planas) para los Bots** (`nc/native-6584049995024791-…`):
+  - **Port nativo de Bloub** (MIT; Copyright (c) 2026 Jérémy Perret / MeowSora;
+    adapta Bloub v0.7.0) sin webview, React ni runtime JS:
+    `crates/native-code-core/src/bloub.rs` con las 14 formas planas como
+    perfiles radiales de 64 muestras con morphing, 16 expresiones, proyección
+    de mirada 3D→2D, estados planos/plush con muestreo de pose, los 6
+    personajes plush (nexo, vita, cloe, malu, yoshi, fred) y la rampa de tinte
+    gris→color; 38 tests.
+  - **Render GPUI nativo** (`monos/avatar.rs`, `monos/bloub_assets.rs`): plush
+    con las 6 texturas WebP reales embebidas (768×768, tintadas por color del
+    Bot; `image` con feature `webp`), ojos vectoriales en cápsulas, contornos
+    SVG generados para las formas planas, insignia de notificación, dots de
+    pensamiento, `Z` de dormir y animaciones con el reloj `pulse` respetando
+    `reduce_motion`; estados del Bot mapeados a estados Bloub. Los 45 archivos
+    WebP de Bloub (3 MB) viven en `crates/native-code-gpui/assets/bloub/` con
+    `docs/licenses/LICENSE-BLOUB-MIT`.
+  - **Selector y compatibilidad**: `monos/panels.rs` añade filas Bloub con
+    vista previa en vivo (personajes, formas y expresiones) sobre el selector
+    existente; `project_appearance::resolve_mascot_id` resuelve ids heredados
+    y actuales (`invader`, `robot`, `skull`, mascotas existentes, etc.) a una
+    forma/personaje Bloub determinista y conserva expresión opcional `~`;
+    `Mono::normalize` lo usa. `bot_assets.rs`, `assets/bots/`,
+    `scripts/bot-avatars/` y `LICENSE-OPEN-BOT-AVATAR-MIT` se retiraron al
+    quedar obsoletos; `check-repo` exige ahora `bloub_assets.rs`,
+    `assets/bloub/nexo-body.webp` y `LICENSE-BLOUB-MIT`.
+  - Tests: core `bloub` 38/38; GPUI `bloub`/`avatar`/`mono` 144/144; suite
+    GPUI completa y Clippy estricto en verde (ver `docs/VERIFICATION.md`).
+
 - **UI/UX OpenBot/MausBot-grade — fase P2: delight visual en el chat**
   (`nc/native-7034006530963525-…`):
   - **Backdrops ambientales procedurales** (`native-code-core/src/backdrop.rs`,

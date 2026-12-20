@@ -13,7 +13,6 @@
     "check:scripts": "node scripts/check.mjs --scripts-only",
     "check:repo": "node scripts/check-repo.mjs",
     "branding": "node scripts/generate-branding.mjs",
-    "bots": "node scripts/bot-avatars/generate.mjs",
     "editor:build": "node scripts/editor-tools/build.mjs",
     "editor:check": "node scripts/editor-tools/check.mjs",
     "gpui:check": "node scripts/gpui-fork/check.mjs",

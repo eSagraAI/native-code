@@ -223,9 +223,8 @@ impl Mono {
     }
     pub fn normalize(&mut self) {
         self.name = self.name.trim().chars().take(40).collect();
-        self.mascot = crate::project_appearance::resolve_mascot(&self.mascot)
-            .unwrap_or(MASCOTS[0])
-            .into();
+        self.mascot = crate::project_appearance::resolve_mascot_id(&self.mascot)
+            .unwrap_or_else(|| MASCOTS[0].into());
         if self.color > 0xffffff {
             self.color = COLORS_MONO[0];
         }
