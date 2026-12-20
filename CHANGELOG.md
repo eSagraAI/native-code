@@ -7,6 +7,20 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Corregido
+
+- **Navegador integrado bloqueado por un Edge headless huérfano**
+  (`native-code-core/src/browser/launch.rs`): tras un cierre abrupto de la app o
+  de los tests, el motor headless quedaba vivo reteniendo el perfil aislado y
+  los siguientes arranques fallaban con `Edge exited during startup` (código 21
+  / perfil bloqueado). Ahora el lanzamiento escribe `browser.pid`, asigna el
+  proceso a un Job Object de Windows con `KILL_ON_JOB_CLOSE` (el motor muere al
+  morir la app), y al arrancar o tras un fallo reclama el perfil matando solo
+  los procesos cuya línea de comandos usa exactamente `--user-data-dir=<perfil>`
+  antes de reintentar. Mensaje de error explícito cuando el perfil está
+  bloqueado. Tests nuevos para el escaneo de procesos, `browser.pid` y
+  recuperación real de un motor huérfano.
+
 ## [0.2.0] - 2026-12-20
 
 ### Añadido

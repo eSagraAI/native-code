@@ -62,7 +62,7 @@ keyring = { version = "3.6", default-features = false, features = ["windows-nati
 rusty-leveldb = "1"
 tempfile = "3"
 # DPAPI (CryptProtectData/CryptUnprotectData) wraps the vault master key.
-windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 # Exercise WebView2 storage fixtures on Linux and macOS too.
 [target.'cfg(not(windows))'.dev-dependencies]
