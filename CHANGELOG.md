@@ -9,6 +9,30 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Rendimiento y consumo: hub de bridges estable, TTFT, autocompact y coste**
+  (`nc/native-6601369335883396-1797730157180`):
+  - **Turn hub por proceso** (`turn_hub.rs`): un único listener loopback y
+    credenciales estables por sesión para los bridges de capacidad por turno
+    (`browser_bridge` migrado; puerta de turno activo y generación para que el
+    drop de un turno viejo no apague el nuevo). El endpoint/token ya no rotan
+    cada turno, así el entorno del proveedor no cambia entre turnos de la misma
+    sesión (clave del pool parked estable).
+  - **Arranque en caliente**: `run_operation` consulta el pool parked antes de
+    ensamblar el comando de lanzamiento (cuenta, bridges, system prompt,
+    mcp-config se evitan en un acierto caliente); el primer texto del turno se
+    emite sin esperar al siguiente tick de recepción (menos latencia de TTFT en
+    Windows).
+  - **Autocompact** (`context.rs`): `CompactionPolicy` por tipo de proveedor
+    (enter/exit de histéresis, turnos mínimos y backoff de fallos) y
+    `Autocompact` como máquina de estados persistible (`observe`, decisión
+    `Compact` nativa o `Rotate`, `record_attempt`); `estimate_tokens` (≈4
+    chars/token) y `format_tokens` como respaldo/representación de uso.
+  - **Pruebas de rendimiento** (`provider/perf_probes.rs`): probes de tiempos
+    del camino de envío sin red real (no aserciones), fixtures de proveedor
+    (`provider/test_support.rs`, `python_fixture`); tests de la máquina de
+    autocompact y de compactación nativa end-to-end en `provider/compaction.rs`.
+  - Limpiados scripts one-off de migración con rutas locales (no versionados).
+
 - **Email: rendimiento, imágenes, avatares y diseño premium** (`nc/email-perf`):
   - **Rendimiento**: pool de conexiones IMAP reutilizable (el primer `fetch_body`
     paga el handshake TCP+TLS+LOGIN; los siguientes reutilizan la sesión viva

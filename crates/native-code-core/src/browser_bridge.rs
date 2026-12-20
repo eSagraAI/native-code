@@ -1,19 +1,19 @@
-//! Ephemeral per-turn capability for the integrated browser. Providers get MCP
-//! stdio (`native-code browser-mcp`) and a CLI (`native-code browser ...`); both
-//! forward requests to the app process over a loopback capability socket.
+//! Per-turn capability for the integrated browser on a process-wide hub
+//! (`crate::turn_hub`): the loopback endpoint and the session token are stable
+//! across turns, so a warm provider process keeps a valid MCP config and the
+//! parked-pool key stops changing every turn. Providers get MCP stdio
+//! (`native-code browser-mcp`) and a CLI (`native-code browser ...`); both forward
+//! requests to the app process over the loopback capability socket. Without an
+//! active turn the hub rejects calls, as the ephemeral listener did before.
 use crate::browser;
+use crate::turn_hub::TurnHub;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
-    },
-    thread,
+    net::{SocketAddr, TcpStream},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -66,85 +66,55 @@ struct Reply {
 }
 
 pub struct Server {
-    endpoint: String,
-    secret: Arc<String>,
+    hub: Arc<TurnHub>,
     session: i64,
-    stop: Arc<AtomicBool>,
+    generation: u64,
 }
 
 impl Drop for Server {
+    /// Fin de turno: se cierra la puerta de la sesión, pero el listener del hub
+    /// vive hasta el cierre del proceso (como visual_bridge).
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect(&self.endpoint);
+        self.hub.detach(self.session, self.generation);
     }
 }
 
+static HUB: OnceLock<Mutex<Option<Arc<TurnHub>>>> = OnceLock::new();
+
+fn serve_connection(stream: TcpStream, hub: &Arc<TurnHub>) {
+    let _ = serve(stream, hub);
+}
+
 impl Server {
-    /// Starts the capability listener with the default handler, which executes
-    /// tools against the shared browser service in this process.
+    /// Starts the turn's capability on the process-wide hub with the default
+    /// handler, which executes tools against the shared browser service.
     pub fn start(session: i64) -> Result<Self, String> {
         Self::start_with(session, Arc::new(browser::execute_tool))
     }
 
     pub fn start_with(session: i64, handler: Handler) -> Result<Self, String> {
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let endpoint = listener
-            .local_addr()
-            .map_err(|e| e.to_string())?
-            .to_string();
-        let secret = Arc::new(format!(
-            "{:032x}{}",
-            rand::random::<u128>(),
-            crate::mono::new_id()
-        ));
-        let stop = Arc::new(AtomicBool::new(false));
-        let connections = Arc::new(AtomicUsize::new(0));
-        let owner = stop.clone();
-        let key = secret.clone();
-        thread::Builder::new()
-            .name("nc-browser-bridge".into())
-            .spawn(move || {
-                while !owner.load(Ordering::Acquire) {
-                    match listener.accept() {
-                        Ok(_) if owner.load(Ordering::Acquire) => break,
-                        Ok((stream, _)) => {
-                            if connections.fetch_add(1, Ordering::Relaxed) >= 24 {
-                                connections.fetch_sub(1, Ordering::Relaxed);
-                                continue;
-                            }
-                            let key = key.clone();
-                            let handler = handler.clone();
-                            let connections = connections.clone();
-                            let _ = thread::Builder::new().name("nc-browser-call".into()).spawn(
-                                move || {
-                                    let _ = serve(stream, session, &key, &handler);
-                                    connections.fetch_sub(1, Ordering::Relaxed);
-                                },
-                            );
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(_) => break,
-                    }
-                }
-            })
-            .map_err(|e| format!("Cannot start the browser bridge: {e}"))?;
+        let hub = TurnHub::get(&HUB, "browser", 24, serve_connection)?;
+        let generation = hub.attach(session, handler)?;
         Ok(Self {
-            endpoint,
-            secret,
+            hub,
             session,
-            stop,
+            generation,
         })
     }
 
     pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        self.hub.endpoint()
     }
 
-    /// Environment inherited by the provider child for this turn.
+    /// Environment inherited by the provider child for this turn. Endpoint and
+    /// token are stable across turns of the same session.
     pub fn environment(&self, executable: &std::path::Path) -> HashMap<String, String> {
         HashMap::from([
-            (ENV_ENDPOINT.into(), self.endpoint.clone()),
-            (ENV_TOKEN.into(), token(&self.secret, self.session)),
+            (ENV_ENDPOINT.into(), self.hub.endpoint().to_owned()),
+            (
+                ENV_TOKEN.into(),
+                self.hub.token(self.session).unwrap_or_default(),
+            ),
             (ENV_SESSION.into(), self.session.to_string()),
             (
                 ENV_EXECUTABLE.into(),
@@ -154,27 +124,7 @@ impl Server {
     }
 }
 
-fn token(secret: &str, session: i64) -> String {
-    Sha256::digest(format!("{secret}:{session}").as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |diff, (x, y)| diff | (x ^ y))
-            == 0
-}
-
-fn serve(
-    mut stream: TcpStream,
-    session: i64,
-    secret: &str,
-    handler: &Handler,
-) -> Result<(), String> {
+fn serve(mut stream: TcpStream, hub: &Arc<TurnHub>) -> Result<(), String> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
     let mut line = String::new();
@@ -185,15 +135,18 @@ fn serve(
         return Err("Invalid browser request".into());
     }
     let wire: Wire = serde_json::from_str(&line).map_err(|_| "Invalid browser request")?;
-    let expected = token(secret, session);
-    if wire.session != session
-        || wire.request_id.is_empty()
+    if wire.request_id.is_empty()
         || wire.request_id.len() > 128
-        || !constant_time_eq(&wire.token, &expected)
         || wire.tool.is_empty()
         || wire.tool.len() > 80
     {
         return Err("Invalid browser capability".into());
+    }
+    let Some((handler, active)) = hub.authorize(wire.session, &wire.token) else {
+        return Err("Invalid browser capability".into());
+    };
+    if !active {
+        return Err("Browser capability requires an active session turn".into());
     }
     let arguments = if wire.arguments.is_null() {
         json!({})
