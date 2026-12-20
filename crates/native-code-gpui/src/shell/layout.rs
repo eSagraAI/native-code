@@ -275,6 +275,9 @@ impl Shell {
                 .min_h_0()
                 .flex()
                 .relative()
+                // The Focused layout's primary icon rail; the rounded branch
+                // is only reachable outside the classic layout.
+                .child(self.icon_rail(cx))
                 .when(sidebar_width > 0., |d| {
                     d.child(
                         // Keep the sidebar still beneath the moving card. Clip
@@ -284,7 +287,7 @@ impl Shell {
                             .id("sidebar-frame")
                             .debug_selector(|| "sidebar-frame".into())
                             .absolute()
-                            .left_0()
+                            .left(px(self.icon_rail_drawn_width()))
                             .top_0()
                             .w(px(sidebar_width))
                             .h_full()
@@ -302,7 +305,12 @@ impl Shell {
                             ),
                     )
                 })
-                .child(div().w(px(sidebar_width)).h_full().flex_shrink_0())
+                .child(
+                    // The icon rail above already takes its own flex width;
+                    // this spacer reserves only the absolutely-positioned
+                    // sidebar column beside it.
+                    div().w(px(sidebar_width)).h_full().flex_shrink_0(),
+                )
                 .child(
                     div()
                         .id("main-pane-frame")
@@ -393,6 +401,7 @@ impl Shell {
             .when(self.workspace.classic_layout, |d| {
                 d.child(self.project_rail_frame(cx))
             })
+            .when(!original, |d| d.child(self.icon_rail(cx)))
             .when(sidebar_width > 0., |d| {
                 d.child(
                     div()
@@ -710,7 +719,8 @@ impl Shell {
         .then(|| {
             // The classic sidebar owns its right rule; the inset workspace
             // owns the rule just beyond the sidebar's edge.
-            let border = self.project_rail_drawn_width()
+            let border = self.icon_rail_drawn_width()
+                + self.project_rail_drawn_width()
                 + self.workspace.sidebar_width
                 + if self.workspace.boxy_layout() {
                     -0.5

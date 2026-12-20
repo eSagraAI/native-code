@@ -12,6 +12,9 @@ mod file_panes;
 mod github_star;
 #[cfg(test)]
 mod hub_tests;
+mod icon_rail;
+#[cfg(test)]
+mod icon_rail_tests;
 mod idle_agents;
 #[cfg(test)]
 mod image_lightbox_tests;
@@ -779,7 +782,6 @@ pub(crate) struct Shell {
     focus: FocusHandle,
     sidebar_focus: FocusHandle,
     query: String,
-    sidebar_hover: Option<&'static str>,
     tab_hover: Option<i64>,
     /// The pinned deck at the strip's left edge: how far it has fanned out,
     /// and the card under the pointer.
@@ -1229,7 +1231,6 @@ impl Shell {
             focus: cx.focus_handle(),
             sidebar_focus: cx.focus_handle(),
             query: String::new(),
-            sidebar_hover: None,
             tab_hover: None,
             pin_fan: Default::default(),
             pin_deck: Default::default(),
@@ -3690,8 +3691,13 @@ impl Shell {
     /// The narrowest chat column the active tab would have, with or without
     /// the sidebar: each pane's share of the card, less its review.
     fn narrowest_chat(&self, sidebar: bool, cx: &App) -> f32 {
-        // The card's inset and border.
-        let mut main = self.viewport_width - 10. - self.project_rail_drawn_width();
+        // The card's inset and border, plus the chrome columns that always
+        // stand left of it: the Focused layout's icon rail and the classic
+        // project rail.
+        let mut main = self.viewport_width
+            - 10.
+            - self.icon_rail_drawn_width()
+            - self.project_rail_drawn_width();
         if sidebar && self.session_sidebar_available(cx) {
             main -= self.workspace.sidebar_width;
         }
@@ -5437,7 +5443,14 @@ impl Shell {
                 closed
             };
         }
-        closed + (self.workspace.sidebar_width.max(closed + 6.) - closed) * self.sidebar_fraction
+        // The Focused layout's icon rail heads the chrome, so the navigation
+        // overlay spans it plus the sidebar, keeping the arrows at the
+        // sidebar's edge and the title bar's tabs aligned with the body.
+        let rail = self.icon_rail_drawn_width();
+        let closed = closed + rail;
+        closed
+            + ((rail + self.workspace.sidebar_width).max(closed + 6.) - closed)
+                * self.sidebar_fraction
     }
     /// Classic: the strip's room before its tabs, wherever the navigation
     /// overhangs the sidebar.
@@ -7382,10 +7395,35 @@ impl Shell {
                         })
             })
             .collect();
+        // The unified column's Unread tab: only threads whose last turn
+        // finished while they were not being watched. Keyboard stepping
+        // reads this same list, so it follows the tab automatically.
+        if self.workspace.sidebar_unread_only && !self.workspace.classic_layout {
+            ids.retain(|id| self.unseen_finished.contains(id));
+        }
         ids.sort_by_key(|id| {
             std::cmp::Reverse((self.session_metadata(*id, cx).summary.updated_at, *id))
         });
         ids
+    }
+
+    /// Threads with an unseen finished turn plus Bots with unseen replies,
+    /// across every visible project: the Unread tab's badge. Whether the tab
+    /// is active or not, the count is the same unread set.
+    fn sidebar_unread_count(&self, cx: &App) -> usize {
+        let mut count = 0;
+        for path in self.unified_project_order() {
+            for id in self.sidebar_project_ids(&path, cx) {
+                if self.unseen_finished.contains(&id) {
+                    count += 1;
+                }
+            }
+        }
+        count
+            + self
+                .monos
+                .as_ref()
+                .map_or(0, |monos| monos.read(cx).unread_count(cx))
     }
     /// `Session: Previous/Next` opens the sidebar's neighbour of the active
     /// session; `in_tab` swaps it into the current tab instead.
@@ -7520,59 +7558,7 @@ impl Shell {
                         .size_full()
                         .flex()
                         .flex_col()
-                        .child(
-                            div()
-                                .h(px(39.))
-                                .flex_shrink_0()
-                                .px_3()
-                                .pb_px()
-                                .relative()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().flex_1())
-                                .when(self.workspace.sidebar_search_visible, |d| {
-                                    d.child(
-                                        icon_button("sidebar-search", "Search", "search")
-                                            .debug_selector(|| "sidebar-search-button".into())
-                                            .when(self.app_search.is_some(), |d| d.bg(content(0.1)))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                if this.app_search.is_some() {
-                                                    this.close_app_search(window, cx)
-                                                } else {
-                                                    this.focus_search(window, cx)
-                                                }
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    icon_button(
-                                        "sidebar-options",
-                                        "Sidebar options",
-                                        "more-horizontal",
-                                    )
-                                    .debug_selector(|| "sidebar-options".into())
-                                    .aria_expanded(self.menu_open(&MenuTarget::SidebarOptions))
-                                    .relative()
-                                    .child(self.sidebar_options_anchor.probe())
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            if this.menu_open(&MenuTarget::SidebarOptions) {
-                                                this.close_menu(cx);
-                                            } else {
-                                                this.open_menu(
-                                                    MenuTarget::SidebarOptions,
-                                                    Anchor::Slot(
-                                                        this.sidebar_options_anchor.clone(),
-                                                    ),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    )),
-                                ),
-                        )
+                        .child(self.unified_sidebar_header(cx))
                         .child(self.virtual_sidebar(cx))
                         .children(live_agents)
                         .child(self.app_update_footer(cx))
@@ -11520,11 +11506,14 @@ mod tests {
         // The toggle sits just past the traffic lights either way.
         assert_eq!(open_toggle.origin, closed_toggle.origin);
         assert_eq!(open_toggle.left(), px(TRAFFIC_LIGHTS));
+        // The Focused layout's icon rail heads the chrome, so the navigation
+        // overlay spans it plus the sidebar.
+        let rail = icon_rail::ICON_RAIL_WIDTH;
         // Open, history rides the sidebar's edge, inside its `pr-1.5`.
-        assert_eq!(open_forward.right(), px(width - 6.));
-        // Closed, it follows the toggle directly.
-        assert_eq!(closed_back.left(), closed_toggle.right());
-        assert_eq!(closed_forward.right(), px(TRAFFIC_LIGHTS + 72.));
+        assert_eq!(open_forward.right(), px(rail + width - 6.));
+        // Closed, it follows the toggle past the rail's width.
+        assert_eq!(closed_back.left(), closed_toggle.right() + px(rail));
+        assert_eq!(closed_forward.right(), px(rail + TRAFFIC_LIGHTS + 72.));
         // Fullscreen hides the native buttons, and the toggle takes their room.
         window
             .update(cx, |_, window, _| window.toggle_fullscreen())
@@ -11538,7 +11527,7 @@ mod tests {
         );
         assert_eq!(
             cx.debug_bounds("visit-forward").unwrap().right(),
-            px(NO_TRAFFIC_LIGHTS + 72.)
+            px(rail + NO_TRAFFIC_LIGHTS + 72.)
         );
     }
     #[gpui::test]
@@ -11558,14 +11547,20 @@ mod tests {
             window.update(cx, |shell, _, _| shell.peek_open()).unwrap()
         };
         assert!(cx.debug_bounds("sidebar-peek").is_none());
-        // The window's left edge peeks it out, below the title bar.
+        // The strip just past the icon rail peeks the column out, below the
+        // title bar; the rail's own left edge belongs to the rail.
+        let rail = icon_rail::ICON_RAIL_WIDTH;
         cx.simulate_mouse_move(gpui::point(px(2.), px(20.)), None, Default::default());
         assert!(!open(cx));
-        cx.simulate_mouse_move(gpui::point(px(2.), px(300.)), None, Default::default());
+        cx.simulate_mouse_move(
+            gpui::point(px(rail + 2.), px(300.)),
+            None,
+            Default::default(),
+        );
         cx.run_until_parked();
         assert!(open(cx));
         let panel = cx.debug_bounds("sidebar-peek").unwrap();
-        assert_eq!(panel.left(), px(6.));
+        assert_eq!(panel.left(), px(rail + 6.));
         assert_eq!(panel.top(), px(TITLE_BAR_HEIGHT));
         assert_eq!(panel.size.width, px(width));
         // Crossing onto the panel keeps it out; leaving it puts it away after
@@ -11628,7 +11623,11 @@ mod tests {
         let open = |cx: &mut gpui::VisualTestContext| {
             window.update(cx, |shell, _, _| shell.peek_open()).unwrap()
         };
-        cx.simulate_mouse_move(gpui::point(px(2.), px(300.)), None, Default::default());
+        cx.simulate_mouse_move(
+            gpui::point(px(icon_rail::ICON_RAIL_WIDTH + 2.), px(300.)),
+            None,
+            Default::default(),
+        );
         cx.run_until_parked();
         assert!(open(cx));
         assert!(cx.debug_bounds("sidebar-peek").is_some());
@@ -12029,7 +12028,7 @@ mod tests {
                 })
                 .unwrap();
             let (_, main, _) = frames(cx);
-            assert_eq!(main.left() == px(0.), !visible);
+            assert_eq!(main.left() == px(icon_rail::ICON_RAIL_WIDTH), !visible);
             assert_eq!(toggle(cx), open);
         }
         cx.update(|cx| cx.set_reduce_motion(false));
@@ -12111,7 +12110,9 @@ mod tests {
                             && q.bounds.size.height.0 == 32. * w.scale_factor()
                             && q.bounds.size.width.0
                                 > shell.workspace.sidebar_width / 2. * w.scale_factor()
-                            && q.bounds.right().0 < shell.workspace.sidebar_width * w.scale_factor()
+                            && q.bounds.right().0
+                                < (icon_rail::ICON_RAIL_WIDTH + shell.workspace.sidebar_width)
+                                    * w.scale_factor()
                     })
                     .expect("selected session has a painted background")
                     .bounds
@@ -12151,7 +12152,7 @@ mod tests {
                     visual.debug_bounds("toggle-sidebar").unwrap().origin,
                     toggle.origin
                 );
-                assert_eq!(content.left(), px(0.));
+                assert_eq!(content.left(), px(icon_rail::ICON_RAIL_WIDTH));
                 assert!((clip.right() - main.left()).abs() < px(1.));
                 window
                     .update(visual, |shell, w, _| {
@@ -12484,7 +12485,7 @@ mod tests {
         assert_eq!(copied, Some(original));
     }
     #[gpui::test]
-    fn sidebar_hover_updates_labels_without_rebuilding_the_chat(cx: &mut TestAppContext) {
+    fn icon_rail_hover_redraws_without_rebuilding_the_chat(cx: &mut TestAppContext) {
         let (window, _, active) = window(cx);
         let root = window.root(cx).unwrap();
         let transcript =
@@ -12492,23 +12493,15 @@ mod tests {
         let before = transcript.read_with(cx, |t, _| t.render_passes);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         let inbox = visual
-            .debug_bounds("sidebar-navigation-Inbox")
-            .expect("the Inbox row is laid out");
+            .debug_bounds("icon-rail-inbox")
+            .expect("the Inbox icon is laid out");
         let todos = visual
-            .debug_bounds("sidebar-navigation-To-dos")
-            .expect("the To-dos row is laid out");
+            .debug_bounds("icon-rail-todos")
+            .expect("the To-dos icon is laid out");
         visual.simulate_mouse_move(inbox.center(), None::<MouseButton>, Default::default());
         visual.run_until_parked();
-        assert_eq!(
-            root.read_with(visual, |s, _| s.sidebar_hover),
-            Some("Inbox")
-        );
         visual.simulate_mouse_move(todos.center(), None::<MouseButton>, Default::default());
         visual.run_until_parked();
-        assert_eq!(
-            root.read_with(visual, |s, _| s.sidebar_hover),
-            Some("To-dos")
-        );
         assert_eq!(transcript.read_with(visual, |t, _| t.render_passes), before);
     }
     #[gpui::test]
