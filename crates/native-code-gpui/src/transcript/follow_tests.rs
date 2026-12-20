@@ -2891,3 +2891,39 @@ fn live_streaming_shows_a_subtle_status_indicator_until_complete(cx: &mut TestAp
     render(window, cx);
     assert!(visual.debug_bounds("streaming-indicator-1").is_none());
 }
+
+#[gpui::test]
+fn idle_compaction_markers_never_render_as_notices(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat_mode(cx, false);
+    window
+        .update(cx, |view, _, cx| {
+            let marker = serde_json::to_string(&native_code_core::transcript::Interjection {
+                text: "Shaken [cold] · 243K → 233K tokens".into(),
+                custom_type: "idle-compaction-marker".into(),
+                severity: None,
+            })
+            .unwrap();
+            let job = serde_json::to_string(&native_code_core::transcript::Interjection {
+                text: "Background job build (cargo build) has completed.".into(),
+                custom_type: "async-result".into(),
+                severity: None,
+            })
+            .unwrap();
+            view.patch(
+                0,
+                vec![row("interjection", &marker), row("interjection", &job)],
+                cx,
+            );
+            let shown: Vec<_> = view
+                .rows
+                .iter()
+                .filter_map(|row| match &row.body {
+                    Body::Interjection(note) => Some(note.custom_type.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shown, vec!["async-result".to_string()]);
+        })
+        .unwrap();
+}

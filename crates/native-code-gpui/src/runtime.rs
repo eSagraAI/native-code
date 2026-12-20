@@ -950,17 +950,20 @@ fn run_turn_using(
                             custom_type,
                             severity,
                         } => {
-                            let note = native_code_core::transcript::Interjection {
-                                text,
-                                custom_type,
-                                severity,
-                            };
-                            let at = transcript.begin("interjection");
-                            transcript
-                                .append(&serde_json::to_string(&note).map_err(|e| e.to_string())?);
-                            start = start.min(at);
-                            pending.changed(at);
-                            boundary = true;
+                            if !native_code_core::transcript::hidden_marker(&custom_type) {
+                                let note = native_code_core::transcript::Interjection {
+                                    text,
+                                    custom_type,
+                                    severity,
+                                };
+                                let at = transcript.begin("interjection");
+                                transcript.append(
+                                    &serde_json::to_string(&note).map_err(|e| e.to_string())?,
+                                );
+                                start = start.min(at);
+                                pending.changed(at);
+                                boundary = true;
+                            }
                         }
                         Event::Metrics(reading) => {
                             if let Some((_, info)) = &mut turn_receipt {

@@ -175,6 +175,10 @@ enum Body {
         active: bool,
         /// Reasoning and tool rows folded under this header.
         steps: usize,
+        /// Steps that already finished out of `steps`.
+        done: usize,
+        /// Steps that ended in failure or cancellation.
+        failed: usize,
     },
     WorkLine {
         turn: usize,
@@ -2207,6 +2211,33 @@ impl TranscriptView {
         }
         cx.notify();
     }
+    /// The live tool's own words for what it is doing, so the streaming
+    /// indicator names the running call instead of saying "Working…".
+    fn running_tool_label(&self) -> String {
+        let turn = self
+            .source
+            .iter()
+            .rposition(Row::is_prompt)
+            .map_or(0, |at| at + 1);
+        let tool = self
+            .source
+            .iter()
+            .skip(turn)
+            .rev()
+            .find(|row| row.first && row.role == "tool")
+            .and_then(|row| serde_json::from_str::<ToolCall>(&row.text).ok());
+        match tool {
+            Some(call) if call.state == ToolState::Running => {
+                let status = tool_status(&call);
+                if status.ends_with('…') {
+                    status
+                } else {
+                    format!("{status}…")
+                }
+            }
+            _ => "Working…".to_string(),
+        }
+    }
     fn response_actions(
         &mut self,
         turn: usize,
@@ -2231,9 +2262,10 @@ impl TranscriptView {
                 .find(|row| row.first)
                 .map(|row| row.role.as_str());
             let label = match latest {
-                Some("assistant") => "Streaming…",
-                Some("reasoning") => "Thinking…",
-                _ => "Working…",
+                Some("assistant") => "Streaming…".to_string(),
+                Some("reasoning") => "Thinking…".to_string(),
+                Some("tool") => self.running_tool_label(),
+                _ => "Working…".to_string(),
             };
             let spinner = (!cx.reduce_motion()).then(|| {
                 crate::session_mark::spinner(
@@ -3094,15 +3126,29 @@ impl TranscriptView {
                 }
             }
         }
-        // React pins on a change to lastUserId, including an accepted steer
-        // inside the current provider turn. Continuation rows and replayed
-        // snapshots must not move the anchor or resume following the tail.
+        // A fresh prompt takes the top anchor, so its reply opens under it.
+        // An accepted steer joins the running provider turn instead: it reads
+        // below what was already said there and never replaces that anchor.
+        // Replayed snapshots must not move the anchor or resume following.
+        let steer = (known..self.source.len())
+            .rfind(|&ix| self.source[ix].first && self.source[ix].is_prompt())
+            .filter(|&prompt| {
+                let turn = (prompt + 1..self.source.len())
+                    .find(|&at| self.source[at].first)
+                    .unwrap_or(self.source.len());
+                self.turns
+                    .get(&turn)
+                    .and_then(|info| info.joined_turn)
+                    .is_some_and(|root| root < turn)
+            });
         if self.streaming
             && !self.mono
             && let Some(prompt) = (known..self.source.len())
                 .rfind(|&ix| self.source[ix].first && self.source[ix].is_prompt())
         {
-            self.anchor_turn = self.anchor_prompts.then_some(prompt);
+            if steer != Some(prompt) {
+                self.anchor_turn = self.anchor_prompts.then_some(prompt);
+            }
             // React's ordinary transcript introduces a sent prompt itself.
             // Start a fresh follow baseline instead of adding a second glide.
             self.follow = Follow::default();
@@ -3541,6 +3587,16 @@ impl TranscriptView {
                 } else {
                     crate::activity::summary(&group.calls, active)
                 };
+                let done = group
+                    .calls
+                    .iter()
+                    .filter(|call| call.state != ToolState::Running)
+                    .count();
+                let failed = group
+                    .calls
+                    .iter()
+                    .filter(|call| matches!(call.state, ToolState::Failed | ToolState::Cancelled))
+                    .count();
                 self.rows.push(UiRow {
                     key: (0, 0),
                     body: Body::Phase {
@@ -3549,6 +3605,8 @@ impl TranscriptView {
                         icon,
                         active,
                         steps: group.steps,
+                        done,
+                        failed,
                     },
                     message,
                     first: false,
@@ -3565,7 +3623,10 @@ impl TranscriptView {
                     self.seen_steps.insert(at);
                 }
             } else if role == "interjection" {
-                if let Ok(note) = serde_json::from_str(&text) {
+                if let Ok(note) =
+                    serde_json::from_str::<native_code_core::transcript::Interjection>(&text)
+                    && !note.is_hidden_marker()
+                {
                     self.rows.push(UiRow {
                         key: (0, 0),
                         body: Body::Interjection(note),
@@ -5109,6 +5170,8 @@ impl TranscriptView {
                 icon: glyph,
                 active,
                 steps,
+                done,
+                failed,
             } => {
                 let open = self
                     .phases
@@ -5172,12 +5235,43 @@ impl TranscriptView {
                             div().child(title).into_any_element()
                         },
                     ))
-                    // A compact count of the folded steps beside the summary.
-                    .when(steps > 1, |d| {
+                    // Progress while the steps run, the total once they settle,
+                    // and a failure count whenever a step did not succeed.
+                    .when(steps > 1 || failed > 0, |d| {
                         d.child(
                             div()
-                                .debug_selector(|| "phase-steps".into())
-                                .child(crate::primitives::chip(format!("{steps} steps"))),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .flex_shrink_0()
+                                .when(failed > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .debug_selector(|| "phase-failed".into())
+                                            .h(px(18.))
+                                            .px(px(8.))
+                                            .rounded_full()
+                                            .bg(crate::theme::status_fail().opacity(0.14))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(11.))
+                                            .text_color(crate::theme::status_fail())
+                                            .child(if failed == 1 {
+                                                "Failed".into()
+                                            } else {
+                                                format!("{failed} failed")
+                                            }),
+                                    )
+                                })
+                                .when(steps > 1, |d| {
+                                    d.child(div().debug_selector(|| "phase-steps".into()).child(
+                                        crate::primitives::chip(if active {
+                                            format!("{done}/{steps}")
+                                        } else {
+                                            format!("{steps} steps")
+                                        }),
+                                    ))
+                                }),
                         )
                     })
                     .hover(|s| s.text_color(content(0.8)))
@@ -7564,9 +7658,7 @@ mod scroll_tests {
     }
 
     #[gpui::test]
-    fn steered_prompts_take_the_top_anchor_without_restarting_the_provider_turn(
-        cx: &mut TestAppContext,
-    ) {
+    fn steered_prompts_read_in_flow_without_stealing_the_top_anchor(cx: &mut TestAppContext) {
         let window = cx.update(|cx| {
             cx.open_window(
                 WindowOptions {
@@ -7623,25 +7715,32 @@ mod scroll_tests {
                         view.live_start, 2,
                         "steering keeps the provider turn running"
                     );
-                    assert_eq!(view.anchor_turn, Some(start));
-                    assert_eq!(view.prompt_rise.map(|(at, _)| at), Some(start));
+                    assert_eq!(
+                        view.anchor_turn,
+                        Some(2),
+                        "a steer never replaces the prompt that opened the turn"
+                    );
+                    assert!(
+                        view.prompt_rise.is_none(),
+                        "a steer reads in flow, without a prompt rise"
+                    );
                     assert!(view.list.is_following_tail());
                     assert!(!view.show_jump);
                     settle(view, cx);
-                })
-                .unwrap();
-            cx.refresh().unwrap();
-            cx.run_until_parked();
-            window
-                .update(cx, |view, window, cx| {
-                    let prompt = view.messages.iter().find(|m| m.start == start).unwrap();
-                    let bounds = view.list.bounds_for_item(prompt.display_start).unwrap();
+                    let earlier = view
+                        .rows
+                        .iter()
+                        .position(|row| row.key.0 == start - 1)
+                        .expect("the assistant row before the steer");
+                    let steer = view
+                        .rows
+                        .iter()
+                        .position(|row| row.key.0 == start)
+                        .expect("the steered prompt");
                     assert!(
-                        (bounds.top() - view.viewport.top()).abs() < px(1.),
-                        "each accepted steer must replace the previous prompt's top anchor"
+                        earlier < steer,
+                        "the steer reads below the reply that was already there"
                     );
-                    window.resize(size(px(700.), px(760.)));
-                    cx.notify();
                 })
                 .unwrap();
             cx.refresh().unwrap();
@@ -7650,9 +7749,6 @@ mod scroll_tests {
 
         window
             .update(cx, |view, _, cx| {
-                let prompt = view.messages.iter().find(|m| m.start == 7).unwrap();
-                let bounds = view.list.bounds_for_item(prompt.display_start).unwrap();
-                assert!((bounds.top() - view.viewport.top()).abs() < px(1.));
                 view.list.scroll_by(px(-100.));
                 let offset = view.list.logical_scroll_top();
                 view.patch(0, view.source.clone(), cx);
