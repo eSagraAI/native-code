@@ -34,6 +34,7 @@ pub(super) fn mono_view(mono: &Mono) -> Value {
     json!({
         "id": mono.id,
         "name": mono.name,
+        "role": mono.role,
         "label": mono.label(),
         "mascot": mono.mascot,
         "color": format!("#{:06x}", mono.color),
@@ -66,6 +67,13 @@ pub(super) fn apply_mono_fields(
 ) -> Result<(), String> {
     if let Some(name) = input.get("name").and_then(Value::as_str) {
         mono.name = name.trim().chars().take(40).collect();
+    }
+    if let Some(role) = input.get("role").and_then(Value::as_str) {
+        mono.role = role
+            .trim()
+            .chars()
+            .take(native_code_core::mono::MAX_ROLE_CHARS)
+            .collect();
     }
     if let Some(mascot) = input.get("mascot").and_then(Value::as_str) {
         mono.mascot = native_code_core::project_appearance::resolve_mascot(mascot)

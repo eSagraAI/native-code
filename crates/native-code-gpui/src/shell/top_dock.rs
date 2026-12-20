@@ -41,14 +41,14 @@ const EMERALD: u32 = 0x34d399;
 
 /// One Bot's line in the dock: who it is and what it is doing right now.
 #[derive(Clone)]
-pub(super) struct DockBot {
-    pub(super) id: String,
+pub(crate) struct DockBot {
+    pub(crate) id: String,
     pub(super) label: String,
     mascot: String,
     color: u32,
     /// The chat's `bot_state`, upgraded to `working` when a session it started
     /// is still busy.
-    pub(super) state: &'static str,
+    pub(crate) state: &'static str,
     /// Finished answers the user has not opened yet.
     unread: usize,
 }
@@ -59,7 +59,7 @@ pub(super) fn bot_busy(state: &str) -> bool {
 }
 
 /// The dock's word for a Bot state.
-fn bot_word(state: &str) -> &'static str {
+pub(crate) fn bot_word(state: &str) -> &'static str {
     match state {
         "thinking" => "Thinking",
         "working" => "Working",
@@ -1739,8 +1739,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// Send a quick message to a Bot from the dock.
-    pub(super) fn dock_send_bot(
+    /// Send a quick message to a Bot from the dock, then land in its
+    /// conversation so the message and its answer stream live in view.
+    pub(crate) fn dock_send_bot(
         &mut self,
         target: &str,
         text: String,
@@ -1749,7 +1750,33 @@ impl Shell {
         let Some(monos) = self.monos.clone() else {
             return Err("No Bot to message yet".into());
         };
-        monos.update(cx, |monos, cx| monos.dock_send(target, text, cx))
+        monos.update(cx, |monos, cx| monos.dock_send(target, text, cx))?;
+        self.dock_land_bot(target, cx);
+        Ok(())
+    }
+
+    /// Bring the main window forward and open a Bot's conversation, the way
+    /// `dock_open_thread` does for a plain thread.
+    pub(super) fn dock_land_bot(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(handle) = self.window_handle else {
+            return;
+        };
+        let entity = cx.entity();
+        let id = id.to_owned();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                #[cfg(windows)]
+                crate::tray::show(window);
+                entity.update(cx, |shell, cx| {
+                    if let Some(monos) = shell.monos.clone() {
+                        monos.update(cx, |monos, cx| monos.open(&id, window, cx));
+                    }
+                    shell.invalidate_chrome(cx);
+                    shell.window_visible = true;
+                    cx.notify();
+                });
+            });
+        });
     }
 
     /// Open (or raise) a Bot's floating conversation from the dock.
@@ -1771,7 +1798,7 @@ impl Shell {
 
     /// The Bots the dock lists: their own chat's state, upgraded when a session
     /// the Bot started is still running, as its dashboard does.
-    pub(super) fn dock_bots(&self, cx: &App) -> Vec<DockBot> {
+    pub(crate) fn dock_bots(&self, cx: &App) -> Vec<DockBot> {
         let Some(monos) = &self.monos else {
             return Vec::new();
         };
@@ -1797,7 +1824,15 @@ impl Shell {
                 let state = chat
                     .as_ref()
                     .map(|chat| chat.read(cx).bot_state())
-                    .unwrap_or("idle");
+                    // While the chat is still loading, a queued message
+                    // already means the Bot is working; a failed one does not.
+                    .unwrap_or(
+                        if mono.outbox.iter().any(|message| message.error.is_none()) {
+                            "working"
+                        } else {
+                            "idle"
+                        },
+                    );
                 let busy = views
                     .iter()
                     .any(|view| view.busy && mono.launches.iter().any(|l| l.session_id == view.id));

@@ -16,6 +16,48 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Bots — conversación de primera clase y perfil (2026-12-20)
+
+Sobre `main` (`78f169d`) en `nc/native-3158682883181696-…` (el hilo se cortó
+por timeout del proveedor; la verificación y el cierre del PR se hicieron a
+mano).
+
+**Cambios.**
+- **Aterrizar en la conversación** (`monos/mod.rs`): `Monos::open` oculta el
+  panel flotante si lo hubiera y abre el chat del workspace; chat de carga /
+  error con avatar + nombre, skeletons y «Try again» (`Monos::chat_pending`);
+  historial completo tras reiniciar.
+- **Dock**: `Shell::dock_send_bot` encola y llama a `Shell::dock_land_bot`
+  (trae la ventana al frente y abre la conversación del Bot); `Monos::dock_send`
+  ya no abre el flotante.
+- **Trabajo del Bot**: `Monos::owns_session` (chat propio, runs de hábitos y
+  sesiones lanzadas) saca esas sesiones de `Shell::live_agents`; el estado se
+  lee en `bot_state` (dock/tarjeta), no como «1 thread working».
+- **Perfil del Bot** (`monos/profile.rs`, `mono-profile`): avatar Bloub con
+  estado, nombre y rol editables en vivo, proyectos con quitar, modelo/harness,
+  memoria, actividad y acciones; se abre con `mono-profile-button` en la barra
+  del chat o desde el menú de la tarjeta y se cierra con `Escape`.
+- **Rol** (`Mono.role`, `MAX_ROLE_CHARS = 120`, `monos.create`/`monos.update`,
+  `mono_view`): visible en chat, tarjeta del rail y saludo vacío.
+- **Chat vacío**: chips de sugerencias por proyectos (`greeting_suggestions`)
+  que rellenan y enfocan el composer.
+
+**Comprobaciones ejecutadas** (Windows, `native-dev`):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| Compilación | `cargo check --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** |
+| Clippy estricto | `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| Core `mono` | `cargo test --locked -p native-code-core --profile native-dev -- mono` | **74/74** |
+| GPUI dirigidos | `cargo test --locked -p native-code-gpui --profile native-dev -- monos:: conversation::mono top_dock` | **103/103** |
+| Suite GPUI completa | `cargo test --locked -p native-code-gpui --profile native-dev` | **1015 + 3 passed, 0 failed** (169,67 s) |
+| Repo | `node scripts/check-repo.mjs` | **OK** |
+
+No se ejecutó `npm run check` completo. Sin capturas nuevas (cambio de
+comportamiento cubierto por los tests de UI GPUI); no se lanzó la app con
+fixture para prueba visual.
+
 ## GenUI — visuales interactivos ampliados (2026-12-20)
 
 Sobre `main` (`7566d3d`) en `nc/native-4601147708568017-…`.

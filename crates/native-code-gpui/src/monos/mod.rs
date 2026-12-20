@@ -18,6 +18,7 @@ mod notifications;
 mod overview;
 mod panel_stack;
 mod panels;
+mod profile;
 mod scheduler;
 mod search;
 #[cfg(all(target_os = "macos", not(test)))]
@@ -140,6 +141,10 @@ pub(crate) struct Monos {
     access_anchor: AnchorSlot,
     menu: Option<(String, Entity<Menu>, Vec<Subscription>)>,
     menu_anchor: Anchor,
+    /// The open Bot profile popover: the Bot it belongs to, its editor and
+    /// the subscriptions that apply its edits to the roster.
+    profile: Option<(String, Entity<profile::ProfileEditor>, Vec<Subscription>)>,
+    profile_anchor: Anchor,
     documents: HashMap<String, Entity<crate::transcript::TranscriptView>>,
     html_documents: HashMap<String, Entity<html::Html>>,
     /// Native visuals the Mono published in its chat, opened as documents.
@@ -487,6 +492,8 @@ impl Monos {
             access_anchor: AnchorSlot::default(),
             menu: None,
             menu_anchor: Anchor::Point(gpui::Point::default()),
+            profile: None,
+            profile_anchor: Anchor::Point(gpui::Point::default()),
             documents: HashMap::new(),
             html_documents: HashMap::new(),
             visual_documents: HashMap::new(),
@@ -563,6 +570,18 @@ impl Monos {
             || self.roster.monos.iter().any(|m| {
                 !m.show_started_sessions_in_sidebar && m.launches.iter().any(|l| l.session_id == id)
             })
+    }
+    /// Every session that belongs to a Bot: its own chat, its habit runs and
+    /// the sessions it launched. Bot work never counts as a plain working
+    /// thread in the dock or the sidebar's activity card; the Bot's own state
+    /// carries it, so a busy Bot reads "1 Bot working", never "1 thread".
+    pub(crate) fn owns_session(&self, id: i64) -> bool {
+        self.is_mono_session(id)
+            || self
+                .roster
+                .monos
+                .iter()
+                .any(|m| m.launches.iter().any(|l| l.session_id == id))
     }
     pub(crate) fn set_preferences(
         &mut self,
@@ -744,17 +763,16 @@ impl Monos {
         Ok(())
     }
     /// Sends a message to a Bot from a surface outside its chat: the top dock's
-    /// quick composer. Opens the Bot's thread the first time and reveals its
-    /// floating conversation without taking focus from the dock composer.
+    /// quick composer. Only queues the message; the caller (the Shell) lands
+    /// the user in the Bot's conversation, where the message and its answer
+    /// stream live.
     pub(crate) fn dock_send(
         &mut self,
         id: &str,
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.mobile_send(id, text, Vec::new(), cx)?;
-        self.open_floating(id.to_owned(), false, cx);
-        Ok(())
+        self.mobile_send(id, text, Vec::new(), cx)
     }
     pub(crate) fn account_changed(
         &mut self,
@@ -1229,6 +1247,11 @@ impl Monos {
         if !self.prefs.monos || self.roster.get(id).is_none_or(|mono| mono.archived) {
             return;
         }
+        // A floating panel may own this Bot's chat; opening the Bot always
+        // lands in its real conversation here, never in the placeholder.
+        if self.floating_shows(id, cx) {
+            self.hide_floating(id, cx);
+        }
         self.make_active(id, cx);
         self.ensure_chat(id, cx);
         cx.emit(TabOpened(id.into()));
@@ -1259,6 +1282,7 @@ impl Monos {
             self.memory_adding = false;
             self.memory_edit = None;
             self.settings = None;
+            self.profile = None;
         }
         self.active = Some(id.into());
         // A refresh may have evicted a restored document's body meanwhile.
@@ -1287,12 +1311,16 @@ impl Monos {
         if self.active.take().is_some() {
             self.details.update(cx, |details, cx| details.reset(cx));
             self.settings = None;
+            self.profile = None;
             self.picker = None;
             self.save(cx);
         }
     }
     pub(crate) fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.picker.take().is_some() || self.menu.take().is_some() {
+        if self.picker.take().is_some()
+            || self.menu.take().is_some()
+            || self.profile.take().is_some()
+        {
             cx.notify();
             return true;
         }
@@ -1318,6 +1346,83 @@ impl Monos {
         self.settings = Some(SettingsSection::General);
         window.focus(&self.settings_focus, cx);
         self.changed(cx);
+    }
+    /// Stands in for a chat that is still loading or failed to open, so
+    /// opening a Bot never lands on a blank pane: its avatar and name breathe
+    /// as skeletons while the history loads, and a failure offers a retry.
+    fn chat_pending(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+        let id = mono.id.clone();
+        let loading = self.loading_chats.contains(&id);
+        let error = self.error.clone();
+        div()
+            .flex_1()
+            .min_h_0()
+            .px_8()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(avatar::avatar(&mono.mascot, mono.color, "idle", 48., true))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(content(0.8))
+                    .child(mono.label()),
+            )
+            .when(loading, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(crate::primitives::skeleton(
+                            "mono-chat-loading-a",
+                            280.,
+                            12.,
+                        ))
+                        .child(crate::primitives::skeleton(
+                            "mono-chat-loading-b",
+                            216.,
+                            12.,
+                        )),
+                )
+            })
+            .when(!loading, |d| {
+                let mut d = d.child(
+                    div()
+                        .max_w(px(384.))
+                        .text_center()
+                        .text_size(px(13.))
+                        .line_height(px(21.))
+                        .text_color(content(0.5))
+                        .child(
+                            error
+                                .clone()
+                                .unwrap_or_else(|| "Opening the conversation…".into()),
+                        ),
+                );
+                if error.is_some() {
+                    d = d.child(
+                        crate::settings::widgets::secondary_button(
+                            "mono-chat-retry",
+                            "Try again",
+                            false,
+                            false,
+                        )
+                        .child("Try again")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.error = None;
+                            this.ensure_chat(&id, cx);
+                            cx.notify();
+                        })),
+                    );
+                }
+                d
+            })
+            .into_any_element()
     }
     fn reload_files(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.active.as_deref() != Some(id) {
@@ -2121,6 +2226,7 @@ impl gpui::Render for Monos {
                     && this.settings.is_some()
                     && this.picker.is_none()
                     && this.menu.is_none()
+                    && this.profile.is_none()
                 {
                     this.save_open_file(cx);
                     this.settings = None;
@@ -2154,7 +2260,8 @@ impl gpui::Render for Monos {
                         } else if let Some(chat) = self.chat() {
                             d.child(div().flex_1().min_h_0().child(chat))
                         } else {
-                            d
+                            // Loading or failed to open: never a blank pane.
+                            d.child(self.chat_pending(&mono, cx))
                         }
                     })
                     .when(!self.original_chrome, |d| d.child(self.topbar(&mono, cx))),
@@ -2162,6 +2269,7 @@ impl gpui::Render for Monos {
             .children(self.settings_modal(&mono, window, cx))
             .children(self.picker_surface(cx))
             .children(self.options_surface(cx))
+            .children(self.profile_surface(cx))
             .children(self.background_modal())
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
                 if let Some((_, start, over)) = &mut this.drag
