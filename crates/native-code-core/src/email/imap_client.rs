@@ -459,6 +459,14 @@ impl ImapSession {
             .logout()
             .map_err(|error| format!("LOGOUT: {error}"))
     }
+
+    /// Cheap liveness probe used by the connection pool before reusing a
+    /// cached session.
+    pub fn noop(&mut self) -> Result<(), String> {
+        self.session
+            .noop()
+            .map_err(|error| format!("NOOP: {error}"))
+    }
 }
 
 #[cfg(test)]

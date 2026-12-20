@@ -4046,6 +4046,7 @@ dependencies = [
  "libc",
  "mailparse",
  "markup5ever_rcdom",
+ "md-5",
  "minisign-verify",
  "native-code-mobile-link",
  "native-tls",
