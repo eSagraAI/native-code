@@ -2927,3 +2927,415 @@ fn idle_compaction_markers_never_render_as_notices(cx: &mut TestAppContext) {
         })
         .unwrap();
 }
+
+fn connector_tool_row(id: &str, slug: &str, state: ToolState, output: &str) -> Row {
+    row(
+        "tool",
+        &serde_json::to_string(&ToolCall {
+            id: id.into(),
+            name: "connectors_execute".into(),
+            input: serde_json::json!({
+                "tool_slug": slug,
+                "arguments": {"query": "from:boss", "limit": 5}
+            })
+            .to_string(),
+            output: output.into(),
+            state,
+            panel: None,
+            display: None,
+        })
+        .unwrap(),
+    )
+}
+
+#[gpui::test]
+fn mono_activity_opens_inline_updates_live_and_toggles_per_turn(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.streaming(true, cx);
+            view.patch(
+                0,
+                vec![
+                    row("user", "Check mail"),
+                    row("assistant", "Working"),
+                    connector_tool_row("mail", "GMAIL_FETCH_EMAILS", ToolState::Running, ""),
+                ],
+                cx,
+            );
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let ticker = visual
+        .debug_bounds("mono-turn-ticker")
+        .expect("live ticker");
+    visual.simulate_click(ticker.center(), Default::default());
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("mono-activity-panel-1").is_some(),
+        "clicking the ticker opens the inline panel in that turn"
+    );
+    assert!(visual.debug_bounds("mono-activity-count-1").is_some());
+    let body = visual.debug_bounds("mono-activity-body-1").unwrap();
+    assert!(body.size.height <= px(280.), "activity body is bounded");
+    assert!(
+        visual.debug_bounds("connector-card-0").is_some(),
+        "the inline panel reuses the connector card renderer"
+    );
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.activity_open.contains(&1));
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|row| matches!(row.body, Body::Activity { turn: 1 }))
+            );
+        })
+        .unwrap();
+
+    // Live rows arrive while the panel is open; it stays open and grows.
+    window
+        .update(cx, |view, _, cx| {
+            view.patch(
+                3,
+                vec![connector_tool_row(
+                    "send",
+                    "GMAIL_SEND_EMAIL",
+                    ToolState::Completed,
+                    r#"{"message":"sent"}"#,
+                )],
+                cx,
+            );
+        })
+        .unwrap();
+    render(window, cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    let child_rows = window
+        .update(cx, |view, _, cx| {
+            view.activity_panels
+                .get(&1)
+                .unwrap()
+                .read(cx)
+                .source_rows()
+                .len()
+        })
+        .unwrap();
+    assert_eq!(child_rows, 2, "live steps update the child renderer");
+
+    window
+        .update(cx, |view, _, cx| view.streaming(false, cx))
+        .unwrap();
+    render(window, cx);
+    visual.run_until_parked();
+    window
+        .update(cx, |view, _, _| {
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|row| matches!(row.body, Body::Activity { turn: 1 }))
+            );
+        })
+        .unwrap();
+    let header = visual.debug_bounds("mono-activity-header-1").unwrap();
+    visual.simulate_click(header.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-activity-panel-1").is_none());
+    window
+        .update(cx, |view, _, _| assert!(!view.activity_open.contains(&1)))
+        .unwrap();
+
+    // A second turn toggles independently.
+    window
+        .update(cx, |view, _, cx| {
+            view.patch(
+                4,
+                vec![
+                    row("user", "Second message"),
+                    row("assistant", "Second reply"),
+                    connector_tool_row(
+                        "second",
+                        "SLACK_POST_MESSAGE",
+                        ToolState::Completed,
+                        r#"{"ok":true}"#,
+                    ),
+                ],
+                cx,
+            );
+        })
+        .unwrap();
+    render(window, cx);
+    window
+        .update(cx, |view, _, cx| view.toggle_activity(5, cx))
+        .unwrap();
+    render(window, cx);
+    window
+        .update(cx, |view, _, _| {
+            assert!(view.activity_open.contains(&5));
+            assert!(!view.activity_open.contains(&1));
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|row| matches!(row.body, Body::Activity { turn: 5 }))
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn bot_activity_setting_hides_inline_activity_but_keeps_the_ticker(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            let prefs = crate::settings::Preferences {
+                show_bot_activity: false,
+                ..Default::default()
+            };
+            assert!(
+                crate::settings::Preferences::default().show_bot_activity,
+                "default keeps activity visible"
+            );
+            view.apply_preferences(&prefs, cx);
+            view.streaming(true, cx);
+            view.patch(
+                0,
+                vec![
+                    row("user", "Check mail"),
+                    row("assistant", "Working"),
+                    connector_tool_row("mail", "GMAIL_FETCH_EMAILS", ToolState::Running, ""),
+                ],
+                cx,
+            );
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let ticker = visual
+        .debug_bounds("mono-turn-ticker")
+        .expect("ticker still shows work");
+    visual.simulate_click(ticker.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-activity-panel-1").is_none());
+    window
+        .update(cx, |view, _, cx| {
+            assert!(!view.show_activity);
+            assert!(view.activity_open.is_empty());
+            view.toggle_activity(1, cx);
+            assert!(
+                view.activity_open.is_empty(),
+                "disabled activity cannot open"
+            );
+        })
+        .unwrap();
+
+    // Re-enabling restores the clickable ticker and inline panel.
+    window
+        .update(cx, |view, _, cx| {
+            view.apply_preferences(&crate::settings::Preferences::default(), cx)
+        })
+        .unwrap();
+    render(window, cx);
+    let ticker = visual.debug_bounds("mono-turn-ticker").unwrap();
+    visual.simulate_click(ticker.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+}
+
+#[gpui::test]
+fn connector_tools_render_as_cards_with_state_duration_and_bounded_detail(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat_mode(cx, false);
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.patch(
+                0,
+                vec![
+                    row("user", "Check mail"),
+                    connector_tool_row("mail", "GMAIL_FETCH_EMAILS", ToolState::Running, ""),
+                ],
+                cx,
+            );
+            view.phases.insert(1, true);
+            view.rebuild(0, cx);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("connector-card-1").is_some());
+    assert!(visual.debug_bounds("connector-state-1-running").is_some());
+    assert!(visual.debug_bounds("connector-title-1").is_some());
+    assert!(visual.debug_bounds("connector-detail-1").is_none());
+    let toggle = visual.debug_bounds("connector-detail-toggle-1").unwrap();
+    visual.simulate_click(toggle.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("connector-detail-1").is_some());
+    assert!(visual.debug_bounds("connector-slug-1").is_some());
+    assert!(visual.debug_bounds("connector-arguments-1").is_some());
+    assert!(visual.debug_bounds("connector-output-1").is_some());
+    assert!(
+        visual
+            .debug_bounds("connector-detail-1")
+            .unwrap()
+            .size
+            .height
+            <= px(190.)
+    );
+
+    window
+        .update(cx, |view, _, cx| {
+            view.patch(
+                1,
+                vec![connector_tool_row(
+                    "mail",
+                    "GMAIL_FETCH_EMAILS",
+                    ToolState::Completed,
+                    r#"{"message":"2 mails","items":[1,2]}"#,
+                )],
+                cx,
+            );
+        })
+        .unwrap();
+    render(window, cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("connector-state-1-completed").is_some());
+    assert!(visual.debug_bounds("connector-duration-1").is_some());
+    assert!(
+        visual.debug_bounds("connector-detail-1").is_some(),
+        "the disclosure stays open across live updates"
+    );
+}
+
+#[gpui::test]
+fn mono_activity_panel_shows_each_step_state_and_bounds_long_trails(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    let step = |id: &str, state: ToolState| {
+        row(
+            "tool",
+            &serde_json::to_string(&ToolCall {
+                id: id.into(),
+                name: "Bash".into(),
+                input: r#"{"command":"cargo test"}"#.into(),
+                output: if state == ToolState::Failed {
+                    "failed".into()
+                } else {
+                    String::new()
+                },
+                state,
+                panel: None,
+                display: None,
+            })
+            .unwrap(),
+        )
+    };
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.patch(
+                0,
+                vec![
+                    row("user", "Run the checks"),
+                    step("run", ToolState::Running),
+                    step("done", ToolState::Completed),
+                    step("bad", ToolState::Failed),
+                    step("stop", ToolState::Cancelled),
+                ],
+                cx,
+            );
+            view.toggle_activity(1, cx);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    assert!(visual.debug_bounds("tool-running-0").is_some());
+    assert!(visual.debug_bounds("tool-completed-1").is_some());
+    assert!(visual.debug_bounds("tool-failed-2").is_some());
+    assert!(visual.debug_bounds("tool-cancelled-3").is_some());
+    assert!(
+        visual
+            .debug_bounds("mono-activity-body-1")
+            .unwrap()
+            .size
+            .height
+            <= px(280.)
+    );
+
+    // A long trail stays bounded; the child list scrolls inside the card.
+    let mut rows = vec![row("user", "Long trail")];
+    rows.extend((0..14).map(|ix| step(&format!("many-{ix}"), ToolState::Completed)));
+    window
+        .update(cx, |view, _, cx| {
+            view.patch(5, rows, cx);
+            view.toggle_activity(6, cx);
+        })
+        .unwrap();
+    render(window, cx);
+    visual.run_until_parked();
+    let body = visual
+        .debug_bounds("mono-activity-body-6")
+        .expect("second panel");
+    assert_eq!(body.size.height, px(280.));
+}
+
+#[gpui::test]
+fn mono_response_show_activity_action_opens_the_inline_panel(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    let step = row(
+        "tool",
+        &serde_json::to_string(&ToolCall {
+            id: "done".into(),
+            name: "Bash".into(),
+            input: r#"{"command":"cargo check"}"#.into(),
+            output: "ok".into(),
+            state: ToolState::Completed,
+            panel: None,
+            display: None,
+        })
+        .unwrap(),
+    );
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.patch(
+                0,
+                vec![
+                    row("user", "Check the build"),
+                    row("assistant", "Done."),
+                    step,
+                ],
+                cx,
+            );
+            view.hovered_turn = Some((1, Instant::now() - std::time::Duration::from_secs(1)));
+            view.rebuild(0, cx);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let button = visual
+        .debug_bounds("mono-response-activity-1")
+        .expect("Show activity action in the response actions");
+    visual.simulate_click(button.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    window
+        .update(cx, |view, _, _| assert!(view.activity_open.contains(&1)))
+        .unwrap();
+}

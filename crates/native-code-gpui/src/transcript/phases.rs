@@ -198,6 +198,29 @@ mod tests {
     }
 
     #[test]
+    fn connector_tool_calls_join_their_phase_like_other_tools() {
+        let mut call = ToolCall::new("mail", "connectors_execute");
+        call.input = r#"{"tool_slug":"GMAIL_FETCH_EMAILS","arguments":{"query":"invoice"}}"#.into();
+        call.output = r#"{"message":"2 mails"}"#.into();
+        call.state = ToolState::Completed;
+        let phases = build(&[
+            row("user", "Check mail"),
+            row("tool", &serde_json::to_string(&call).unwrap()),
+            row("reasoning", "Looking through Gmail."),
+        ]);
+        let group = phases.at(1).unwrap();
+        assert_eq!(
+            (group.start, group.last, group.steps, group.calls.len()),
+            (1, 2, 2, 1)
+        );
+        let connector = group.calls[0].connector().unwrap();
+        assert_eq!(
+            (connector.app_name.as_str(), connector.title.as_str()),
+            ("Gmail", "Searched mails")
+        );
+    }
+
+    #[test]
     fn incremental_groups_preserve_source_ids_and_ignore_older_payloads() {
         let phases = collect(
             &[

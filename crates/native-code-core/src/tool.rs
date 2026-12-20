@@ -1,7 +1,9 @@
 //! Provider-neutral tool presentation, persisted as a native `tool` row.
 use serde::{Deserialize, Serialize};
+mod connectors;
 mod presentation;
 pub mod tasks;
+pub use connectors::ConnectorPresentation;
 pub use presentation::{
     app_activity, app_cli_action, app_tool, visual_tool, CommandStep, ToolPresentation, VisualStep,
 };
@@ -90,6 +92,11 @@ impl ToolCall {
     }
     pub fn presentation_in(&self, cwd: Option<&str>) -> ToolPresentation {
         presentation::present(self, cwd)
+    }
+    /// Connector app, human action title and safe summaries, when this call
+    /// reaches an external app through Composio or a direct MCP server.
+    pub fn connector(&self) -> Option<ConnectorPresentation> {
+        connectors::resolve(self)
     }
     /// Show the provider's actual input rather than the desktop adapter envelope.
     pub fn input_detail(&self) -> String {

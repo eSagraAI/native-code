@@ -76,6 +76,20 @@ impl SettingsView {
                     |this, on, cx| this.update(cx, |p| p.fold_finished_work = on),
                 )],
             ),
+            self.row(
+                Some("bot-activity"),
+                false,
+                "Bot activity",
+                Some("Show a Bot's steps inline in its chat when you open its activity. Turn off to keep only the working ticker.".into()),
+                vec![self.toggle(
+                    "bot-activity",
+                    "Show Bot activity",
+                    p.show_bot_activity,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.show_bot_activity = on),
+                )],
+            ),
         ];
         let composer = vec![
             self.row(
