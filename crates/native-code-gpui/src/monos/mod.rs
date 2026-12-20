@@ -1445,9 +1445,10 @@ impl Monos {
         if original && !has && compact {
             return div().into_any_element();
         }
-        if filtering && !has {
+        if filtering && !has && original {
             // The column's filter hid every Bot; the section heading above
-            // still offers New bot.
+            // still offers New bot. The unified sidebar answers with its own
+            // empty state below instead.
             return div().into_any_element();
         }
         let add_project = project.clone();
@@ -1497,8 +1498,30 @@ impl Monos {
                 d.w_full().flex().flex_col().items_center().gap(px(6.))
             })
             .when(!compact && show_heading, |d| d.child(heading))
-            .when(!has, |d| {
+            .when(!has && filtering, |d| {
+                // Unified only: the classic rail returned early above. The
+                // section heading still offers New bot.
                 d.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(12.))
+                        .text_color(content(0.4))
+                        .child("No bots match"),
+                )
+            })
+            .when(!has && !filtering, |d| {
+                d.when(!original, |d| {
+                    d.child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .text_size(px(12.))
+                            .text_color(content(0.4))
+                            .child("No bots yet"),
+                    )
+                })
+                .child(
                     div()
                         .id("new-mono-row")
                         .debug_selector(|| "new-mono".into())
@@ -1524,102 +1547,382 @@ impl Monos {
                 )
             })
             .children(roster.into_iter().enumerate().map(|(index, mono)| {
-                let active = self.active.as_deref() == Some(&mono.id);
-                let state = self
-                    .chats
-                    .get(&mono.id)
-                    .map(|v| v.read(cx).bot_state())
-                    .unwrap_or("idle");
-                let unread = self.mono_unread(&mono, cx);
-                let label = if unread == 0 {
-                    format!("{}, {state}", mono.label())
+                if original {
+                    self.rail_row(&mono, index, count, compact, cx)
                 } else {
-                    format!(
-                        "{}, {state}, {unread} new {}",
-                        mono.label(),
-                        if unread == 1 { "reply" } else { "replies" }
-                    )
-                };
-                let id = mono.id.clone();
-                let options = id.clone();
-                let context = id.clone();
-                let drag = id.clone();
-                let slot = self.rail_bounds[&id].clone();
+                    self.rail_card(&mono, index, count, cx)
+                }
+            }))
+            // MonoRailSection owns its menu and background dialog; the Mono
+            // view paints them instead while it is open.
+            .when(self.current().is_none(), |d| {
+                d.children(self.options_surface(cx))
+                    .children(self.background_modal())
+            })
+            .into_any_element()
+    }
+
+    /// The context line under a Bot card's name: what the Bot is doing right
+    /// now wins; otherwise its last activity, then the project it works on.
+    /// OpenBot's rows read at a glance because the second line always answers
+    /// "what is this Bot up to?".
+    fn rail_subtitle(state: &str, preview: Option<&str>, project: Option<&str>) -> String {
+        match state {
+            "thinking" => "Thinking…".into(),
+            "working" => "Responding…".into(),
+            "waiting" => "Needs your approval".into(),
+            "blocked" => "Usage limit reached".into(),
+            _ => preview
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .or_else(|| project.map(str::to_owned))
+                .unwrap_or_else(|| "No activity yet".into()),
+        }
+    }
+
+    /// One Bot row in the original (classic) project rail: a compact 32px
+    /// row with a 16px avatar, the name, and the unread count swapped for
+    /// the options action on hover. Compact mode keeps the row at icon
+    /// size; the unified sidebar leads with [`Monos::rail_card`] instead.
+    fn rail_row(
+        &mut self,
+        mono: &Mono,
+        index: usize,
+        count: usize,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.active.as_deref() == Some(&mono.id);
+        let state = self
+            .chats
+            .get(&mono.id)
+            .map(|v| v.read(cx).bot_state())
+            .unwrap_or("idle");
+        let unread = self.mono_unread(mono, cx);
+        let label = if unread == 0 {
+            format!("{}, {state}", mono.label())
+        } else {
+            format!(
+                "{}, {state}, {unread} new {}",
+                mono.label(),
+                if unread == 1 { "reply" } else { "replies" }
+            )
+        };
+        let id = mono.id.clone();
+        let options = id.clone();
+        let context = id.clone();
+        let drag = id.clone();
+        let slot = self.rail_bounds[&id].clone();
+        div()
+            .id(SharedString::from(format!("mono-rail-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("mono-rail-{id}")
+            })
+            .group("mono-rail-row")
+            .role(Role::Button)
+            .aria_label(label)
+            .h(px(32.))
+            .when(!compact, |d| d.ml(px(6.)).mr_2())
+            .when(!compact && index + 1 < count, |d| d.mb_px())
+            .when(compact, |d| d.w(px(32.)))
+            .px_2()
+            .rounded_md()
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .opacity(if active { 1. } else { 0.65 })
+            .when(active, |d| d.bg(content(0.1)))
+            .hover(|s| s.bg(content(0.08)).opacity(1.))
+            .child(
                 div()
-                    .id(SharedString::from(format!("mono-rail-{id}")))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("mono-rail-{id}")
-                    })
-                    .group("mono-rail-row")
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .h(px(32.))
-                    .when(original && !compact, |d| d.ml(px(6.)).mr_2())
-                    .when(original && !compact && index + 1 < count, |d| d.mb_px())
-                    .when(compact, |d| d.w(px(32.)))
-                    .px_2()
-                    .rounded_md()
+                    .size(px(16.))
                     .relative()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .opacity(if active { 1. } else { 0.65 })
-                    .when(active, |d| d.bg(content(0.1)))
-                    .hover(|s| s.bg(content(0.08)).opacity(1.))
+                    .flex_shrink_0()
+                    .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true))
                     .child(
                         div()
-                            .size(px(16.))
-                            .relative()
-                            .flex_shrink_0()
-                            .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true))
-                            .when(original, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .right(px(-2.))
-                                        .top(px(-2.))
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .border_1()
-                                        .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
-                                        .bg(floating::status_fill(state, mono.color)),
-                                )
-                            }),
-                    )
-                    .when(!compact, |d| {
-                        d.child(
+                            .absolute()
+                            .right(px(-2.))
+                            .top(px(-2.))
+                            .size(px(6.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(crate::right_panel::BACKGROUND_BASE))
+                            .bg(floating::status_fill(state, mono.color)),
+                    ),
+            )
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(unread > 0, |d| d.pr(px(24.)))
+                        .group_hover("mono-rail-row", |s| s.pr(px(24.)))
+                        .text_size(px(14.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(mono.label()),
+                )
+            })
+            .when(unread > 0 && !compact, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right_1()
+                        .top(px(4.))
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .group_hover("mono-rail-row", |s| s.invisible())
+                        .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .when(unread > 0, |d| d.pr(px(24.)))
-                                .group_hover("mono-rail-row", |s| s.pr(px(24.)))
-                                .text_size(px(14.))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .child(mono.label()),
-                        )
-                    })
-                    .when(unread > 0 && !compact, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .size(px(24.))
+                                .debug_selector({
+                                    let id = mono.id.clone();
+                                    move || format!("mono-rail-unread-{id}")
+                                })
+                                .h(px(16.))
+                                .min_w(px(16.))
+                                .px_1()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .group_hover("mono-rail-row", |s| s.invisible())
-                                .child(
+                                .text_size(px(10.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(0xffffff))
+                                .child(if unread > 99 {
+                                    "99+".into()
+                                } else {
+                                    unread.to_string()
+                                })
+                                .rounded_full()
+                                .bg(accent_color()),
+                        ),
+                )
+            })
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right_1()
+                        .top(px(4.))
+                        .invisible()
+                        .group_hover("mono-rail-row", |s| s.visible())
+                        .child(
+                            icon_button("mono-options", "Bot options", "more-horizontal")
+                                .debug_selector({
+                                    let id = mono.id.clone();
+                                    move || format!("mono-rail-options-{id}")
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.open_options(&options, None, w, cx);
+                                })),
+                        ),
+                )
+            })
+            .child(slot.probe())
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if std::mem::take(&mut this.skip_click) {
+                    return;
+                }
+                this.open(&id, w, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
+                    this.open_options(&context, Some(event.position), w, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                    this.skip_click = false;
+                    this.drag = Some((drag.clone(), event.position, None));
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// One Bot card in the unified sidebar, OpenBot-style: Bots are the
+    /// section's protagonists. A 38px Bloub avatar leads a two-line row —
+    /// the name in bold ink over a muted context line (what the Bot is
+    /// doing, its last activity or its project) — with the relative time
+    /// and the unread count at the trailing edge; hover swaps the count
+    /// for the options action. The classic rail keeps [`Monos::rail_row`].
+    fn rail_card(
+        &mut self,
+        mono: &Mono,
+        index: usize,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active = self.active.as_deref() == Some(&mono.id);
+        let (state, updated_at, preview) = self
+            .chats
+            .get(&mono.id)
+            .map(|v| {
+                let chat = v.read(cx);
+                let preview = chat
+                    .mono_rows(cx)
+                    .iter()
+                    .rev()
+                    .find(|row| !row.text.trim().is_empty())
+                    .map(|row| row.text.split_whitespace().collect::<Vec<_>>().join(" "));
+                (chat.bot_state(), chat.summary.updated_at, preview)
+            })
+            .unwrap_or(("idle", 0, None));
+        let unread = self.mono_unread(mono, cx);
+        let label = if unread == 0 {
+            format!("{}, {state}", mono.label())
+        } else {
+            format!(
+                "{}, {state}, {unread} new {}",
+                mono.label(),
+                if unread == 1 { "reply" } else { "replies" }
+            )
+        };
+        let project = mono.projects.first().and_then(|path| {
+            std::path::Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+        });
+        let subtitle = Self::rail_subtitle(state, preview.as_deref(), project);
+        let time = (updated_at > 0).then(|| crate::artifacts::relative_time(updated_at));
+        let id = mono.id.clone();
+        let options = id.clone();
+        let context = id.clone();
+        let drag = id.clone();
+        let slot = self.rail_bounds[&id].clone();
+        div()
+            .id(SharedString::from(format!("mono-rail-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("mono-rail-{id}")
+            })
+            .group("mono-rail-row")
+            .role(Role::Button)
+            .aria_label(label)
+            .when(index + 1 < count, |d| d.mb(px(6.)))
+            .h(px(60.))
+            .px(px(8.))
+            .rounded_lg()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(active, |d| {
+                d.bg(content(0.1)).border_1().border_color(content(0.16))
+            })
+            .hover(|s| s.bg(content(if active { 0.12 } else { 0.06 })))
+            .child(
+                div()
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("mono-rail-avatar-{id}")
+                    })
+                    .size(px(38.))
+                    .relative()
+                    .flex_shrink_0()
+                    .child(avatar::avatar(&mono.mascot, mono.color, state, 38., true))
+                    .when(
+                        matches!(state, "thinking" | "working" | "waiting" | "blocked"),
+                        |d| {
+                            d.child(
+                                div()
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || format!("mono-rail-status-{id}")
+                                    })
+                                    .absolute()
+                                    .right(px(-1.))
+                                    .bottom(px(-1.))
+                                    .size(px(10.))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(shell_fill())
+                                    .bg(floating::status_fill(state, mono.color)),
+                            )
+                        },
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("mono-rail-name-{id}")
+                            })
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(content(if active { 1. } else { 0.85 }))
+                            .child(mono.label()),
+                    )
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("mono-rail-subtitle-{id}")
+                            })
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(content(0.45))
+                            .child(subtitle),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .justify_center()
+                    .gap(px(4.))
+                    .when_some(time, |d, time| {
+                        d.child(
+                            div()
+                                .debug_selector({
+                                    let id = id.clone();
+                                    move || format!("mono-rail-time-{id}")
+                                })
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(content(0.35))
+                                .child(time),
+                        )
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(24.))
+                            .min_w(px(24.))
+                            .when(unread > 0, |d| {
+                                d.child(
                                     div()
-                                        .debug_selector({
-                                            let id = mono.id.clone();
-                                            move || format!("mono-rail-unread-{id}")
-                                        })
-                                        .when(!original, |d| d.size(px(6.)))
-                                        .when(original, |d| {
-                                            d.h(px(16.))
+                                        .absolute()
+                                        .right(px(0.))
+                                        .top(px(4.))
+                                        .group_hover("mono-rail-row", |s| s.invisible())
+                                        .child(
+                                            div()
+                                                .debug_selector({
+                                                    let id = mono.id.clone();
+                                                    move || format!("mono-rail-unread-{id}")
+                                                })
+                                                .h(px(16.))
                                                 .min_w(px(16.))
                                                 .px_1()
                                                 .flex()
@@ -1633,22 +1936,24 @@ impl Monos {
                                                 } else {
                                                     unread.to_string()
                                                 })
-                                        })
-                                        .rounded_full()
-                                        .bg(accent_color()),
-                                ),
-                        )
-                    })
-                    .when(!compact, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right_1()
-                                .top(px(4.))
-                                .invisible()
-                                .group_hover("mono-rail-row", |s| s.visible())
-                                .child(
-                                    icon_button("mono-options", "Bot options", "more-horizontal")
+                                                .rounded_full()
+                                                .bg(accent_color()),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .absolute()
+                                    .right(px(0.))
+                                    .top(px(0.))
+                                    .invisible()
+                                    .group_hover("mono-rail-row", |s| s.visible())
+                                    .child(
+                                        icon_button(
+                                            "mono-options",
+                                            "Bot options",
+                                            "more-horizontal",
+                                        )
                                         .debug_selector({
                                             let id = mono.id.clone();
                                             move || format!("mono-rail-options-{id}")
@@ -1656,42 +1961,39 @@ impl Monos {
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
                                         })
-                                        .on_click(cx.listener(move |this, _, w, cx| {
-                                            cx.stop_propagation();
-                                            this.open_options(&options, None, w, cx);
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(slot.probe())
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if std::mem::take(&mut this.skip_click) {
-                            return;
-                        }
-                        this.open(&id, w, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
-                            this.open_options(&context, Some(event.position), w, cx)
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
-                            this.skip_click = false;
-                            this.drag = Some((drag.clone(), event.position, None));
-                        }),
-                    )
+                                        .on_click(
+                                            cx.listener(move |this, _, w, cx| {
+                                                cx.stop_propagation();
+                                                this.open_options(&options, None, w, cx);
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(slot.probe())
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if std::mem::take(&mut this.skip_click) {
+                    return;
+                }
+                this.open(&id, w, cx);
             }))
-            // MonoRailSection owns its menu and background dialog; the Mono
-            // view paints them instead while it is open.
-            .when(self.current().is_none(), |d| {
-                d.children(self.options_surface(cx))
-                    .children(self.background_modal())
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
+                    this.open_options(&context, Some(event.position), w, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                    this.skip_click = false;
+                    this.drag = Some((drag.clone(), event.position, None));
+                }),
+            )
             .into_any_element()
     }
+
     pub(crate) fn title_tab(&self, id: &str, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
         self.roster.get(id).map(|mono| {
             let id = mono.id.clone();

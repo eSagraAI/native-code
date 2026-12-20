@@ -101,6 +101,122 @@ fn bots_section_collapses_and_expands_from_its_heading(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn bot_cards_lead_the_sidebar_above_the_projects_section(cx: &mut TestAppContext) {
+    bind(cx);
+    let (window, _, _) = window(cx);
+    let id = window
+        .update(cx, |shell, _, cx| {
+            add_bot(shell, vec!["/work/native-code".into()], cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let card = visual
+        .debug_bounds(selector(format!("mono-rail-{id}")))
+        .expect("the Bot card is listed");
+    // OpenBot-grade presence: a 60px card with a 38px avatar, not the old
+    // 32px row with a 16px avatar.
+    assert_eq!(card.size.height, px(60.));
+    let avatar = visual
+        .debug_bounds(selector(format!("mono-rail-avatar-{id}")))
+        .expect("the card leads with a large Bloub avatar");
+    assert_eq!(avatar.size, gpui::size(px(38.), px(38.)));
+    assert!(
+        visual
+            .debug_bounds(selector(format!("mono-rail-name-{id}")))
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds(selector(format!("mono-rail-subtitle-{id}")))
+            .is_some()
+    );
+    // A roster-only Bot has no chat yet: no time, no status dot.
+    assert!(
+        visual
+            .debug_bounds(selector(format!("mono-rail-time-{id}")))
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds(selector(format!("mono-rail-status-{id}")))
+            .is_none()
+    );
+    // Bots lead: their heading and cards sit above Projects & threads.
+    let bots = visual.debug_bounds("sidebar-bots-heading").unwrap();
+    let projects = visual.debug_bounds("sidebar-projects-heading").unwrap();
+    assert!(bots.top() < projects.top());
+    assert!(card.top() >= bots.bottom());
+    assert!(card.bottom() <= projects.top());
+}
+
+#[gpui::test]
+fn projects_section_collapses_and_expands_from_its_heading(cx: &mut TestAppContext) {
+    bind(cx);
+    let (window, a, _) = window(cx);
+    cx.run_until_parked();
+    cx.refresh().unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let row = selector(format!("sidebar-session-{a}"));
+    let group = "sidebar-project-group-/work/another-project";
+    assert!(visual.debug_bounds(row).is_some());
+    assert!(visual.debug_bounds(group).is_some());
+    let heading = visual.debug_bounds("sidebar-projects-heading").unwrap();
+    visual.simulate_click(heading.center(), Default::default());
+    visual.run_until_parked();
+    // The whole section hides: project groups and threads alike.
+    assert!(visual.debug_bounds(row).is_none());
+    assert!(visual.debug_bounds(group).is_none());
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(shell.workspace.sidebar_projects_collapsed);
+            // Keyboard stepping skips the collapsed section entirely.
+            assert!(shell.sidebar_navigation_ids(cx).is_empty());
+            let saved = shell.latest_state.lock().unwrap().clone();
+            let restored = Workspace::restore(Some(&saved), &[], "/work/native-code");
+            assert!(restored.sidebar_projects_collapsed);
+        })
+        .unwrap();
+    // Searching expands the section so a query never hides a match.
+    window
+        .update(visual, |shell, _, cx| {
+            shell.query = "codex".into();
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(
+        visual.debug_bounds(row).is_some(),
+        "searching expands the collapsed section"
+    );
+    assert!(visual.debug_bounds(group).is_some());
+    window
+        .update(visual, |shell, _, cx| {
+            assert!(shell.workspace.sidebar_projects_collapsed);
+            shell.query = String::new();
+            shell.invalidate_chrome(cx);
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds(row).is_none());
+    // Expanding restores the threads.
+    let heading = visual.debug_bounds("sidebar-projects-heading").unwrap();
+    visual.simulate_click(heading.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds(row).is_some());
+    window
+        .update(visual, |shell, _, _| {
+            assert!(!shell.workspace.sidebar_projects_collapsed);
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn projects_section_lists_every_project_with_its_threads(cx: &mut TestAppContext) {
     bind(cx);
     let (window, a, b) = window(cx);

@@ -11598,8 +11598,11 @@ mod tests {
         assert_eq!(panel.top(), px(TITLE_BAR_HEIGHT));
         assert_eq!(panel.size.width, px(width));
         // Crossing onto the panel keeps it out; leaving it puts it away after
-        // a grace period.
-        cx.simulate_mouse_move(gpui::point(px(100.), px(300.)), None, Default::default());
+        // a grace period. Land on the footer's Settings button: it is panel
+        // chrome, while a Bot or thread card would open a session preview,
+        // which deliberately holds the peek open.
+        let footer = cx.debug_bounds("sidebar-settings").unwrap();
+        cx.simulate_mouse_move(footer.center(), None, Default::default());
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();

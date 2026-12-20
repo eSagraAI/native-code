@@ -358,6 +358,11 @@ impl Shell {
             // The unified navigation steps through every project's threads
             // in display order; opening one switches the active project.
             let searching = !self.query.is_empty();
+            if self.workspace.sidebar_projects_collapsed && !searching {
+                // The whole Projects & threads section is collapsed: no
+                // thread is reachable by stepping until it expands.
+                return Vec::new();
+            }
             let mut ids = Vec::new();
             for path in self.unified_project_order() {
                 if self.workspace.sidebar_collapsed_projects.contains(&path) && !searching {
