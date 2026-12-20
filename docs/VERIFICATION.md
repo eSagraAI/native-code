@@ -1442,6 +1442,23 @@ fallos ajenos que aparecían en la suite completa de `native-code-core`:
 | `original_desktop_schema_opens_preserving_history_and_ensuring_artifacts` | **OK** — verifica que abrir una BD legacy conserva la sesión/historial y añade solo las tablas `artifacts`/`artifact_versions`. |
 | `browser::integration_tests` (incluye `real_browser_end_to_end_fixture_workflow` y `cli_bridge_drives_the_shared_browser_like_a_provider_turn`) | **OK** — 4/4; los tests de motor real se serializan y la consola se sondea hasta recibir el aviso. |
 
+## Resultados de deduplicación de Settings (2026-12-20)
+
+Rama `fix/settings-dedup` sobre `c81b61c`. Un solo acceso a Settings global
+(Focused: pie de la columna `sidebar-settings`; clásico: `rail-settings`) y un
+solo acceso a los ajustes del Bot (botón de perfil → «Settings» en el popover;
+el modal conserva General/Soul/Memory).
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all --check` | **OK**. |
+| `cargo check -p native-code-gpui --profile native-dev` | **OK**. |
+| Clippy estricto (`-p native-code-gpui --all-targets --profile native-dev -- -D warnings`) | **OK**. |
+| `icon_rail` (5 tests, incl. destinos y que no hay `icon-rail-settings`) | **OK** — 5/5. |
+| `project_menu_drops_settings_and_the_sidebar_footer_opens_it` | **OK**. |
+| `the_profile_opens_over_the_bots_chat_and_edits_name_and_role` | **OK**. |
+| Dirigidos `icon_rail project_menu_drops_settings mono_settings the_profile_opens` | **OK** — 9/9. |
+
 ## Qué no se ha ejecutado
 
 - Sidebar unificado (2026-12-19): tests de `native-code-core` (sin cambios en

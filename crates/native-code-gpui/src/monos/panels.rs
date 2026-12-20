@@ -1237,8 +1237,10 @@ impl Monos {
             .map(|f| f.read(cx).content.to_string())
             .unwrap_or_default()
     }
+    /// The Bot's single entry in the chat: its profile, which carries the
+    /// Settings button (General, Soul, Memory) and every Bot action. No
+    /// second gear beside it: the same modal was one click away twice.
     pub(super) fn topbar(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
-        let id = mono.id.clone();
         let profile = mono.id.clone();
         div()
             .absolute()
@@ -1248,21 +1250,15 @@ impl Monos {
             .flex()
             .items_center()
             .child(
-                icon_button("mono-profile-button", "Bot profile", "account-user")
-                    .debug_selector(|| "mono-profile-button".into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_profile(&profile, window, cx);
-                    })),
-            )
-            .child(
-                icon_button("mono-settings", "Bot settings", "settings")
-                    .debug_selector(|| "mono-settings".into())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings = Some(SettingsSection::General);
-                        window.focus(&this.settings_focus, cx);
-                        this.reload_files(&id, cx);
-                        cx.notify();
-                    })),
+                icon_button(
+                    "mono-profile-button",
+                    "Bot profile and settings",
+                    "account-user",
+                )
+                .debug_selector(|| "mono-profile-button".into())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_profile(&profile, window, cx);
+                })),
             )
             .into_any_element()
     }
