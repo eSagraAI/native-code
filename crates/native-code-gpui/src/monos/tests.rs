@@ -2525,6 +2525,8 @@ fn sidebar_mono_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hove
         Box::leak(format!("mono-rail-unread-{}", s.id).into_boxed_str());
     let options_selector: &'static str =
         Box::leak(format!("mono-rail-options-{}", s.id).into_boxed_str());
+    let status_selector: &'static str =
+        Box::leak(format!("mono-rail-status-{}", s.id).into_boxed_str());
     let row_selector: &'static str = Box::leak(format!("mono-rail-{}", s.id).into_boxed_str());
     let away = gpui::point(px(5.), px(5.));
     visual.simulate_mouse_move(away, None, Default::default());
@@ -2533,8 +2535,12 @@ fn sidebar_mono_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hove
     let row = visual.debug_bounds(row_selector).unwrap();
     assert!(visual.debug_bounds(unread_selector).is_none());
     assert!(visual.debug_bounds(options_selector).is_none());
-    // Check the painted output too: an idle Mono used to paint a gray
-    // status dot here, even with no unread reply and no pointer over it.
+    assert!(
+        visual.debug_bounds(status_selector).is_none(),
+        "an idle Bot paints no status dot on its avatar"
+    );
+    // Check the painted output too: an idle card paints nothing at its
+    // trailing edge, even with no unread reply and no pointer over it.
     s.window
         .update(visual, |_, window, _| {
             let scale = window.scale_factor();
@@ -2566,8 +2572,9 @@ fn sidebar_mono_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hove
     post("assistant", "A new reply", visual);
     let unread = visual
         .debug_bounds(unread_selector)
-        .expect("an unseen assistant reply has an accent circle");
-    assert_eq!(unread.size, gpui::size(px(6.), px(6.)));
+        .expect("an unseen assistant reply has an accent count pill");
+    assert_eq!(unread.size.height, px(16.));
+    assert!(unread.size.width >= px(16.));
     assert!(visual.debug_bounds(options_selector).is_none());
     let before_hover = visual.debug_bounds(row_selector).unwrap();
     visual.simulate_mouse_move(before_hover.center(), None, Default::default());
@@ -2575,11 +2582,16 @@ fn sidebar_mono_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hove
     visual.refresh().unwrap();
     assert!(
         visual.debug_bounds(unread_selector).is_none(),
-        "options replace the unread circle on hover"
+        "options replace the unread count on hover"
     );
     let options = visual.debug_bounds(options_selector).unwrap();
     assert_eq!(options.size, gpui::size(px(24.), px(24.)));
-    assert_eq!(options.center(), unread.center());
+    assert_eq!(
+        options.right(),
+        unread.right(),
+        "the options action takes the unread count's slot"
+    );
+    assert_eq!(options.center().y, unread.center().y);
     assert_eq!(visual.debug_bounds(row_selector).unwrap(), before_hover);
     visual.simulate_click(options.center(), Default::default());
     visual.run_until_parked();
@@ -2617,6 +2629,69 @@ fn sidebar_mono_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hove
         visual.debug_bounds(unread_selector).is_none(),
         "a reply stays read when the Mono closes"
     );
+}
+
+#[gpui::test]
+fn sidebar_bot_card_paints_a_large_avatar_with_name_context_and_time(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    // Leave the Mono, as when a session is open: only the rail remains.
+    s.window
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = None;
+                m.close(cx);
+            });
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let selector = |suffix: &str| -> &'static str {
+        Box::leak(format!("mono-rail-{suffix}-{}", s.id).into_boxed_str())
+    };
+    let card = visual
+        .debug_bounds(Box::leak(format!("mono-rail-{}", s.id).into_boxed_str()))
+        .expect("the sidebar lists the Bot");
+    // OpenBot-grade presence: a 60px card, not the old 32px row.
+    assert_eq!(card.size.height, px(60.));
+    let avatar = visual
+        .debug_bounds(selector("avatar"))
+        .expect("the card leads with a large Bloub avatar");
+    assert_eq!(avatar.size, gpui::size(px(38.), px(38.)));
+    assert!(avatar.left() >= card.left());
+    assert!(visual.debug_bounds(selector("name")).is_some());
+    assert!(visual.debug_bounds(selector("subtitle")).is_some());
+    // A loaded chat carries its relative time at the trailing edge.
+    assert!(visual.debug_bounds(selector("time")).is_some());
+    // An idle Bot paints no status dot on the avatar.
+    assert!(visual.debug_bounds(selector("status")).is_none());
+}
+
+#[test]
+fn bot_card_subtitle_prefers_state_then_activity_then_project() {
+    assert_eq!(
+        Monos::rail_subtitle("thinking", Some("hello"), Some("proj")),
+        "Thinking…"
+    );
+    assert_eq!(Monos::rail_subtitle("working", None, None), "Responding…");
+    assert_eq!(
+        Monos::rail_subtitle("waiting", None, None),
+        "Needs your approval"
+    );
+    assert_eq!(
+        Monos::rail_subtitle("blocked", None, None),
+        "Usage limit reached"
+    );
+    assert_eq!(
+        Monos::rail_subtitle("idle", Some("  fix the bug  "), Some("proj")),
+        "fix the bug"
+    );
+    assert_eq!(
+        Monos::rail_subtitle("idle", Some("   "), Some("native-code")),
+        "native-code"
+    );
+    assert_eq!(Monos::rail_subtitle("done", None, None), "No activity yet");
 }
 
 #[gpui::test]

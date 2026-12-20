@@ -136,6 +136,9 @@ pub(crate) struct Workspace {
     pub sidebar_activity_visible: bool,
     /// The unified sidebar's Bots section, collapsed by the user.
     pub sidebar_bots_collapsed: bool,
+    /// The unified sidebar's Projects & threads section, collapsed by the
+    /// user. Visible by default so projects never hide on a fresh install.
+    pub sidebar_projects_collapsed: bool,
     /// Projects whose thread group is collapsed in the unified sidebar.
     pub sidebar_collapsed_projects: HashSet<String>,
     /// The unified sidebar's Unread tab: list only threads and Bots with
@@ -380,6 +383,7 @@ impl Default for Workspace {
             sidebar_email_visible: true,
             sidebar_activity_visible: true,
             sidebar_bots_collapsed: false,
+            sidebar_projects_collapsed: false,
             sidebar_collapsed_projects: HashSet::new(),
             sidebar_unread_only: false,
             right_panel_open: false,
