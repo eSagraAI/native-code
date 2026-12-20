@@ -84,6 +84,22 @@
 
 ## Sidebar principal unificado
 
+- El layout Focused organiza la navegación izquierda en dos regiones
+  (`shell/layout.rs`): un **rail primario de iconos** de 52 px
+  (`shell/icon_rail.rs`, `Shell::icon_rail`, ancho en
+  `Shell::icon_rail_drawn_width`) y la **columna secundaria** de Bots/Hilos
+  (el sidebar de siempre, `Workspace::sidebar_width`). El rail solo existe
+  fuera del layout clásico y lleva la marca arriba, los destinos reales como
+  iconos (Bots/Hilos, Search, Inbox, Email, To-dos, Artifacts, Automations) y
+  Settings al pie, con tooltip, estado activo monocromo e insignias; cada
+  icono respeta los interruptores de `sidebar_options_menu_items`. La
+  cabecera de la columna (`Shell::unified_sidebar_header` en
+  `sidebar_list.rs`) reúne el campo de búsqueda (la misma `query` que filtra
+  la lista, compartirla con el input clásico `classic_session_search`), el
+  botón New y las pestañas **All / Unread** (`Workspace::sidebar_unread_only`);
+  «Unread» filtra en `sidebar_project_ids` (hilos con `unseen_finished`) y en
+  `Monos::sidebar_rail` (Bots con respuestas sin ver, `Monos::mono_unread`),
+  y el contador es `Shell::sidebar_unread_count`.
 - `crates/native-code-gpui/src/shell/sidebar_list.rs` construye la navegación
   izquierda del layout Focused como un árbol único con dos secciones:
   **Bots** (siempre visible, sin filtrar por proyecto) y **Projects** (un
@@ -94,9 +110,11 @@
   (`MenuTarget::Project { rail: false }`).
 - La sección Bots usa `Monos::sidebar_rail` (`monos/mod.rs`), que lista el
   roster completo (no archivados) sin depender del proyecto activo; la
-  asignación de proyectos de cada Bot sigue siendo dato interno de gestión. El
-  colapso se persiste en `Workspace::sidebar_bots_collapsed` y el de cada
-  proyecto en `Workspace::sidebar_collapsed_projects`.
+  asignación de proyectos de cada Bot sigue siendo dato interno de gestión.
+  Acepta la query de la cabecera y el flag Unread para filtrar el roster por
+  nombre o por respuestas sin ver. El colapso se persiste en
+  `Workspace::sidebar_bots_collapsed` y el de cada proyecto en
+  `Workspace::sidebar_collapsed_projects`.
 - Cada proyecto conserva su propio ámbito de worktree
   (`in_project_sidebar_worktree_scope` y `worktree_flyout_for` en
   `shell/worktrees.rs`) y sus carpetas/pins (`session_entries_for` en

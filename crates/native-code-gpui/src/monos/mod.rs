@@ -1361,29 +1361,79 @@ impl Monos {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.rail_impl(None, true, compact, true, cx)
+        self.rail_impl(None, true, compact, true, "", false, cx)
     }
     /// The unified sidebar lists every Mono regardless of the active project;
-    /// the Shell renders the section heading itself.
-    pub(crate) fn sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.rail_impl(None, false, false, false, cx)
+    /// the Shell renders the section heading itself. The column's search
+    /// field and Unread tab filter the roster like they filter threads.
+    pub(crate) fn sidebar_rail(
+        &mut self,
+        query: &str,
+        unread_only: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.rail_impl(None, false, false, false, query, unread_only, cx)
     }
+
+    /// A Bot's unseen assistant replies. Like MonoRailSection, an open Mono
+    /// has already seen them; activity belongs on the mascot, rather than an
+    /// idle dot at the end of every row.
+    fn mono_unread(&self, mono: &Mono, cx: &App) -> usize {
+        let unread = self
+            .chats
+            .get(&mono.id)
+            .map(|v| {
+                v.read(cx)
+                    .mono_rows(cx)
+                    .iter()
+                    .skip(mono.seen_rows)
+                    .filter(|r| r.role == "assistant" && r.first && !r.text.trim().is_empty())
+                    .count()
+            })
+            .unwrap_or(0);
+        if self.active.as_deref() == Some(&mono.id) {
+            0
+        } else {
+            unread
+        }
+    }
+
+    /// Bots with unseen replies, summed for the sidebar's Unread badge.
+    pub(crate) fn unread_count(&self, cx: &App) -> usize {
+        if !self.prefs.monos {
+            return 0;
+        }
+        self.roster
+            .monos
+            .iter()
+            .filter(|m| !m.archived)
+            .map(|m| self.mono_unread(m, cx))
+            .sum()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn rail_impl(
         &mut self,
         project: Option<String>,
         original: bool,
         compact: bool,
         show_heading: bool,
+        query: &str,
+        unread_only: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if !self.prefs.monos {
             return div().into_any_element();
         }
+        let query = query.trim().to_lowercase();
+        let filtering = !query.is_empty() || unread_only;
         let roster: Vec<_> = self
             .roster
             .monos
             .iter()
             .filter(|m| !m.archived && project.as_ref().is_none_or(|p| m.works_on(p)))
+            .filter(|m| query.is_empty() || m.label().to_lowercase().contains(&query))
+            .filter(|m| !unread_only || self.mono_unread(m, cx) > 0)
             .cloned()
             .collect();
         self.rail_ids = roster.iter().map(|m| m.id.clone()).collect();
@@ -1393,6 +1443,11 @@ impl Monos {
         let count = roster.len();
         let has = count > 0;
         if original && !has && compact {
+            return div().into_any_element();
+        }
+        if filtering && !has {
+            // The column's filter hid every Bot; the section heading above
+            // still offers New bot.
             return div().into_any_element();
         }
         let add_project = project.clone();
@@ -1475,24 +1530,7 @@ impl Monos {
                     .get(&mono.id)
                     .map(|v| v.read(cx).bot_state())
                     .unwrap_or("idle");
-                let unread = self
-                    .chats
-                    .get(&mono.id)
-                    .map(|v| {
-                        v.read(cx)
-                            .mono_rows(cx)
-                            .iter()
-                            .skip(mono.seen_rows)
-                            .filter(|r| {
-                                r.role == "assistant" && r.first && !r.text.trim().is_empty()
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                // Like MonoRailSection, an open Mono has already been seen.
-                // Activity belongs on the mascot, rather than an idle dot at
-                // the end of every row.
-                let unread = if active { 0 } else { unread };
+                let unread = self.mono_unread(&mono, cx);
                 let label = if unread == 0 {
                     format!("{}, {state}", mono.label())
                 } else {

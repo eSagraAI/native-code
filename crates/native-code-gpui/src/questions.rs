@@ -1,6 +1,10 @@
 //! Provider-neutral question card: one question per page, sliding between
 //! pages, laid over the composer it temporarily replaces.
-use crate::{input, theme::*};
+use crate::{
+    input,
+    primitives::{chip, keycap, option_index_for_key, option_keycap},
+    theme::*,
+};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, Hsla, MouseButton, Role, Subscription, Window, canvas, div, prelude::*, px,
@@ -9,11 +13,11 @@ use native_code_core::agent::Question;
 use std::time::{Duration, Instant};
 
 /// Crossfade between the composer and the card.
-const FADE: Duration = Duration::from_millis(200);
+const FADE: Duration = crate::tokens::motion::SLOW;
 /// One page sliding in while the previous one slides out.
 const SLIDE: Duration = Duration::from_millis(260);
 const SLIDE_DISTANCE: f32 = 28.;
-const RADIUS: f32 = 12.;
+const RADIUS: f32 = crate::tokens::radius::LG;
 
 pub(crate) struct Answered {
     pub id: String,
@@ -270,8 +274,8 @@ impl QuestionCard {
             "tab" if self.request.items[ix].allow_custom => {
                 window.focus(&self.fields[ix].focus_handle(cx), cx)
             }
-            _ => match key.parse::<usize>() {
-                Ok(n) if (1..=count.min(9)).contains(&n) => self.choose(ix, n - 1, cx),
+            _ => match option_index_for_key(key) {
+                Some(n) if n < count => self.choose(ix, n, cx),
                 _ => return,
             },
         }
@@ -312,14 +316,16 @@ impl QuestionCard {
                         .when(selected, |d| d.bg(content(0.05)))
                         .when(highlighted && !selected, |d| d.bg(content(0.04)))
                         .hover(|s| s.bg(content(0.05)))
-                        .child(badge(
-                            div().child(if selected && multiple {
+                        .child(keycap(
+                            if selected && multiple {
                                 icon("check", 12.)
                                     .text_color(inverse_ink())
                                     .into_any_element()
                             } else {
-                                div().child((oi + 1).to_string()).into_any_element()
-                            }),
+                                div()
+                                    .child(option_keycap(oi).to_string())
+                                    .into_any_element()
+                            },
                             selected,
                         ))
                         .child(
@@ -425,7 +431,7 @@ impl QuestionCard {
             .text_size(px(12.))
             .text_color(content(0.45))
             .when_some(countdown, |d, text| {
-                d.child(div().mr(px(6.)).text_size(px(11.)).child(text))
+                d.child(div().mr(px(6.)).child(chip(text)))
             })
             .when(total > 1, |d| {
                 d.child(
@@ -486,7 +492,7 @@ impl QuestionCard {
             .items_center()
             .gap(px(12.))
             .when(item.allow_custom, |d| {
-                d.child(badge(
+                d.child(keycap(
                     icon("pencil-line", 12.).text_color(content(0.6)),
                     false,
                 ))
@@ -500,7 +506,10 @@ impl QuestionCard {
                         .text_size(px(12.))
                         .text_color(content(0.4))
                         .child(if item.options.len() > 1 {
-                            format!("Press 1–{} to choose", item.options.len().min(9))
+                            format!(
+                                "Press A–{} to choose",
+                                option_keycap(item.options.len().min(26) - 1)
+                            )
                         } else {
                             "Choose an option".to_owned()
                         }),
@@ -531,20 +540,6 @@ impl QuestionCard {
     }
 }
 
-/// The number or icon square leading each row.
-fn badge(child: impl IntoElement, filled: bool) -> impl IntoElement {
-    div()
-        .size(px(22.))
-        .flex_shrink_0()
-        .rounded(px(6.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(11.))
-        .bg(content(if filled { 0.9 } else { 0.07 }))
-        .text_color(if filled { inverse_ink() } else { content(0.6) })
-        .child(child)
-}
 fn footer_button(
     id: &'static str,
     label: &'static str,
@@ -912,5 +907,35 @@ mod tests {
         click(visual, "question-skip");
         click(visual, "question-skip");
         assert_eq!(*replies.borrow(), vec![None]);
+    }
+
+    #[gpui::test]
+    fn letter_keys_choose_their_keycap_option_and_numbers_still_work(cx: &mut TestAppContext) {
+        let (window, replies, _events) = card(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        cx.run_until_parked();
+        // "b" picks the second option's keycap (B) and advances the single
+        // choice to the next page.
+        cx.simulate_keystrokes(window.into(), "b");
+        cx.run_until_parked();
+        window
+            .update(cx, |card, _, _| {
+                assert_eq!(card.step, 1);
+                assert_eq!(card.selected[0], vec!["Second".to_owned()]);
+            })
+            .unwrap();
+        // The number keys keep working on the multiple-choice page.
+        cx.simulate_keystrokes(window.into(), "1");
+        cx.run_until_parked();
+        window
+            .update(cx, |card, _, _| {
+                assert_eq!(card.selected[1], vec!["A".to_owned()]);
+            })
+            .unwrap();
+        assert!(
+            replies.borrow().is_empty(),
+            "a multiple choice waits for submit"
+        );
     }
 }

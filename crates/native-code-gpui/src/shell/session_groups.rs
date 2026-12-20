@@ -2101,8 +2101,10 @@ mod tests {
         // groups in the list, with their own actions.
         assert!(visual.debug_bounds("sidebar-project-button").is_none());
         let options = visual.debug_bounds("sidebar-options").unwrap();
-        let search = visual.debug_bounds("sidebar-search-button").unwrap();
-        assert!(search.right() <= options.left());
+        let new = visual.debug_bounds("sidebar-new-button").unwrap();
+        let search = visual.debug_bounds("sidebar-search-input").unwrap();
+        assert!(search.right() <= new.left());
+        assert!(new.right() <= options.left());
         // The section rows' trailing actions share one axis with the header.
         let mono = visual.debug_bounds("sidebar-mono-button").unwrap();
         let filter = visual.debug_bounds("sidebar-filter-button").unwrap();

@@ -11,9 +11,29 @@ pub type SourceImage = RgbaImage;
 pub const COLORS: [u32; 9] = [
     0x8b949c, 0x459cf7, 0xea603e, 0xf4bf25, 0x39c363, 0xe45a9f, 0xb168d4, 0x37beb4, 0xef8c39,
 ];
-pub const MASCOTS: [&str; 10] = [
-    "ghost", "cat", "rocket", "brain", "star", "cloud", "egg", "book", "shield", "bunny",
+/// The SVG-avatar mascots, then the procedural plush blobs painted in
+/// `monos/avatar.rs`: organic silhouettes with per-state expressions, the
+/// OpenBot/MausBot-grade cast (fase P0).
+pub const MASCOTS: [&str; 16] = [
+    "ghost", "cat", "rocket", "brain", "star", "cloud", "egg", "book", "shield", "bunny", "blob",
+    "mochi", "bean", "sprout", "pebble", "puff",
 ];
+/// The plush blob mascots, painted procedurally rather than from SVG layers.
+pub const BLOB_MASCOTS: [&str; 6] = ["blob", "mochi", "bean", "sprout", "pebble", "puff"];
+/// Vivid preset colors for bot mascots — the single spark of color in the
+/// monochrome chrome. Deterministic per bot through [`bot_color`].
+pub const BOT_COLORS: [u32; 10] = [
+    0xe5484d, 0xf76b15, 0xffb224, 0x30a46c, 0x12a594, 0x0091ff, 0x6e56cf, 0xd6409f, 0xe93d82,
+    0x3e63dd,
+];
+/// A bot's vivid preset color, chosen deterministically from its name so a
+/// bot keeps its spark across sessions without storing it.
+pub fn bot_color(seed: &str) -> u32 {
+    let hash = seed
+        .encode_utf16()
+        .fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c.into()));
+    BOT_COLORS[hash as usize % BOT_COLORS.len()]
+}
 /// Canonical mascot for a saved id, accepting the original pixel-sprite names
 /// so existing rosters and project appearances migrate without losing their
 /// avatar choice.
@@ -21,6 +41,9 @@ pub fn resolve_mascot(name: &str) -> Option<&'static str> {
     Some(match name {
         "ghost" | "cat" | "rocket" | "brain" | "star" | "cloud" | "egg" | "book" | "shield"
         | "bunny" => MASCOTS.iter().copied().find(|id| *id == name)?,
+        "blob" | "mochi" | "bean" | "sprout" | "pebble" | "puff" => {
+            BLOB_MASCOTS.iter().copied().find(|id| *id == name)?
+        }
         "invader" => "star",
         "robot" => "brain",
         "skull" => "book",
@@ -649,6 +672,38 @@ mod tests {
         };
         appearance.normalize();
         assert_eq!(appearance.mascot.as_deref(), Some("brain"));
+    }
+    #[test]
+    fn plush_blobs_resolve_and_keep_their_names() {
+        for blob in BLOB_MASCOTS {
+            assert_eq!(resolve_mascot(blob), Some(blob));
+            assert!(MASCOTS.contains(&blob));
+        }
+        let mut appearance = ProjectAppearance {
+            mascot: Some("mochi".into()),
+            ..Default::default()
+        };
+        appearance.normalize();
+        assert_eq!(appearance.mascot.as_deref(), Some("mochi"));
+    }
+    #[test]
+    fn bot_colors_are_deterministic_vivid_presets() {
+        assert_eq!(bot_color("brody"), bot_color("brody"));
+        let seeds = [
+            "brody", "gits", "emaily", "omiii", "atlas", "pulse", "scout",
+        ];
+        let picked: std::collections::HashSet<u32> = seeds.iter().map(|s| bot_color(s)).collect();
+        assert!(picked.len() > 1, "different bots can wear different colors");
+        for seed in seeds {
+            let color = bot_color(seed);
+            assert!(BOT_COLORS.contains(&color), "{seed} picks a preset");
+            let (r, g, b) = (color >> 16 & 0xff, color >> 8 & 0xff, color & 0xff);
+            let (hi, lo) = (r.max(g).max(b), r.min(g).min(b));
+            assert!(
+                hi - lo > 0x40,
+                "{seed}'s {color:06x} carries visible chroma"
+            );
+        }
     }
     #[test]
     fn importing_owns_the_image_and_rejects_invalid_files() {
