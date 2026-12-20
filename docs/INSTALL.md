@@ -2,13 +2,13 @@
 
 Las builds para Windows 10/11 x64 se publican en
 [GitHub Releases](https://github.com/eSagraAI/native-code/releases/latest). La
-release pública actual es `v0.1.0` (portable
-`native-code-0.1.0-windows-x64.exe`), sin firma de código, por lo que Windows
-puede mostrar un aviso de SmartScreen. El proceso de release propio —instalador
-NSIS `NativeCode_<versión>_x64-setup.exe`, portable, `SHA256SUMS.txt`, feed
-`latest.json` firmado y updater— está documentado en
-[`RELEASES.md`](RELEASES.md); la próxima versión es `0.2.0`. Esta guía explica
-también cómo compilarlo y ejecutarlo desde el código fuente.
+release pública actual es `v0.2.0`: instalador por usuario
+`NativeCode_0.2.0_x64-setup.exe` y portable
+`native-code-0.2.0-windows-x64.exe`, acompañados de `SHA256SUMS.txt` y el feed
+`latest.json` firmado que alimenta el updater integrado. Las builds no tienen
+firma Authenticode, por lo que Windows puede mostrar un aviso de SmartScreen.
+El proceso de release propio está documentado en [`RELEASES.md`](RELEASES.md).
+Esta guía explica también cómo compilarlo y ejecutarlo desde el código fuente.
 
 > **Plataforma objetivo actual: Windows 10/11 x64.** El desarrollo y la
 > verificación se centran en Windows. Las secciones de macOS y Linux se

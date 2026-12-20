@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Añadido
 
 - **F5 — instalador NSIS propio, feed firmado y auto-update nativo**

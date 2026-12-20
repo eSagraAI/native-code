@@ -8,7 +8,7 @@ que se configuren las variables indicadas.
 
 ## Esquema de versiones y fuente única
 
-- **Formato:** SemVer `MAJOR.MINOR.PATCH` (`0.2.0` es la próxima versión). El
+- **Formato:** SemVer `MAJOR.MINOR.PATCH` (`0.2.0` es la versión actual). El
   empaquetador acepta además pre-releases `X.Y.Z-preview.N` para pruebas
   internas; el canal público del feed es siempre `stable`.
 - **Fuente única:** `package.json` (`version`). `scripts/version.mjs` mantiene
