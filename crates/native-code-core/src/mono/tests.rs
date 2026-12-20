@@ -13,17 +13,53 @@ fn identity_projects_order_and_hidden_sessions_survive_restart() {
         .clone();
     let other = roster.create(vec!["/else".into()]).id.clone();
     let b = roster.create(vec!["/one/app".into()]).id.clone();
-    assert!(roster.get(&a).unwrap().project(Some("app")).is_err());
-    assert!(roster.get(&a).unwrap().project(Some("/outside")).is_err());
-    assert!(roster.get(&a).unwrap().project(None).is_err());
-    assert_eq!(roster.get(&b).unwrap().project(None).unwrap(), "/one/app");
+    let empty = roster.create(Vec::new()).id.clone();
+    let root = temp.path().join("monos");
+    assert!(roster.get(&a).unwrap().project(&root, Some("app")).is_err());
+    assert!(roster
+        .get(&a)
+        .unwrap()
+        .project(&root, Some("/outside"))
+        .is_err());
+    assert!(roster.get(&a).unwrap().project(&root, None).is_err());
+    assert_eq!(
+        roster.get(&b).unwrap().project(&root, None).unwrap(),
+        "/one/app"
+    );
+    // A Bot without projects works in its own persistent workspace.
+    let bare = roster.get(&empty).unwrap();
+    assert!(bare.projects.is_empty());
+    let own_workspace = bare.workspace(&root);
+    assert_eq!(own_workspace, root.join(&empty).join("workspace"));
+    assert_eq!(
+        bare.project(&root, None).unwrap(),
+        own_workspace.to_string_lossy()
+    );
+    let workspace_path = own_workspace.to_string_lossy().into_owned();
+    assert!(bare.works_on(&root, &workspace_path));
+    assert!(!bare.works_on(&root, "/elsewhere"));
+    assert_eq!(
+        bare.session_project(&root, &workspace_path),
+        Some(workspace_path.clone())
+    );
+    assert_eq!(
+        bare.project(&root, Some(&workspace_path)).unwrap(),
+        workspace_path
+    );
+    // A Bot with projects still accepts its own workspace.
+    assert!(roster.get(&b).unwrap().works_on(
+        &root,
+        &roster.get(&b).unwrap().workspace(&root).to_string_lossy()
+    ));
+    // The core workspace path lives under the Bot's own data folder.
+    assert_eq!(workspace(&root, "m1"), root.join("m1").join("workspace"));
     roster.reorder(&[b.clone(), a.clone()]);
     roster.hidden_sessions.push(17);
     roster.save(&db).unwrap();
     let saved = Roster::load(&db).unwrap();
     assert_eq!(
         saved.monos.iter().map(|m| &m.id).collect::<Vec<_>>(),
-        vec![&b, &other, &a]
+        vec![&b, &other, &a, &empty]
     );
     assert_eq!(saved.hidden_sessions, vec![17]);
     assert_ne!(saved.monos[0].mascot, saved.monos[1].mascot);
@@ -180,7 +216,8 @@ fn context_shows_how_to_delegate_without_running_help() {
     let executable =
         std::path::Path::new("/Applications/Native Code.app/Contents/MacOS/native-code");
     let start = r#"'/Applications/Native Code.app/Contents/MacOS/native-code' app sessions.start --json '{"project":"<assigned path>","title":"<short title>","prompt":"<complete instructions>","notifyOnComplete":true}'"#;
-    let rules = instructions(&mono, executable);
+    let root = std::path::Path::new("/data/monos");
+    let rules = instructions(&mono, root, executable);
     assert!(rules.contains(start));
     assert!(rules.contains("## Be quick"));
     assert!(rules.contains("- /repo"));
@@ -188,13 +225,21 @@ fn context_shows_how_to_delegate_without_running_help() {
     assert!(rules.contains("cards.list"));
     assert!(rules.contains("monos.*"));
     // Without system instructions, the rules ride along in the message.
-    let inline = context(&mono, &files, executable, false);
+    let inline = context(&mono, root, &files, executable, false);
     assert!(inline.contains(&rules));
     assert!(inline.contains("<soul>"));
     // With them, the message carries only what changes between turns.
-    let system = context(&mono, &files, executable, true);
+    let system = context(&mono, root, &files, executable, true);
     assert!(!system.contains(start));
     assert!(system.contains("<soul>") && system.contains("<memory>"));
+    // A Bot without projects is told about its own workspace.
+    let bare = Mono {
+        id: "bare".into(),
+        ..Default::default()
+    };
+    let bare_rules = instructions(&bare, root, executable);
+    assert!(bare_rules.contains("own workspace"));
+    assert!(bare_rules.contains(&*bare.workspace(root).to_string_lossy()));
     assert!(system_instructions_supported(crate::provider::Kind::Claude));
     assert!(system_instructions_supported(crate::provider::Kind::Codex));
     assert!(!system_instructions_supported(crate::provider::Kind::Devin));
@@ -328,7 +373,13 @@ fn diary_travels_in_context_and_archive_and_limits_survive_restart() {
     assert!(loaded_files.soul.is_some());
     diary::append(&root, &id, "Reviewed the release PR and queued a fix").unwrap();
     let files = load_files(&root, mono).unwrap();
-    let rendered = context(mono, &files, std::path::Path::new("/bin/native-code"), true);
+    let rendered = context(
+        mono,
+        &root,
+        &files,
+        std::path::Path::new("/bin/native-code"),
+        true,
+    );
     assert!(rendered.contains("<diary>"));
     assert!(rendered.contains("Reviewed the release PR and queued a fix"));
     // No diary file keeps the context compact.
@@ -349,6 +400,7 @@ fn diary_travels_in_context_and_archive_and_limits_survive_restart() {
     };
     let plain = context(
         &other,
+        &root,
         &other_files,
         std::path::Path::new("/bin/native-code"),
         true,

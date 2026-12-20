@@ -42,7 +42,7 @@ fn greeting_suggestions(mono: &Mono) -> Vec<String> {
     }) {
         suggestions.push(format!("Summarize what's happening in {project}"));
     } else {
-        suggestions.push("How do I give you a project to work on?".into());
+        suggestions.push("What can you do in your workspace?".into());
     }
     suggestions.push("What can you do?".into());
     suggestions.push("Help me plan a task".into());
@@ -698,7 +698,7 @@ impl Conversation {
                         .child(crate::primitives::skeleton("mono-greeting-skeleton-b", 216., 12.)))
                 })
                 .when(!self.loading, |d| {
-                    let copy = div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"Add the projects I should work on in my settings, or just ask me something.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))});
+                    let copy = div().mt_3().max_w(px(384.)).text_center().text_size(px(13.)).line_height(px(21.)).text_color(content(0.5)).child(if mono.projects.is_empty(){"I work in my own workspace. Ask me anything, or add projects in my settings when you want me in a repo.".into()}else{format!("I can see every session, note and folder in {}. Ask what’s going on, or hand me work.",mono.projects.iter().map(|p|std::path::Path::new(p).file_name().unwrap_or_default().to_string_lossy()).collect::<Vec<_>>().join(", "))});
                     // Suggestion chips prefill the composer, ready to send.
                     let suggestions = div()
                         .mt_4()

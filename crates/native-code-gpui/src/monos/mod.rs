@@ -850,6 +850,8 @@ impl Monos {
         let Some(mono) = self.roster.get(id).cloned() else {
             return;
         };
+        let workspace = mono::workspace(&self.root, &mono.id);
+        let workspace_path = workspace.to_string_lossy().into_owned();
         let store = self.store.clone();
         let prefs = self.prefs.clone();
         let id = id.to_string();
@@ -874,15 +876,16 @@ impl Monos {
                     .collect::<Vec<_>>();
                 return Ok::<_, String>((summary, None, delivered));
             }
-            let home = std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .unwrap_or_else(|_| ".".into());
+            // A new Bot chat starts in the Bot's own persistent workspace,
+            // created on demand (existing chats keep their saved cwd).
+            std::fs::create_dir_all(&workspace)
+                .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
             let provider = prefs
                 .default_provider
                 .as_deref()
                 .and_then(Kind::parse)
                 .unwrap_or(Kind::Codex);
-            let mut summary = db.create(provider.id(), &home)?;
+            let mut summary = db.create(provider.id(), &workspace_path)?;
             summary.title = mono.label();
             db.title(summary.id, &summary.title)?;
             // A Mono's chat is conversation: it answers quickly at low effort
@@ -1341,13 +1344,11 @@ impl Monos {
         cx.notify();
         true
     }
-    pub(crate) fn create(
-        &mut self,
-        projects: Vec<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let id = self.roster.create(projects).id.clone();
+    /// Creates a new Bot. New Bots are born without assigned projects and
+    /// start in their own workspace; projects can be added later from the
+    /// Bot's settings or patch.
+    pub(crate) fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.roster.create(Vec::new()).id.clone();
         self.save(cx);
         self.open(&id, window, cx);
         self.settings = Some(SettingsSection::General);
@@ -1543,7 +1544,7 @@ impl Monos {
             .roster
             .monos
             .iter()
-            .filter(|m| !m.archived && project.as_ref().is_none_or(|p| m.works_on(p)))
+            .filter(|m| !m.archived && project.as_ref().is_none_or(|p| m.works_on(&self.root, p)))
             .filter(|m| query.is_empty() || m.label().to_lowercase().contains(&query))
             .filter(|m| !unread_only || self.mono_unread(m, cx) > 0)
             .cloned()
@@ -1563,7 +1564,6 @@ impl Monos {
             // empty state below instead.
             return div().into_any_element();
         }
-        let add_project = project.clone();
         let heading = if original {
             div()
                 .h(px(30.))
@@ -1598,9 +1598,7 @@ impl Monos {
                     // Centred on the sidebar's trailing column, with the
                     // session filter and the navigation hints and counts.
                     .when(!original, |d| d.mr(px(-3.)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.create(add_project.clone().into_iter().collect(), w, cx)
-                    })),
+                    .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
             )
         });
         div()
@@ -1653,9 +1651,7 @@ impl Monos {
                         .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
                         .child(icon("plus", 16.))
                         .child("New bot")
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.create(project.clone().into_iter().collect(), w, cx)
-                        })),
+                        .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
                 )
             })
             .children(roster.into_iter().enumerate().map(|(index, mono)| {

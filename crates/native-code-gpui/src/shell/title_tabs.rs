@@ -448,9 +448,7 @@ mod tests {
     fn add_mono(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> TitleTab {
         window
             .update(cx, |shell, w, cx| {
-                shell
-                    .mono_manager()
-                    .update(cx, |m, cx| m.create(Vec::new(), w, cx));
+                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
@@ -777,9 +775,7 @@ mod interaction_tests {
                         view.summary.has_messages = true;
                     });
                 }
-                shell.mono_manager().update(cx, |m, cx| {
-                    m.create(vec!["/work/native-code".into()], w, cx)
-                });
+                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
@@ -866,9 +862,7 @@ mod interaction_tests {
         let (window, _, first) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell
-                    .mono_manager()
-                    .update(cx, |m, cx| m.create(Vec::new(), w, cx));
+                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
@@ -905,9 +899,7 @@ mod interaction_tests {
         let (window, _, first) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell
-                    .mono_manager()
-                    .update(cx, |m, cx| m.create(Vec::new(), w, cx));
+                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();

@@ -324,7 +324,7 @@ fn each_mono_remembers_its_details_tab_and_open_session(cx: &mut TestAppContext)
         .update(cx, |_, w, cx| {
             s.manager.update(cx, |m, cx| {
                 m.card_action(&s.id, &action, cx);
-                m.create(vec![s.project.clone()], w, cx);
+                m.create(w, cx);
                 m.active.clone().unwrap()
             })
         })
@@ -404,7 +404,7 @@ fn a_card_switching_monos_shows_the_target_monos_habits(cx: &mut TestAppContext)
         .update(cx, |_, w, cx| {
             s.manager.update(cx, |m, cx| {
                 m.open(&s.id, w, cx);
-                m.create(vec![s.project.clone()], w, cx);
+                m.create(w, cx);
                 m.active.clone().unwrap()
             })
         })
@@ -493,7 +493,7 @@ fn a_document_deleted_by_the_desktop_while_its_mono_is_inactive_returns_to_docum
         .window
         .update(cx, |_, w, cx| {
             s.manager.update(cx, |m, cx| {
-                m.create(vec![s.project.clone()], w, cx);
+                m.create(w, cx);
                 m.active.clone().unwrap()
             })
         })
@@ -597,10 +597,19 @@ fn setup_with(cx: &mut TestAppContext, open: impl FnOnce(&std::path::Path) -> St
         .unwrap();
     let handle: gpui::AnyWindowHandle = window.into();
     handle
-        .update(cx, |_, w, cx| {
-            manager.update(cx, |m, cx| m.create(vec![project.clone()], w, cx))
-        })
+        .update(cx, |_, w, cx| manager.update(cx, |m, cx| m.create(w, cx)))
         .unwrap();
+    cx.run_until_parked();
+    // This fixture's Bot works on the temporary project; UI-created Bots
+    // start without projects.
+    manager.update(cx, |m, cx| {
+        let Some(mono) = m.current() else { return };
+        let id = mono.id.clone();
+        if let Some(mono) = m.roster.get_mut(&id) {
+            mono.projects.push(project.clone());
+        }
+        m.configure_chat(&id, cx);
+    });
     cx.run_until_parked();
     let (id, session, root) = cx.update(|cx| {
         let m = manager.read(cx);
@@ -616,6 +625,41 @@ fn setup_with(cx: &mut TestAppContext, open: impl FnOnce(&std::path::Path) -> St
         root,
         store,
     }
+}
+
+#[gpui::test]
+fn creating_a_bot_from_the_ui_leaves_projects_empty_and_uses_its_workspace(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, w, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.dismiss_settings(w, cx);
+                m.create(w, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let (id, session, session_cwd) = cx.update(|cx| {
+        let m = s.manager.read(cx);
+        let mono = m.current().unwrap();
+        assert_ne!(mono.id, s.id);
+        assert!(
+            mono.projects.is_empty(),
+            "new Bots start without assigned projects"
+        );
+        assert!(matches!(m.settings, Some(SettingsSection::General)));
+        let chat = m.chats[&mono.id].read(cx);
+        (mono.id.clone(), chat.summary.id, chat.summary.cwd.clone())
+    });
+    let workspace = mono::workspace(&s.root, &id);
+    assert!(workspace.is_dir(), "the Bot workspace is created on demand");
+    assert_eq!(PathBuf::from(&session_cwd), workspace);
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert!(saved.get(&id).unwrap().projects.is_empty());
+    assert_eq!(saved.get(&id).unwrap().session_id, Some(session));
 }
 
 #[gpui::test]
@@ -657,9 +701,20 @@ fn call(
     input: Value,
     cx: &mut TestAppContext,
 ) -> mpsc::Receiver<Result<Value, String>> {
+    call_as(s, s.session, request, action, input, cx)
+}
+
+fn call_as(
+    s: &Setup,
+    session: i64,
+    request: &str,
+    action: &str,
+    input: Value,
+    cx: &mut TestAppContext,
+) -> mpsc::Receiver<Result<Value, String>> {
     let (reply, rx) = mpsc::channel();
     let call = mono::bridge::Call {
-        session: s.session,
+        session,
         request_id: request.into(),
         action: action.into(),
         input,
@@ -998,7 +1053,7 @@ fn floating_chat_leaves_the_workspace_selection_alone(cx: &mut TestAppContext) {
     let other = cx.update(|cx| {
         s.manager.update(cx, |m, cx| {
             let before = m.active.clone();
-            let id = m.create_floating(Vec::new(), cx);
+            let id = m.create_floating(cx);
             assert_eq!(
                 m.active, before,
                 "a panel's new Mono stays out of the workspace"
@@ -1150,10 +1205,7 @@ fn identity_and_context_editors_survive_switches_and_save_to_their_own_files(
     assert!(saved.hidden_sessions.contains(&s.session));
     let handle: gpui::AnyWindowHandle = s.window.into();
     handle
-        .update(cx, |_, w, cx| {
-            s.manager
-                .update(cx, |m, cx| m.create(vec![s.project.clone()], w, cx))
-        })
+        .update(cx, |_, w, cx| s.manager.update(cx, |m, cx| m.create(w, cx)))
         .unwrap();
     cx.run_until_parked();
     cx.update(|cx| {
@@ -2911,7 +2963,7 @@ fn completion_report_flags_an_interrupted_child_and_names_its_project(cx: &mut T
         let json = &json[..=json.find('}').unwrap()];
         let input: Value = serde_json::from_str(json).unwrap();
         native_code_core::mono::api::validate("sessions.read", &input).unwrap();
-        assert_eq!(mono.project(input["project"].as_str()).unwrap(), s.project);
+        assert_eq!(mono.project(&s.root, input["project"].as_str()).unwrap(), s.project);
         assert_eq!(input["sessionId"], child);
     });
 }
@@ -3159,9 +3211,112 @@ fn monos_actions_manage_bots_within_project_scope_and_archive(cx: &mut TestAppCo
     .try_recv()
     .unwrap()
     .unwrap();
-    assert_eq!(inherited["projects"], json!([s.project]));
+    assert_eq!(
+        inherited["projects"],
+        json!([]),
+        "new Bots start without projects and use their own workspace"
+    );
     assert_eq!(inherited["heartbeatMinutes"], 30);
     assert_eq!(inherited["maxActiveSessions"], 6);
+    let second_id = inherited["id"].as_str().unwrap();
+    let second = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(second_id).unwrap().clone());
+    assert!(second.projects.is_empty());
+    let second_session = second.session_id.expect("the new Bot has its own chat");
+    let second_workspace = mono::workspace(&s.root, second_id);
+    assert!(
+        second_workspace.exists(),
+        "the workspace is created on demand"
+    );
+    assert_eq!(
+        second.project(&s.root, None).unwrap(),
+        second_workspace.to_string_lossy()
+    );
+    assert_eq!(
+        second.project(&s.root, Some("workspace")).unwrap(),
+        second_workspace.to_string_lossy()
+    );
+    let chat_cwd = s
+        .manager
+        .read_with(cx, |m, cx| m.chats[second_id].read(cx).summary.cwd.clone());
+    assert_eq!(chat_cwd, second_workspace.to_string_lossy());
+    // sessions.start works without a project by targeting the Bot workspace.
+    let started = call_as(
+        &s,
+        second_session,
+        "start-in-workspace",
+        "sessions.start",
+        json!({"prompt": "Check the workspace", "draft": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        started["project"].as_str().unwrap(),
+        second_workspace.to_string_lossy()
+    );
+    let sessions = call_as(
+        &s,
+        second_session,
+        "list-workspace",
+        "sessions.list",
+        json!({}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        sessions["cwd"].as_str().unwrap(),
+        second_workspace.to_string_lossy()
+    );
+    assert!(
+        sessions["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["sessionId"] == started["sessionId"])
+    );
+    let worktree = call_as(
+        &s,
+        second_session,
+        "worktrees-workspace",
+        "worktrees.list",
+        json!({}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(
+        worktree.is_ok(),
+        "worktrees.list works in an empty workspace"
+    );
+    // Existing Bots keep their saved conversation cwd after reload.
+    let saved_cwd = s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().projects.clear();
+        let cwd = m.chats[&s.id].read(cx).summary.cwd.clone();
+        m.chats.remove(&s.id);
+        m.ensure_chat(&s.id, cx);
+        cwd
+    });
+    cx.run_until_parked();
+    let reloaded = s.manager.read_with(cx, |m, cx| {
+        let mono = m.roster.get(&s.id).unwrap();
+        (mono.session_id, m.chats[&s.id].read(cx).summary.cwd.clone())
+    });
+    assert_eq!(reloaded.0, Some(s.session));
+    assert_eq!(reloaded.1, saved_cwd);
+    // Restore the fixture Bot's project for the remaining assertions.
+    s.manager.update(cx, |m, cx| {
+        m.roster
+            .get_mut(&s.id)
+            .unwrap()
+            .projects
+            .push(s.project.clone());
+        m.configure_chat(&s.id, cx);
+    });
 
     let updated = call(
         &s,
@@ -3359,6 +3514,7 @@ fn cards_diary_and_multi_project_session_tools(cx: &mut TestAppContext) {
             let files = mono::load_files(&m.root, &mono).unwrap();
             let context = mono::context(
                 &mono,
+                &s.root,
                 &files,
                 std::path::Path::new("/bin/native-code"),
                 true,
@@ -3658,6 +3814,7 @@ fn memory_actions_carry_metadata_pin_fit_and_ranked_search(cx: &mut TestAppConte
             let files = mono::load_files(&m.root, &mono).unwrap();
             let first = mono::context(
                 &mono,
+                &s.root,
                 &files,
                 std::path::Path::new("/bin/native-code"),
                 true,
@@ -3666,6 +3823,7 @@ fn memory_actions_carry_metadata_pin_fit_and_ranked_search(cx: &mut TestAppConte
             let files = mono::load_files(&m.root, &mono).unwrap();
             let second = mono::context(
                 &mono,
+                &s.root,
                 &files,
                 std::path::Path::new("/bin/native-code"),
                 true,

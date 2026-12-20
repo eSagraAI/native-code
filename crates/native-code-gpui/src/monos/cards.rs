@@ -501,7 +501,9 @@ impl Monos {
                     continue;
                 }
                 self.card_refresh.insert(id.clone(), now);
-                let cwd = mono.projects.first().cloned().unwrap_or_else(|| ".".into());
+                let cwd = mono
+                    .project(&self.root, None)
+                    .unwrap_or_else(|_| mono.workspace(&self.root).to_string_lossy().into_owned());
                 let repo = value["repo"].as_str().map(str::to_owned);
                 let number = value["number"].as_u64().unwrap_or(0);
                 let view = chat.clone();
