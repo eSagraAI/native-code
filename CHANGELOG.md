@@ -451,6 +451,24 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Chat: marcador de compactación en reposo, ancla del steer y estado de las
+  herramientas**:
+  - OMP apunta sus compactaciones en reposo como un mensaje `custom` visible
+    (`idle-compaction-marker`: «Idle compaction marker · Shaken [cold] · 243K
+    → 233K tokens»). Native Code ya no lo convierte en tarjeta `Notice`: se
+    filtra en el proveedor, no llega a persistirse y tampoco se pinta si ya
+    estaba en transcripts guardados (escritorio y móvil).
+  - Un **steer** aceptado durante un turno en marcha ya no sustituye el ancla
+    superior de la conversación por el prompt recién enviado: se lee en su
+    sitio, debajo de lo ya dicho en el turno, y la vista sigue el final sin
+    saltar al prompt como si abriera un turno nuevo.
+  - **Estado visible de las herramientas**: cada tool en marcha muestra un
+    chip `Running` con spinner; la cabecera de un grupo de pasos muestra
+    `hechos/total` mientras trabaja y un chip `Failed` / `N failed` si alguna
+    falla; y el indicador de streaming nombra lo que hace la tool en curso
+    («Reading file…», «Running a command…», etc.) en vez de un genérico
+    «Working…».
+
 - **Email: cuelgue de la app al abrir un mensaje (deadlock del store)**:
   `EmailService::should_auto_show_images` retenía el `Mutex` del store y
   llamaba dentro a `images_allowed_for_message`, `images_allowed_for_account`

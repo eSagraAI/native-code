@@ -25,6 +25,19 @@ impl Interjection {
     pub fn card(&self) -> NoticeCard {
         notice::interpret(self)
     }
+    /// Provider-internal transcript markers are storage bookkeeping, never a
+    /// notice the user should read.
+    pub fn is_hidden_marker(&self) -> bool {
+        hidden_marker(&self.custom_type)
+    }
+}
+/// Whether `custom_type` names a provider-internal transcript marker.
+/// OMP records idle compactions as a displayed custom message
+/// (`idle-compaction-marker`); Native Code keeps its own context handling, so
+/// the marker would repeat as a `Notice` card in every compacted session.
+pub fn hidden_marker(custom_type: &str) -> bool {
+    let kind = custom_type.trim();
+    kind == "idle-compaction-marker" || kind.ends_with("/idle-compaction-marker")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,5 +166,21 @@ mod tests {
         assert_eq!(snapshot_remainder("Hello", "Hello world"), " world");
         assert_eq!(snapshot_remainder("Hello world", "Hello"), "");
         assert_eq!(snapshot_remainder("Hello", "Hello"), "");
+    }
+    #[test]
+    fn idle_compaction_markers_are_provider_bookkeeping_not_notices() {
+        assert!(hidden_marker("idle-compaction-marker"));
+        assert!(hidden_marker("omp/idle-compaction-marker"));
+        assert!(hidden_marker(" idle-compaction-marker "));
+        assert!(!hidden_marker("async-result"));
+        assert!(!hidden_marker("launch-completion"));
+        assert!(!hidden_marker("advisor"));
+        assert!(!hidden_marker("custom"));
+        let note = Interjection {
+            text: "Shaken [cold] · 243K → 233K tokens".into(),
+            custom_type: "idle-compaction-marker".into(),
+            severity: None,
+        };
+        assert!(note.is_hidden_marker());
     }
 }

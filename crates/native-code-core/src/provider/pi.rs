@@ -450,6 +450,10 @@ impl Protocol {
                         .as_str()
                         .filter(|value| !value.trim().is_empty())
                         .unwrap_or("custom");
+                    if crate::transcript::hidden_marker(custom_type) {
+                        self.text_key = None;
+                        return Ok(events);
+                    }
                     let mut text = custom_message_text(&message["content"]);
                     let mut severity = None;
                     if custom_type == "advisor" {
@@ -883,6 +887,24 @@ mod tests {
                         "customType": "mid-run-todo-nudge",
                         "display": false,
                         "content": "<system-reminder>hidden</system-reminder>"
+                    }
+                }),
+                &mut out,
+            )
+            .unwrap();
+        assert!(events.is_empty());
+
+        // OMP prints its idle compaction as a displayed custom message; it is
+        // storage bookkeeping, not a notice for the chat.
+        let events = p
+            .frame(
+                json!({
+                    "type": "message_start",
+                    "message": {
+                        "role": "custom",
+                        "customType": "idle-compaction-marker",
+                        "display": true,
+                        "content": "Shaken [cold] · 243K → 233K tokens"
                     }
                 }),
                 &mut out,
