@@ -372,25 +372,30 @@ impl Email {
             self.detail_loading = false;
             return;
         };
-        // Restore the persisted per-message image choice into the session set.
-        if service.images_allowed_for_message(id) {
-            self.show_images.insert(id);
-        } else {
-            self.show_images.remove(&id);
-        }
-        let auto_show = service.should_auto_show_images(id);
-        let task = cx
-            .background_executor()
-            .spawn(async move { service.message(id) });
+        // Read the message and its persisted image choices off the UI thread:
+        // the email store mutex is shared with background sync/fetches, so a
+        // synchronous lock here can freeze the whole window.
+        let task = cx.background_executor().spawn(async move {
+            let allowed = service.images_allowed_for_message(id);
+            let auto_show = service.should_auto_show_images(id);
+            (allowed, auto_show, service.message(id))
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (allowed, auto_show, detail) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.detail_generation != generation || this.selected != Some(id) {
                     return;
                 }
                 this.detail_loading = false;
-                match result {
+                match detail {
                     Ok(Some(detail)) => {
+                        // Restore the persisted per-message image choice into
+                        // the session set.
+                        if allowed {
+                            this.show_images.insert(id);
+                        } else {
+                            this.show_images.remove(&id);
+                        }
                         let pending = detail.body_pending;
                         let has_remote = detail.has_remote_images;
                         this.detail = Some(detail);
@@ -425,12 +430,13 @@ impl Email {
         self.detail_generation += 1;
         let generation = self.detail_generation;
         self.body_loading = true;
-        let auto_show = service.should_auto_show_images(id);
-        let task = cx
-            .background_executor()
-            .spawn(async move { service.fetch_body(id) });
+        let task = cx.background_executor().spawn(async move {
+            let auto_show = service.should_auto_show_images(id);
+            let result = service.fetch_body(id);
+            (auto_show, result)
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (auto_show, result) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.detail_generation != generation || this.selected != Some(id) {
                     return;

@@ -928,30 +928,39 @@ impl EmailService {
         let urls = doc.remote_images();
         // Inline attachments keyed by Content-ID for cid: resolution. Owned
         // (cid → (bytes, content_type)) so nothing borrows the parsed message.
-        let cid_attachments: HashMap<String, (Vec<u8>, String)> = {
+        // Snapshot what the IMAP fetch needs and release the store guard
+        // first: keeping it across the network call blocks the UI thread,
+        // which reads the store on select/prefetch.
+        let fetch_target = {
             let store = self.store()?;
             let summary = store
                 .get_summary(message_id)
                 .ok()
                 .flatten()
                 .ok_or_else(|| format!("No message {message_id}"))?;
-            let folder = store
-                .get_folder(summary.folder_id)
-                .ok()
-                .flatten()
-                .ok_or_else(|| "Message folder is gone".to_owned())?;
-            let account = store
-                .get_account(&summary.account_id)
-                .ok()
-                .flatten()
-                .ok_or_else(|| "Message account is gone".to_owned())?;
             if EmailStore::is_pending_uid(summary.uid) {
-                HashMap::new()
+                None
             } else {
+                let folder = store
+                    .get_folder(summary.folder_id)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| "Message folder is gone".to_owned())?;
+                let account = store
+                    .get_account(&summary.account_id)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| "Message account is gone".to_owned())?;
+                Some((account, folder.path, summary.uid))
+            }
+        };
+        let cid_attachments: HashMap<String, (Vec<u8>, String)> = match fetch_target {
+            None => HashMap::new(),
+            Some((account, folder_path, uid)) => {
                 match self.with_session(&account, |session| {
                     session
-                        .select(&folder.path)
-                        .and_then(|_| session.fetch_full(summary.uid))
+                        .select(&folder_path)
+                        .and_then(|_| session.fetch_full(uid))
                 }) {
                     Ok(raw) => match mime::parse_message(&raw) {
                         Ok(parsed) => parsed
@@ -1118,6 +1127,11 @@ impl EmailService {
 
     /// Resolves whether images should load for a message without asking:
     /// account-level opt-in, trusted sender, or a per-message yes.
+    ///
+    /// Reads the summary and every preference under the same store guard.
+    /// Calling the public helpers here would re-lock the non-reentrant
+    /// `store` mutex while this guard is alive and deadlock the caller
+    /// (observed as the Email view freezing the whole app on select).
     pub fn should_auto_show_images(&self, message_id: i64) -> bool {
         let Ok(store) = self.store() else {
             return false;
@@ -1125,13 +1139,24 @@ impl EmailService {
         let Ok(Some(summary)) = store.get_summary(message_id) else {
             return false;
         };
-        if self.images_allowed_for_message(message_id) {
+        let allowed = |key: String| {
+            store
+                .get_meta(&key)
+                .ok()
+                .flatten()
+                .is_some_and(|value| value == "1")
+        };
+        if allowed(format!("show_images:msg:{message_id}")) {
             return true;
         }
-        if self.images_allowed_for_account(&summary.account_id) {
+        if allowed(format!("images_allowed:{}", summary.account_id)) {
             return true;
         }
-        self.images_allowed_for_sender(&summary.account_id, &summary.from_addr)
+        allowed(format!(
+            "show_images:sender:{}:{}",
+            summary.account_id,
+            summary.from_addr.to_ascii_lowercase()
+        ))
     }
 
     // ---- avatars ----
@@ -1364,6 +1389,90 @@ mod tests {
         assert_eq!(sanitize_filename("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(sanitize_filename(""), "attachment.bin");
         assert_eq!(sanitize_filename("a<b>:c\"d"), "a_b__c_d");
+    }
+
+    #[test]
+    fn auto_show_images_reads_preferences_without_deadlocking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = EmailService::start(dir.path().join("email")).expect("service");
+        let account = EmailAccount {
+            id: "acc_test".into(),
+            name: "Test".into(),
+            address: "me@example.com".into(),
+            username: "me@example.com".into(),
+            imap: ServerConfig::new("127.0.0.1", 1, TlsMode::None),
+            smtp: ServerConfig::new("127.0.0.1", 1, TlsMode::None),
+            vault_entry_id: "ent_test".into(),
+            created_ms: 1,
+            updated_ms: 1,
+        };
+        let folder_id = {
+            let store = service.store().expect("store");
+            store.upsert_account(&account).expect("account");
+            store
+                .upsert_folder(
+                    &account.id,
+                    "INBOX",
+                    "INBOX",
+                    "/",
+                    SpecialFolder::Inbox,
+                    true,
+                )
+                .expect("folder")
+        };
+        let message = |uid: u32, from: &str| NewMessage {
+            account_id: account.id.clone(),
+            folder_id,
+            uid,
+            message_id: format!("<{uid}@example.com>"),
+            thread_id: format!("t{uid}"),
+            subject: "Hi".into(),
+            subject_key: "hi".into(),
+            from_name: "Sender".into(),
+            from_addr: from.into(),
+            to_addrs: vec![account.address.clone()],
+            cc_addrs: vec![],
+            date_ms: 1_000,
+            preview: "Hello".into(),
+            flags: 0,
+            size: 10,
+            has_attachments: false,
+            labels: vec![],
+            references: vec![],
+            in_reply_to: None,
+        };
+        let (first, second, third) = {
+            let store = service.store().expect("store");
+            (
+                store
+                    .upsert_message(&message(1, "alice@example.com"))
+                    .expect("m1"),
+                store
+                    .upsert_message(&message(2, "bob@example.com"))
+                    .expect("m2"),
+                store
+                    .upsert_message(&message(3, "carol@example.com"))
+                    .expect("m3"),
+            )
+        };
+        // Default: nothing loads images without consent. Before the fix this
+        // call re-locked the store mutex inside itself and hung the caller.
+        assert!(!service.should_auto_show_images(first));
+        service
+            .set_images_allowed_for_message(first, true)
+            .expect("pref");
+        assert!(service.should_auto_show_images(first));
+        assert!(!service.should_auto_show_images(second));
+        service
+            .set_images_allowed_for_sender(&account.id, "Bob@Example.com", true)
+            .expect("sender");
+        assert!(service.should_auto_show_images(second));
+        assert!(!service.should_auto_show_images(third));
+        service
+            .set_images_allowed_for_account(&account.id, true)
+            .expect("account");
+        assert!(service.should_auto_show_images(third));
+        assert!(!service.should_auto_show_images(99_999));
     }
 
     #[test]

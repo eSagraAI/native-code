@@ -16,6 +16,44 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-20**.
 
+## Email — fix del deadlock que colgaba la app al seleccionar un mensaje (2026-12-20)
+
+Sobre `main` (`78dd4c1`).
+
+**Causa raíz.** `EmailService::should_auto_show_images` tomaba el `Mutex` del
+store y, con el guard vivo, llamaba a `images_allowed_for_message`,
+`images_allowed_for_account` e `images_allowed_for_sender`; cada una intenta
+bloquear el mismo `Mutex` (`std::sync::Mutex` no es reentrante). La vista
+Email invoca `should_auto_show_images` en el hilo de UI al seleccionar un
+mensaje (`Email::select` / `fetch_body`), así que pulsar cualquier mensaje
+dejaba la ventana colgada (el evento de Windows registró `AppHangB1` sobre
+`native-code.exe` a las 10:39:59).
+
+**Cambios.**
+- `crates/native-code-core/src/email/service.rs`: `should_auto_show_images`
+  lee el resumen y las tres claves de preferencia con un único guard (sin
+  llamadas reentrantes). `fetch_remote_images` toma los datos necesarios
+  (cuenta, carpeta, UID) bajo el guard y lo suelta antes de `with_session`
+  (red). Test nuevo `auto_show_images_reads_preferences_without_deadlocking`
+  (antes del fix se quedaba colgado; ahora comprueba mensaje, remitente y
+  cuenta).
+- `crates/native-code-gpui/src/email/mod.rs`: `select` y `fetch_body` leen
+  las preferencias de imágenes y el mensaje dentro de la tarea de fondo, sin
+  bloquear el hilo de UI si hay un sync/carga en curso.
+
+**Comprobaciones ejecutadas** (Windows, Rust 1.100.0):
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (exit 0). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0). |
+| Tests core email | `cargo test … -p native-code-core --profile native-dev -- email::` | **OK** — 62 passed, 0 failed (incluye el test de regresión). |
+| Tests GPUI email | `cargo test … -p native-code-gpui --profile native-dev -- email` | **OK** — 1 passed, 0 failed (999 filtered). |
+
+No se ejecutó la suite GPUI completa ni prueba manual de la pantalla; la
+causa raíz (re-bloqueo del mutex no reentrante) queda cubierta por el test
+unitario de core que antes se colgaba.
+
 ## UI/UX OpenBot — fase P4: rediseño del dock superior (2026-12-20)
 
 Sobre `dev` (`ec7b855`, con P1–P3 integradas): el dock superior flotante se
