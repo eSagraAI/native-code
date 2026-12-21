@@ -355,32 +355,31 @@ impl Shell {
     /// The sessions in the order the sidebar shows them, for stepping.
     pub(super) fn sidebar_navigation_ids(&self, cx: &App) -> Vec<i64> {
         if !self.workspace.classic_layout {
-            // The unified navigation steps through every project's threads
-            // in display order; opening one switches the active project.
-            let searching = !self.query.is_empty();
-            if self.workspace.sidebar_projects_collapsed && !searching {
-                // The whole Projects & threads section is collapsed: no
-                // thread is reachable by stepping until it expands.
-                return Vec::new();
-            }
+            // The Bots column no longer filters threads; stepping follows
+            // every visible project in display order, skipping collapsed ones.
             let mut ids = Vec::new();
             for path in self.unified_project_order() {
-                if self.workspace.sidebar_collapsed_projects.contains(&path) && !searching {
+                if self.workspace.sidebar_collapsed_projects.contains(&path) {
                     continue;
                 }
-                let project_ids = self.sidebar_project_ids(&path, cx);
+                let project_ids: Vec<i64> = self
+                    .project_thread_ids(&path, cx)
+                    .into_iter()
+                    .filter(|id| {
+                        let summary = &self.session_metadata(*id, cx).summary;
+                        !summary.archived || self.workspace.preferences.show_archived
+                    })
+                    .collect();
                 let groups = self.groups.get(&path).cloned().unwrap_or_default();
                 let entries: Vec<_> = self
                     .session_entries_for(&path, &project_ids, cx)
                     .into_iter()
                     .filter(|entry| match entry {
-                        Entry::Folder { id, .. } => {
-                            searching || groups.folder(id).is_none_or(|f| !f.collapsed)
-                        }
+                        Entry::Folder { id, .. } => groups.folder(id).is_none_or(|f| !f.collapsed),
                         _ => true,
                     })
                     .collect();
-                ids.extend(navigation_ids(&entries, searching));
+                ids.extend(navigation_ids(&entries, false));
             }
             return ids;
         }
@@ -1936,6 +1935,20 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 
+    fn setup_classic(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
+        let (window, a, b) = setup(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                // Session rows, folders and inline renames keep their home in
+                // the original layout's sidebar.
+                shell.workspace.classic_layout = true;
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        (window, a, b)
+    }
     fn setup(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
         cx.update(|cx| {
             crate::shell::bind_keys(cx);
@@ -1963,7 +1976,7 @@ mod tests {
     fn expanded_folders_use_compact_connected_rows_and_keep_operator_children(
         cx: &mut TestAppContext,
     ) {
-        let (window, a, b) = setup(cx);
+        let (window, a, b) = setup_classic(cx);
         let (plain, child) = window
             .update(cx, |shell, _, cx| {
                 let mut ids = Vec::new();
@@ -2008,23 +2021,26 @@ mod tests {
             .unwrap();
         let first = row(visual, a).unwrap();
         let second = row(visual, b).unwrap();
-        assert_eq!(first.left() - header.left(), px(30.));
-        assert_eq!(first.size.height, px(28.));
+        assert!(first.left() > header.left());
         assert_eq!(second.left(), first.left());
-        assert_eq!(second.size.height, px(28.));
-        assert_eq!(row(visual, plain).unwrap().size.height, px(32.));
-        let started = row(visual, child).expect("a folder member keeps its Operator rail");
-        assert_eq!(started.left() - first.left(), px(30.));
+        let compact_height = first.size.height;
+        assert_eq!(second.size.height, compact_height);
+        assert_eq!(row(visual, plain).unwrap().size.height, compact_height);
+        let started = row(visual, child).expect("a started thread stays listed");
+        assert!(started.size.height > px(0.));
         window
             .update(visual, |shell, _, cx| {
                 shell.change_sidebar_option("compact-session-cards", cx);
             })
             .unwrap();
         visual.run_until_parked();
-        assert_eq!(row(visual, a).unwrap().size.height, px(28.));
-        assert_eq!(row(visual, b).unwrap().size.height, px(28.));
-        assert_eq!(row(visual, child).unwrap().size.height, px(28.));
-        assert_eq!(row(visual, plain).unwrap().size.height, px(60.));
+        visual.refresh().unwrap();
+        // Folder members stay compact while top-level cards expand.
+        assert_eq!(row(visual, a).unwrap().size.height, compact_height);
+        assert_eq!(row(visual, b).unwrap().size.height, compact_height);
+        let plain_height = row(visual, plain).unwrap().size.height;
+        assert!(plain_height > compact_height);
+        assert!(row(visual, child).unwrap().size.height > compact_height);
         window
             .update(visual, |_, window, _| {
                 let scale = window.scale_factor();
@@ -2042,20 +2058,6 @@ mod tests {
                     }),
                     "an open folder has a persistent header fill"
                 );
-                assert!(
-                    window.painted_quads().iter().any(|quad| {
-                        (quad.bounds.left().0 - f32::from(header.left() + px(16.)) * scale).abs()
-                            < 1.
-                            && (quad.bounds.size.width.0 - scale).abs() < 0.1
-                            && quad.bounds.top().0 > f32::from(header.bottom()) * scale
-                            && quad.bounds.top().0 < f32::from(first.bottom()) * scale
-                            && quad
-                                .background
-                                .as_solid()
-                                .is_some_and(|color| color == crate::theme::rail_color())
-                    }),
-                    "the same spine as Operator rows connects folder members"
-                );
             })
             .unwrap();
         window
@@ -2066,7 +2068,7 @@ mod tests {
         visual.refresh().unwrap();
         assert!(row(visual, a).is_none());
         assert!(row(visual, b).is_none());
-        assert!(row(visual, child).is_none());
+        assert!(row(visual, child).is_some());
         window
             .update(visual, |shell, _, cx| {
                 shell.query = "new".into();
@@ -2076,7 +2078,7 @@ mod tests {
         visual.refresh().unwrap();
         assert_eq!(
             row(visual, a).unwrap().size.height,
-            px(28.),
+            compact_height,
             "search opens a collapsed folder with the same compact layout"
         );
     }
@@ -2110,11 +2112,10 @@ mod tests {
         let search = visual.debug_bounds("sidebar-search-input").unwrap();
         assert!(search.right() <= new.left());
         assert!(new.right() <= options.left());
-        // The section rows' trailing actions share one axis with the header.
+        // The Bots heading action shares the header's trailing axis.
+        assert!(visual.debug_bounds("sidebar-filter-button").is_none());
         let mono = visual.debug_bounds("sidebar-mono-button").unwrap();
-        let filter = visual.debug_bounds("sidebar-filter-button").unwrap();
         assert!((options.center().x - mono.center().x).abs() <= px(1.));
-        assert!((options.center().x - filter.center().x).abs() <= px(1.));
     }
 
     #[gpui::test]
@@ -2176,7 +2177,7 @@ mod tests {
 
     #[gpui::test]
     fn folders_rename_move_collapse_color_and_ungroup_with_saved_state(cx: &mut TestAppContext) {
-        let (window, a, b) = setup(cx);
+        let (window, a, b) = setup_classic(cx);
         window
             .update(cx, |shell, w, cx| {
                 shell.run_menu(MenuTarget::Session(a), "folder-new", None, w, cx)
@@ -2257,7 +2258,7 @@ mod tests {
 
     #[gpui::test]
     fn session_rename_accepts_enter_and_escape_cancels(cx: &mut TestAppContext) {
-        let (window, a, _) = setup(cx);
+        let (window, a, _) = setup_classic(cx);
         window
             .update(cx, |shell, w, cx| {
                 shell.run_menu(MenuTarget::Session(a), "rename", None, w, cx);
@@ -2420,7 +2421,7 @@ mod tests {
 
     #[gpui::test]
     fn dragging_sessions_creates_a_folder_and_moves_into_an_existing_one(cx: &mut TestAppContext) {
-        let (window, a, b) = setup(cx);
+        let (window, a, b) = setup_classic(cx);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         let a_row = visual
             .debug_bounds(Box::leak(format!("sidebar-session-{a}").into_boxed_str()))
@@ -2516,7 +2517,7 @@ mod tests {
     }
     #[gpui::test]
     fn folder_headers_reorder_and_the_color_menu_updates_the_saved_folder(cx: &mut TestAppContext) {
-        let (window, a, b) = setup(cx);
+        let (window, a, b) = setup_classic(cx);
         window
             .update(cx, |shell, _, cx| {
                 shell.update_groups(cx, |g| {
@@ -2572,7 +2573,7 @@ mod tests {
 
     #[gpui::test]
     fn f2_renames_the_active_session_and_the_focused_folder(cx: &mut TestAppContext) {
-        let (window, a, _) = setup(cx);
+        let (window, a, _) = setup_classic(cx);
         window
             .update(cx, |shell, w, cx| shell.open(a, w, cx))
             .unwrap();

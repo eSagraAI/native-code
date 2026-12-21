@@ -617,6 +617,7 @@ impl Shell {
             })
             .children(
                 [
+                    ("Projects & threads", "folder-tree"),
                     ("Inbox", "inbox"),
                     ("Email", "mail"),
                     ("To-dos", "check-circle-2"),
@@ -626,6 +627,7 @@ impl Shell {
                 ]
                 .into_iter()
                 .filter(|(label, _)| match *label {
+                    "Projects & threads" => true,
                     "Inbox" => self.workspace.sidebar_inbox_visible,
                     "Email" => self.workspace.sidebar_email_visible,
                     "To-dos" => {
@@ -671,6 +673,7 @@ impl Shell {
                             d.child(div().size(px(8.)).rounded_full().bg(accent_color()))
                         })
                         .on_click(cx.listener(move |this, _, w, cx| match label {
+                            "Projects & threads" => this.open_projects(w, cx),
                             "Inbox" => this.open_inbox(w, cx),
                             "Email" => this.open_email(w, cx),
                             "To-dos" => this.open_todos(w, cx),
@@ -844,6 +847,7 @@ impl Shell {
             )
             .children(
                 [
+                    (workspace::AppView::Projects, true),
                     (
                         workspace::AppView::Inbox,
                         self.workspace.sidebar_inbox_visible,
@@ -869,6 +873,7 @@ impl Shell {
                     let selected = self.app_view_label() == Some(view.label());
                     icon_button(
                         match view {
+                            workspace::AppView::Projects => "rail-projects",
                             workspace::AppView::Inbox => "rail-inbox",
                             workspace::AppView::Email => "rail-email",
                             workspace::AppView::Todos => "rail-todos",
@@ -881,7 +886,10 @@ impl Shell {
                     )
                     .size(px(32.))
                     .relative()
-                    .debug_selector(move || format!("rail-view-{}", view.label().to_lowercase()))
+                    .debug_selector(move || match view {
+                        workspace::AppView::Projects => "rail-view-projects".into(),
+                        _ => format!("rail-view-{}", view.label().to_lowercase()),
+                    })
                     .when(selected, |d| d.bg(content(0.1)))
                     .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
                         d.child(
@@ -899,6 +907,7 @@ impl Shell {
                             this.close_app_view(w, cx);
                         } else {
                             match view {
+                                workspace::AppView::Projects => this.open_projects(w, cx),
                                 workspace::AppView::Inbox => this.open_inbox(w, cx),
                                 workspace::AppView::Email => this.open_email(w, cx),
                                 workspace::AppView::Todos => this.open_todos(w, cx),

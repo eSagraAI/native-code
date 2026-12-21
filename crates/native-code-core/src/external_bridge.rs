@@ -431,11 +431,16 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.list" => "includeArchived",
         "bots.read" | "bots.archive" | "bots.restore" => "id",
         "bots.create" => {
-            "name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions"
+            "name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions pinned category"
         }
         "bots.update" => {
-            "id name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions"
+            "id name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions pinned category"
         }
+        "bots.categories.list" => "",
+        "bots.categories.create" => "name",
+        "bots.categories.rename" => "id name newName",
+        "bots.categories.delete" => "id name",
+        "bots.categories.reorder" => "order",
         "bots.send" => "id text",
         "bots.chat" => "id before limit maxChars charOffset",
         "bots.cards.list" => "id limit",
@@ -453,6 +458,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "includeArchived",
             "showStartedSessionsInSidebar",
             "useSidebarFolders",
+            "pinned",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -495,6 +501,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "includeArchived",
             "showStartedSessionsInSidebar",
             "useSidebarFolders",
+            "pinned",
+            "category",
+            "order",
             "before",
             "limit",
             "maxChars",
@@ -525,6 +534,23 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err("projects must be an array of up to 20 project paths".into());
         }
+        if key == "category"
+            && !value.is_null()
+            && value.as_str().is_none_or(|target| target.len() > 256)
+        {
+            return Err("category must be null or a category id or name".into());
+        }
+        if key == "order"
+            && value.as_array().is_none_or(|items| {
+                items.len() > crate::mono::MAX_CATEGORIES
+                    || items.iter().any(|item| {
+                        item.as_str()
+                            .is_none_or(|name| name.trim().is_empty() || name.len() > 256)
+                    })
+            })
+        {
+            return Err("order must be an array of category ids or names".into());
+        }
         if key == "subsessions"
             && !value.is_null()
             && value.as_object().is_none_or(|object| {
@@ -547,6 +573,58 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if name.as_str().is_none_or(|s| s.chars().count() > 40) {
             return Err("name must be at most 40 characters".into());
         }
+    }
+    if let Some(new_name) = input.get("newName") {
+        let valid = new_name.as_str().is_some_and(|name| {
+            let trimmed = name.trim();
+            !trimmed.is_empty() && trimmed.chars().count() <= crate::mono::MAX_CATEGORY_NAME_CHARS
+        });
+        if !valid {
+            return Err(format!(
+                "newName must contain 1–{} characters",
+                crate::mono::MAX_CATEGORY_NAME_CHARS
+            ));
+        }
+    }
+    if action == "bots.categories.create"
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("bots.categories.create needs a category name".into());
+    }
+    if action == "bots.categories.rename"
+        && input
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("bots.categories.rename needs id or name".into());
+    }
+    if action == "bots.categories.rename"
+        && input
+            .get("newName")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("bots.categories.rename needs newName".into());
+    }
+    if action == "bots.categories.delete"
+        && input
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("bots.categories.delete needs id or name".into());
     }
     if let Some(color) = input.get("color") {
         let valid = color.as_str().is_some_and(|text| {
@@ -826,6 +904,11 @@ fn tool_definitions() -> Vec<Value> {
             ),
             ("showStartedSessionsInSidebar", json!({"type":"boolean"})),
             ("useSidebarFolders", json!({"type":"boolean"})),
+            ("pinned", json!({"type":"boolean"})),
+            (
+                "category",
+                json!({"type":["string","null"],"description":"Category id or name; null clears it"}),
+            ),
             (
                 "subsessions",
                 json!({"type":["object","null"],"description":"Default harness/model/effort for sessions the Bot starts"}),
@@ -914,6 +997,56 @@ fn tool_definitions() -> Vec<Value> {
         properties,
         &["id"],
     );
+    let mut properties = Map::new();
+    request_id_property(&mut properties);
+    add(
+        "bots_categories_list",
+        "List Bot categories in display order with their Bot counts.",
+        properties,
+        &[],
+    );
+    let mut properties = Map::new();
+    properties.insert("name".into(), json!({"type":"string","maxLength":40}));
+    request_id_property(&mut properties);
+    add(
+        "bots_categories_create",
+        "Create a Bot category.",
+        properties,
+        &["name"],
+    );
+    let mut properties = Map::new();
+    properties.insert("id".into(), json!({"type":"string"}));
+    properties.insert("name".into(), json!({"type":"string"}));
+    properties.insert("newName".into(), json!({"type":"string","maxLength":40}));
+    request_id_property(&mut properties);
+    add(
+        "bots_categories_rename",
+        "Rename a Bot category by id or current name.",
+        properties,
+        &["newName"],
+    );
+    let mut properties = Map::new();
+    properties.insert("id".into(), json!({"type":"string"}));
+    properties.insert("name".into(), json!({"type":"string"}));
+    request_id_property(&mut properties);
+    add(
+        "bots_categories_delete",
+        "Delete a Bot category; its Bots become uncategorized.",
+        properties,
+        &[],
+    );
+    let mut properties = Map::new();
+    properties.insert(
+        "order".into(),
+        json!({"type":"array","items":{"type":"string"},"description":"Category ids or names in display order"}),
+    );
+    request_id_property(&mut properties);
+    add(
+        "bots_categories_reorder",
+        "Reorder Bot categories.",
+        properties,
+        &["order"],
+    );
     tools
 }
 
@@ -950,6 +1083,11 @@ fn tool_action(name: &str, arguments: &Value) -> Result<(String, Value, bool), S
         "bots_cards_list" => "bots.cards.list",
         "bots_cards_dismiss" => "bots.cards.dismiss",
         "bots_diary_read" => "bots.diary.read",
+        "bots_categories_list" => "bots.categories.list",
+        "bots_categories_create" => "bots.categories.create",
+        "bots_categories_rename" => "bots.categories.rename",
+        "bots_categories_delete" => "bots.categories.delete",
+        "bots_categories_reorder" => "bots.categories.reorder",
         _ => return Err(format!("Unknown tool {name}")),
     };
     let watch = watch && name == "threads_create" && input["draft"] != true;

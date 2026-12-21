@@ -30,7 +30,7 @@ pub(super) fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usi
 }
 /// A Bot as the app actions report it: enough to identify and manage it
 /// without returning every queued outbox entry or document body.
-pub(super) fn mono_view(mono: &Mono) -> Value {
+pub(super) fn mono_view(mono: &Mono, roster: &mono::Roster) -> Value {
     json!({
         "id": mono.id,
         "name": mono.name,
@@ -39,6 +39,9 @@ pub(super) fn mono_view(mono: &Mono) -> Value {
         "mascot": mono.mascot,
         "color": format!("#{:06x}", mono.color),
         "archived": mono.archived,
+        "pinned": mono.pinned,
+        "category": roster.category_name(mono.category.as_deref()),
+        "categoryId": mono.category,
         "projects": mono.projects,
         "heartbeatMinutes": mono.heartbeat_minutes,
         "maxActiveSessions": mono.max_active_sessions,
@@ -49,6 +52,42 @@ pub(super) fn mono_view(mono: &Mono) -> Value {
         "launches": mono.launches.len(),
         "capabilities": mono.capabilities,
     })
+}
+pub(super) fn category_view(roster: &mono::Roster, category: &mono::BotCategory) -> Value {
+    let count = roster
+        .monos
+        .iter()
+        .filter(|mono| !mono.archived && mono.category.as_deref() == Some(category.id.as_str()))
+        .count();
+    json!({
+        "id": category.id,
+        "name": category.name,
+        "collapsed": category.collapsed,
+        "count": count,
+    })
+}
+pub(super) fn categories_view(roster: &mono::Roster) -> Value {
+    json!(
+        roster
+            .categories
+            .iter()
+            .map(|category| category_view(roster, category))
+            .collect::<Vec<_>>()
+    )
+}
+pub(super) fn input_category(
+    roster: &mono::Roster,
+    input: &Value,
+) -> Result<Option<Option<String>>, String> {
+    if !input
+        .as_object()
+        .is_some_and(|object| object.contains_key("category"))
+    {
+        return Ok(None);
+    }
+    Ok(Some(roster.resolve_category(
+        input.get("category").and_then(Value::as_str),
+    )?))
 }
 fn parse_color(value: &str) -> Result<u32, String> {
     let hex = value.trim().strip_prefix('#').unwrap_or(value);
@@ -64,6 +103,7 @@ pub(super) fn apply_mono_fields(
     mono: &mut Mono,
     input: &Value,
     caller_projects: &[String],
+    category: Option<Option<String>>,
 ) -> Result<(), String> {
     if let Some(name) = input.get("name").and_then(Value::as_str) {
         mono.name = name.trim().chars().take(40).collect();
@@ -105,6 +145,12 @@ pub(super) fn apply_mono_fields(
     }
     if let Some(max) = input.get("maxActiveSessions").and_then(Value::as_u64) {
         mono.max_active_sessions = max as u32;
+    }
+    if let Some(pinned) = input.get("pinned").and_then(Value::as_bool) {
+        mono.pinned = pinned;
+    }
+    if let Some(category) = category {
+        mono.category = category;
     }
     if let Some(show) = input
         .get("showStartedSessionsInSidebar")
@@ -353,6 +399,10 @@ impl Monos {
                                     ),
                                     completed: false,
                                     dismissed: false,
+                                    started_at: now_ms(),
+                                    completed_at: None,
+                                    failed: false,
+                                    error: None,
                                 });
                             }
                             let _ = this.owner.update(cx, |owner, cx| {
@@ -624,8 +674,17 @@ impl Monos {
                         db.configure_agent(summary.id, &provider, &settings)?;
                         db.prepare_app_prompt(summary.id, &request, &prompt)?;
                         summary.has_messages = true;
+                        let model = settings.model.clone();
                         Ok((
-                            json!({"sessionId":summary.id,"accepted":true,"project":project}),
+                            json!({
+                                "sessionId": summary.id,
+                                "accepted": true,
+                                "project": project,
+                                "title": summary.title,
+                                "cwd": project,
+                                "harness": provider,
+                                "model": model,
+                            }),
                             Effect::Start(summary, Box::new(settings), prompt, draft, placement),
                         ))
                     },
@@ -791,8 +850,12 @@ impl Monos {
                                         m.launches.iter_mut().find(|l| l.session_id == session)
                                     {
                                         launch.completed = false;
+                                        launch.completed_at = None;
+                                        launch.failed = false;
+                                        launch.error = None;
                                         launch.dismissed = false;
                                         launch.notify_on_complete = true;
+                                        launch.started_at = now_ms();
                                         launch.origin_turn = ((call.session as u64) << 32) | origin;
                                     } else {
                                         let summary = &view.read(cx).summary;
@@ -806,6 +869,10 @@ impl Monos {
                                             notify_on_complete: true,
                                             completed: false,
                                             dismissed: false,
+                                            started_at: now_ms(),
+                                            completed_at: None,
+                                            failed: false,
+                                            error: None,
                                         });
                                     }
                                 }
@@ -1093,16 +1160,90 @@ impl Monos {
                     .monos
                     .iter()
                     .filter(|m| include || !m.archived)
-                    .map(mono_view)
+                    .map(|m| mono_view(m, &self.roster))
                     .collect();
-                Ok(json!({"count": monos.len(), "monos": monos}))
+                Ok(json!({
+                    "count": monos.len(),
+                    "monos": monos,
+                    "categories": categories_view(&self.roster),
+                }))
             }
             "monos.read" => {
                 let id = input["id"].as_str().unwrap_or_default();
                 self.roster
                     .get(id)
-                    .map(mono_view)
+                    .map(|m| mono_view(m, &self.roster))
                     .ok_or_else(|| "Bot not found".into())
+            }
+            "monos.categories.list" => Ok(json!({"categories": categories_view(&self.roster)})),
+            "monos.categories.create" => {
+                let name = input["name"].as_str().unwrap_or_default().to_owned();
+                match self.roster.create_category(&name) {
+                    Ok(category) => {
+                        let view = category_view(&self.roster, &category);
+                        self.save(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
+            "monos.categories.rename" => {
+                let target = input["id"]
+                    .as_str()
+                    .or_else(|| input["name"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let new_name = input["newName"].as_str().unwrap_or_default().to_owned();
+                match self.roster.rename_category(&target, &new_name) {
+                    Ok(category) => {
+                        let view = category_view(&self.roster, &category);
+                        self.save(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
+            "monos.categories.delete" => {
+                let target = input["id"]
+                    .as_str()
+                    .or_else(|| input["name"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                match self.roster.delete_category(&target) {
+                    Ok((category, unassigned)) => {
+                        let view = json!({
+                            "deleted": true,
+                            "id": category.id,
+                            "name": category.name,
+                            "unassigned": unassigned,
+                            "categories": categories_view(&self.roster),
+                        });
+                        self.save(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
+            "monos.categories.reorder" => {
+                let order: Vec<String> = input["order"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                match self.roster.reorder_categories(&order) {
+                    Ok(()) => {
+                        let view = json!({"categories": categories_view(&self.roster)});
+                        self.save(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
             }
             "monos.create" => {
                 // The id is derived from the caller and request ID, so a retry
@@ -1114,21 +1255,30 @@ impl Monos {
                 ))[..32]
                     .to_owned();
                 if let Some(existing) = self.roster.get(&id) {
-                    let view = mono_view(existing);
+                    let view = mono_view(existing, &self.roster);
                     self.finish_call(call, Ok(view), cx);
                     return;
                 }
+                let category = match input_category(&self.roster, &input) {
+                    Ok(category) => category,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
                 let index = self.roster.monos.len();
                 self.roster.create(Vec::new());
                 let mut created = self.roster.monos[index].clone();
                 created.id = id.clone();
-                if let Err(error) = apply_mono_fields(&mut created, &input, &mono.projects) {
+                if let Err(error) =
+                    apply_mono_fields(&mut created, &input, &mono.projects, category)
+                {
                     self.roster.monos.pop();
                     self.finish_call(call, Err(error), cx);
                     return;
                 }
                 self.roster.monos[index] = created;
-                let view = mono_view(&self.roster.monos[index]);
+                let view = mono_view(&self.roster.monos[index], &self.roster);
                 self.save(cx);
                 self.ensure_chat(&id, cx);
                 self.finish_call(call, Ok(view), cx);
@@ -1140,8 +1290,17 @@ impl Monos {
                     self.finish_call(call, Err("Bot not found".into()), cx);
                     return;
                 };
+                let category = match input_category(&self.roster, &input) {
+                    Ok(category) => category,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
                 let mut updated = existing;
-                if let Err(error) = apply_mono_fields(&mut updated, &input, &mono.projects) {
+                if let Err(error) =
+                    apply_mono_fields(&mut updated, &input, &mono.projects, category)
+                {
                     self.finish_call(call, Err(error), cx);
                     return;
                 }
@@ -1154,7 +1313,7 @@ impl Monos {
                 let view = self
                     .roster
                     .get(&target_id)
-                    .map(mono_view)
+                    .map(|m| mono_view(m, &self.roster))
                     .unwrap_or(Value::Null);
                 self.save(cx);
                 self.finish_call(call, Ok(view), cx);
@@ -1182,7 +1341,7 @@ impl Monos {
                 let view = self
                     .roster
                     .get(&target_id)
-                    .map(mono_view)
+                    .map(|m| mono_view(m, &self.roster))
                     .unwrap_or(Value::Null);
                 self.finish_call(call, Ok(view), cx);
                 return;

@@ -409,6 +409,96 @@ fn diary_travels_in_context_and_archive_and_limits_survive_restart() {
 }
 
 #[test]
+fn pinned_bots_and_ordered_categories_survive_restart_without_breaking_legacy_rosters() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Store::open(&temp.path().join("native.sqlite")).unwrap();
+    let mut roster = Roster::default();
+    let first = roster.create(Vec::new()).id.clone();
+    let second = roster.create(Vec::new()).id.clone();
+    let personal = roster.create_category(" Personal ").unwrap();
+    let projects = roster.create_category("Projects").unwrap();
+    assert_eq!(personal.name, "Personal");
+    assert!(
+        roster.create_category("personal").is_err(),
+        "names are unique ignoring case"
+    );
+    assert!(roster.create_category("   ").is_err());
+    assert!(roster
+        .create_category(&"x".repeat(MAX_CATEGORY_NAME_CHARS + 1))
+        .is_err());
+    roster.assign_category(&first, Some("Personal")).unwrap();
+    roster.assign_category(&second, Some(&projects.id)).unwrap();
+    roster.get_mut(&first).unwrap().pinned = true;
+    roster.set_category_collapsed(&personal.id, true);
+    assert_eq!(
+        roster.get(&first).unwrap().category.as_deref(),
+        Some(personal.id.as_str())
+    );
+    assert!(roster.assign_category(&first, Some("Missing")).is_err());
+
+    // Reordering accepts names or ids; omitted categories keep their order at the end.
+    roster.reorder_categories(&["projects".into()]).unwrap();
+    assert_eq!(
+        roster
+            .categories
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Projects", "Personal"]
+    );
+    // Renaming follows the stable id, so membership is unchanged.
+    let renamed = roster.rename_category("Personal", "Home").unwrap();
+    assert_eq!(renamed.id, personal.id);
+    assert_eq!(
+        roster.category_name(roster.get(&first).unwrap().category.as_deref()),
+        Some("Home")
+    );
+    assert!(roster.rename_category("Home", "projects").is_err());
+    roster.save(&db).unwrap();
+
+    let mut loaded = Roster::load(&db).unwrap();
+    assert_eq!(
+        loaded
+            .categories
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Projects", "Home"]
+    );
+    assert!(loaded.category(&personal.id).unwrap().collapsed);
+    assert!(loaded.get(&first).unwrap().pinned);
+    assert_eq!(
+        loaded.get(&first).unwrap().category.as_deref(),
+        Some(personal.id.as_str())
+    );
+    assert_eq!(
+        loaded.get(&second).unwrap().category.as_deref(),
+        Some(projects.id.as_str())
+    );
+
+    // Deleting a category never deletes its Bots; they fall back to Uncategorized.
+    let (_, moved) = loaded.delete_category(&personal.id).unwrap();
+    assert_eq!(moved, 1);
+    assert!(loaded.get(&first).is_some());
+    assert!(loaded.get_mut(&first).unwrap().category.is_none());
+    loaded.move_category(&projects.id, 1).unwrap();
+    assert_eq!(loaded.categories.len(), 1);
+
+    // Legacy rosters (no pinned/category/categories fields) load cleanly and
+    // unknown category references are cleared on normalize.
+    db.save_setting(
+        "mono-roster",
+        &format!(r#"{{"monos":[{{"id":"{first}","category":"gone"}}]}}"#),
+    )
+    .unwrap();
+    let legacy = Roster::load(&db).unwrap();
+    let mono = legacy.get(&first).unwrap();
+    assert!(!mono.pinned);
+    assert!(mono.category.is_none());
+    assert!(legacy.categories.is_empty());
+}
+
+#[test]
 fn oversized_memory_context_keeps_the_newest_lines() {
     let mut text = String::new();
     for n in 0..(memory::MAX_LINES + 20) {

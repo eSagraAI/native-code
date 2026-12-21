@@ -658,19 +658,6 @@ pub(crate) fn inset_pane_fill() -> Hsla {
         .with(|tokens| tokens.borrow().as_ref().map(|t| t.inset_pane))
         .unwrap_or_else(pane_fill)
 }
-pub(crate) fn section_label(label: &'static str) -> Div {
-    div()
-        .h(px(28.))
-        .px_2()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_size(px(12.))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(content(0.5))
-        .child(div().flex_1().child(label))
-}
 pub(crate) fn icon(path: &'static str, side: f32) -> Svg {
     svg()
         .path(path)

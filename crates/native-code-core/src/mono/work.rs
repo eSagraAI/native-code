@@ -147,6 +147,83 @@ fn action(block: &Value) -> Option<String> {
     .or(block["text"].as_str())?;
     command_action(command)
 }
+/// Successful results of a native app call, whether printed by the CLI (one
+/// JSON receipt, or newline-delimited receipts) or wrapped in an MCP
+/// `content` array. Error receipts are dropped.
+pub fn app_results(output: &str) -> Vec<Value> {
+    fn parse(text: &str) -> Vec<Value> {
+        let mut values: Vec<Value> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect();
+        if values.is_empty() {
+            if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
+                values.push(value);
+            }
+        }
+        values
+    }
+    fn collect(value: &Value, out: &mut Vec<Value>) {
+        if value.get("isError") == Some(&Value::Bool(true)) {
+            return;
+        }
+        if let Some(items) = value.get("content").and_then(Value::as_array) {
+            for item in items {
+                if let Some(text) = item.get("text").and_then(Value::as_str) {
+                    for value in parse(text) {
+                        collect(&value, out);
+                    }
+                }
+            }
+            return;
+        }
+        if value.get("ok") == Some(&Value::Bool(true)) {
+            if let Some(result) = value.get("result") {
+                out.push(result.clone());
+            }
+            return;
+        }
+        if value.get("sessionId").is_some() || value.get("submitted").is_some() {
+            out.push(value.clone());
+        }
+    }
+    let mut results = Vec::new();
+    for value in parse(output) {
+        collect(&value, &mut results);
+    }
+    results
+}
+
+/// Session results of a completed tool call that started or continued a
+/// thread, whichever transport the caller used: the app CLI through a shell,
+/// or the `native_code_app` MCP tool. Returns `(action, result)`.
+pub fn app_session_receipts(call: &crate::tool::ToolCall) -> Vec<(String, Value)> {
+    if call.state != crate::tool::ToolState::Completed {
+        return Vec::new();
+    }
+    let input: Value = serde_json::from_str(&call.input).unwrap_or(Value::Null);
+    let action = if crate::tool::app_tool(&call.name) {
+        input["action"].as_str().map(str::to_owned)
+    } else {
+        input["command"]
+            .as_str()
+            .or_else(|| input["cmd"].as_str())
+            .and_then(command_action)
+    };
+    let Some(action) = action else {
+        return Vec::new();
+    };
+    if !matches!(action.as_str(), "sessions.start" | "sessions.send") {
+        return Vec::new();
+    }
+    app_results(&call.output)
+        .into_iter()
+        .map(|result| (action.clone(), result))
+        .collect()
+}
+
 /// Recognize the app CLI itself, including the desktop shell wrapper.
 pub fn command_action(command: &str) -> Option<String> {
     let mut parts = words(command.trim())?;
@@ -189,6 +266,54 @@ pub(crate) fn block_launches(blocks: &[Value]) -> Vec<Vec<Value>> {
             .flatten()
             .filter_map(launch)
             .collect();
+        // Desktop blocks that remember the native tool name can also carry
+        // an MCP `native_code_app` call; read it like the native transcript.
+        if block["tool"]["nativeName"]
+            .as_str()
+            .is_some_and(crate::tool::app_tool)
+        {
+            let meta = &block["tool"];
+            let call = crate::tool::ToolCall {
+                id: String::new(),
+                name: meta["nativeName"].as_str().unwrap_or_default().into(),
+                input: meta["nativeInput"].as_str().unwrap_or("{}").into(),
+                output: meta["detail"]
+                    .as_str()
+                    .or_else(|| meta["rawOutput"].as_str())
+                    .unwrap_or_default()
+                    .into(),
+                state: match meta["status"].as_str() {
+                    Some("failed" | "error") => crate::tool::ToolState::Failed,
+                    Some("cancelled" | "canceled" | "aborted") => crate::tool::ToolState::Cancelled,
+                    Some("in_progress" | "running" | "pending") => crate::tool::ToolState::Running,
+                    _ => crate::tool::ToolState::Completed,
+                },
+                panel: None,
+                display: None,
+            };
+            for (action, value) in app_session_receipts(&call) {
+                if action == "sessions.send" && value["submitted"] == true {
+                    if let Some(id) = value["sessionId"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| value["sessionId"].as_i64().map(|id| id.to_string()))
+                    {
+                        sent.push((result.len(), id));
+                    }
+                } else if action == "sessions.start" {
+                    let mut value = value;
+                    if let Some(id) = value["sessionId"].as_i64() {
+                        value["sessionId"] = json!(id.to_string());
+                    }
+                    if value["title"].is_null() {
+                        value["title"] = json!("Agent session");
+                    }
+                    if let Some(value) = launch(&value) {
+                        launches.push(value);
+                    }
+                }
+            }
+        }
         let receipt: Option<Value> = block["tool"]["detail"]
             .as_str()
             .and_then(|text| serde_json::from_str(text).ok());
@@ -356,6 +481,27 @@ mod tests {
             .is_none());
         assert!(block_launches(&[send])[0].is_empty());
     }
+    #[test]
+    fn mcp_app_tool_results_decode_and_recover_launch_receipts() {
+        let call = crate::tool::ToolCall {
+            id: "t".into(),
+            name: "mcp__native_code_app__app".into(),
+            input: json!({"action":"sessions.start","input":{"prompt":"Review"}}).to_string(),
+            output: json!({"content":[{"type":"text","text":json!({"ok":true,"result":{"sessionId":42,"accepted":true}}).to_string()}],"isError":false}).to_string(),
+            state: crate::tool::ToolState::Completed,
+            panel: None,
+            display: None,
+        };
+        let receipts = app_session_receipts(&call);
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].0, "sessions.start");
+        assert_eq!(receipts[0].1["sessionId"], 42);
+        let nested = app_results(&json!({"content":[{"type":"text","text":json!({"ok":true,"result":{"sessionId":7}}).to_string()},{"type":"text","text":json!({"ok":true,"result":{"sessionId":8}}).to_string()}]}).to_string());
+        assert_eq!(nested.len(), 2);
+        let denied = app_results(&json!({"content":[{"type":"text","text":"{\"ok\":false,\"error\":\"no\"}"}],"isError":true}).to_string());
+        assert!(denied.is_empty());
+    }
+
     #[test]
     fn reconcile_work_retains_native_documents_monitoring_and_desktop_removals() {
         let mut mono = super::super::Mono::default();
