@@ -93,6 +93,12 @@ shell 以及尚未适配的遗留组件（移动应用和远程主机）**不**
 - **内置加密 vault**：秘密以 AES-256-GCM 静态加密，主密钥由
   Windows DPAPI 或 passphrase 保护。智能体经你明确批准可以使用
   秘密，而永远看不到其值。见 [`docs/VAULT.md`](docs/VAULT.md)。
+- **Marketplace 与 Composio**：侧栏中有 34 个应用的目录；Composio 密钥
+  存放在 Vault 中，每个应用可选择路线（Auto、Direct MCP 或 Composio）。
+  通过 Composio 使用 Gmail 已端到端可用。
+- **本地用量与成本**：逐轮记录 token 与预估成本的账本、支持今天/7 天/
+  30 天范围并可按模型、智能体、日期和 harness 拆分的仪表盘，以及重新
+  设计的配额弹窗。全部本地运行，无遥测。
 - **安装程序与自动更新**：按用户安装的 NSIS 安装程序，无需
   管理员权限；通过签名 feed（Ed25519/Minisign）自动更新，
   安装前验证哈希和签名。见 [`docs/RELEASES.md`](docs/RELEASES.md)。

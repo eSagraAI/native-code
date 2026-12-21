@@ -97,6 +97,12 @@ procedencia y las obligaciones de licencia están documentadas en
   clave maestra protegida con DPAPI de Windows o passphrase. Los agentes
   pueden usar un secreto con tu aprobación explícita sin ver nunca su valor.
   Ver [`docs/VAULT.md`](docs/VAULT.md).
+- **Marketplace y Composio**: catálogo de 34 apps en el rail; la clave de
+  Composio vive en el Vault y cada app elige ruta (Auto, Direct MCP o
+  Composio). Gmail por Composio funciona de extremo a extremo.
+- **Uso y coste local**: ledger por turno de tokens y coste estimado,
+  dashboard con rangos hoy/7d/30d y desglose por modelo, agente, día y
+  harness, y popover de cuotas rediseñado. Todo local, sin telemetría.
 - **Instalador y auto-update**: instalador NSIS por usuario, sin administrador,
   y actualización automática con feed firmado (Ed25519/Minisign) y verificación
   de hash y firma antes de instalar. Ver
