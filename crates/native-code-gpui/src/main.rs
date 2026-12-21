@@ -62,6 +62,7 @@ mod mobile;
 mod modal;
 mod monos;
 mod notifications;
+mod onboarding;
 mod pane_layout;
 mod pane_motion;
 mod particle_text;
@@ -809,6 +810,7 @@ fn main() {
                     });
                     shell.update(cx, |shell, cx| {
                         shell.focus_active(window, cx);
+                        shell.onboarding_if_first_run(window, cx);
                         #[cfg(debug_assertions)]
                         if dock_fixture {
                             shell.seed_dock_fixture(cx);

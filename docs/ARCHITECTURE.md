@@ -503,6 +503,52 @@
   Connectors se retiró de Settings: el catálogo y la API key de Composio viven
   en Marketplace → Apps, y la capacidad global + overrides en Computer Use.
 
+## Onboarding, estados vacíos y foco
+
+- **Onboarding de primer arranque** (`crates/native-code-gpui/src/onboarding.rs`,
+  `shell/onboarding.rs`, `main.rs`): modal nativo GPUI centrado de tres pasos
+  —elegir proveedor/modelo, conectar apps desde Marketplace → Apps y crear el
+  primer hilo o Bot—. Se muestra una sola vez: `Shell::onboarding_if_first_run`
+  comprueba el ajuste `onboarding-v1` del store y trata como uso previo el
+  estado de UI guardado, preferencias no por defecto, hilos con mensajes o Bots
+  existentes; al saltar, cerrar o completar una acción escribe
+  `onboarding-v1=1`. El paso de proveedor/modelo actualiza
+  `default_provider`/`default_models` y persiste; los modelos salen del catálogo
+  en caché o de `catalog::models_for` bajo demanda en background, sin bloquear
+  el render. Respeta el tema activo (`theme::*`, `modal::surface`), reduced
+  motion (sin scrim/entrada animados), foco inicial y restauración del foco
+  previo; Escape, Saltar y Cerrar lo descartan.
+- **Estados vacíos accionables** (`primitives.rs` con `EmptyState` y
+  `action_button`, más `shell/sidebar_list.rs`, `monos/mod.rs`,
+  `artifacts/viewer.rs`, `email/ui.rs`, `marketplace/mod.rs`, `search.rs`,
+  `quick_open.rs`, `project_search.rs` y `todos/ui.rs`): paneles monocromos con
+  icono, copy accionable y CTA reales. Sin hilos: Nuevo hilo / limpiar filtros;
+  sin Bots: Nuevo Bot y `Monos` emite `ClearSearch` para limpiar la búsqueda;
+  sin To-dos: foco en el alta rápida / limpiar filtros; sin Artifacts: limpiar
+  búsqueda, mostrar todos, cerrar visor o volver al chat; sin Emails: abrir
+  Settings → Email, limpiar búsqueda o refrescar (`Email` emite
+  `Event::OpenSettings`); sin Connectors: limpiar filtros, refrescar catálogo o
+  abrir Settings → MCP; búsquedas sin resultados (global, rápida, sidebar,
+  proyecto, email, artifacts y connectors) ofrecen limpiar la consulta.
+- **Foco y teclado en modales** (`primitives::focus_ring`, `modal.rs`,
+  `settings/*`, `vault_requests.rs`, `monos/profile.rs`, `theme.rs`): anillo de
+  foco visible en tema oscuro y claro (`focus_ring`). Settings guarda el foco
+  previo en `settings_restore` y lo devuelve al cerrar; nav, botones, toggles,
+  segmentados y selects son tab stops. Las confirmaciones (`Prompt`) tienen un
+  tab stop por botón, Tab/Shift+Tab recorren los botones, Enter/Espacio activa
+  el enfocado, Escape cancela y `PromptHandle` restaura el foco anterior. Vault
+  request conserva su foco inicial/restauración y añade checkbox/TTL enfocables;
+  el perfil de Bot declara `Role::Dialog`, cierra con Escape o clic fuera y
+  devuelve el foco al control que lo abrió (`profile_restore`). Los botones de
+  `modal::*` son focusables y los menús mantienen su restauración en
+  `Menu::finish`.
+- **Atajos en Settings → Keybindings:** la tabla `BINDINGS` y `settings/keymap.rs`
+  se alinean con los atajos reales (`Tab: New Claude`, `App: Find in Files`,
+  `View: Toggle Layout`, `View: Toggle Workspace Style`,
+  `View: Toggle Floating Browser`, `Terminal: Split Right`); Ctrl/Cmd+K sigue
+  siendo Search y Ctrl/Cmd+Shift+P Command Palette; no se añade alias Ctrl+K
+  porque Search ya ocupa ese atajo.
+
 ## Uso, cuotas y contabilidad local
 
 - **Ledger local (`crates/native-code-core/src/usage_ledger/`,

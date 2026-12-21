@@ -7,10 +7,13 @@
 
 use crate::{
     pulse::{self, Rate},
-    theme::{background_base, content},
+    theme::{background_base, content, icon},
     tokens::{radius, space},
 };
-use gpui::{AnyElement, ElementId, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful,
+    Window, div, prelude::*, px,
+};
 use std::{f32::consts::TAU, time::Duration};
 
 /// The letter on an option's keycap: A, B, C… for option `index`.
@@ -141,6 +144,161 @@ pub(crate) fn working_dots(
                     .opacity(0.55 + 0.45 * hop)
             }))
     })
+}
+
+/// A visible, theme-aware keyboard focus ring. Works on dark and light themes
+/// because `accent_color` resolves to the neutral ink of the active theme.
+pub(crate) fn focus_ring(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    let ring = crate::theme::accent_color();
+    style.border_color(ring).shadow(vec![
+        gpui::BoxShadow::new(px(0.), px(0.), ring.opacity(0.9))
+            .blur_radius(px(0.))
+            .spread_radius(px(2.)),
+    ])
+}
+
+/// A focusable button used by empty states, onboarding and inline CTAs.
+/// GPUI turns Enter/Space on a focused clickable element into a click, so
+/// mouse and keyboard follow the same handler.
+pub(crate) fn action_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    let (bg, ink) = crate::theme::primary_action(true);
+    let base = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .focus(focus_ring)
+        .h(px(30.))
+        .px(px(12.))
+        .flex_shrink_0()
+        .rounded(px(8.))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(label);
+    if primary {
+        base.bg(bg)
+            .text_color(ink)
+            .border_color(gpui::transparent_black())
+            .hover(move |s| s.bg(bg.opacity(0.88)))
+    } else {
+        base.bg(content(0.05))
+            .text_color(content(0.75))
+            .border_color(content(0.1))
+            .hover(|s| s.bg(content(0.09)).text_color(content(1.)))
+    }
+}
+
+/// Shared empty-state panel used across sidebar, lists, search results and
+/// app views. It stays strictly monochrome and centers an icon tile, a short
+/// title, actionable copy and whatever real CTA buttons the caller supplies.
+pub(crate) struct EmptyState {
+    glyph: &'static str,
+    title: SharedString,
+    body: SharedString,
+    compact: bool,
+    actions: Vec<AnyElement>,
+}
+
+impl EmptyState {
+    pub(crate) fn new(
+        glyph: &'static str,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            glyph,
+            title: title.into(),
+            body: body.into(),
+            compact: false,
+            actions: Vec::new(),
+        }
+    }
+
+    pub(crate) fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    pub(crate) fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    pub(crate) fn build(self) -> AnyElement {
+        let compact = self.compact;
+        let tile = if compact { 32. } else { 42. };
+        let panel = div()
+            .w_full()
+            .max_w(px(if compact { 300. } else { 400. }))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(if compact { 5. } else { 8. }))
+            .px(px(if compact { 10. } else { 24. }))
+            .py(px(if compact { 10. } else { 28. }))
+            .text_align(gpui::TextAlign::Center)
+            .child(
+                div()
+                    .size(px(tile))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(content(0.08))
+                    .bg(content(0.04))
+                    .child(icon(self.glyph, tile * 0.46).text_color(content(0.5))),
+            )
+            .child(
+                div()
+                    .text_size(px(if compact { 12. } else { 14. }))
+                    .line_height(px(if compact { 16. } else { 19. }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.85))
+                    .child(self.title),
+            )
+            .child(
+                div()
+                    .max_w(px(if compact { 280. } else { 340. }))
+                    .text_size(px(if compact { 11. } else { 12. }))
+                    .line_height(px(if compact { 16. } else { 17. }))
+                    .text_color(content(0.48))
+                    .child(self.body),
+            );
+        let panel = if self.actions.is_empty() {
+            panel
+        } else {
+            panel.child(
+                div()
+                    .mt(px(2.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .children(self.actions),
+            )
+        };
+        panel.into_any_element()
+    }
 }
 
 #[cfg(test)]

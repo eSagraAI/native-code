@@ -26,6 +26,8 @@ use std::sync::Arc;
 
 pub(crate) enum Event {
     Close,
+    /// Empty states link to Settings → Email to add an account or rules.
+    OpenSettings,
 }
 
 pub(crate) struct Email {

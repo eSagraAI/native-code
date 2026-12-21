@@ -1539,17 +1539,54 @@ impl Marketplace {
     fn connectors_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.connectors.query.trim().to_owned();
         let active_category = normalize_category(&self.connectors.category);
-        let detail = if !query.is_empty() {
-            format!("No apps match \"{query}\". Try another name, category or action.")
-        } else if active_category != "all" {
-            "No apps are available in this category yet.".to_owned()
+        let filtering = !query.is_empty() || active_category != "all";
+        let empty = if filtering {
+            let (title, detail) = if !query.is_empty() {
+                (
+                    format!("No apps match “{query}”"),
+                    "Try another name, category or action, or clear the filters to see the catalog."
+                        .to_owned(),
+                )
+            } else {
+                (
+                    "No apps in this category yet".to_owned(),
+                    "Pick another category or clear the filters to see every app.".to_owned(),
+                )
+            };
+            crate::primitives::EmptyState::new("search-01", title, detail).action(
+                crate::primitives::action_button(
+                    "connectors-empty-clear",
+                    "Clear filters",
+                    true,
+                    cx.listener(|this, _, _, cx| this.connectors_clear_filters(cx)),
+                )
+                .debug_selector(|| "marketplace-connectors-clear-filters".into()),
+            )
         } else {
-            "No apps are available in the catalog yet.".to_owned()
+            crate::primitives::EmptyState::new(
+                "globe",
+                "No apps available yet",
+                "The app catalog is empty or could not be loaded. Refresh the catalog or add a custom MCP server in Settings → MCP.",
+            )
+            .action(
+                crate::primitives::action_button(
+                    "connectors-empty-refresh",
+                    "Refresh catalog",
+                    true,
+                    cx.listener(|this, _, _, cx| this.refresh_connectors(cx)),
+                )
+                .debug_selector(|| "marketplace-connectors-refresh".into()),
+            )
+            .action(
+                crate::primitives::action_button(
+                    "connectors-empty-mcp",
+                    "Open MCP settings",
+                    false,
+                    cx.listener(|this, _, _, cx| this.connectors_open_section(Section::Mcp, cx)),
+                )
+                .debug_selector(|| "marketplace-connectors-open-mcp".into()),
+            )
         };
-        let mut clear = secondary_button("connectors-empty-clear", "Clear search", false, false)
-            .debug_selector(|| "marketplace-connectors-clear-filters".into())
-            .child("Clear search");
-        clear = activate_on_key(clear, cx, |this, cx| this.connectors_clear_filters(cx));
         div()
             .id("connectors-empty")
             .debug_selector(|| "marketplace-connectors-empty".into())
@@ -1557,42 +1594,12 @@ impl Marketplace {
             .flex()
             .flex_col()
             .items_center()
-            .gap_2()
             .rounded_xl()
             .border_1()
             .border_color(content(0.08))
             .bg(content(0.02))
-            .px_6()
-            .py_10()
-            .child(
-                div()
-                    .size(px(38.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(content(0.08))
-                    .bg(content(0.03))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon("search-01", 18.).text_color(content(0.45))),
-            )
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .line_height(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(content(0.9))
-                    .child("No apps found"),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(content(0.45))
-                    .text_center()
-                    .child(detail),
-            )
-            .child(div().mt_1().child(clear))
+            .py_4()
+            .child(empty.build())
             .into_any_element()
     }
 

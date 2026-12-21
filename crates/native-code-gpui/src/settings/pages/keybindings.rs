@@ -62,7 +62,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
-        command: "App: New Window",
+        command: "Tab: New Claude",
         keys: "⌘⇧N",
         when: "Always",
         fixed: false,
@@ -92,15 +92,21 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
-        command: "App: Toggle Bot",
-        keys: "⌘I",
-        when: "Project with a bot",
+        command: "View: Toggle Floating Browser",
+        keys: "⌘⌥P",
+        when: "Always",
         fixed: false,
     },
     Binding {
-        command: "Composer: Toggle Workspace",
-        keys: "⌘⇧G",
-        when: "Draft session composer",
+        command: "View: Toggle Layout",
+        keys: "⌘⇧L",
+        when: "Always",
+        fixed: false,
+    },
+    Binding {
+        command: "View: Toggle Workspace Style",
+        keys: "⌘⌥L",
+        when: "Always",
         fixed: false,
     },
     Binding {
@@ -302,7 +308,7 @@ pub(crate) const BINDINGS: &[Binding] = &[
         fixed: false,
     },
     Binding {
-        command: "Terminal: New Tab",
+        command: "Terminal: Split Right",
         keys: "⌘⇧`",
         when: "Always",
         fixed: false,

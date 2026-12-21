@@ -6,7 +6,6 @@ use gpui::{AnyElement, Div, Hsla, Role, Stateful, Svg, div, img, prelude::*, px,
 // chromatic voice.
 pub(crate) const CHAT: u32 = 0x141414;
 pub(crate) const TEXT: u32 = 0xebebeb;
-pub(crate) const MUTED: u32 = 0x969696;
 /// Native Code brand azure, kept for the terminal's OSC color reply; the
 /// default theme's accent is neutral white (dark) / ink (light).
 pub(crate) const ACCENT: u32 = 0x4da3f5;
@@ -811,7 +810,9 @@ fn chrome_button(
         .rounded_md()
         .text_color(content(if enabled { 0.5 } else { 0.25 }))
         .when(enabled, |d| {
-            d.hover(|s| s.bg(content(hover_alpha)).text_color(content(1.)))
+            d.tab_index(0)
+                .focus(crate::primitives::focus_ring)
+                .hover(|s| s.bg(content(hover_alpha)).text_color(content(1.)))
         })
         .child(
             icon(path, 14.)

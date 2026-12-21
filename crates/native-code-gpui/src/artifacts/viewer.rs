@@ -1566,6 +1566,103 @@ impl gpui::Render for Artifacts {
         let show_detail = !compact || self.selected.is_some();
 
         let light = is_light();
+        let searching = !self.query.read(cx).content.trim().is_empty();
+        let empty_list: AnyElement = {
+            let (title, body): (&str, String) = if searching {
+                (
+                    "No artifacts match",
+                    "Try another search or clear the filter to see the rest of the library."
+                        .to_owned(),
+                )
+            } else {
+                match self.scope {
+                    Scope::Thread => (
+                        "No artifacts in this thread yet",
+                        "Publish one from this thread with the artifact tools, or ask the agent for a report, diagram, visual or code artifact."
+                            .to_owned(),
+                    ),
+                    Scope::Project => (
+                        "No artifacts in this project yet",
+                        "Ask an agent in a thread to create a report, diagram, visual or code artifact."
+                            .to_owned(),
+                    ),
+                    Scope::All => (
+                        "No artifacts yet",
+                        "Artifacts published from any thread will appear here. Ask an agent for a report, diagram, visual or code artifact."
+                            .to_owned(),
+                    ),
+                }
+            };
+            let mut empty =
+                crate::primitives::EmptyState::new("sticky-note", title, body).compact();
+            if searching {
+                empty = empty.action(
+                    crate::primitives::action_button(
+                        "artifact-empty-clear",
+                        "Clear search",
+                        true,
+                        cx.listener(|this, _, window, cx| {
+                            this.query
+                                .update(cx, |input, cx| input.set_text(String::new(), cx));
+                            window.focus(&this.query.focus_handle(cx), cx);
+                            cx.notify();
+                        }),
+                    )
+                    .debug_selector(|| "artifact-empty-action".into()),
+                );
+            } else if self.scope != Scope::All {
+                empty = empty.action(
+                    crate::primitives::action_button(
+                        "artifact-empty-all",
+                        "Show all artifacts",
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.scope = Scope::All;
+                            this.selected = None;
+                            this.detail = None;
+                            this.shown = None;
+                            this.versions.clear();
+                            this.load_list(cx);
+                            cx.notify();
+                        }),
+                    )
+                    .debug_selector(|| "artifact-empty-action".into()),
+                );
+            } else if self.page {
+                empty = empty.action(
+                    crate::primitives::action_button(
+                        "artifact-empty-chat",
+                        "Back to chat",
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.close(cx);
+                            cx.emit(Close);
+                        }),
+                    )
+                    .debug_selector(|| "artifact-empty-action".into()),
+                );
+            } else {
+                empty = empty.action(
+                    crate::primitives::action_button(
+                        "artifact-empty-close",
+                        "Close viewer",
+                        true,
+                        cx.listener(|this, _, _, cx| this.close(cx)),
+                    )
+                    .debug_selector(|| "artifact-empty-action".into()),
+                );
+            }
+            div()
+                .debug_selector(|| "artifact-empty".into())
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_3()
+                .child(empty.build())
+                .into_any_element()
+        };
         let list: AnyElement = div()
             .id("artifact-list")
             .debug_selector(|| "artifact-list".into())
@@ -1584,13 +1681,15 @@ impl gpui::Render for Artifacts {
             .border_color(content(0.08))
             .bg(content(if light { 0.022 } else { 0.028 }))
             .overflow_hidden()
-            .shadow(vec![gpui::BoxShadow::new(
-                px(0.),
-                px(8.),
-                crate::theme::black(if light { 0.04 } else { 0.16 }),
-            )
-            .blur_radius(px(22.))
-            .spread_radius(px(-10.))])
+            .shadow(vec![
+                gpui::BoxShadow::new(
+                    px(0.),
+                    px(8.),
+                    crate::theme::black(if light { 0.04 } else { 0.16 }),
+                )
+                .blur_radius(px(22.))
+                .spread_radius(px(-10.)),
+            ])
             .child(
                 div()
                     .h(px(44.))
@@ -1634,48 +1733,7 @@ impl gpui::Render for Artifacts {
                 )
             })
             .when(!self.loading_list && self.list.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(10.))
-                        .px(px(20.))
-                        .text_center()
-                        .child(
-                            div()
-                                .size(px(44.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(14.))
-                                .bg(content(0.04))
-                                .border_1()
-                                .border_color(content(0.08))
-                                .child(icon("sticky-note", 20.).text_color(content(0.42))),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(content(0.8))
-                                .child("No artifacts here yet"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .line_height(px(17.))
-                                .text_color(content(0.48))
-                                .child(match self.scope {
-                                    Scope::Thread => "Publish one from this thread with the artifact tools, or ask the agent for a report, diagram, visual or code artifact.",
-                                    Scope::Project => "No artifacts have been published in this project yet.",
-                                    Scope::All => "Artifacts published from any thread will appear here.",
-                                }),
-                        ),
-                )
+                d.child(empty_list)
             })
             .when(!self.list.is_empty(), |d| {
                 d.child(
