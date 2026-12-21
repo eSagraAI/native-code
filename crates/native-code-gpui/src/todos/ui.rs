@@ -1185,6 +1185,8 @@ impl Todos {
                     .debug_selector(|| "todo-empty-action".into())
                     .role(Role::Button)
                     .aria_label(action_label)
+                    .tab_index(0)
+                    .focus(crate::primitives::focus_ring)
                     .cursor_pointer()
                     .mt(px(4.))
                     .h(px(30.))

@@ -153,6 +153,8 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
+        .tab_index(0)
+        .focus(crate::primitives::focus_ring)
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -209,7 +211,7 @@ pub(crate) fn danger_button(
 /// Disables a dialog button without changing its size.
 pub(crate) fn disabled(button: Stateful<Div>, disabled: bool) -> Stateful<Div> {
     if disabled {
-        button.opacity(0.4)
+        button.opacity(0.4).tab_stop(false)
     } else {
         button.cursor_pointer()
     }
@@ -258,12 +260,17 @@ pub(crate) fn prompt_builder(
     window: &mut Window,
     cx: &mut App,
 ) -> RenderablePromptHandle {
+    let button_focus = actions
+        .iter()
+        .map(|_| cx.focus_handle().tab_stop(true))
+        .collect();
     let view = cx.new(|cx| Prompt {
         level,
         message: message.to_owned().into(),
         detail: detail.map(|d| d.to_owned().into()),
         actions: actions.to_vec(),
         focus: cx.focus_handle(),
+        button_focus,
     });
     handle.with_view(view, window, cx)
 }
@@ -274,6 +281,9 @@ pub(crate) struct Prompt {
     detail: Option<SharedString>,
     actions: Vec<PromptButton>,
     focus: FocusHandle,
+    /// One tab stop per action, so Tab reaches the sheet buttons and Enter
+    /// activates the focused one.
+    button_focus: Vec<FocusHandle>,
 }
 impl EventEmitter<PromptResponse> for Prompt {}
 impl Focusable for Prompt {
@@ -301,13 +311,30 @@ impl Prompt {
             .iter()
             .any(|word| label.to_lowercase().starts_with(word))
     }
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let choice = match event.keystroke.key.as_str() {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if key == "tab" {
+            if event.keystroke.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        let focused = self
+            .button_focus
+            .iter()
+            .position(|handle| handle.is_focused(window));
+        let choice = match key {
             "escape" => Some(self.cancel()),
-            "enter" => self.default(),
+            "enter" => focused.or_else(|| self.default()),
+            "space" | " " => focused,
             _ => None,
         };
         if let Some(ix) = choice {
+            window.prevent_default();
             cx.emit(PromptResponse(ix));
             cx.stop_propagation();
         }
@@ -323,6 +350,7 @@ impl Render for Prompt {
             let action = &self.actions[ix];
             let label = action.label().clone();
             let id = ("prompt-action", ix);
+            let focus = self.button_focus[ix].clone();
             let button = if action.is_cancel() || Some(ix) != default {
                 ghost_button(id, label)
             } else if self.destructive(&label) {
@@ -331,7 +359,9 @@ impl Render for Prompt {
                 primary_button(id, label)
             };
             button
+                .track_focus(&focus)
                 .cursor_pointer()
+                .focus(crate::primitives::focus_ring)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptResponse(ix))))
         });
         let cancel = self.cancel();
@@ -361,6 +391,54 @@ impl Render for Prompt {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    struct Probe(FocusHandle);
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().track_focus(&self.0).child("probe")
+        }
+    }
+
+    #[gpui::test]
+    fn prompt_tab_activates_the_focused_button_and_returns_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_prompt_builder(prompt_builder));
+        let window = cx.add_window(|_, cx| Probe(cx.focus_handle()));
+        let _probe = window
+            .update(cx, |probe, window, cx| {
+                window.focus(&probe.0, cx);
+                probe.0.clone()
+            })
+            .unwrap();
+        let mut answer = window
+            .update(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    "Delete?",
+                    None,
+                    &["Delete", "Cancel"],
+                    cx,
+                )
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        // Cancel is the leftmost/first tab stop in the sheet order; Tab then
+        // Enter must activate it instead of the default Delete answer.
+        visual.simulate_keystrokes("tab");
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(Some(1)));
+        window
+            .update(visual, |probe, window, _| {
+                assert!(
+                    probe.0.is_focused(window),
+                    "closing the prompt restores the previous focus"
+                );
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn prompts_answer_with_keys_and_buttons_in_sheet_order(cx: &mut TestAppContext) {

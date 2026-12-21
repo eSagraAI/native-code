@@ -149,9 +149,25 @@ impl Monos {
             .cloned()
             .map(Anchor::Slot)
             .unwrap_or_else(|| Anchor::Slot(self.settings_anchor.clone()));
+        self.profile_restore = window.focused(cx);
         self.profile = Some((id.into(), editor, vec![changed]));
         window.focus(&focus, cx);
         cx.notify();
+    }
+
+    /// Closes the Bot profile and returns focus to the control that opened it
+    /// (or the Bot's composer when that control is gone).
+    pub(super) fn close_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.profile.take().is_some() {
+            if let Some(restore) = self.profile_restore.take() {
+                window.focus(&restore, cx);
+            } else if let Some(chat) = self.chat() {
+                window.focus(&chat.read(cx).input.focus_handle(cx), cx);
+            }
+            cx.notify();
+        } else {
+            self.profile_restore = None;
+        }
     }
 
     /// The profile popover, anchored like the options menu. A press outside
@@ -168,11 +184,8 @@ impl Monos {
                 .side(Side::Right)
                 .priority(90)
                 .gap(0.)
-                .on_dismiss(move |_, cx| {
-                    let _ = weak.update(cx, |monos, cx| {
-                        monos.profile = None;
-                        cx.notify();
-                    });
+                .on_dismiss(move |window, cx| {
+                    let _ = weak.update(cx, |monos, cx| monos.close_profile(window, cx));
                 })
                 .child(panel)
                 .into_any_element(),
@@ -705,6 +718,8 @@ impl Monos {
         div()
             .id("mono-profile-scroll")
             .debug_selector(|| "mono-profile".into())
+            .role(Role::Dialog)
+            .aria_label("Bot profile")
             .w_full()
             .max_h(px(580.))
             .overflow_y_scroll()

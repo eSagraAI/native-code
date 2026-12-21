@@ -763,6 +763,37 @@ impl Render for SearchView {
     }
 }
 impl SearchView {
+    fn clear_query(&mut self, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        cx.notify();
+    }
+
+    fn no_results_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.query.clone();
+        let error = self.error.clone();
+        let (glyph, title, body) = if let Some(error) = error {
+            ("alert-circle", "Search failed".to_owned(), error)
+        } else {
+            (
+                "search",
+                format!("No results for “{query}”"),
+                "Check the spelling, try a shorter term, or search in another scope.".to_owned(),
+            )
+        };
+        crate::primitives::EmptyState::new(glyph, title, body)
+            .action(
+                crate::primitives::action_button(
+                    "app-search-clear",
+                    "Clear search",
+                    true,
+                    cx.listener(|this, _, _, cx| this.clear_query(cx)),
+                )
+                .debug_selector(|| "app-search-clear".into()),
+            )
+            .build()
+    }
+
     /// The original page: a title-strip field, scope tabs and full-height rows.
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: Vec<_> = self
@@ -862,6 +893,11 @@ impl SearchView {
             div()
         };
         let loading = self.sessions_loading || self.files_loading;
+        let no_results = if !self.query.is_empty() && self.hits.is_empty() && !loading {
+            Some(self.no_results_state(cx))
+        } else {
+            None
+        };
         let stroke = content(if self.classic { 0.07 } else { 0.04 });
         let selection = if content(1.).l < 0.5 { 0.06 } else { 0.10 };
         div()
@@ -991,14 +1027,15 @@ impl SearchView {
                         )
                     })
                     .children(rows)
-                    .when(self.hits.is_empty() && !loading, |d| {
+                    .when_some(no_results, |d, empty| {
                         d.child(
                             div()
-                                .px_2()
-                                .py_1p5()
-                                .text_size(px(12.))
-                                .text_color(content(0.5))
-                                .child(self.error.clone().unwrap_or_else(|| "No results".into())),
+                                .flex_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .p_4()
+                                .child(empty),
                         )
                     })
                     .into_any_element()
@@ -1042,6 +1079,16 @@ impl SearchView {
         self.hits = hits;
         let loading = self.sessions_loading || self.files_loading;
         let count = self.hits.len();
+        let empty_panel = if !self.hits.is_empty() || (loading && !suggesting) {
+            None
+        } else if suggesting {
+            Some(empty_message(match self.scope {
+                Scope::Projects => "No projects yet".into(),
+                _ => "Type to search conversations, files and projects".into(),
+            }))
+        } else {
+            Some(self.no_results_state(cx))
+        };
         div()
             .id("app-search")
             .key_context("Workspace")
@@ -1180,18 +1227,7 @@ impl SearchView {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(list)
-                    .when(self.hits.is_empty() && !(loading && !suggesting), |d| {
-                        d.child(empty_message(if suggesting {
-                            match self.scope {
-                                Scope::Projects => "No projects yet".into(),
-                                _ => "Type to search conversations, files and projects".into(),
-                            }
-                        } else {
-                            self.error
-                                .clone()
-                                .unwrap_or_else(|| format!("No results for “{}”", self.query))
-                        }))
-                    }),
+                    .when_some(empty_panel, |d, empty| d.child(empty)),
             )
             .child(
                 div()

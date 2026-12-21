@@ -320,14 +320,15 @@ impl Render for ProjectSearch {
                 .child("No project folder")
                 .into_any_element();
         }
+        let has_query = !self.query.read(cx).content.trim().is_empty();
         let status = if self.loading {
             "Searching…".to_owned()
         } else if let Some(error) = &self.error {
             error.clone()
-        } else if self.query.read(cx).content.trim().is_empty() {
+        } else if !has_query {
             "Type to search across the project".to_owned()
         } else if self.count == 0 {
-            "No results".to_owned()
+            "No results — try another term or clear the search.".to_owned()
         } else {
             format!(
                 "{} result{} in {} file{}{}",
@@ -601,7 +602,38 @@ impl Render for ProjectSearch {
                     .when(self.loading, |d| {
                         d.child(spinner("project-search-spinner", "loader", 12.))
                     })
-                    .child(div().min_w_0().flex_1().child(status)),
+                    .child(div().min_w_0().flex_1().child(status))
+                    .when(
+                        !self.loading && self.error.is_none() && has_query && self.count == 0,
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("project-search-clear")
+                                    .debug_selector(|| "project-search-clear".into())
+                                    .role(Role::Button)
+                                    .aria_label("Clear search")
+                                    .tab_index(0)
+                                    .focus(crate::primitives::focus_ring)
+                                    .cursor_pointer()
+                                    .h(px(20.))
+                                    .px(px(6.))
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(content(0.1))
+                                    .text_size(px(11.))
+                                    .text_color(content(0.7))
+                                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                                    .child("Clear")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.query.update(cx, |input, cx| {
+                                            input.set_text(String::new(), cx)
+                                        });
+                                        window.focus(&this.query.focus_handle(cx), cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    ),
             )
             .child(
                 div()

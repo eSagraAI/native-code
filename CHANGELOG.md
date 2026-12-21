@@ -7,6 +7,54 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Onboarding de primer arranque** (`crates/native-code-gpui/src/onboarding.rs`,
+  `shell/onboarding.rs`, `main.rs`): modal nativo GPUI centrado en tres pasos
+  (proveedor/modelo, conectar apps en Marketplace → Apps y crear el primer hilo
+  o Bot) que aparece una sola vez. Persiste `onboarding-v1` en el store y no se
+  muestra si ya hay uso (estado de UI guardado, preferencias no por defecto,
+  hilos con mensajes o Bots). El paso de proveedor/modelo guarda
+  `default_provider`/`default_models`, carga modelos bajo demanda y los botones
+  abren destinos reales (Settings → Providers, Marketplace, nuevo hilo, nuevo
+  Bot); respeta tema oscuro/claro y reduced motion, gestiona foco inicial y
+  devuelve el foco al cerrar.
+- **Estados vacíos accionables en toda la app** (`primitives.rs`,
+  `shell/sidebar_list.rs`, `monos/mod.rs`, `artifacts/viewer.rs`, `email/*`,
+  `marketplace/mod.rs`, `search.rs`, `quick_open.rs`, `project_search.rs`,
+  `todos/ui.rs`): componente compartido `EmptyState` + `action_button` con
+  icono monocromo, copy accionable y CTA reales para hilos, Bots, To-dos,
+  Artifacts, Emails, Connectors y búsquedas sin resultados (global, rápida,
+  sidebar, proyecto, email y artifacts). Sin botones muertos: cada CTA crea un
+  hilo/Bot, limpia filtros, cambia de ámbito, refresca, abre Settings o vuelve
+  al chat.
+- **Foco y teclado consistentes en modales y overlays**
+  (`primitives::focus_ring`, `modal.rs`, `settings/*`, `vault_requests.rs`,
+  `monos/profile.rs`, `theme.rs`): anillo de foco visible en ambos temas;
+  Settings restaura el foco previo al cerrar y expone nav/controles como tab
+  stops; las confirmaciones (`Prompt`) permiten Tab/Shift+Tab entre botones y
+  Enter/Espacio activa el enfocado manteniendo Escape/restauración; Vault
+  request y el perfil de Bot añaden focos/roles y devuelven el foco al cerrar o
+  hacer clic fuera.
+- **Tabla de atajos alineada con el keymap real**
+  (`settings/pages/keybindings.rs`, `settings/keymap.rs`): se corrige la fila
+  obsoleta «App: New Window» por «Tab: New Claude» y se añaden/mapean
+  `Find in Files`, `Toggle Layout`, `Toggle Workspace Style`, `Toggle Floating
+  Browser` y `Terminal: Split Right`. Ctrl/Cmd+K sigue siendo Search y
+  Ctrl/Cmd+Shift+P Command Palette; no se añade alias Ctrl+K porque Search ya
+  ocupa ese atajo.
+- **Tests deterministas:** onboarding primera vez vs. después (uso previo,
+  preferencia marcada y CTA de Marketplace), estado vacío del sidebar con CTA
+  de nuevo hilo/limpiar búsqueda, foco de Settings y de confirmaciones con
+  Tab/Enter, y listado real de atajos en Settings → Keybindings.
+
+### Corregido
+
+- El foco vuelve al control anterior al cerrar Settings, confirmaciones o el
+  perfil de Bot; Escape en el perfil de Bot y en overlays deja de perder el
+  foco en un control desaparecido.
+- `modal::disabled` saca los botones deshabilitados del orden de tabulación.
+
 ## [0.3.0] - 2026-12-21
 
 ### Añadido

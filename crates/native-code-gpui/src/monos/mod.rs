@@ -58,6 +58,8 @@ use std::{
 pub(crate) struct Changed;
 pub(crate) struct TabOpened(pub String);
 pub(crate) struct ShowDetails(pub String);
+/// The sidebar's search/filter hid every Bot; clear it from the empty state.
+pub(crate) struct ClearSearch;
 pub(crate) use notifications::{NotificationChanged, NotificationFinished, NotificationPosted};
 // Re-exported so the theme's presentation tests can assert Bot chrome
 // parity without widening the module itself.
@@ -144,6 +146,7 @@ pub(crate) struct Monos {
     /// The open Bot profile popover: the Bot it belongs to, its editor and
     /// the subscriptions that apply its edits to the roster.
     profile: Option<(String, Entity<profile::ProfileEditor>, Vec<Subscription>)>,
+    profile_restore: Option<gpui::FocusHandle>,
     profile_anchor: Anchor,
     documents: HashMap<String, Entity<crate::transcript::TranscriptView>>,
     html_documents: HashMap<String, Entity<html::Html>>,
@@ -184,6 +187,7 @@ pub(crate) struct Monos {
 impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
 impl EventEmitter<ShowDetails> for Monos {}
+impl EventEmitter<ClearSearch> for Monos {}
 impl Monos {
     pub(crate) fn resource_sessions(
         &self,
@@ -495,6 +499,7 @@ impl Monos {
             menu: None,
             menu_anchor: Anchor::Point(gpui::Point::default()),
             profile: None,
+            profile_restore: None,
             profile_anchor: Anchor::Point(gpui::Point::default()),
             documents: HashMap::new(),
             html_documents: HashMap::new(),
@@ -1329,6 +1334,7 @@ impl Monos {
             self.memory_edit = None;
             self.settings = None;
             self.profile = None;
+            self.profile_restore = None;
         }
         self.active = Some(id.into());
         // A refresh may have evicted a restored document's body meanwhile.
@@ -1358,15 +1364,17 @@ impl Monos {
             self.details.update(cx, |details, cx| details.reset(cx));
             self.settings = None;
             self.profile = None;
+            self.profile_restore = None;
             self.picker = None;
             self.save(cx);
         }
     }
     pub(crate) fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.picker.take().is_some()
-            || self.menu.take().is_some()
-            || self.profile.take().is_some()
-        {
+        if self.profile.is_some() {
+            self.close_profile(window, cx);
+            return true;
+        }
+        if self.picker.take().is_some() || self.menu.take().is_some() {
             cx.notify();
             return true;
         }
@@ -1648,46 +1656,42 @@ impl Monos {
                 // Unified only: the classic rail returned early above. The
                 // section heading still offers New bot.
                 d.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_size(px(12.))
-                        .text_color(content(0.4))
-                        .child("No bots match"),
+                    crate::primitives::EmptyState::new(
+                        "search",
+                        "No bots match",
+                        "Try another name or clear the search and activity filters.",
+                    )
+                    .compact()
+                    .action(
+                        crate::primitives::action_button(
+                            "monos-empty-clear",
+                            "Clear filters",
+                            true,
+                            cx.listener(|_, _, _, cx| cx.emit(ClearSearch)),
+                        )
+                        .debug_selector(|| "monos-empty-clear".into()),
+                    )
+                    .build(),
                 )
             })
             .when(!has && !filtering, |d| {
-                d.when(!original, |d| {
-                    d.child(
-                        div()
-                            .px_2()
-                            .pb_1()
-                            .text_size(px(12.))
-                            .text_color(content(0.4))
-                            .child("No bots yet"),
+                d.child(
+                    crate::primitives::EmptyState::new(
+                        "bot",
+                        "No bots yet",
+                        "Create a Bot to keep a teammate with its own memory and workspace.",
                     )
-                })
-                .child(
-                    div()
-                        .id("new-mono-row")
-                        .debug_selector(|| "new-mono".into())
-                        .role(Role::Button)
-                        .aria_label("New bot")
-                        .h(px(32.))
-                        .when(original, |d| {
-                            d.ml(px(6.)).mr_2().font_weight(gpui::FontWeight::MEDIUM)
-                        })
-                        .px_2()
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .text_color(content(0.5))
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon("plus", 16.))
-                        .child("New bot")
-                        .on_click(cx.listener(move |this, _, w, cx| this.create(w, cx))),
+                    .compact()
+                    .action(
+                        crate::primitives::action_button(
+                            "new-mono-row",
+                            "New Bot",
+                            true,
+                            cx.listener(move |this, _, w, cx| this.create(w, cx)),
+                        )
+                        .debug_selector(|| "new-mono".into()),
+                    )
+                    .build(),
                 )
             })
             .children(roster.into_iter().enumerate().map(|(index, mono)| {
