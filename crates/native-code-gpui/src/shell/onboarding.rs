@@ -1,0 +1,445 @@
+//! Shell integration for the one-time onboarding modal: first-run detection,
+//! persisted completion, preference updates and destination actions.
+use super::*;
+use crate::{
+    onboarding::{Event, Onboarding, STORE_KEY},
+    settings::{Preferences, Section},
+};
+
+pub(super) struct Open {
+    view: Entity<Onboarding>,
+    restore: Option<FocusHandle>,
+    _events: Subscription,
+}
+
+impl Shell {
+    /// Shows onboarding on a clean first launch. Existing usage or a marked
+    /// store setting suppresses it (and marks the setting for future runs).
+    pub(crate) fn onboarding_if_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.is_some() {
+            return;
+        }
+        let marked = locked(&self.store)
+            .ok()
+            .and_then(|store| store.setting(STORE_KEY).ok().flatten())
+            .is_some();
+        if marked {
+            return;
+        }
+        let has_usage = self.had_saved_state
+            || self.workspace.preferences != Preferences::default()
+            || self
+                .session_summaries
+                .values()
+                .any(|session| session.has_messages)
+            || self
+                .monos
+                .as_ref()
+                .is_some_and(|monos| !monos.read(cx).roster.monos.is_empty());
+        if has_usage {
+            let _ = locked(&self.store).and_then(|store| store.save_setting(STORE_KEY, "1"));
+            return;
+        }
+        let view = cx.new(|cx| {
+            Onboarding::new(
+                self.workspace.preferences.clone(),
+                self.workspace.project.clone(),
+                cx,
+            )
+        });
+        let events = cx.subscribe_in(&view, window, |this, _, event: &Event, window, cx| {
+            this.onboarding_event(event, window, cx);
+        });
+        let restore = window.focused(cx);
+        self.onboarding = Some(Open {
+            view,
+            restore,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn finish_onboarding(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        restore_focus: bool,
+    ) {
+        let Some(open) = self.onboarding.take() else {
+            return;
+        };
+        let _ = locked(&self.store).and_then(|store| store.save_setting(STORE_KEY, "1"));
+        if restore_focus {
+            if let Some(restore) = open.restore {
+                window.focus(&restore, cx);
+            } else {
+                self.focus_active(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn onboarding_event(&mut self, event: &Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Dismiss => self.finish_onboarding(window, cx, true),
+            Event::OpenProviders => {
+                self.finish_onboarding(window, cx, true);
+                self.open_settings(Section::Providers, window, cx);
+            }
+            Event::OpenMarketplace => {
+                self.finish_onboarding(window, cx, true);
+                self.open_marketplace(window, cx);
+            }
+            Event::NewThread => {
+                self.finish_onboarding(window, cx, true);
+                self.new_chat(cx);
+            }
+            Event::NewBot => {
+                self.finish_onboarding(window, cx, true);
+                if let Some(monos) = self.monos.clone() {
+                    monos.update(cx, |monos, cx| monos.create(window, cx));
+                }
+            }
+            Event::ProviderChanged(id) => {
+                if let Some(kind) = Kind::parse(id) {
+                    self.workspace.preferences.default_provider = Some(kind.id().into());
+                    self.apply_preferences(cx);
+                    self.persist(cx);
+                    cx.notify();
+                }
+            }
+            Event::ModelChanged(provider, model) => {
+                if Kind::parse(provider).is_some() {
+                    self.workspace
+                        .preferences
+                        .default_models
+                        .insert(provider.clone(), model.clone());
+                    self.apply_preferences(cx);
+                    self.persist(cx);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub(super) fn onboarding_modal(
+        &self,
+        _window: &Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = self.onboarding.as_ref()?;
+        Some(open.view.clone().into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use native_code_core::store::Store;
+    use std::sync::{Arc, Mutex};
+
+    fn memory_store() -> Database {
+        Arc::new(Mutex::new(
+            Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ))
+    }
+
+    #[gpui::test]
+    fn first_run_walks_steps_persists_and_returns_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let store = memory_store();
+        let blank = locked(&store)
+            .unwrap()
+            .create("codex", "/work/fresh")
+            .unwrap();
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    let store = store.clone();
+                    let blank = blank.clone();
+                    cx.new(|cx| Shell::new(store, vec![blank], "/work/fresh".into(), None, cx))
+                })
+            })
+            .unwrap();
+        let composer = window
+            .update(cx, |shell, window, cx| {
+                shell.open(blank.id, window, cx);
+                let input = shell.sessions[&blank.id].read(cx).input.clone();
+                window.focus(&input.focus_handle(cx), cx);
+                input
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.onboarding_if_first_run(window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("onboarding-modal").is_some());
+        assert!(visual.debug_bounds("onboarding-card").is_some());
+        assert!(visual.debug_bounds("onboarding-provider-codex").is_some());
+
+        let claude = visual.debug_bounds("onboarding-provider-claude").unwrap();
+        visual.simulate_click(claude.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                assert_eq!(
+                    shell.workspace.preferences.default_provider.as_deref(),
+                    Some("claude")
+                );
+                let view = &shell.onboarding.as_ref().unwrap().view;
+                assert!(
+                    view.read(cx).focus_handle(cx).contains_focused(window, cx),
+                    "the modal owns focus while open"
+                );
+                assert!(
+                    !shell.sessions[&blank.id]
+                        .read(cx)
+                        .input
+                        .focus_handle(cx)
+                        .is_focused(window),
+                    "the modal owns focus while open"
+                );
+            })
+            .unwrap();
+
+        let next = visual.debug_bounds("onboarding-next").unwrap();
+        visual.simulate_click(next.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("onboarding-open-marketplace").is_some());
+        let next = visual.debug_bounds("onboarding-next").unwrap();
+        visual.simulate_click(next.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("onboarding-new-thread").is_some());
+        assert!(visual.debug_bounds("onboarding-new-bot").is_some());
+
+        let skip = visual.debug_bounds("onboarding-skip").unwrap();
+        visual.simulate_click(skip.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                assert!(shell.onboarding.is_none());
+                assert!(
+                    locked(&shell.store)
+                        .unwrap()
+                        .setting(STORE_KEY)
+                        .unwrap()
+                        .is_some(),
+                    "skipping persists completion"
+                );
+                assert!(
+                    composer.focus_handle(cx).is_focused(window),
+                    "closing returns focus to the composer"
+                );
+            })
+            .unwrap();
+
+        let second = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    let store = store.clone();
+                    let blank = blank.clone();
+                    cx.new(|cx| Shell::new(store, vec![blank], "/work/fresh".into(), None, cx))
+                })
+            })
+            .unwrap();
+        second
+            .update(cx, |shell, window, cx| {
+                shell.onboarding_if_first_run(window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        second
+            .update(cx, |shell, _, _| assert!(shell.onboarding.is_none()))
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn onboarding_is_suppressed_by_prior_usage(cx: &mut TestAppContext) {
+        let used = memory_store();
+        {
+            let mut db = locked(&used).unwrap();
+            let session = db.create("codex", "/work/used").unwrap();
+            db.write_rows(
+                session.id,
+                0,
+                &[native_code_core::transcript::Row {
+                    role: "user".into(),
+                    text: "Already using Native Code".into(),
+                    first: true,
+                    sent_at: None,
+                }],
+            )
+            .unwrap();
+        }
+        let summaries = locked(&used).unwrap().sessions().unwrap();
+        assert!(summaries.iter().any(|summary| summary.has_messages));
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    let store = used.clone();
+                    cx.new(|cx| Shell::new(store, summaries.clone(), "/work/used".into(), None, cx))
+                })
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                let id = summaries[0].id;
+                shell.open(id, window, cx);
+                shell.onboarding_if_first_run(window, cx);
+                assert!(shell.onboarding.is_none());
+                assert!(
+                    locked(&shell.store)
+                        .unwrap()
+                        .setting(STORE_KEY)
+                        .unwrap()
+                        .is_some(),
+                    "existing usage is remembered so later launches skip the check"
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn onboarding_is_suppressed_by_a_marked_preference(cx: &mut TestAppContext) {
+        let marked = memory_store();
+        let blank = locked(&marked)
+            .unwrap()
+            .create("codex", "/work/marked")
+            .unwrap();
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    let store = marked.clone();
+                    cx.new(|cx| Shell::new(store, vec![blank], "/work/marked".into(), None, cx))
+                })
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                let id = shell
+                    .session_summaries
+                    .keys()
+                    .copied()
+                    .next()
+                    .expect("the blank session is listed");
+                shell.open(id, window, cx);
+                shell.workspace.preferences.theme = "light".into();
+                shell.onboarding_if_first_run(window, cx);
+                assert!(shell.onboarding.is_none());
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn onboarding_escape_skips_and_restores_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        let store = memory_store();
+        let blank = locked(&store)
+            .unwrap()
+            .create("codex", "/work/fresh")
+            .unwrap();
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    let store = store.clone();
+                    let blank = blank.clone();
+                    cx.new(|cx| Shell::new(store, vec![blank], "/work/fresh".into(), None, cx))
+                })
+            })
+            .unwrap();
+        let composer = window
+            .update(cx, |shell, window, cx| {
+                shell.open(blank.id, window, cx);
+                let input = shell.sessions[&blank.id].read(cx).input.clone();
+                window.focus(&input.focus_handle(cx), cx);
+                input
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.onboarding_if_first_run(window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("onboarding-card").is_some());
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                assert!(shell.onboarding.is_none());
+                assert!(
+                    composer.focus_handle(cx).is_focused(window),
+                    "Escape returns focus to the previous control"
+                );
+                assert!(
+                    locked(&shell.store)
+                        .unwrap()
+                        .setting(STORE_KEY)
+                        .unwrap()
+                        .is_some(),
+                    "Escape counts as skipping onboarding"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn onboarding_marketplace_cta_opens_apps_and_marks_it_done(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let store = memory_store();
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    let store = store.clone();
+                    cx.new(|cx| Shell::new(store, Vec::new(), "/work/fresh".into(), None, cx))
+                })
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.onboarding_if_first_run(window, cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let next = visual.debug_bounds("onboarding-next").unwrap();
+        visual.simulate_click(next.center(), Default::default());
+        visual.run_until_parked();
+        let marketplace = visual.debug_bounds("onboarding-open-marketplace").unwrap();
+        visual.simulate_click(marketplace.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.onboarding.is_none());
+                assert_eq!(
+                    shell.active_app_view,
+                    Some(crate::workspace::AppView::Marketplace)
+                );
+                assert!(
+                    locked(&shell.store)
+                        .unwrap()
+                        .setting(STORE_KEY)
+                        .unwrap()
+                        .is_some()
+                );
+            })
+            .unwrap();
+    }
+}

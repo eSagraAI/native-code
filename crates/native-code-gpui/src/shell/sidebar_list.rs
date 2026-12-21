@@ -635,25 +635,82 @@ impl Shell {
                     .into_any();
             }
             Row::ClassicGap(height) => return div().h(px(height as f32)).into_any(),
-            Row::Empty => div()
-                .px_2()
-                .py_2()
-                .text_size(px(12.))
-                .text_color(rgb(MUTED))
-                .child(if !self.query.is_empty() {
-                    if self.workspace.classic_layout {
-                        "No matching sessions"
+            Row::Empty => {
+                let searching = !self.query.is_empty();
+                let unread_only =
+                    self.workspace.sidebar_unread_only && !self.workspace.classic_layout;
+                let classic = self.workspace.classic_layout;
+                let (glyph, title, body) = if searching {
+                    if classic {
+                        (
+                            "search",
+                            "No matching sessions",
+                            "Try another search or clear the filter to see every conversation.",
+                        )
                     } else {
-                        "No projects match"
+                        (
+                            "search",
+                            "No projects match",
+                            "Try another search or clear the filter to see every project and thread.",
+                        )
                     }
-                } else if self.workspace.sidebar_unread_only && !self.workspace.classic_layout {
-                    "No unread activity"
-                } else if self.workspace.classic_layout {
-                    "No sessions yet"
+                } else if unread_only {
+                    (
+                        "inbox",
+                        "No unread activity",
+                        "You're all caught up. Switch back to All to see every thread.",
+                    )
+                } else if classic {
+                    (
+                        "message-square",
+                        "No sessions yet",
+                        "Start a conversation in this project and it will appear here.",
+                    )
                 } else {
-                    "No threads yet"
-                })
-                .into_any(),
+                    (
+                        "message-square",
+                        "No threads yet",
+                        "Start a conversation in this project and it will appear here.",
+                    )
+                };
+                let mut empty = EmptyState::new(glyph, title, body).compact();
+                if searching {
+                    empty = empty.action(
+                        action_button(
+                            "sidebar-empty-clear",
+                            "Clear search",
+                            true,
+                            cx.listener(|this, _, _, cx| this.clear_sidebar_search(cx)),
+                        )
+                        .debug_selector(|| "sidebar-empty-action".into()),
+                    );
+                } else if unread_only {
+                    empty = empty.action(
+                        action_button(
+                            "sidebar-empty-all",
+                            "Show all threads",
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.workspace.sidebar_unread_only = false;
+                                this.persist(cx);
+                                cx.notify();
+                            }),
+                        )
+                        .debug_selector(|| "sidebar-empty-action".into()),
+                    );
+                } else {
+                    empty = empty.action(
+                        action_button(
+                            "sidebar-empty-new",
+                            "New thread",
+                            true,
+                            cx.listener(|this, _, _, cx| this.new_chat(cx)),
+                        )
+                        .debug_selector(|| "sidebar-empty-action".into()),
+                    );
+                }
+                div().px_2().py_2().child(empty.build()).into_any()
+            }
         };
         div()
             .when(self.workspace.classic_layout, |d| d.px(px(6.)))
@@ -702,6 +759,18 @@ impl Shell {
                 .toggle(self.workspace.compact_session_cards)
                 .into(),
         ]
+    }
+
+    pub(super) fn clear_sidebar_search(&mut self, cx: &mut Context<Self>) {
+        self.query.clear();
+        self.workspace.sidebar_unread_only = false;
+        self.classic_session_search
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        self.selected_sessions.clear();
+        self.selection_anchor = None;
+        self.notify_sidebar(cx);
+        self.persist(cx);
+        cx.notify();
     }
 
     pub(super) fn change_sidebar_option(&mut self, action: &str, cx: &mut Context<Self>) {
@@ -1338,6 +1407,74 @@ mod tests {
         assert!(options.bottom() <= all.top());
         assert!(all.right() <= unread.left());
         assert!((all.center().y - unread.center().y).abs() <= px(1.));
+    }
+
+    #[gpui::test]
+    fn empty_sidebar_offers_a_real_new_thread_cta(cx: &mut TestAppContext) {
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            native_code_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    cx.new(|cx| Shell::new(store, Vec::new(), "/work/empty".into(), None, cx))
+                })
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let before = window
+            .read_with(visual, |shell, _| shell.order.len())
+            .unwrap();
+        let action = visual
+            .debug_bounds("sidebar-empty-action")
+            .expect("the no-threads empty state renders a CTA");
+        visual.simulate_click(action.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(
+                    shell.order.len() > before,
+                    "the CTA starts a new thread instead of being decorative"
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn empty_sidebar_search_clears_the_filter_from_its_cta(cx: &mut TestAppContext) {
+        let (window, a, _) = super::super::tests::window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.query = "no-such-session".into();
+                shell.invalidate_chrome(cx);
+                shell.notify_sidebar(cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let action = visual
+            .debug_bounds("sidebar-empty-action")
+            .expect("the no-results empty state renders a CTA");
+        visual.simulate_click(action.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _cx| {
+                assert!(shell.query.is_empty(), "Clear search resets the query");
+                assert!(
+                    shell
+                        .sidebar_list
+                        .rows
+                        .iter()
+                        .any(|row| matches!(row, super::Row::Session(id) if *id == a)),
+                    "clearing the filter restores the listed threads"
+                );
+            })
+            .unwrap();
     }
 
     #[gpui::test]

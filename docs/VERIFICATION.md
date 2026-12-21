@@ -16,6 +16,92 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-21**.
 
+## P6 — Onboarding, estados vacíos y foco de modales (2026-12-21)
+
+Rama `nc/p6-polish` sobre `dev` (`23ec731`), worktree
+`NativeCode-worktrees/nc-p6-polish`, Windows 11 x64, Rust 1.100.1, Node
+24.22.3. Todo el trabajo y las pruebas se ejecutaron en el worktree; el árbol
+principal quedó limpio.
+
+**Cambios.**
+- **Onboarding de primer arranque** (`crates/native-code-gpui/src/onboarding.rs`,
+  `shell/onboarding.rs`, `main.rs`, `shell.rs`): modal GPUI centrado de tres
+  pasos (proveedor/modelo, conectar apps en Marketplace → Apps, crear primer
+  hilo o Bot), persistido con el ajuste `onboarding-v1` del store. No aparece
+  si ya hay estado de UI guardado, preferencias no por defecto, hilos con
+  mensajes o Bots; saltar/cerrar/completar lo marca como visto. Proveedor y
+  modelo actualizan `default_provider`/`default_models`; “Load models” consulta
+  `catalog::models_for` en background solo bajo demanda. Respeta tema y reduced
+  motion, foco inicial y restauración al cerrar; `onboarding_if_first_run` se
+  invoca desde `main.rs`.
+- **Estados vacíos** (`primitives.rs` con `EmptyState`/`action_button`,
+  `shell/sidebar_list.rs`, `monos/mod.rs`, `artifacts/viewer.rs`, `email/mod.rs`,
+  `email/ui.rs`, `marketplace/mod.rs`, `search.rs`, `quick_open.rs`,
+  `project_search.rs`, `todos/ui.rs`): paneles monocromos con icono, copy
+  accionable y CTA reales para hilos, Bots, To-dos, Artifacts, Emails,
+  Connectors y búsquedas sin resultados (global, rápida, sidebar, proyecto,
+  email, artifacts y connectors). `Monos` emite `ClearSearch`; `Email` emite
+  `Event::OpenSettings` para abrir Settings → Email; Artifacts cambia de ámbito,
+  cierra o vuelve al chat; las búsquedas limpian la consulta.
+- **Foco y teclado en modales** (`primitives::focus_ring`, `modal.rs`,
+  `settings/mod.rs`, `settings/widgets.rs`, `theme.rs`, `shell/settings.rs`,
+  `vault_requests.rs`, `monos/mod.rs`, `monos/profile.rs`): anillo de foco
+  visible en ambos temas; Settings guarda el foco previo y lo restaura al
+  cerrar, con nav/botones/toggles/segmentados/selects como tab stops; `Prompt`
+  añade tab stops por botón, Tab/Shift+Tab, Enter/Espacio sobre el botón
+  enfocado y mantiene Escape + restauración; Vault request añade checkbox/TTL
+  enfocables; el perfil de Bot es `Role::Dialog`, cierra con Escape o clic
+  fuera y devuelve el foco (`profile_restore`); botones `modal::*` focusables y
+  deshabilitados fuera del orden de tabulación.
+- **Settings → Keybindings** (`settings/pages/keybindings.rs`,
+  `settings/keymap.rs`): se sustituye la fila obsoleta «App: New Window» por
+  «Tab: New Claude» y se añaden/mapean `App: Find in Files`,
+  `View: Toggle Layout`, `View: Toggle Workspace Style`,
+  `View: Toggle Floating Browser` y `Terminal: Split Right`. Ctrl/Cmd+K sigue
+  siendo Search y Ctrl/Cmd+Shift+P Command Palette; no se añadió alias Ctrl+K
+  porque Search ya ocupa ese atajo.
+- **Docs:** `CHANGELOG.md` (`[Unreleased]`), `docs/ARCHITECTURE.md` (sección
+  «Onboarding, estados vacíos y foco») y esta entrada.
+
+**Comprobaciones ejecutadas (worktree `nc-p6-polish`, todas tras el último
+cambio de código):**
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (sin diferencias). |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (24,11 s). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0, sin avisos; 1m 04s de compilación). |
+| Onboarding (nuevo) | ejecutable de tests: `shell::onboarding::tests --test-threads=1` | **OK** — 5 passed, 0 failed (primera vez/pasos/foco, Escape, supresión por uso previo, supresión por preferencia marcada, CTA Marketplace). |
+| Estados vacíos sidebar (nuevo) | `shell::sidebar_list::tests::empty_sidebar --test-threads=1` | **OK** — 2 passed, 0 failed (Nuevo hilo y Clear search). |
+| Confirmaciones/foco (nuevo) | `modal::tests --test-threads=1` | **OK** — 2 passed, 0 failed (Tab+Enter activa Cancel y devuelve foco; orden de teclas existente). |
+| Settings foco (nuevo) | `shell::settings::tests::closing_settings_restores_focus_to_the_previous_control --exact` | **OK** — 1 passed. |
+| Settings Keybindings (nuevo) | `settings::layout_tests::keybindings_page_lists_the_live_shortcut_table --exact` | **OK** — 1 passed. |
+| Sidebar completa | `shell::sidebar_list::tests --test-threads=1` | **OK** — 14 passed, 0 failed. |
+| Navegación unificada | `shell::unified_nav_tests --test-threads=1` | **OK** — 10 passed, 0 failed. |
+| Settings | `settings::layout_tests --test-threads=1` | **OK** — 10 passed, 0 failed. |
+| Settings shell | `shell::settings::tests --test-threads=1` | **OK** — 11 passed, 0 failed. |
+| Marketplace / Connectors | ejecutable: `marketplace --test-threads=1` | **OK** — 13 passed, 0 failed (incluye vacío con filtros y CTA). |
+| Artifacts | `artifacts::viewer::tests --test-threads=1` | **OK** — 2 passed, 0 failed. |
+| Search | `search::tests --test-threads=1` | **OK** — 6 passed, 0 failed. |
+| Quick Open | `shell::quick_open --test-threads=1` | **OK** — 2 passed, 0 failed. |
+| Email | ejecutable: `email --test-threads=1` | **OK** — 1 passed, 0 failed. |
+| To-dos | ejecutable: `todos --test-threads=1` | **OK** — 8 passed, 0 failed. |
+| Bots (subconjunto afectado) | perfil, creación, tarjeta/sidebar y menú del rail (`--exact`) | **OK** — 5 passed, 0 failed. |
+| Atajos / foco | `shell::shortcuts::tests::lost_focus_shortcuts_follow_live_remaps_and_disabled_bindings --exact`; `accounts::signin::tests::footer_signin_never_opens_a_modal_or_steals_window_focus --exact` | **OK** — 2 passed, 0 failed. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones (84 archivos obligatorios, versión 0.3.0, sin workflows, 241 includes en 621 `.rs`, 538 enlaces en 45 Markdown, sin secretos en 714 archivos). |
+| Check rápido | `npm run check:fast` | **OK** — higiene + bundles del editor (24 fuentes/5 artefactos) + fork GPUI (8 fuentes/194 archivos) + 23 tests de scripts passed, 2 skipped. |
+
+**Totales de tests dirigidos:** 91 passed, 0 failed (5 onboarding + 14
+sidebar_list + 2 modal + 13 marketplace + 2 artifacts + 6 search + 2 quick_open
++ 10 layout_tests + 11 shell::settings + 1 email + 8 todos + 10 unified_nav +
+5 monos + 1 shell::shortcuts + 1 accounts::signin).
+
+**No ejecutado:** suite GPUI completa (1074 tests del binario; se ejecutaron
+los 91 tests dirigidos anteriores y Clippy compiló todos los targets, pero no
+se lanzó la suite entera). No se hizo inspección visual manual con capturas de
+la ventana real; las superficies nuevas se verificaron con `VisualTestContext`
+de GPUI (bounds, clics, teclado y foco).
+
 ## Integración v0.3.0 y release (2026-12-21)
 
 - Integrados en `main`/`dev` (`6d27e6f`): **Marketplace + Settings** (#61/#62, `82e308e`), **Adjuntos de imagen** (#63/#64, `34ac32d`) y **Uso/coste** (#65/#66, `6d27e6f`), sobre **Cua Driver 0.81.1** (`88c9a37`).

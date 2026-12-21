@@ -820,6 +820,8 @@ impl SettingsView {
                                 .id("clear-settings-search")
                                 .role(Role::Button)
                                 .aria_label("Clear settings search")
+                                .tab_index(0)
+                                .focus(crate::primitives::focus_ring)
                                 .size_4()
                                 .flex_shrink_0()
                                 .flex()
@@ -923,6 +925,8 @@ impl SettingsView {
                                     .role(Role::ListBoxOption)
                                     .aria_label(label)
                                     .aria_selected(ix == active)
+                                    .tab_index(0)
+                                    .focus(crate::primitives::focus_ring)
                                     .flex()
                                     .items_center()
                                     .gap_2()
@@ -987,6 +991,8 @@ pub(crate) fn nav(
             .rounded_md()
             .px_2()
             .py(px(5.))
+            .tab_index(0)
+            .focus(crate::primitives::focus_ring)
             .cursor_pointer()
             .map(|d| {
                 if active {
@@ -1089,6 +1095,8 @@ pub(crate) fn nav(
                         .group("settings-nav-back")
                         .role(Role::Button)
                         .aria_label("Back to app")
+                        .tab_index(0)
+                        .focus(crate::primitives::focus_ring)
                         .flex()
                         .items_center()
                         // The nav rows' inset, icon column and gap, so the

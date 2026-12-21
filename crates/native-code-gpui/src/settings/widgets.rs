@@ -124,11 +124,15 @@ pub(crate) fn secondary_button(
                 content(0.7)
             })
         } else if danger {
-            d.cursor_pointer()
+            d.tab_index(0)
+                .focus(crate::primitives::focus_ring)
+                .cursor_pointer()
                 .text_color(rgb(RED))
                 .hover(|s| s.border_color(red(0.4)).bg(red(0.1)))
         } else {
-            d.cursor_pointer()
+            d.tab_index(0)
+                .focus(crate::primitives::focus_ring)
+                .cursor_pointer()
                 .text_color(content(0.7))
                 .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
         }
@@ -179,7 +183,9 @@ pub(super) fn icon_action(
         .text_color(content(alpha))
         .when(disabled, |d| d.opacity(0.4))
         .when(!disabled, |d| {
-            d.cursor_pointer()
+            d.tab_index(0)
+                .focus(crate::primitives::focus_ring)
+                .cursor_pointer()
                 .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
         })
         .child(
@@ -207,7 +213,9 @@ pub(crate) fn primary_button(
             if disabled {
                 d.opacity(0.4)
             } else {
-                d.cursor_pointer()
+                d.tab_index(0)
+                    .focus(crate::primitives::focus_ring)
+                    .cursor_pointer()
                     .hover(move |s| s.bg(content(0.85)).text_color(ink))
             }
         })
@@ -537,7 +545,9 @@ impl SettingsView {
                     .bg(rgb(0xffffff)),
             )
             .when(!disabled, |d| {
-                d.cursor_pointer()
+                d.tab_index(0)
+                    .focus(crate::primitives::focus_ring)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| change(this, !on, cx)))
             })
             .into_any_element()
@@ -583,6 +593,8 @@ impl SettingsView {
                     .rounded(px(5.))
                     .px(px(10.))
                     .py_1()
+                    .tab_index(0)
+                    .focus(crate::primitives::focus_ring)
                     .cursor_pointer()
                     .map(|d| {
                         if selected {
@@ -755,6 +767,8 @@ impl SettingsView {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(content(1.))
+                    .tab_index(0)
+                    .focus(crate::primitives::focus_ring)
                     .cursor_pointer()
                     .hover(|s| s.border_color(content(0.2)))
                     .child(slot.probe())

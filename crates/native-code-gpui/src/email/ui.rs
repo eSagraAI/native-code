@@ -419,12 +419,27 @@ impl Email {
         if self.accounts.is_empty() && self.loaded {
             rows.push(
                 div()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(content(0.45))
-                    .child("No email accounts yet. Add one in Settings → Email.")
+                    .debug_selector(|| "email-empty-accounts".into())
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .child(
+                        crate::primitives::EmptyState::new(
+                            "mail",
+                            "No email accounts",
+                            "Add an account in Settings → Email to read and send mail.",
+                        )
+                        .compact()
+                        .action(
+                            crate::primitives::action_button(
+                                "email-sidebar-settings",
+                                "Open settings",
+                                false,
+                                cx.listener(|_, _, _, cx| cx.emit(Event::OpenSettings)),
+                            )
+                            .debug_selector(|| "email-empty-open-settings".into()),
+                        )
+                        .build(),
+                    )
                     .into_any_element(),
             );
         }
@@ -527,11 +542,67 @@ impl Email {
                 rows.push(skeleton_row());
             }
         } else if self.messages.is_empty() {
-            rows.push(empty_state(
-                "inbox",
-                "No messages here.",
-                Some("New mail arrives on the next sync."),
-            ));
+            let has_query = !self.search.read(cx).content.trim().is_empty();
+            let empty = if self.accounts.is_empty() {
+                crate::primitives::EmptyState::new(
+                    "mail",
+                    "No email accounts yet",
+                    "Connect an IMAP or SMTP account to read and send mail from Native Code.",
+                )
+                .compact()
+                .action(
+                    crate::primitives::action_button(
+                        "email-empty-settings",
+                        "Open Email settings",
+                        true,
+                        cx.listener(|_, _, _, cx| cx.emit(Event::OpenSettings)),
+                    )
+                    .debug_selector(|| "email-empty-action".into()),
+                )
+            } else if has_query {
+                crate::primitives::EmptyState::new(
+                    "search",
+                    "No messages match",
+                    "Try another search or clear the filter to see this folder.",
+                )
+                .compact()
+                .action(
+                    crate::primitives::action_button(
+                        "email-empty-clear",
+                        "Clear search",
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.search
+                                .update(cx, |input, cx| input.set_text(String::new(), cx));
+                        }),
+                    )
+                    .debug_selector(|| "email-empty-action".into()),
+                )
+            } else {
+                crate::primitives::EmptyState::new(
+                    "inbox",
+                    "No messages here",
+                    "This folder is empty. Refresh to check for new mail.",
+                )
+                .compact()
+                .action(
+                    crate::primitives::action_button(
+                        "email-empty-refresh",
+                        "Refresh",
+                        true,
+                        cx.listener(|this, _, _, cx| this.refresh(cx)),
+                    )
+                    .debug_selector(|| "email-empty-action".into()),
+                )
+            };
+            rows.push(
+                div()
+                    .debug_selector(|| "email-empty-list".into())
+                    .px(px(8.))
+                    .py(px(12.))
+                    .child(empty.build())
+                    .into_any_element(),
+            );
         } else {
             for message in &self.messages {
                 rows.push(self.message_row(message, cx));
@@ -1123,7 +1194,7 @@ impl Email {
     }
 
     /// The rules list; editing lives in Settings → Email.
-    fn rules_panel(&mut self, _cx: &mut Context<Self>) -> AnyElement {
+    fn rules_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
         rows.push(
             div()
@@ -1146,11 +1217,30 @@ impl Email {
                 .into_any_element(),
         );
         if self.rules.is_empty() {
-            rows.push(empty_state(
-                "filter",
-                "No rules yet.",
-                Some("Create rules in Settings → Email to filter incoming mail."),
-            ));
+            rows.push(
+                div()
+                    .debug_selector(|| "email-empty-rules".into())
+                    .p(px(16.))
+                    .child(
+                        crate::primitives::EmptyState::new(
+                            "filter",
+                            "No rules yet",
+                            "Create rules in Settings → Email to filter incoming mail.",
+                        )
+                        .compact()
+                        .action(
+                            crate::primitives::action_button(
+                                "email-rules-settings",
+                                "Open Email settings",
+                                true,
+                                cx.listener(|_, _, _, cx| cx.emit(Event::OpenSettings)),
+                            )
+                            .debug_selector(|| "email-rules-settings".into()),
+                        )
+                        .build(),
+                    )
+                    .into_any_element(),
+            );
         } else {
             for rule in &self.rules {
                 let mut actions: Vec<String> = Vec::new();

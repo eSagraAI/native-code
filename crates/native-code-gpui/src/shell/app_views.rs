@@ -462,6 +462,9 @@ impl Shell {
                 window,
                 |this, _, event: &email::Event, window, cx| match event {
                     email::Event::Close => this.close_app_view(window, cx),
+                    email::Event::OpenSettings => {
+                        this.open_settings(crate::settings::Section::Email, window, cx)
+                    }
                 },
             ));
             self.email = Some(view);

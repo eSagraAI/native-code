@@ -27,6 +27,7 @@ mod new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
 mod notifications;
+mod onboarding;
 mod orchestration;
 mod picker_preferences;
 mod pinned_tabs;
@@ -81,6 +82,7 @@ use crate::{
         Align, Anchor, AnchorSlot, Flyout, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
         menu_popover, popover,
     },
+    primitives::{EmptyState, action_button},
     resource_pressure::{ResourceMonitor, StopSession},
     response_actions::Transfer,
     right_panel::{PanelEvent, RightPanel},
@@ -778,6 +780,13 @@ pub(crate) struct Shell {
     settings: Option<Entity<crate::settings::SettingsView>>,
     settings_events: Option<Subscription>,
     settings_overlay_watch: Option<Subscription>,
+    /// The control focused before Settings opened, restored when it closes.
+    settings_restore: Option<FocusHandle>,
+    /// First-run onboarding, when it is currently open.
+    onboarding: Option<onboarding::Open>,
+    /// Whether the workspace had saved UI state at launch; prior state counts
+    /// as usage and suppresses first-run onboarding.
+    had_saved_state: bool,
     /// The native secret-request form agents trigger with `vault_request`.
     vault_requests: Entity<crate::vault_requests::VaultRequests>,
     app_search: Option<search::Open>,
@@ -1020,6 +1029,7 @@ impl Shell {
             }
         });
         let metadata: Vec<_> = summaries.iter().map(|s| (s.id, s.cwd.clone())).collect();
+        let had_saved_state = saved.is_some();
         let workspace = Workspace::restore(saved.as_deref(), &metadata, &cwd);
         native_code_core::cli::initialize(&workspace.preferences.binary_paths);
         let latest_state = Arc::new(Mutex::new(serde_json::to_string(&workspace).unwrap()));
@@ -1236,6 +1246,9 @@ impl Shell {
             settings: None,
             settings_events: None,
             settings_overlay_watch: None,
+            settings_restore: None,
+            onboarding: None,
+            had_saved_state,
             vault_requests,
             app_search: None,
             saved_search: None,
@@ -1400,6 +1413,12 @@ impl Shell {
             &monos,
             |this, _, opened: &crate::monos::TabOpened, cx| {
                 this.mono_opened(opened.0.clone(), cx);
+            },
+        ));
+        this.observations.push(cx.subscribe(
+            &monos,
+            |this, _, _: &crate::monos::ClearSearch, cx| {
+                this.clear_sidebar_search(cx);
             },
         ));
         this.observations.push(cx.subscribe(
@@ -9566,6 +9585,11 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &DismissMenu, window, cx| {
+                if this.onboarding.is_some() {
+                    this.finish_onboarding(window, cx, true);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.cancel_project_rail_drag(cx) {
                     return;
                 }
@@ -9824,6 +9848,7 @@ impl Render for Shell {
             .children(self.remote_project_modal(window, cx))
             .children(self.notice_modals(window, cx))
             .children(self.folder_picker_popover(window, cx))
+            .children(self.onboarding_modal(window, cx))
             .children(crate::usage_dashboard::get(cx))
             .children(crate::accounts::get(cx))
             .children(

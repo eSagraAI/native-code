@@ -1,8 +1,8 @@
 //! Cmd+P's project-file search and `>` command palette.
 use crate::{input, theme::*};
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, Role, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, FocusHandle, Focusable, Role, Subscription, Window,
+    div, prelude::*, px,
 };
 use native_code_core::{composer, files::ProjectFile};
 use std::sync::{
@@ -176,6 +176,18 @@ impl QuickOpen {
             cx.notify();
         }
     }
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_text(String::new(), cx));
+        window.focus(&self.search.focus_handle(cx), cx);
+    }
+
+    fn browse_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_text(">".into(), cx));
+        window.focus(&self.search.focus_handle(cx), cx);
+    }
+
     fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.search.read(cx).is_composing() {
             return;
@@ -235,6 +247,89 @@ impl Render for QuickOpen {
                     .into_any_element()
             })
             .collect();
+        let empty: AnyElement = if self.loading {
+            div()
+                .px_3()
+                .py_6()
+                .text_size(px(13.))
+                .text_color(content(0.45))
+                .child("Loading project files…")
+                .into_any_element()
+        } else if let Some(error) = self.error.clone() {
+            crate::primitives::EmptyState::new(
+                "alert-circle",
+                "Could not read project files",
+                error,
+            )
+            .compact()
+            .action(
+                crate::primitives::action_button(
+                    "quick-open-commands",
+                    "Browse commands",
+                    true,
+                    cx.listener(|this, _, window, cx| this.browse_commands(window, cx)),
+                )
+                .debug_selector(|| "quick-open-action".into()),
+            )
+            .build()
+        } else {
+            let query = self.search.read(cx).content.trim().to_owned();
+            if query.is_empty() {
+                crate::primitives::EmptyState::new(
+                    "folder",
+                    "No project files found",
+                    "This project has no searchable files. You can still browse commands with >.",
+                )
+                .compact()
+                .action(
+                    crate::primitives::action_button(
+                        "quick-open-commands",
+                        "Browse commands",
+                        true,
+                        cx.listener(|this, _, window, cx| this.browse_commands(window, cx)),
+                    )
+                    .debug_selector(|| "quick-open-action".into()),
+                )
+                .build()
+            } else if query.starts_with('>') {
+                crate::primitives::EmptyState::new(
+                    "search",
+                    "No commands match",
+                    format!(
+                        "Nothing matches “{}”.",
+                        query.trim_start_matches('>').trim()
+                    ),
+                )
+                .compact()
+                .action(
+                    crate::primitives::action_button(
+                        "quick-open-clear",
+                        "Clear search",
+                        true,
+                        cx.listener(|this, _, window, cx| this.clear_search(window, cx)),
+                    )
+                    .debug_selector(|| "quick-open-action".into()),
+                )
+                .build()
+            } else {
+                crate::primitives::EmptyState::new(
+                    "search",
+                    format!("No matches for “{query}”"),
+                    "Try another file name or clear the search to see every project file.",
+                )
+                .compact()
+                .action(
+                    crate::primitives::action_button(
+                        "quick-open-clear",
+                        "Clear search",
+                        true,
+                        cx.listener(|this, _, window, cx| this.clear_search(window, cx)),
+                    )
+                    .debug_selector(|| "quick-open-action".into()),
+                )
+                .build()
+            }
+        };
         div()
             .id("quick-open")
             .role(Role::Dialog)
@@ -280,20 +375,7 @@ impl Render for QuickOpen {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(rows)
-                    .when(self.rows.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .py_6()
-                                .text_size(px(13.))
-                                .text_color(content(0.45))
-                                .child(if self.loading {
-                                    "Loading project files…".to_owned()
-                                } else {
-                                    self.error.clone().unwrap_or_else(|| "No results".into())
-                                }),
-                        )
-                    }),
+                    .when(self.rows.is_empty(), |d| d.child(empty)),
             )
             .child(
                 div()

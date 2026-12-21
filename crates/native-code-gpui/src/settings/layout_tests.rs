@@ -474,3 +474,28 @@ fn settings_navigation_has_no_connectors_section(cx: &mut TestAppContext) {
     visual.run_until_parked();
     assert!(visual.debug_bounds("settings-page-header").is_some());
 }
+
+#[gpui::test]
+fn keybindings_page_lists_the_live_shortcut_table(cx: &mut TestAppContext) {
+    let window = tall_window(Section::Keybindings, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    for selector in [
+        "shortcut-App: Settings",
+        "shortcut-App: Command Palette",
+        "shortcut-App: Search",
+        "shortcut-App: Find in Files",
+        "shortcut-Tab: New Claude",
+        "shortcut-View: Toggle Layout",
+        "shortcut-Terminal: Split Right",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be listed in Settings → Keybindings"
+        );
+    }
+    assert!(
+        visual.debug_bounds("shortcut-App: New Window").is_none(),
+        "stale shortcut rows must not be listed"
+    );
+}

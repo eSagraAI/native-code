@@ -233,6 +233,7 @@ impl Shell {
             self.select_settings(section, cx);
             return;
         }
+        self.settings_restore = window.focused(cx);
         self.navigation_revision += 1;
         let context = self.settings_context(cx);
         let prefs = self.workspace.preferences.clone();
@@ -454,6 +455,7 @@ impl Shell {
         }
     }
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restore = self.settings_restore.take();
         self.settings = None;
         self.settings_events = None;
         self.settings_overlay_watch = None;
@@ -467,7 +469,11 @@ impl Shell {
         } else {
             0.
         };
-        self.focus_active(window, cx);
+        if let Some(restore) = restore {
+            window.focus(&restore, cx);
+        } else {
+            self.focus_active(window, cx);
+        }
         this_update(self, cx);
     }
     /// MobileSettings.tsx's pair: the desktop listens only while a phone is
@@ -1288,6 +1294,52 @@ mod tests {
                     shell.settings.is_some(),
                     "reset restores the native default shortcut"
                 )
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn closing_settings_restores_focus_to_the_previous_control(cx: &mut TestAppContext) {
+        cx.update(super::super::bind_keys);
+        let (window, _, active) = window(cx);
+        let composer = window
+            .update(cx, |shell, window, cx| {
+                let input = shell.sessions[&active].read(cx).input.clone();
+                window.focus(&input.focus_handle(cx), cx);
+                input
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.open_settings(Section::General, window, cx)
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                assert!(
+                    shell
+                        .settings
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+                assert!(!composer.focus_handle(cx).is_focused(window));
+            })
+            .unwrap();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                assert!(shell.settings.is_none());
+                assert!(
+                    composer.focus_handle(cx).is_focused(window),
+                    "closing Settings restores the control that opened it"
+                );
+                assert_eq!(shell.workspace.active, Some(active));
             })
             .unwrap();
     }
