@@ -95,6 +95,13 @@ and license obligations are documented in
   master key protected by Windows DPAPI or a passphrase. Agents can use a
   secret with your explicit approval without ever seeing its value. See
   [`docs/VAULT.md`](docs/VAULT.md).
+- **Marketplace and Composio**: a 34-app catalog in the rail; the
+  Composio key lives in the Vault and each app picks its route (Auto,
+  Direct MCP or Composio). Gmail through Composio works end to end.
+- **Local usage and cost**: a per-turn ledger of tokens and estimated
+  cost, a dashboard with today/7d/30d ranges and breakdowns by model,
+  agent, day and harness, and a redesigned quota popover. All local,
+  no telemetry.
 - **Installer and auto-update**: per-user NSIS installer, no administrator
   needed, and automatic updates from a signed feed (Ed25519/Minisign) with
   hash and signature verification before installing. See
