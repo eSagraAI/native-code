@@ -147,100 +147,307 @@ fn artifact(value: &Value, cx: &mut Context<crate::transcript::TranscriptView>) 
         )
         .into_any_element()
 }
-/// LaunchedSessionCard: its status, title and the provider and project it
-/// runs in. Without a known state it shows the plain chat mark.
+fn elapsed_text(ms: u64, running: bool) -> String {
+    if running {
+        let secs = ms / 1000;
+        return if secs < 60 {
+            format!("{secs}s")
+        } else {
+            format!("{}m {}s", secs / 60, secs % 60)
+        };
+    }
+    if ms < 60_000 {
+        format!("{:.1}s", ms as f32 / 1000.)
+    } else {
+        format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1000)
+    }
+}
+
+/// LaunchedSessionCard: a rich event card for a thread started by a Bot or
+/// agent, with its live state, timing, model/harness and project. Clicking
+/// opens the launched thread; the whole card is keyboard-activatable.
 pub(crate) fn launch(
     id: i64,
     view: Option<&crate::transcript::LaunchView>,
     cx: &mut Context<crate::transcript::TranscriptView>,
 ) -> AnyElement {
     let title = view.map_or("Agent session".to_string(), |v| v.title.clone());
-    let (label, glyph, color) = match view.map(|v| v.state) {
-        Some("working") => ("Working", "loader-03", content(0.55)),
-        Some("input") => ("Needs input", "clock", rgb(0xfbbf24).into()),
-        Some("draft") => ("Draft", "circle-dashed-hi", content(0.45)),
-        Some("failed") => ("Failed", "alert-circle", rgb(0xf87171).into()),
-        Some("stopped") => ("Stopped", "circle-x", content(0.45)),
-        Some("unavailable") => ("Unavailable", "chatting", content(0.45)),
-        Some(_) => ("Done", "check-circle", {
-            let mut c: gpui::Hsla = rgb(0x34d399).into();
-            c.a = 0.9;
-            c
-        }),
-        None => ("", "chatting", content(0.45)),
-    };
-    // A working session's loader turns on the shared clock, at 15fps since
-    // each step repaints the transcript it sits in.
-    let mark = if glyph == "loader-03" {
-        crate::pulse::looping(
-            gpui::SharedString::from(format!("launch-loader-{id}")),
-            std::time::Duration::from_secs(1),
-            crate::pulse::Rate::Half,
-            move |turn| {
-                icon(glyph, 16.)
-                    .text_color(color)
-                    .with_transformation(gpui::Transformation::rotate(gpui::percentage(turn)))
-            },
-        )
-        .into_any_element()
-    } else {
-        icon(glyph, 16.).text_color(color).into_any_element()
+    let state = view.map(|v| v.state).unwrap_or("");
+    let header = match view.and_then(|v| v.bot_name.as_deref()) {
+        Some(name) => format!("{name} started a thread"),
+        None => "Thread started".to_string(),
     };
     let project = view
         .map(|v| {
-            std::path::Path::new(&v.cwd)
-                .file_name()
-                .map_or(v.cwd.clone(), |n| n.to_string_lossy().to_string())
+            if v.cwd.trim().is_empty() {
+                String::new()
+            } else {
+                std::path::Path::new(&v.cwd)
+                    .file_name()
+                    .map_or(v.cwd.clone(), |n| n.to_string_lossy().to_string())
+            }
         })
         .unwrap_or_default();
     let harness = view.map(|v| v.harness.clone()).unwrap_or_default();
+    let model = view.map(|v| v.model.clone()).unwrap_or_default();
+    let runtime = match (model.trim().is_empty(), harness.trim().is_empty()) {
+        (false, false) => format!("{model} · {harness}"),
+        (false, true) => model.clone(),
+        (true, false) => harness.clone(),
+        _ => String::new(),
+    };
+    let running = state == "working";
+    let (state_label, state_color, state_slug) = match state {
+        "working" => ("Working…", content(0.82), "running"),
+        "input" => ("Needs input", status_warn(), "waiting"),
+        "draft" => ("Draft", content(0.45), "draft"),
+        "failed" => ("Failed", status_fail(), "failed"),
+        "stopped" => ("Stopped", content(0.45), "stopped"),
+        "unavailable" => ("Unavailable", content(0.45), "unavailable"),
+        "done" => ("Completed", status_ok(), "completed"),
+        _ => ("", content(0.45), "unknown"),
+    };
+    let now = native_code_core::time::now_ms();
+    let elapsed_ms = if running {
+        view.and_then(|v| v.started_at)
+            .map(|start| now.saturating_sub(start))
+    } else {
+        view.and_then(|v| v.duration_ms)
+    };
+    let elapsed = elapsed_ms.map(|ms| elapsed_text(ms, running));
+    let error = view
+        .and_then(|v| v.error.as_deref())
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+        .map(str::to_owned);
+    let reduced = cx.reduce_motion();
+    let mark: AnyElement = match state {
+        "working" if !reduced => crate::pulse::looping(
+            gpui::SharedString::from(format!("launch-pulse-{id}")),
+            std::time::Duration::from_millis(900),
+            crate::pulse::Rate::Half,
+            move |turn| {
+                let wave = 0.5 - 0.5 * (turn * std::f32::consts::TAU).cos();
+                let mut color: gpui::Hsla = content(0.88);
+                color.a = 0.35 + 0.55 * wave;
+                div()
+                    .size(px(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(5. + 2. * wave)).rounded_full().bg(color))
+            },
+        )
+        .into_any_element(),
+        "working" => div()
+            .size(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(px(5.)).rounded_full().bg(content(0.8)))
+            .into_any_element(),
+        "done" => icon("check-circle", 14.)
+            .text_color(state_color)
+            .into_any_element(),
+        "failed" => icon("alert-circle", 14.)
+            .text_color(state_color)
+            .into_any_element(),
+        "input" => icon("clock", 14.)
+            .text_color(state_color)
+            .into_any_element(),
+        "draft" => icon("circle-dashed", 14.)
+            .text_color(state_color)
+            .into_any_element(),
+        "stopped" => icon("circle-x", 14.)
+            .text_color(state_color)
+            .into_any_element(),
+        _ => icon("chatting", 14.)
+            .text_color(state_color)
+            .into_any_element(),
+    };
+    let mut aria = format!("{header}. {title}. ");
+    if !state_label.is_empty() {
+        aria.push_str(state_label);
+        if let Some(elapsed) = &elapsed {
+            aria.push_str(&format!(" · {elapsed}"));
+        }
+        if let Some(error) = &error {
+            aria.push_str(&format!(" · {error}"));
+        }
+        aria.push_str(". ");
+    }
+    aria.push_str("Open thread");
+    let card = json!({"type":"session","sessionId":id});
+    let key_card = card.clone();
     div()
+        .id(SharedString::from(format!("mono-launch-card-{id}")))
+        .debug_selector(move || format!("mono-launch-card-{id}"))
+        .role(Role::Button)
+        .aria_label(aria)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .w_full()
+        .max_w(px(384.))
+        .min_w_0()
+        .rounded_xl()
+        .border_1()
+        .border_color(content(0.1))
+        .bg(content(0.03))
+        .px_3()
+        .pt(px(10.))
+        .pb(px(9.))
         .flex()
+        .flex_col()
+        .gap(px(6.))
+        .hover(|s| s.border_color(content(0.22)).bg(content(0.05)))
+        .on_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.emit(CardAction(key_card.clone()));
+                cx.stop_propagation();
+            }
+        }))
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(card.clone()))))
         .child(
-            line_card(("mono-launched-session", id as usize))
-                .aria_label(if label.is_empty() {
-                    format!("Open session {title}")
-                } else {
-                    format!("Open session {title}, {}", label.to_lowercase())
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.))
+                .child(match view.and_then(|v| v.bot_mascot.as_deref()) {
+                    Some(mascot) => avatar::avatar(
+                        mascot,
+                        view.and_then(|v| v.bot_color).unwrap_or(0x8b63e9),
+                        "idle",
+                        20.,
+                        true,
+                    ),
+                    None => crate::tab_tile::mark_tile(
+                        &crate::tab_tile::ACTIVITY_TILE,
+                        crate::tab_tile::Face::Neutral,
+                        icon("chatting", 13.).text_color(content(0.6)),
+                    )
+                    .into_any_element(),
                 })
-                .debug_selector(move || format!("mono-launch-card-{id}"))
-                .py(px(6.))
-                .pl_3()
-                .pr(px(6.))
-                .child(mark)
                 .child(
                     div()
+                        .debug_selector(move || format!("mono-launch-header-{id}"))
+                        .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
-                        .text_color(content(1.))
-                        .child(title),
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(content(0.62))
+                        .child(header),
                 )
-                .when(view.is_some(), |d| {
-                    d.child(
+                .child(icon("chevron-right", 12.).text_color(content(0.28))),
+        )
+        .child(
+            div()
+                .debug_selector(move || format!("mono-launch-title-{id}"))
+                .truncate()
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(content(0.96))
+                .child(title),
+        )
+        .when(!project.is_empty() || !runtime.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_x(px(10.))
+                    .gap_y(px(2.))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(content(0.45))
+                    .when(!project.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("mono-launch-project-{id}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(icon("folder", 11.).text_color(content(0.4)))
+                                .child(div().max_w(px(170.)).truncate().child(project.clone())),
+                        )
+                    })
+                    .when(!runtime.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("mono-launch-model-{id}"))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .min_w(px(0.))
+                                .when(!harness.is_empty(), |d| {
+                                    d.child(provider_icon(&harness, 12.0))
+                                })
+                                .child(div().min_w(px(0.)).truncate().child(runtime.clone())),
+                        )
+                    }),
+            )
+        })
+        .when(!state_label.is_empty(), |d| {
+            d.child(
+                div()
+                    .debug_selector(move || format!("mono-launch-status-{id}"))
+                    .flex()
+                    .min_w(px(0.))
+                    .items_center()
+                    .gap(px(6.))
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(content(0.06))
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .child(
                         div()
+                            .debug_selector(move || format!("mono-launch-state-{id}-{state_slug}"))
                             .flex()
                             .flex_shrink_0()
-                            .max_w(px(160.))
-                            .min_w_0()
                             .items_center()
-                            .gap_1()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(content(0.1))
-                            .bg(content(0.05))
-                            .px_2()
-                            .py(px(2.))
-                            .text_size(px(12.))
-                            .text_color(content(0.65))
-                            .child(provider_icon(&harness, 14.))
-                            .child(div().min_w_0().truncate().child(project)),
+                            .gap(px(5.))
+                            .text_color(if state == "done" || state == "failed" {
+                                state_color
+                            } else {
+                                content(0.68)
+                            })
+                            .child(mark)
+                            .child(state_label),
                     )
-                })
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(CardAction(json!({"type":"session","sessionId":id})))
-                })),
-        )
+                    .when_some(elapsed, |d, elapsed| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("mono-launch-elapsed-{id}"))
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .text_color(content(0.42))
+                                .font_features(crate::right_panel::tabular())
+                                .child(format!("· {elapsed}")),
+                        )
+                    })
+                    .when_some(error, |d, error| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("mono-launch-error-{id}"))
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(if state == "failed" {
+                                    status_fail()
+                                } else {
+                                    content(0.45)
+                                })
+                                .child(error),
+                        )
+                    }),
+            )
+        })
         .into_any_element()
 }
 fn status_chip(status: &str, card_id: &str) -> AnyElement {
@@ -495,6 +702,7 @@ pub(crate) fn render(
                     },
                     harness: value["harness"].as_str().unwrap_or_default().into(),
                     cwd: value["cwd"].as_str().unwrap_or_default().into(),
+                    ..Default::default()
                 });
             return launch(id, view.as_ref(), cx);
         }
@@ -600,6 +808,9 @@ fn launched_state(session: &Conversation, cx: &App) -> &'static str {
         "working"
     } else if !session.summary.has_messages {
         "draft"
+    } else if !session.mono_history_ready() {
+        // Loading history is transitional, never a settled failure.
+        "working"
     } else {
         match session.external_outcome(cx) {
             (false, status) if status.starts_with("Stopped") => "stopped",
@@ -608,8 +819,154 @@ fn launched_state(session: &Conversation, cx: &App) -> &'static str {
         }
     }
 }
-/// LaunchedSessionCard: how each session `mono` started stands, for its cards
-/// in the chat and on the phone.
+fn model_label_for(provider: &str, model: Option<&str>) -> String {
+    model
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(|model| {
+            crate::pickers::cached_model_name(Kind::from_id(provider), Some(model)).to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// Builds one launched-thread card view from the live session when loaded,
+/// falling back to the saved summary and persisted launch metadata. This is
+/// what keeps cards accurate across reloads: the state always comes from the
+/// session where it exists, not from the original message alone.
+pub(crate) fn launch_view_for(
+    id: i64,
+    launch: Option<&mono::Launch>,
+    bot: Option<(&str, &str, u32)>,
+    summaries: &[crate::shell::monos::MonoSession],
+    owner: &crate::shell::Shell,
+    cx: &App,
+) -> Option<crate::transcript::LaunchView> {
+    let (bot_name, bot_mascot, bot_color) = match bot {
+        Some((name, mascot, color)) => {
+            (Some(name.to_owned()), Some(mascot.to_owned()), Some(color))
+        }
+        None => (None, None, None),
+    };
+    if let Some(view) = owner.mono_session_entity(id) {
+        let session = view.read(cx);
+        let state = launched_state(session, cx);
+        let (started, completed, recorded) = session.latest_turn_timing();
+        let persisted_start = launch.map(|launch| launch.started_at).filter(|at| *at > 0);
+        let started_at = started.or(persisted_start);
+        let duration_ms = if session.busy {
+            None
+        } else if recorded > 0 {
+            Some(recorded)
+        } else if let (Some(start), Some(end)) = (started_at, completed) {
+            Some(end.saturating_sub(start))
+        } else {
+            launch
+                .and_then(|launch| launch.completed_at)
+                .zip(persisted_start)
+                .map(|(end, start)| end.saturating_sub(start))
+        };
+        let error = match state {
+            "failed" => session.error_line(cx),
+            "stopped" => Some("Stopped".to_owned()),
+            _ => None,
+        };
+        let title = {
+            let title = session.summary.title.trim();
+            if title.is_empty() {
+                launch
+                    .map(|launch| launch.title.clone())
+                    .unwrap_or_else(|| "Agent session".to_owned())
+            } else {
+                title.to_owned()
+            }
+        };
+        let mut model = session.mono_model_label().to_string();
+        if model.trim().is_empty() {
+            model = launch
+                .and_then(|launch| launch.model.clone())
+                .unwrap_or_default();
+        }
+        if model.trim().is_empty() {
+            model = model_label_for(&session.summary.provider, None);
+        }
+        return Some(crate::transcript::LaunchView {
+            title,
+            state,
+            harness: session.summary.provider.clone(),
+            cwd: session.summary.cwd.clone(),
+            model,
+            started_at,
+            duration_ms,
+            error,
+            bot_name,
+            bot_mascot,
+            bot_color,
+        });
+    }
+    let launch = launch?;
+    let persisted_start = (launch.started_at > 0).then_some(launch.started_at);
+    let duration_ms = launch
+        .completed_at
+        .zip(persisted_start)
+        .map(|(end, start)| end.saturating_sub(start));
+    let model = launch
+        .model
+        .clone()
+        .filter(|model| !model.trim().is_empty())
+        .unwrap_or_else(|| {
+            model_label_for(&launch.harness, owner.session_saved_model(id).as_deref())
+        });
+    if let Some(summary) = summaries.iter().find(|summary| summary.id == id) {
+        let state = if summary.needs_input {
+            "input"
+        } else if summary.busy {
+            "working"
+        } else if !summary.has_messages {
+            "draft"
+        } else if launch.failed {
+            "failed"
+        } else {
+            "done"
+        };
+        return Some(crate::transcript::LaunchView {
+            title: if summary.title.trim().is_empty() {
+                launch.title.clone()
+            } else {
+                summary.title.clone()
+            },
+            state,
+            harness: launch.harness.clone(),
+            cwd: if summary.cwd.is_empty() {
+                launch.cwd.clone()
+            } else {
+                summary.cwd.clone()
+            },
+            model,
+            started_at: persisted_start,
+            duration_ms,
+            error: launch.error.clone(),
+            bot_name,
+            bot_mascot,
+            bot_color,
+        });
+    }
+    Some(crate::transcript::LaunchView {
+        title: launch.title.clone(),
+        state: "unavailable",
+        harness: launch.harness.clone(),
+        cwd: launch.cwd.clone(),
+        model,
+        started_at: persisted_start,
+        duration_ms,
+        error: launch.error.clone(),
+        bot_name,
+        bot_mascot,
+        bot_color,
+    })
+}
+
+/// How each session a Mono started stands, for its cards in the chat and on
+/// the phone.
 pub(crate) fn launch_views(
     mono: &native_code_core::mono::Mono,
     owner: &crate::shell::Shell,
@@ -617,46 +974,53 @@ pub(crate) fn launch_views(
 ) -> HashMap<i64, crate::transcript::LaunchView> {
     // Saved summaries keep cards current without opening their providers.
     let summaries = owner.mono_session_views(cx);
-    // LaunchedSessionCard: each launch's live state, for the chat's cards.
+    let label = mono.label();
+    let bot = Some((label.as_str(), mono.mascot.as_str(), mono.color));
     mono.launches
         .iter()
-        .map(|launch| {
-            let session = owner.mono_session_entity(launch.session_id);
-            let view = match session {
-                Some(session) => {
-                    let session = session.read(cx);
-                    crate::transcript::LaunchView {
-                        title: session.summary.title.clone(),
-                        state: launched_state(session, cx),
-                        harness: session.summary.provider.clone(),
-                        cwd: session.summary.cwd.clone(),
-                    }
-                }
-                None => {
-                    let summary = summaries.iter().find(|s| s.id == launch.session_id);
-                    crate::transcript::LaunchView {
-                        title: summary
-                            .map(|s| s.title.clone())
-                            .unwrap_or_else(|| launch.title.clone()),
-                        state: summary.map_or("unavailable", |s| {
-                            if s.needs_input {
-                                "input"
-                            } else if s.busy {
-                                "working"
-                            } else if !s.has_messages {
-                                "draft"
-                            } else {
-                                "done"
-                            }
-                        }),
-                        harness: launch.harness.clone(),
-                        cwd: summary
-                            .map(|s| s.cwd.clone())
-                            .unwrap_or_else(|| launch.cwd.clone()),
-                    }
-                }
-            };
-            (launch.session_id, view)
+        .filter_map(|launch| {
+            let mut view =
+                launch_view_for(launch.session_id, Some(launch), bot, &summaries, owner, cx)?;
+            if view.state == "done" && launch.failed {
+                view.state = "failed";
+            }
+            if view.error.is_none() && launch.failed {
+                view.error = launch.error.clone();
+            }
+            if view.started_at.is_none() && launch.started_at > 0 {
+                view.started_at = Some(launch.started_at);
+            }
+            if view.duration_ms.is_none() {
+                view.duration_ms = launch
+                    .completed_at
+                    .zip(view.started_at)
+                    .map(|(end, start)| end.saturating_sub(start));
+            }
+            if view.title.trim().is_empty() {
+                view.title = launch.title.clone();
+            }
+            if view.model.trim().is_empty() {
+                view.model = launch.model.clone().unwrap_or_default();
+            }
+            Some((launch.session_id, view))
+        })
+        .collect()
+}
+
+/// Live views for a caller transcript's launch cards outside a Bot roster:
+/// the state comes from the session itself, so reloads keep working.
+pub(crate) fn session_launch_views(
+    ids: &[i64],
+    owner: &crate::shell::Shell,
+    cx: &App,
+) -> HashMap<i64, crate::transcript::LaunchView> {
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    let summaries = owner.mono_session_views(cx);
+    ids.iter()
+        .filter_map(|id| {
+            launch_view_for(*id, None, None, &summaries, owner, cx).map(|view| (*id, view))
         })
         .collect()
 }
@@ -669,13 +1033,25 @@ impl Monos {
             return;
         };
         let now = native_code_core::time::now_ms();
-        let launches = self
-            .owner
-            .upgrade()
-            .map(|owner| launch_views(&mono, owner.read(cx), cx))
-            .unwrap_or_default();
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let (mut launches, summaries) = {
+            let shell = owner.read(cx);
+            (launch_views(&mono, shell, cx), shell.mono_session_views(cx))
+        };
         let transcript = chat.read(cx).transcript.clone();
-        transcript.update(cx, |t, cx| t.set_launches(launches, cx));
+        let label = mono.label();
+        let bot = Some((label.as_str(), mono.mascot.as_str(), mono.color));
+        for id in transcript.read(cx).launch_ids() {
+            if launches.contains_key(&id) {
+                continue;
+            }
+            if let Some(view) = launch_view_for(id, None, bot, &summaries, owner.read(cx), cx) {
+                launches.insert(id, view);
+            }
+        }
+        self.apply_launch_views(&mono.id, launches, cx);
         // Only mutable cards need a snapshot; never clone the conversation's
         // prose or tool output while refreshing a few card states.
         let cards = chat
@@ -753,6 +1129,70 @@ impl Monos {
         }
     }
 
+    /// Apply fresh launched-thread views to the Mono's chat transcript and
+    /// remember settled outcomes/timing on its roster launches, so the cards
+    /// stay correct after a reload. Safe to call from the Shell's session
+    /// change handler: it never reads the Shell.
+    pub(crate) fn apply_launch_views(
+        &mut self,
+        mono_id: &str,
+        launches: HashMap<i64, crate::transcript::LaunchView>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(chat) = self.chats.get(mono_id).cloned() {
+            let transcript = chat.read(cx).transcript.clone();
+            transcript.update(cx, |t, cx| t.set_launches(launches.clone(), cx));
+        }
+        let now = native_code_core::time::now_ms();
+        let mut persist = false;
+        if let Some(mono) = self.roster.get_mut(mono_id) {
+            for launch in &mut mono.launches {
+                let Some(view) = launches.get(&launch.session_id) else {
+                    continue;
+                };
+                if launch.started_at == 0
+                    && let Some(start) = view.started_at
+                {
+                    launch.started_at = start;
+                    persist = true;
+                }
+                if matches!(view.state, "done" | "failed" | "stopped") {
+                    if launch.completed_at.is_none() {
+                        let end = view
+                            .started_at
+                            .zip(view.duration_ms)
+                            .map(|(start, duration)| start.saturating_add(duration))
+                            .filter(|end| *end >= launch.started_at)
+                            .unwrap_or(now);
+                        launch.completed_at = Some(end);
+                        launch.failed = view.state == "failed";
+                        launch.error = view.error.clone();
+                        persist = true;
+                    } else if view.state == "failed" && !launch.failed {
+                        launch.failed = true;
+                        launch.error = view.error.clone();
+                        persist = true;
+                    }
+                } else if matches!(view.state, "working" | "input" | "draft") {
+                    if launch.completed_at.is_some() || launch.failed {
+                        launch.completed_at = None;
+                        launch.failed = false;
+                        launch.error = None;
+                        persist = true;
+                    }
+                    if launch.started_at == 0
+                        && let Some(start) = view.started_at
+                    {
+                        launch.started_at = start;
+                        persist = true;
+                    }
+                }
+            }
+        }
+        if persist {
+            self.save(cx);
+        }
+    }
     pub(super) fn hold_card(&mut self, session: i64, mono: &str, value: Value) {
         if let Some(run) = self.running.get_mut(&session) {
             run.cards.push(value);

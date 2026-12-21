@@ -2,7 +2,10 @@
 //! chat ever has, so the shared receipt maps and receipt keys never collide
 //! with a Bot's own app-access bookkeeping. Project allowlists come from the
 //! user's known projects, not from a caller Bot's assignments.
-use super::host::{Effect, apply_mono_fields, bounded, fingerprint, mono_view, text};
+use super::host::{
+    Effect, apply_mono_fields, bounded, categories_view, category_view, fingerprint,
+    input_category, mono_view, text,
+};
 use super::*;
 use native_code_core::{
     external_bridge as external,
@@ -116,15 +119,89 @@ impl Monos {
                     .monos
                     .iter()
                     .filter(|m| include || !m.archived)
-                    .map(mono_view)
+                    .map(|m| mono_view(m, &self.roster))
                     .collect();
-                Ok(json!({"count": monos.len(), "monos": monos}))
+                Ok(json!({
+                    "count": monos.len(),
+                    "monos": monos,
+                    "categories": categories_view(&self.roster),
+                }))
             }
             "bots.read" => self
                 .roster
                 .get(&bot_id())
-                .map(mono_view)
+                .map(|m| mono_view(m, &self.roster))
                 .ok_or_else(|| "Bot not found".into()),
+            "bots.categories.list" => Ok(json!({"categories": categories_view(&self.roster)})),
+            "bots.categories.create" => {
+                let name = input["name"].as_str().unwrap_or_default().to_owned();
+                match self.roster.create_category(&name) {
+                    Ok(category) => {
+                        let view = category_view(&self.roster, &category);
+                        self.save(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
+            "bots.categories.rename" => {
+                let target = input["id"]
+                    .as_str()
+                    .or_else(|| input["name"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let new_name = input["newName"].as_str().unwrap_or_default().to_owned();
+                match self.roster.rename_category(&target, &new_name) {
+                    Ok(category) => {
+                        let view = category_view(&self.roster, &category);
+                        self.save(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
+            "bots.categories.delete" => {
+                let target = input["id"]
+                    .as_str()
+                    .or_else(|| input["name"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                match self.roster.delete_category(&target) {
+                    Ok((category, unassigned)) => {
+                        let view = json!({
+                            "deleted": true,
+                            "id": category.id,
+                            "name": category.name,
+                            "unassigned": unassigned,
+                            "categories": categories_view(&self.roster),
+                        });
+                        self.save(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
+            "bots.categories.reorder" => {
+                let order: Vec<String> = input["order"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                match self.roster.reorder_categories(&order) {
+                    Ok(()) => {
+                        let view = json!({"categories": categories_view(&self.roster)});
+                        self.save(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
             "bots.create" => {
                 // The id derives from the request ID, so a retry after a lost
                 // receipt returns the same Bot instead of creating a duplicate.
@@ -132,10 +209,17 @@ impl Monos {
                     [..32]
                     .to_owned();
                 if let Some(existing) = self.roster.get(&id) {
-                    let view = mono_view(existing);
+                    let view = mono_view(existing, &self.roster);
                     self.finish_call(call, Ok(view), cx);
                     return;
                 }
+                let category = match input_category(&self.roster, &input) {
+                    Ok(category) => category,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
                 let projects = match external_projects(&input, &known) {
                     Ok(projects) => projects,
                     Err(error) => {
@@ -147,13 +231,13 @@ impl Monos {
                 self.roster.create(projects);
                 let mut created = self.roster.monos[index].clone();
                 created.id = id.clone();
-                if let Err(error) = apply_mono_fields(&mut created, &input, &known) {
+                if let Err(error) = apply_mono_fields(&mut created, &input, &known, category) {
                     self.roster.monos.pop();
                     self.finish_call(call, Err(error), cx);
                     return;
                 }
                 self.roster.monos[index] = created;
-                let view = mono_view(&self.roster.monos[index]);
+                let view = mono_view(&self.roster.monos[index], &self.roster);
                 self.save(cx);
                 self.ensure_chat(&id, cx);
                 self.finish_call(call, Ok(view), cx);
@@ -171,8 +255,15 @@ impl Monos {
                     self.finish_call(call, Err(error), cx);
                     return;
                 }
+                let category = match input_category(&self.roster, &input) {
+                    Ok(category) => category,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
                 let mut updated = existing;
-                if let Err(error) = apply_mono_fields(&mut updated, &input, &known) {
+                if let Err(error) = apply_mono_fields(&mut updated, &input, &known, category) {
                     self.finish_call(call, Err(error), cx);
                     return;
                 }
@@ -182,7 +273,7 @@ impl Monos {
                 let view = self
                     .roster
                     .get(&target_id)
-                    .map(mono_view)
+                    .map(|m| mono_view(m, &self.roster))
                     .unwrap_or(Value::Null);
                 self.save(cx);
                 self.configure_chat(&target_id, cx);
@@ -199,7 +290,7 @@ impl Monos {
                 let view = self
                     .roster
                     .get(&target_id)
-                    .map(mono_view)
+                    .map(|m| mono_view(m, &self.roster))
                     .unwrap_or(Value::Null);
                 self.finish_call(call, Ok(view), cx);
                 return;

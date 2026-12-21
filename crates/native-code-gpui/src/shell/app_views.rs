@@ -17,6 +17,7 @@ impl Shell {
             AppView::Automations => "Automations",
             AppView::Email => "Email",
             AppView::Marketplace => "Marketplace",
+            AppView::Projects => "Projects & threads",
         })
     }
 
@@ -277,6 +278,10 @@ impl Shell {
                 .map(IntoElement::into_any_element),
             AppView::Automations => self.automations.clone().map(IntoElement::into_any_element),
             AppView::Marketplace => self.marketplace.clone().map(IntoElement::into_any_element),
+            AppView::Projects => self
+                .projects_view
+                .clone()
+                .map(IntoElement::into_any_element),
         }
     }
 
@@ -295,6 +300,10 @@ impl Shell {
             Some(AppView::Marketplace) => {
                 self.marketplace.as_ref().map(|view| view.focus_handle(cx))
             }
+            Some(AppView::Projects) => self
+                .projects_view
+                .as_ref()
+                .map(|view| view.focus_handle(cx)),
             None => return false,
         };
         if let Some(focus) = focus {
@@ -411,6 +420,159 @@ impl Shell {
         }
         self.refresh_todos_view(cx);
         self.show_app_view(AppView::Todos, window, cx);
+    }
+
+    /// Open the full-page Projects & threads destination, creating it on
+    /// first use and refreshing its snapshot from the current workspace.
+    pub(crate) fn open_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_app_view(window, cx);
+        if self.projects_view.is_none() {
+            let view =
+                cx.new(|cx| crate::projects_threads::ProjectsThreads::new(self.store.clone(), cx));
+            self.app_view_events.push(cx.subscribe_in(
+                &view,
+                window,
+                |this, _, event: &crate::projects_threads::Event, window, cx| match event {
+                    crate::projects_threads::Event::OpenThread(id) => this.open(*id, window, cx),
+                    crate::projects_threads::Event::NewThread(path) => {
+                        if !path.is_empty() && path != &this.workspace.project {
+                            this.select_project(path.clone(), window, cx);
+                        }
+                        this.new_chat(cx);
+                    }
+                    crate::projects_threads::Event::ProjectMenu { path, at } => {
+                        this.open_menu(
+                            MenuTarget::Project {
+                                path: path.clone(),
+                                rail: false,
+                            },
+                            Anchor::Point(*at),
+                            window,
+                            cx,
+                        );
+                    }
+                    crate::projects_threads::Event::ProjectCollapsed { path, collapsed } => {
+                        if *collapsed {
+                            this.workspace
+                                .sidebar_collapsed_projects
+                                .insert(path.clone());
+                        } else {
+                            this.workspace.sidebar_collapsed_projects.remove(path);
+                        }
+                        this.persist(cx);
+                        this.notify_sidebar(cx);
+                        this.tabs_frame.update(cx, |_, cx| cx.notify());
+                        cx.notify();
+                    }
+                    crate::projects_threads::Event::OpenProject => this.open_project(cx),
+                },
+            ));
+            self.projects_view = Some(view);
+        }
+        self.refresh_projects_view(cx);
+        self.show_app_view(AppView::Projects, window, cx);
+    }
+
+    /// Push a fresh Projects & threads snapshot while that view is active.
+    pub(super) fn refresh_projects_view(&mut self, cx: &mut Context<Self>) {
+        if self.active_app_view != Some(AppView::Projects) {
+            return;
+        }
+        let Some(view) = self.projects_view.clone() else {
+            return;
+        };
+        let snapshot = self.projects_snapshot(cx);
+        view.update(cx, |view, cx| view.set_snapshot(snapshot, cx));
+    }
+
+    fn projects_snapshot(&self, cx: &App) -> crate::projects_threads::Snapshot {
+        use crate::projects_threads::{ProjectGroup, Snapshot, ThreadRow, ThreadState};
+        let mut projects = Vec::new();
+        for path in self.unified_project_order() {
+            let mut threads = Vec::new();
+            for id in self.project_thread_ids(&path, cx) {
+                let metadata = self.session_metadata(id, cx);
+                let summary = metadata.summary;
+                let live = self.sessions.get(&id).map(|view| view.read(cx));
+                let saved = self.session_details.get(&id);
+                let settled_error = live
+                    .filter(|session| session.mono_history_ready())
+                    .and_then(|session| session.error_line(cx));
+                let state = if metadata.busy {
+                    ThreadState::Working
+                } else if metadata.needs_approval() {
+                    ThreadState::Waiting
+                } else if settled_error.is_some() {
+                    ThreadState::Error
+                } else {
+                    ThreadState::Idle
+                };
+                let detail = match state {
+                    ThreadState::Error => settled_error,
+                    ThreadState::Waiting => Some("Waiting for your approval".to_owned()),
+                    _ => None,
+                };
+                let model_id = live
+                    .and_then(|session| session.mono_model())
+                    .or_else(|| saved.and_then(|details| details.model.clone()));
+                let model = live
+                    .map(|session| session.mono_model_label().to_string())
+                    .filter(|model| !model.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        crate::pickers::cached_model_name(
+                            Kind::from_id(&summary.provider),
+                            model_id.as_deref(),
+                        )
+                        .to_string()
+                    });
+                let worktree_path = saved.and_then(|details| {
+                    (!details.worktree_removed)
+                        .then(|| details.worktree_cwd.clone())
+                        .flatten()
+                });
+                let worktree = worktree_path.is_some();
+                let branch = live
+                    .and_then(|session| session.branch_name())
+                    .map(str::to_owned)
+                    .or_else(|| saved.and_then(|details| details.branch.clone()))
+                    .or_else(|| {
+                        worktree_path.as_deref().and_then(|path| {
+                            std::path::Path::new(path)
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                        })
+                    });
+                let changed =
+                    worktree || live.is_some_and(|session| session.has_uncommitted_changes());
+                threads.push(ThreadRow {
+                    id,
+                    title: metadata.display_title(),
+                    state,
+                    detail,
+                    model,
+                    harness: summary.provider.clone(),
+                    branch,
+                    worktree,
+                    updated_at: summary.updated_at,
+                    snippet: live.and_then(|session| session.mono_snippet(cx)),
+                    archived: summary.archived,
+                    pinned: summary.pinned,
+                    changed,
+                    active: self.workspace.active == Some(id),
+                });
+            }
+            projects.push(ProjectGroup {
+                label: self.project_label(&path),
+                appearance: self.appearance(&path),
+                path,
+                threads,
+            });
+        }
+        Snapshot {
+            projects,
+            current_project: self.workspace.project.clone(),
+            collapsed: self.workspace.sidebar_collapsed_projects.clone(),
+        }
     }
 
     /// Open the full-page Marketplace catalog (Apps), creating it on first use.

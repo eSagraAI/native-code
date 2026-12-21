@@ -237,6 +237,10 @@ impl Store {
                     notify_on_complete: false,
                     completed: true,
                     dismissed: false,
+                    started_at: 0,
+                    completed_at: None,
+                    failed: false,
+                    error: None,
                 });
             }
         }

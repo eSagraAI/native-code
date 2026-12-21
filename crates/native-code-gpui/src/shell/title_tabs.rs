@@ -194,6 +194,7 @@ impl Shell {
                 app_views::AppView::Automations => self.open_automations(window, cx),
                 app_views::AppView::Email => self.open_email(window, cx),
                 app_views::AppView::Marketplace => self.open_marketplace(window, cx),
+                app_views::AppView::Projects => self.open_projects(window, cx),
             },
             TitleTab::Session(id) => {
                 let focus = self.workspace.tab_focus(*id);
@@ -766,7 +767,7 @@ mod interaction_tests {
     }
 
     #[gpui::test]
-    fn sidebar_highlights_only_the_visible_mono_or_session(cx: &mut TestAppContext) {
+    fn sidebar_highlights_only_the_visible_mono_in_the_bots_column(cx: &mut TestAppContext) {
         let (window, other, session) = window(cx);
         window
             .update(cx, |shell, w, cx| {
@@ -794,7 +795,14 @@ mod interaction_tests {
         };
         let mono_row = format!("mono-rail-{id}");
         let session_row = format!("sidebar-session-{session}");
-        assert!(sidebar_highlight(window, session_row.clone(), cx));
+        // The Focused column lists Bots only; a visible session has no row.
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(
+            visual
+                .debug_bounds(Box::leak(session_row.clone().into_boxed_str()))
+                .is_none(),
+            "sessions live in Projects & threads, not the Bot column"
+        );
         assert!(!sidebar_highlight(window, mono_row.clone(), cx));
         let click = |selector: &str, cx: &mut TestAppContext| {
             let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -808,18 +816,20 @@ mod interaction_tests {
         };
         click(&mono_row, cx);
         assert!(sidebar_highlight(window, mono_row.clone(), cx));
-        assert!(
-            !sidebar_highlight(window, session_row.clone(), cx),
-            "a remembered session must not look active while a Mono is visible"
-        );
         window
             .update(cx, |shell, _, _| {
                 assert_eq!(shell.workspace.active, Some(session));
             })
             .unwrap();
-        click(&session_row, cx);
-        assert!(sidebar_highlight(window, session_row.clone(), cx));
-        assert!(!sidebar_highlight(window, mono_row.clone(), cx));
+        window
+            .update(cx, |shell, w, cx| shell.open(session, w, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        assert!(
+            !sidebar_highlight(window, mono_row.clone(), cx),
+            "a remembered Mono must not look active while a session is visible"
+        );
         // Opening from the title strip must also clear an old bulk selection.
         window
             .update(cx, |shell, w, cx| {
@@ -848,12 +858,15 @@ mod interaction_tests {
             })
             .unwrap();
         assert!(sidebar_highlight(window, mono_row, cx));
-        assert!(!sidebar_highlight(window, session_row, cx));
-        assert!(!sidebar_highlight(
-            window,
-            format!("sidebar-session-{other}"),
-            cx
-        ));
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(
+            visual
+                .debug_bounds(Box::leak(session_row.into_boxed_str()))
+                .is_none()
+        );
+        let other_row: &'static str =
+            Box::leak(format!("sidebar-session-{other}").into_boxed_str());
+        assert!(visual.debug_bounds(other_row).is_none());
     }
 
     #[gpui::test]

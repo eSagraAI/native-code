@@ -40,8 +40,31 @@ pub const DEFAULT_MAX_ACTIVE_SESSIONS: u32 = 6;
 pub const MAX_ACTIVE_SESSIONS: u32 = 20;
 /// Upper bound for a Bot's role/description text.
 pub const MAX_ROLE_CHARS: usize = 120;
+/// Upper bound for a Bot category name.
+pub const MAX_CATEGORY_NAME_CHARS: usize = 40;
+/// Upper bound for categories in one roster.
+pub const MAX_CATEGORIES: usize = 50;
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
+}
+/// A user-defined group of Bots, ordered in the roster. A Bot belongs to at
+/// most one category; bots without one sit under "Uncategorized".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BotCategory {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+}
+impl Default for BotCategory {
+    fn default() -> Self {
+        Self {
+            id: new_id(),
+            name: String::new(),
+            collapsed: false,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -64,6 +87,12 @@ pub struct Mono {
     /// heartbeats, habits and conversations until restored.
     #[serde(default)]
     pub archived: bool,
+    /// Pinned Bots stay in a Pinned section at the top of the Bots column.
+    #[serde(default)]
+    pub pinned: bool,
+    /// Id of the roster category this Bot belongs to; `None` is uncategorized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     /// Concurrent background sub-agents this Bot may have running at once.
     #[serde(default = "default_max_active_sessions")]
     pub max_active_sessions: u32,
@@ -155,6 +184,8 @@ impl Default for Mono {
             color: COLORS_MONO[0],
             projects: Vec::new(),
             archived: false,
+            pinned: false,
+            category: None,
             max_active_sessions: DEFAULT_MAX_ACTIVE_SESSIONS,
             show_started_sessions_in_sidebar: false,
             use_sidebar_folders: false,
@@ -284,6 +315,18 @@ pub struct Launch {
     pub completed: bool,
     #[serde(default)]
     pub dismissed: bool,
+    /// When the launch was accepted (Unix ms), for the card's elapsed time.
+    #[serde(default)]
+    pub started_at: u64,
+    /// When the launched session settled (Unix ms), remembered across reloads.
+    #[serde(default)]
+    pub completed_at: Option<u64>,
+    /// The launched session settled with an error.
+    #[serde(default)]
+    pub failed: bool,
+    /// The error line last observed for a failed launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -319,6 +362,9 @@ pub struct Message {
 pub struct Roster {
     pub monos: Vec<Mono>,
     pub hidden_sessions: Vec<i64>,
+    /// User-defined Bot categories, in display order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<BotCategory>,
     /// Last observed desktop identities, for reconciling later desktop edits
     /// without discarding deliberate native edits or resurrecting deletions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -338,22 +384,60 @@ impl Roster {
                 roster.reconcile_desktop(store, preferences)?;
             }
         }
+        roster.normalize();
+        Ok(roster)
+    }
+    pub fn save(&self, store: &Store) -> Result<(), String> {
+        let mut roster = self.clone();
+        roster.normalize();
+        store.save_setting(
+            "mono-roster",
+            &serde_json::to_string(&roster).map_err(|e| e.to_string())?,
+        )
+    }
+    /// Drops invalid/duplicate identities, trims text and keeps every Bot's
+    /// category pointing at an existing category. Legacy rosters without the
+    /// new fields normalize to unpinned, uncategorized Bots.
+    pub fn normalize(&mut self) {
         let mut ids = HashSet::new();
-        roster.monos.retain(|m| {
+        self.monos.retain(|m| {
             !m.id.is_empty()
                 && m.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
                 && ids.insert(m.id.clone())
         });
-        for mono in &mut roster.monos {
+        for mono in &mut self.monos {
             mono.normalize();
         }
-        Ok(roster)
-    }
-    pub fn save(&self, store: &Store) -> Result<(), String> {
-        store.save_setting(
-            "mono-roster",
-            &serde_json::to_string(self).map_err(|e| e.to_string())?,
-        )
+        let mut names = HashSet::new();
+        let mut category_ids = HashSet::new();
+        self.categories.retain_mut(|category| {
+            category.name = clean_category_name(&category.name).unwrap_or_default();
+            if category.name.is_empty() || !names.insert(category.name.to_lowercase()) {
+                return false;
+            }
+            let valid_id = !category.id.is_empty()
+                && category
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && category_ids.insert(category.id.clone());
+            if !valid_id {
+                category.id = new_id();
+                category_ids.insert(category.id.clone());
+            }
+            true
+        });
+        self.categories.truncate(MAX_CATEGORIES);
+        let known: HashSet<String> = self
+            .categories
+            .iter()
+            .map(|category| category.id.clone())
+            .collect();
+        for mono in &mut self.monos {
+            if mono.category.as_ref().is_some_and(|id| !known.contains(id)) {
+                mono.category = None;
+            }
+        }
     }
     pub fn create(&mut self, projects: Vec<String>) -> &Mono {
         let mut mono = Mono {
@@ -392,6 +476,161 @@ impl Roster {
                 || m.habit_sessions.contains(&id)
         })
     }
+    pub fn category(&self, id: &str) -> Option<&BotCategory> {
+        self.categories.iter().find(|category| category.id == id)
+    }
+    fn category_index(&self, target: &str) -> Option<usize> {
+        let target = target.trim();
+        if target.is_empty() {
+            return None;
+        }
+        self.categories
+            .iter()
+            .position(|category| category.id == target)
+            .or_else(|| {
+                self.categories
+                    .iter()
+                    .position(|category| category.name.eq_ignore_ascii_case(target))
+            })
+    }
+    /// The display name of a Bot's category, if it still exists.
+    pub fn category_name(&self, id: Option<&str>) -> Option<&str> {
+        id.and_then(|id| self.category(id))
+            .map(|category| category.name.as_str())
+    }
+    /// Creates a category with a unique case-insensitive name, at the end.
+    pub fn create_category(&mut self, name: &str) -> Result<BotCategory, String> {
+        let name = clean_category_name(name)?;
+        if self.categories.len() >= MAX_CATEGORIES {
+            return Err(format!(
+                "A roster can have at most {MAX_CATEGORIES} categories"
+            ));
+        }
+        if self
+            .categories
+            .iter()
+            .any(|category| category.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(format!("A category named {name} already exists"));
+        }
+        let category = BotCategory {
+            id: new_id(),
+            name,
+            collapsed: false,
+        };
+        self.categories.push(category.clone());
+        Ok(category)
+    }
+    /// Renames a category addressed by id or name. Membership follows the id.
+    pub fn rename_category(&mut self, target: &str, name: &str) -> Result<BotCategory, String> {
+        let name = clean_category_name(name)?;
+        let index = self
+            .category_index(target)
+            .ok_or_else(|| format!("Category not found: {target}"))?;
+        if self
+            .categories
+            .iter()
+            .enumerate()
+            .any(|(ix, category)| ix != index && category.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(format!("A category named {name} already exists"));
+        }
+        self.categories[index].name = name;
+        Ok(self.categories[index].clone())
+    }
+    /// Deletes a category; its Bots become uncategorized, never deleted.
+    /// Returns the removed category and how many Bots it held.
+    pub fn delete_category(&mut self, target: &str) -> Result<(BotCategory, usize), String> {
+        let index = self
+            .category_index(target)
+            .ok_or_else(|| format!("Category not found: {target}"))?;
+        let category = self.categories.remove(index);
+        let mut moved = 0;
+        for mono in &mut self.monos {
+            if mono.category.as_deref() == Some(category.id.as_str()) {
+                mono.category = None;
+                moved += 1;
+            }
+        }
+        Ok((category, moved))
+    }
+    /// Reorders categories by id or name. Listed categories lead in the given
+    /// order; any omitted categories keep their relative order at the end.
+    pub fn reorder_categories(&mut self, order: &[String]) -> Result<(), String> {
+        let mut leading = Vec::new();
+        let mut seen = HashSet::new();
+        for target in order {
+            let index = self
+                .category_index(target)
+                .ok_or_else(|| format!("Category not found: {target}"))?;
+            let id = self.categories[index].id.clone();
+            if seen.insert(id) {
+                leading.push(index);
+            }
+        }
+        let mut ordered: Vec<_> = leading
+            .iter()
+            .map(|&ix| self.categories[ix].clone())
+            .collect();
+        ordered.extend(
+            self.categories
+                .iter()
+                .enumerate()
+                .filter(|(ix, _)| !leading.contains(ix))
+                .map(|(_, category)| category.clone()),
+        );
+        self.categories = ordered;
+        Ok(())
+    }
+    /// Moves one category one place back or forward; returns false at the edge.
+    pub fn move_category(&mut self, target: &str, delta: isize) -> Result<bool, String> {
+        let index = self
+            .category_index(target)
+            .ok_or_else(|| format!("Category not found: {target}"))?;
+        let next = index as isize + delta;
+        if !(0..self.categories.len() as isize).contains(&next) {
+            return Ok(false);
+        }
+        let next = next as usize;
+        self.categories.swap(index, next);
+        Ok(true)
+    }
+    pub fn set_category_collapsed(&mut self, id: &str, collapsed: bool) -> bool {
+        let Some(category) = self
+            .categories
+            .iter_mut()
+            .find(|category| category.id == id)
+        else {
+            return false;
+        };
+        if category.collapsed == collapsed {
+            return false;
+        }
+        category.collapsed = collapsed;
+        true
+    }
+    /// Resolves an optional category id/name to a category id. Empty values
+    /// clear membership; an unknown name is rejected.
+    pub fn resolve_category(&self, target: Option<&str>) -> Result<Option<String>, String> {
+        let Some(target) = target.map(str::trim).filter(|target| !target.is_empty()) else {
+            return Ok(None);
+        };
+        if target.eq_ignore_ascii_case("uncategorized") {
+            return Ok(None);
+        }
+        self.category_index(target)
+            .map(|index| Some(self.categories[index].id.clone()))
+            .ok_or_else(|| format!("Category not found: {target}"))
+    }
+    /// Assigns (or clears) a Bot's category. Membership stores the stable id.
+    pub fn assign_category(&mut self, mono_id: &str, category: Option<&str>) -> Result<(), String> {
+        let category = self.resolve_category(category)?;
+        let mono = self
+            .get_mut(mono_id)
+            .ok_or_else(|| "Bot not found".to_string())?;
+        mono.category = category;
+        Ok(())
+    }
     pub fn reorder(&mut self, ids: &[String]) {
         let mut seen = HashSet::new();
         let ordered: Vec<_> = ids
@@ -406,6 +645,20 @@ impl Roster {
             }
         }
     }
+}
+/// Normalizes a category name: trimmed, collapsed spaces, 1..=MAX characters.
+fn clean_category_name(name: &str) -> Result<String, String> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = name.chars().count();
+    if count == 0 {
+        return Err("Category name cannot be empty".into());
+    }
+    if count > MAX_CATEGORY_NAME_CHARS {
+        return Err(format!(
+            "Category name must be at most {MAX_CATEGORY_NAME_CHARS} characters"
+        ));
+    }
+    Ok(name)
 }
 
 /// The Bot's own persistent workspace, under the Bot's data folder. It is
@@ -484,7 +737,7 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation.\n\n\
 ## Background sessions\n\
 Start one directly, without reading help first: the app tool with action sessions.start, or `{cli} sessions.start --json '{{\"project\":\"<assigned path>\",\"title\":\"<short title>\",\"prompt\":\"<complete instructions>\",\"notifyOnComplete\":true}}'`. Only prompt is required, plus project when you have several; the session inherits your harness and model. Choose another model only when it is clearly better for the work, avoid overlapping edits, and stay within your concurrent sub-agent limit. Prefer sessions.send to continue an existing session instead of starting duplicates. Once a launch is accepted, tell the user and end your turn; never poll delegated work. You will receive one completion report after every session in that turn's group stops: inspect and integrate the results, then reply with a brief summary, not the whole transcript. sessions.send supports notifyOnComplete:true. While sessions run, answer other messages and start other work if asked; the user can open the sessions you started from your details panel.\n\n\
 ## Soul, memory and habits\n\

@@ -118,6 +118,10 @@ impl Conversation {
     pub(crate) fn mono_set_stopping(&mut self, stopping: bool) {
         self.stopping = stopping;
     }
+    #[cfg(test)]
+    pub(crate) fn mono_set_status(&mut self, status: &str) {
+        self.status = status.to_owned();
+    }
     pub(crate) fn mono_history_ready(&self) -> bool {
         self.history_ready()
     }
@@ -377,6 +381,35 @@ impl Conversation {
     }
     pub(crate) fn mono_model_label(&self) -> SharedString {
         self.model_label()
+    }
+    /// Plain one-line preview of the last assistant reply, for Bot cards.
+    pub(crate) fn mono_snippet(&self, cx: &App) -> Option<String> {
+        crate::preview_text::last_assistant_text(self.transcript.read(cx).source_rows(), 160)
+    }
+    /// This session has uncommitted or unpushed work from its own edits.
+    pub(crate) fn has_uncommitted_changes(&self) -> bool {
+        self.session_git.uncommitted() || self.session_unpushed
+    }
+    /// The latest turn's timing: start, completion and recorded duration.
+    pub(crate) fn latest_turn_timing(&self) -> (Option<u64>, Option<u64>, u64) {
+        self.settings
+            .turns
+            .iter()
+            .max_by_key(|(turn, _)| **turn)
+            .map(|(_, info)| (info.started_at, info.completed_at, info.duration_ms))
+            .unwrap_or((None, None, 0))
+    }
+    /// The error line of a settled failed turn, without its trailing prose.
+    pub(crate) fn error_line(&self, cx: &App) -> Option<String> {
+        if self.busy {
+            return None;
+        }
+        let (ok, status) = self.external_outcome(cx);
+        if ok || status.starts_with("Stopped") {
+            return None;
+        }
+        let line = status.lines().next().unwrap_or_default().trim();
+        (!line.is_empty()).then(|| line.chars().take(160).collect())
     }
     pub(crate) fn mono_stop(&mut self, cx: &mut Context<Self>) {
         self.stop_if_busy(cx);

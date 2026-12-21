@@ -2729,6 +2729,534 @@ fn sidebar_bot_card_paints_a_large_avatar_with_name_context_and_time(cx: &mut Te
     assert!(visual.debug_bounds(selector("status")).is_none());
 }
 
+#[gpui::test]
+fn sidebar_pins_and_categories_persist_and_offer_bot_and_category_actions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        crate::input::bind(cx);
+        crate::popover::bind(cx);
+    });
+    let s = setup(cx);
+    s.window
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = None;
+                m.close(cx);
+                m.roster.get_mut(&s.id).unwrap().archived = true;
+                m.roster.monos.extend([
+                    Mono {
+                        id: "bot-a".into(),
+                        name: "Alpha".into(),
+                        role: "Researcher".into(),
+                        ..Default::default()
+                    },
+                    Mono {
+                        id: "bot-b".into(),
+                        name: "Beta".into(),
+                        role: "Builder".into(),
+                        ..Default::default()
+                    },
+                ]);
+                m.roster.categories.extend([
+                    mono::BotCategory {
+                        id: "cat-projects".into(),
+                        name: "Projects".into(),
+                        collapsed: false,
+                    },
+                    mono::BotCategory {
+                        id: "cat-personal".into(),
+                        name: "Personal".into(),
+                        collapsed: false,
+                    },
+                ]);
+                m.roster
+                    .assign_category("bot-a", Some("cat-projects"))
+                    .unwrap();
+                m.save(cx);
+                m.changed(cx);
+            });
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-rail-bot-a").is_some());
+    assert!(visual.debug_bounds("mono-rail-bot-b").is_some());
+    assert!(visual.debug_bounds("mono-category-cat-projects").is_some());
+    assert!(
+        visual
+            .debug_bounds("mono-category-count-cat-projects")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("mono-category-cat-personal").is_some());
+    assert!(visual.debug_bounds("mono-rail-uncategorized").is_some());
+    assert!(visual.debug_bounds("mono-rail-pinned").is_none());
+    // Hover exposes the pin action; pinning moves the Bot to the top section.
+    let row_a = visual.debug_bounds("mono-rail-bot-a").unwrap();
+    visual.simulate_mouse_move(row_a.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let pin = visual.debug_bounds("mono-rail-pin-toggle-bot-a").unwrap();
+    visual.simulate_click(pin.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    s.manager.read_with(visual, |m, _| {
+        assert!(m.roster.get("bot-a").unwrap().pinned)
+    });
+    assert!(visual.debug_bounds("mono-rail-pinned").is_some());
+    assert!(visual.debug_bounds("mono-rail-pin-bot-a").is_some());
+    assert!(
+        Roster::load(&locked(&s.store).unwrap())
+            .unwrap()
+            .get("bot-a")
+            .unwrap()
+            .pinned
+    );
+    // The Bot's context menu offers unpin plus category, profile, archive and
+    // delete actions through keyboard-accessible menu rows.
+    let row_a = visual.debug_bounds("mono-rail-bot-a").unwrap();
+    visual.simulate_mouse_move(row_a.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let options = visual.debug_bounds("mono-rail-options-bot-a").unwrap();
+    visual.simulate_click(options.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("menu-action-move-category").is_some());
+    assert!(visual.debug_bounds("menu-action-profile").is_some());
+    assert!(visual.debug_bounds("menu-action-archive").is_some());
+    let unpin = visual.debug_bounds("menu-action-pin").unwrap();
+    visual.simulate_click(unpin.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    s.manager.read_with(visual, |m, _| {
+        assert!(!m.roster.get("bot-a").unwrap().pinned);
+    });
+    assert!(visual.debug_bounds("mono-rail-pinned").is_none());
+    // Move beta into "Personal" through the Move to category submenu.
+    let row_b = visual.debug_bounds("mono-rail-bot-b").unwrap();
+    visual.simulate_mouse_move(row_b.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let options = visual.debug_bounds("mono-rail-options-bot-b").unwrap();
+    visual.simulate_click(options.center(), Default::default());
+    visual.run_until_parked();
+    let move_to = visual.debug_bounds("menu-action-move-category").unwrap();
+    visual.simulate_mouse_move(move_to.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let personal = visual
+        .debug_bounds("menu-action-category:cat-personal")
+        .expect("the Move to category submenu lists categories");
+    assert!(visual.debug_bounds("menu-action-category:none").is_some());
+    assert!(visual.debug_bounds("menu-action-category:new").is_some());
+    visual.simulate_click(personal.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(
+            m.roster.get("bot-b").unwrap().category.as_deref(),
+            Some("cat-personal")
+        );
+    });
+    assert_eq!(
+        Roster::load(&locked(&s.store).unwrap())
+            .unwrap()
+            .get("bot-b")
+            .unwrap()
+            .category
+            .as_deref(),
+        Some("cat-personal")
+    );
+    // Collapse hides a category's Bots and persists across reloads.
+    let projects = visual
+        .debug_bounds("mono-category-toggle-cat-projects")
+        .unwrap();
+    visual.simulate_click(projects.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-rail-bot-a").is_none());
+    assert!(visual.debug_bounds("mono-category-cat-projects").is_some());
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert!(saved.category("cat-projects").unwrap().collapsed);
+    let projects = visual
+        .debug_bounds("mono-category-toggle-cat-projects")
+        .unwrap();
+    visual.simulate_click(projects.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-rail-bot-a").is_some());
+    // Category context menu reorders and renames the category.
+    let header = visual.debug_bounds("mono-category-cat-projects").unwrap();
+    visual.simulate_mouse_move(header.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let category_menu = visual
+        .debug_bounds("mono-category-menu-cat-projects")
+        .unwrap();
+    visual.simulate_click(category_menu.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("menu-action-rename-category").is_some());
+    assert!(
+        visual
+            .debug_bounds("menu-action-move-category-up")
+            .is_some()
+    );
+    let down = visual
+        .debug_bounds("menu-action-move-category-down")
+        .unwrap();
+    visual.simulate_click(down.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(
+            m.roster
+                .categories
+                .iter()
+                .map(|category| category.id.as_str())
+                .collect::<Vec<_>>(),
+            ["cat-personal", "cat-projects"]
+        );
+    });
+    let header = visual.debug_bounds("mono-category-cat-projects").unwrap();
+    visual.simulate_mouse_move(header.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let category_menu = visual
+        .debug_bounds("mono-category-menu-cat-projects")
+        .unwrap();
+    visual.simulate_click(category_menu.center(), Default::default());
+    visual.run_until_parked();
+    let rename = visual.debug_bounds("menu-action-rename-category").unwrap();
+    visual.simulate_click(rename.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-category-editor").is_some());
+    visual.simulate_keystrokes("secondary-a");
+    visual.simulate_input("Clients");
+    visual.run_until_parked();
+    let save = visual.debug_bounds("mono-category-save").unwrap();
+    visual.simulate_click(save.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(m.roster.category("cat-projects").unwrap().name, "Clients");
+    });
+    assert_eq!(
+        Roster::load(&locked(&s.store).unwrap())
+            .unwrap()
+            .category("cat-projects")
+            .unwrap()
+            .name,
+        "Clients"
+    );
+    // Create a new category from a Bot's submenu; the Bot moves into it.
+    let row_b = visual.debug_bounds("mono-rail-bot-b").unwrap();
+    visual.simulate_mouse_move(row_b.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let options = visual.debug_bounds("mono-rail-options-bot-b").unwrap();
+    visual.simulate_click(options.center(), Default::default());
+    visual.run_until_parked();
+    let move_to = visual.debug_bounds("menu-action-move-category").unwrap();
+    visual.simulate_mouse_move(move_to.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let new_category = visual.debug_bounds("menu-action-category:new").unwrap();
+    visual.simulate_click(new_category.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-category-editor").is_some());
+    visual.simulate_input("Research");
+    visual.run_until_parked();
+    let save = visual.debug_bounds("mono-category-save").unwrap();
+    visual.simulate_click(save.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let (research_id, saved) = s.manager.read_with(visual, |m, _| {
+        let category = m
+            .roster
+            .categories
+            .iter()
+            .find(|category| category.name == "Research")
+            .expect("the new category is in the roster")
+            .clone();
+        assert_eq!(
+            m.roster.get("bot-b").unwrap().category.as_deref(),
+            Some(category.id.as_str())
+        );
+        (
+            category.id,
+            Roster::load(&locked(&s.store).unwrap()).unwrap(),
+        )
+    });
+    assert!(saved.category(&research_id).is_some());
+    assert_eq!(
+        saved.get("bot-b").unwrap().category.as_deref(),
+        Some(research_id.as_str())
+    );
+    // Deleting a category keeps its Bots, which fall back to Uncategorized.
+    let header = visual.debug_bounds("mono-category-cat-projects").unwrap();
+    visual.simulate_mouse_move(header.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let category_menu = visual
+        .debug_bounds("mono-category-menu-cat-projects")
+        .unwrap();
+    visual.simulate_click(category_menu.center(), Default::default());
+    visual.run_until_parked();
+    let delete = visual.debug_bounds("menu-action-delete-category").unwrap();
+    visual.simulate_click(delete.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-category-cat-projects").is_none());
+    assert!(visual.debug_bounds("mono-rail-bot-a").is_some());
+    s.manager.read_with(visual, |m, _| {
+        assert!(m.roster.category("cat-projects").is_none());
+        assert!(m.roster.get("bot-a").unwrap().category.is_none());
+    });
+    assert!(
+        Roster::load(&locked(&s.store).unwrap())
+            .unwrap()
+            .category("cat-projects")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn bot_launch_card_tracks_session_state_dedupes_and_survives_a_reload(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let s = setup(cx);
+    let started = call(
+        &s,
+        "review",
+        "sessions.start",
+        json!({
+            "project": s.project,
+            "prompt": "Review the release branch",
+            "title": "Review release",
+            "draft": true,
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let child = started["sessionId"].as_i64().unwrap();
+    cx.run_until_parked();
+    let launch_start = s.manager.read_with(cx, |m, _| {
+        m.roster.get(&s.id).unwrap().launches[0].started_at
+    });
+    let owner = cx.update(|cx| s.manager.read(cx).owner.upgrade().unwrap());
+    let child_view = cx.update(|cx| {
+        owner
+            .read(cx)
+            .mono_session_entity(child)
+            .expect("the launched session is loaded")
+    });
+    child_view.update(cx, |view, _| {
+        view.busy = true;
+        view.summary.title = "Review release".into();
+        view.summary.has_messages = false;
+        view.settings.turns.insert(
+            1,
+            native_code_core::agent::TurnInfo {
+                started_at: Some(launch_start),
+                ..Default::default()
+            },
+        );
+    });
+    let tool = serde_json::to_string(&native_code_core::tool::ToolCall {
+        id: "launch".into(),
+        name: "Bash".into(),
+        input: r#"{"command":"native-code app sessions.start --json '{}'"}"#.into(),
+        output: json!({"ok": true, "result": {"sessionId": child, "accepted": true}}).to_string(),
+        state: native_code_core::tool::ToolState::Completed,
+        panel: None,
+        display: None,
+    })
+    .unwrap();
+    let transcript = s
+        .manager
+        .read_with(cx, |m, cx| m.chats[&s.id].read(cx).transcript.clone());
+    s.manager.update(cx, |m, cx| {
+        let chat = m.chats[&s.id].clone();
+        chat.update(cx, |chat, cx| {
+            chat.mono_post("user", "Please start a review".into(), cx)
+                .unwrap();
+            chat.mono_post("tool", tool, cx).unwrap();
+        });
+    });
+    cx.run_until_parked();
+    // Repeated card refreshes never duplicate rows or overwrite timing.
+    s.manager.update(cx, |m, cx| {
+        m.refresh_cards(cx);
+        m.refresh_cards(cx);
+    });
+    cx.run_until_parked();
+    let started_at = transcript.read_with(cx, |t, _| {
+        assert_eq!(t.launch_card_count(child), 1);
+        assert_eq!(t.launch_ids(), vec![child]);
+        let view = t
+            .launch_view_for_test(child)
+            .expect("the launch card has live state");
+        assert_eq!(view.state, "working");
+        assert_eq!(view.title, "Review release");
+        assert_eq!(view.cwd, s.project);
+        assert!(view.started_at.is_some());
+        assert!(view.bot_name.is_some());
+        assert!(view.duration_ms.is_none());
+        view.started_at.unwrap()
+    });
+    assert_eq!(
+        s.manager
+            .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().launches.len()),
+        1
+    );
+    // Opening the card selects that thread in the Bot's session panel.
+    s.manager.update(cx, |m, cx| {
+        m.card_action(&s.id, &json!({"type": "session", "sessionId": child}), cx);
+    });
+    s.manager.read_with(cx, |m, _| {
+        assert_eq!(m.route, Some(Route::Session(child)));
+        assert_eq!(m.overview_tab, OverviewTab::Sessions);
+    });
+    // Settling the turn turns the live state into completed with its duration
+    // and persists the outcome on the launch.
+    let mut rows = native_code_core::transcript::Transcript::default();
+    for (role, text) in [
+        ("user", "Review the release branch"),
+        ("assistant", "Looks good."),
+    ] {
+        rows.begin(role);
+        rows.append(text);
+    }
+    locked(&s.store)
+        .unwrap()
+        .write_rows(child, 0, &rows.rows)
+        .unwrap();
+    locked(&s.store)
+        .unwrap()
+        .title(child, "Review release")
+        .unwrap();
+    child_view.update(cx, |view, _| {
+        view.busy = false;
+        view.summary.has_messages = true;
+        view.settings.turns.insert(
+            1,
+            native_code_core::agent::TurnInfo {
+                started_at: Some(launch_start),
+                completed_at: Some(launch_start + 4_500),
+                duration_ms: 4_500,
+                duration_known: true,
+                ..Default::default()
+            },
+        );
+    });
+    s.manager.update(cx, |m, cx| m.refresh_cards(cx));
+    cx.run_until_parked();
+    transcript.read_with(cx, |t, _| {
+        assert_eq!(t.launch_card_count(child), 1);
+        let view = t.launch_view_for_test(child).unwrap();
+        assert_eq!(view.state, "done");
+        assert_eq!(view.started_at, Some(started_at));
+        assert_eq!(view.duration_ms, Some(4_500));
+        assert!(view.error.is_none());
+    });
+    s.manager.read_with(cx, |m, _| {
+        let launch = m
+            .roster
+            .get(&s.id)
+            .unwrap()
+            .launches
+            .iter()
+            .find(|launch| launch.session_id == child)
+            .unwrap();
+        assert!(!launch.failed);
+        assert_eq!(launch.completed_at, Some(launch_start + 4_500));
+    });
+    // Going back to working and then failing flips the same card to error.
+    child_view.update(cx, |view, _| view.busy = true);
+    s.manager.update(cx, |m, cx| m.refresh_cards(cx));
+    cx.run_until_parked();
+    transcript.read_with(cx, |t, _| {
+        assert_eq!(t.launch_view_for_test(child).unwrap().state, "working");
+        assert_eq!(t.launch_card_count(child), 1);
+    });
+    child_view.update(cx, |view, _| {
+        view.busy = false;
+        view.summary.has_messages = true;
+        view.mono_set_status("Provider rejected the request");
+    });
+    s.manager.update(cx, |m, cx| m.refresh_cards(cx));
+    cx.run_until_parked();
+    transcript.read_with(cx, |t, _| {
+        let view = t.launch_view_for_test(child).unwrap();
+        assert_eq!(view.state, "failed");
+        assert!(
+            view.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Provider rejected the request"))
+        );
+        assert_eq!(view.duration_ms, Some(4_500));
+    });
+    cx.run_until_parked();
+    let persisted = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    let saved_launch = persisted
+        .get(&s.id)
+        .unwrap()
+        .launches
+        .iter()
+        .find(|launch| launch.session_id == child)
+        .unwrap();
+    assert!(saved_launch.failed);
+    assert!(
+        saved_launch
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Provider rejected the request"))
+    );
+    // A fresh Shell (as after a restart) rebuilds the failed card from the
+    // persisted launch plus the session summary, not from the message alone.
+    let second = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| Shell::new(s.store.clone(), Vec::new(), s.project.clone(), None, cx))
+        })
+        .unwrap()
+    });
+    cx.run_until_parked();
+    let manager2 = second
+        .update(cx, |shell, _, cx| {
+            shell.workspace.right_panel_open = true;
+            cx.notify();
+            shell.mono_manager()
+        })
+        .unwrap();
+    let handle2: gpui::AnyWindowHandle = second.into();
+    handle2
+        .update(cx, |_, w, cx| {
+            manager2.update(cx, |m, cx| m.open(&s.id, w, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let reloaded = manager2.read_with(cx, |m, cx| m.chats[&s.id].read(cx).transcript.clone());
+    cx.run_until_parked();
+    // Loading the chat is asynchronous; nudge card reconciliation once the
+    // summary has loaded, exactly as the live session observer would.
+    manager2.update(cx, |m, cx| m.refresh_cards(cx));
+    cx.run_until_parked();
+    reloaded.read_with(cx, |t, _| {
+        assert_eq!(t.launch_card_count(child), 1);
+        let view = t
+            .launch_view_for_test(child)
+            .expect("the reloaded card derives its state from the session");
+        assert_eq!(view.state, "failed");
+        assert_eq!(view.title, "Review release");
+        assert_eq!(view.duration_ms, Some(4_500));
+        assert!(
+            view.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Provider rejected the request"))
+        );
+    });
+}
+
 #[test]
 fn bot_card_subtitle_prefers_state_then_activity_then_project() {
     assert_eq!(
@@ -2946,6 +3474,10 @@ fn completion_report_flags_an_interrupted_child_and_names_its_project(cx: &mut T
             notify_on_complete: true,
             completed: false,
             dismissed: false,
+            started_at: 0,
+            completed_at: None,
+            failed: false,
+            error: None,
         });
         m.check_completions(cx);
     });
@@ -3040,6 +3572,10 @@ fn completion_is_held_until_the_child_settles(
                 notify_on_complete: true,
                 completed: false,
                 dismissed: false,
+                started_at: 0,
+                completed_at: None,
+                failed: false,
+                error: None,
             });
         m.check_completions(cx);
         view.update(cx, |chat, _| disturb(chat));
@@ -3137,6 +3673,10 @@ fn completion_report_flags_a_child_stopped_before_a_restart(cx: &mut TestAppCont
                 notify_on_complete: true,
                 completed: false,
                 dismissed: false,
+                started_at: 0,
+                completed_at: None,
+                failed: false,
+                error: None,
             });
         m.check_completions(cx);
     });

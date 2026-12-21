@@ -63,13 +63,24 @@ fn motion_frame(view: gpui::WeakEntity<TranscriptView>, due: Option<Instant>, wi
 }
 
 /// Where a launched session stands, for its card in the chat.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct LaunchView {
     pub title: String,
-    /// working, input, draft, failed, stopped or done.
+    /// working, input, draft, failed, stopped, unavailable or done.
     pub state: &'static str,
     pub harness: String,
     pub cwd: String,
+    pub model: String,
+    /// When the launched turn started (Unix ms), for the live elapsed label.
+    pub started_at: Option<u64>,
+    /// How long the settled turn took, when known.
+    pub duration_ms: Option<u64>,
+    /// Failure or waiting detail shown under the status row.
+    pub error: Option<String>,
+    /// The Bot that started the thread, when a Bot chat renders the card.
+    pub bot_name: Option<String>,
+    pub bot_mascot: Option<String>,
+    pub bot_color: Option<u32>,
 }
 /// A message the Mono has not taken yet, shown where it will land.
 #[derive(Clone, PartialEq)]
@@ -383,46 +394,33 @@ pub(crate) fn run_launches(
         let next = (at + 1..end).find(|&i| source[i].first).unwrap_or(end);
         if source[at].role == "mono-launch" {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&source[at].text)
-                && let Some(id) = value["sessionId"].as_i64()
+                && let Some(id) = value["sessionId"]
+                    .as_i64()
+                    .or_else(|| native_code_core::mono::work::session_handle(&value["sessionId"]))
                 && !found.contains(&id)
             {
                 found.push(id);
             }
         } else if source[at].role == "tool" {
             let text: String = source[at..next].iter().map(|r| r.text.as_str()).collect();
-            if let Ok(tool) = serde_json::from_str::<ToolCall>(&text)
-                && tool.state == ToolState::Completed
-                && let Ok(input) = serde_json::from_str::<serde_json::Value>(&tool.input)
-                && let Some(action) = input["command"]
-                    .as_str()
-                    .or_else(|| input["cmd"].as_str())
-                    .and_then(native_code_core::mono::work::command_action)
-                && matches!(action.as_str(), "sessions.start" | "sessions.send")
-            {
-                let receipts = serde_json::from_str::<serde_json::Value>(&tool.output)
-                    .map(|v| vec![v])
-                    .unwrap_or_else(|_| {
-                        tool.output
-                            .lines()
-                            .filter_map(|line| serde_json::from_str(line.trim()).ok())
-                            .collect()
-                    });
-                for value in receipts {
-                    if value["ok"] == true
-                        && let Some(id) = value["result"]["sessionId"]
-                            .as_i64()
-                            .or_else(|| {
-                                native_code_core::mono::work::session_handle(&value["result"]["id"])
-                            })
-                            .or_else(|| {
-                                (value["result"]["submitted"] == true)
-                                    .then(|| {
-                                        native_code_core::mono::work::session_handle(
-                                            &value["result"]["sessionId"],
-                                        )
-                                    })
-                                    .flatten()
-                            })
+            if let Ok(tool) = serde_json::from_str::<ToolCall>(&text) {
+                for (action, result) in native_code_core::mono::work::app_session_receipts(&tool) {
+                    let id = result["sessionId"]
+                        .as_i64()
+                        .or_else(|| {
+                            native_code_core::mono::work::session_handle(&result["sessionId"])
+                        })
+                        .or_else(|| native_code_core::mono::work::session_handle(&result["id"]))
+                        .or_else(|| {
+                            (result["submitted"] == true)
+                                .then(|| {
+                                    native_code_core::mono::work::session_handle(
+                                        &result["sessionId"],
+                                    )
+                                })
+                                .flatten()
+                        });
+                    if let Some(id) = id
                         && (action == "sessions.start" || known(id))
                         && !found.contains(&id)
                     {
@@ -731,6 +729,8 @@ pub(crate) struct TranscriptView {
     taken: Vec<TakenMessage>,
     pending_entrances: HashMap<String, Instant>,
     launches: HashMap<i64, LaunchView>,
+    /// Whether a one-second timer is keeping live launch elapsed labels fresh.
+    launch_ticker: bool,
     /// A clock for the tool and task shimmers.
     started_at: Instant,
     /// One clock per frame for row motion. The list measures rows and the
@@ -1970,11 +1970,21 @@ impl TranscriptView {
         })
     }
     /// The live state of the sessions this Mono launched, for their cards.
+    /// Entries for launch cards whose session is not tracked by a roster stay
+    /// as last computed instead of dropping their live state.
     pub(crate) fn set_launches(
         &mut self,
-        launches: HashMap<i64, LaunchView>,
+        mut launches: HashMap<i64, LaunchView>,
         cx: &mut Context<Self>,
     ) {
+        let ids = self.launch_ids();
+        for id in ids {
+            if !launches.contains_key(&id)
+                && let Some(previous) = self.launches.get(&id)
+            {
+                launches.insert(id, previous.clone());
+            }
+        }
         if self.launches != launches {
             let structure_changed = self.launches.len() != launches.len()
                 || self.launches.keys().any(|id| !launches.contains_key(id));
@@ -1984,7 +1994,69 @@ impl TranscriptView {
             } else {
                 cx.notify();
             }
+            self.sync_launch_ticker(cx);
         }
+    }
+    /// Keep elapsed labels moving while a launched thread is working, even
+    /// when the caller is not streaming and reduced motion disables pulses.
+    fn sync_launch_ticker(&mut self, cx: &mut Context<Self>) {
+        let working = self
+            .launches
+            .values()
+            .any(|launch| launch.state == "working");
+        if !working || self.launch_ticker {
+            return;
+        }
+        self.launch_ticker = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let keep = this
+                            .launches
+                            .values()
+                            .any(|launch| launch.state == "working");
+                        if keep && this.visible && crate::pulse::app_active(cx) {
+                            cx.notify_paint();
+                        }
+                        if !keep {
+                            this.launch_ticker = false;
+                        }
+                        keep
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    #[cfg(test)]
+    pub(crate) fn launch_view_for_test(&self, id: i64) -> Option<&LaunchView> {
+        self.launches.get(&id)
+    }
+    #[cfg(test)]
+    pub(crate) fn launch_card_count(&self, id: i64) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| matches!(row.body, Body::Launch(found) if found == id))
+            .count()
+    }
+    /// The launched-session ids currently drawn as cards in this transcript.
+    pub(crate) fn launch_ids(&self) -> Vec<i64> {
+        let mut ids = Vec::new();
+        for row in &self.rows {
+            if let Body::Launch(id) = row.body
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        ids
     }
     fn launch_row(&mut self, ix: usize, id: i64, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (top, bottom) = self.mono_card_spacing(ix);
@@ -2682,6 +2754,7 @@ impl TranscriptView {
             taken: Vec::new(),
             pending_entrances: HashMap::new(),
             launches: HashMap::new(),
+            launch_ticker: false,
             started_at: Instant::now(),
             frame_now: Instant::now(),
             measurements: Default::default(),
@@ -4162,6 +4235,20 @@ impl TranscriptView {
                             thought_phase: None,
                         });
                     }
+                }
+            }
+            if !self.mono && !is_prompt && end == turn_end && !self.document {
+                for (k, id) in self.run_launches(turn, turn_end).into_iter().enumerate() {
+                    self.rows.push(UiRow {
+                        key: (at, usize::MAX - 64 + k.min(60)),
+                        body: Body::Launch(id),
+                        message,
+                        first: false,
+                        last: false,
+                        work: false,
+                        work_tail: false,
+                        thought_phase: None,
+                    });
                 }
             }
             if !self.document
@@ -7653,6 +7740,9 @@ mod scroll_tests {
                                     state: "working",
                                     harness: "codex".into(),
                                     cwd: "/tmp/project".into(),
+                                    model: "gpt-6".into(),
+                                    bot_name: Some("MonoCat".into()),
+                                    ..Default::default()
                                 },
                             )]),
                             cx,
@@ -7667,12 +7757,211 @@ mod scroll_tests {
         visual.run_until_parked();
         let document = visual.debug_bounds("mono-artifact-card").unwrap();
         let session = visual.debug_bounds("mono-launch-card-7").unwrap();
-        // ArtifactCard: min-h-[38px] and w-fit; LaunchedSessionCard: py-1.5
-        // around its project chip, both at most 24rem wide.
+        // ArtifactCard: min-h-[38px] and w-fit; the rich launched-session
+        // card stacks header, title, metadata and status, at most 24rem wide.
         assert_eq!(document.size.height, px(38.));
         assert!(document.size.width < px(384.));
-        assert_eq!(session.size.height, px(40.));
+        assert!(session.size.height > px(60.));
         assert!(session.size.width <= px(384.));
+    }
+
+    #[gpui::test]
+    fn launch_card_tracks_live_states_dedupes_updates_and_opens_the_thread(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::monos::cards::CardAction;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let start = serde_json::to_string(&ToolCall {
+            id: "t".into(),
+            name: "Bash".into(),
+            input: r#"{"command":"native-code app sessions.start --json {}"}"#.into(),
+            output: r#"{"ok":true,"result":{"sessionId":7,"accepted":true}}"#.into(),
+            state: ToolState::Completed,
+            panel: None,
+            display: None,
+        })
+        .unwrap();
+        let working = LaunchView {
+            title: "Review the release branch".into(),
+            state: "working",
+            harness: "codex".into(),
+            cwd: "/work/native-code".into(),
+            model: "gpt-6".into(),
+            started_at: Some(native_code_core::time::now_ms().saturating_sub(5_000)),
+            bot_name: Some("MonoCat".into()),
+            ..Default::default()
+        };
+        let initial = HashMap::from([(7, working.clone())]);
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(900.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = TranscriptView::new();
+                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view.patch(
+                            0,
+                            vec![
+                                row("user", "Start a thread and keep me posted"),
+                                row("tool", &start),
+                                row(
+                                    "mono-launch",
+                                    r#"{"sessionId":7,"title":"Review the release branch","cwd":"/work/native-code","harness":"codex"}"#,
+                                ),
+                                row("assistant", "Started it."),
+                            ],
+                            cx,
+                        );
+                        view.set_launches(initial.clone(), cx);
+                        view
+                    })
+                },
+            )
+            .unwrap()
+        });
+        let root = window.root(cx).unwrap();
+        let notifications = Rc::new(Cell::new(0usize));
+        let notified = notifications.clone();
+        let _observe = cx.update(|cx| {
+            cx.observe(&root, move |_, _| {
+                notified.set(notified.get() + 1);
+            })
+        });
+        let opened = Rc::new(Cell::new(None::<i64>));
+        let opened_event = opened.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&root, move |_, event: &CardAction, _| {
+                opened_event.set(event.0["sessionId"].as_i64());
+            })
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        // One card even though both the tool receipt and the legacy
+        // `mono-launch` row name the same session.
+        window
+            .read_with(visual, |view, _| {
+                assert_eq!(
+                    view.rows
+                        .iter()
+                        .filter(|row| matches!(row.body, Body::Launch(7)))
+                        .count(),
+                    1
+                );
+                assert!(view.launch_ticker);
+            })
+            .unwrap();
+        let card = visual.debug_bounds("mono-launch-card-7").unwrap();
+        assert!(card.size.height > px(60.));
+        assert!(visual.debug_bounds("mono-launch-title-7").is_some());
+        assert!(visual.debug_bounds("mono-launch-project-7").is_some());
+        assert!(visual.debug_bounds("mono-launch-model-7").is_some());
+        assert!(visual.debug_bounds("mono-launch-state-7-running").is_some());
+        assert!(visual.debug_bounds("mono-launch-elapsed-7").is_some());
+        // Re-applying the identical views does not notify or rebuild the card.
+        let before = notifications.get();
+        window
+            .update(visual, |view, _, cx| view.set_launches(initial.clone(), cx))
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(notifications.get(), before);
+        // A settled turn turns the spinner into a green tick and duration.
+        let done = HashMap::from([(
+            7,
+            LaunchView {
+                state: "done",
+                duration_ms: Some(4_200),
+                ..working.clone()
+            },
+        )]);
+        window
+            .update(visual, |view, _, cx| view.set_launches(done, cx))
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(notifications.get() > before);
+        assert!(visual.debug_bounds("mono-launch-state-7-running").is_none());
+        assert!(
+            visual
+                .debug_bounds("mono-launch-state-7-completed")
+                .is_some()
+        );
+        assert!(visual.debug_bounds("mono-launch-elapsed-7").is_some());
+        // Clicking the card asks the caller to open the launched thread.
+        let card = visual.debug_bounds("mono-launch-card-7").unwrap();
+        visual.simulate_click(card.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(opened.get(), Some(7));
+        // Failure keeps the error visible and switches to the error state.
+        let failed = HashMap::from([(
+            7,
+            LaunchView {
+                state: "failed",
+                duration_ms: Some(1_800),
+                error: Some("Provider rejected the request".into()),
+                ..working
+            },
+        )]);
+        window
+            .update(visual, |view, _, cx| view.set_launches(failed, cx))
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("mono-launch-state-7-failed").is_some());
+        assert!(visual.debug_bounds("mono-launch-error-7").is_some());
+        assert!(visual.debug_bounds("mono-launch-elapsed-7").is_some());
+        // The card survives a transcript reload because its state is data,
+        // not a running animation attached to the original message.
+        let reloaded = cx.new(|_| {
+            let mut view = TranscriptView::new();
+            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            view
+        });
+        reloaded.update(cx, |view, cx| {
+            view.patch(
+                0,
+                vec![
+                    row("user", "Start a thread and keep me posted"),
+                    row("tool", &start),
+                ],
+                cx,
+            );
+            view.set_launches(
+                HashMap::from([(
+                    7,
+                    LaunchView {
+                        title: "Review the release branch".into(),
+                        state: "failed",
+                        harness: "codex".into(),
+                        cwd: "/work/native-code".into(),
+                        model: "gpt-6".into(),
+                        duration_ms: Some(1_800),
+                        error: Some("Provider rejected the request".into()),
+                        bot_name: Some("MonoCat".into()),
+                        ..Default::default()
+                    },
+                )]),
+                cx,
+            );
+        });
+        reloaded.read_with(cx, |view, _| {
+            assert_eq!(
+                view.rows
+                    .iter()
+                    .filter(|row| matches!(row.body, Body::Launch(7)))
+                    .count(),
+                1
+            );
+            assert_eq!(view.launches[&7].state, "failed");
+            assert_eq!(view.launches[&7].duration_ms, Some(1_800));
+        });
     }
 
     #[gpui::test]

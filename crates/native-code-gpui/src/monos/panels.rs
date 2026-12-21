@@ -1,3 +1,4 @@
+use super::categories::CategoryEdit;
 use super::*;
 use crate::{
     pickers::{ModelList, ModelPicked},
@@ -2516,6 +2517,8 @@ impl Monos {
             return;
         };
         let archived = mono.archived;
+        let pinned = mono.pinned;
+        let category_items = self.category_menu_items(&mono);
         self.profile = None;
         let editor = cx.new(|cx| LookEditor::new(mono, cx));
         let focus = editor.read(cx).name.focus_handle(cx);
@@ -2533,43 +2536,83 @@ impl Monos {
             cx.notify();
         });
         let menu = cx.new(|cx| {
-            Menu::new(
-                "Bot options",
-                vec![
-                    MenuItem::Custom(AnyView::from(editor), focus.clone()),
-                    MenuItem::Separator,
-                    MenuAction::new("profile", "Profile")
-                        .icon("account-user")
-                        .into(),
-                    MenuAction::new("background", "Background image")
-                        .icon("image-add")
-                        .into(),
-                    MenuItem::from(if archived {
-                        MenuAction::new("restore", "Restore bot").icon("rotate-ccw")
-                    } else {
-                        MenuAction::new("archive", "Archive bot").icon("archive")
-                    }),
-                    MenuAction::new("delete", "Delete bot…")
-                        .icon("trash")
-                        .danger()
-                        .into(),
-                ],
-                window,
-                cx,
-            )
-            .width(280.)
-            .style(MenuStyle::Group)
+            let mut items: Vec<MenuItem> = vec![
+                MenuItem::Custom(AnyView::from(editor), focus.clone()),
+                MenuItem::Separator,
+                MenuAction::new("pin", if pinned { "Unpin bot" } else { "Pin bot" })
+                    .icon(if pinned { "pin-off" } else { "pin" })
+                    .into(),
+            ];
+            items.extend(category_items);
+            items.extend([
+                MenuItem::Separator,
+                MenuAction::new("profile", "Profile")
+                    .icon("account-user")
+                    .into(),
+                MenuAction::new("background", "Background image")
+                    .icon("image-add")
+                    .into(),
+                MenuItem::from(if archived {
+                    MenuAction::new("restore", "Restore bot").icon("rotate-ccw")
+                } else {
+                    MenuAction::new("archive", "Archive bot").icon("archive")
+                }),
+                MenuAction::new("delete", "Delete bot…")
+                    .icon("trash")
+                    .danger()
+                    .into(),
+            ]);
+            Menu::new("Bot options", items, window, cx)
+                .width(280.)
+                .style(MenuStyle::Group)
         });
         let target = id.to_string();
         let picked = cx.subscribe_in(&menu, window, move |this, _, event: &MenuEvent, w, cx| {
             this.menu = None;
             if let MenuEvent::Picked(action, _) = event {
                 match action.as_ref() {
+                    "pin" => this.toggle_pin(&target, cx),
                     "profile" => this.open_profile(&target, w, cx),
                     "background" => this.open_background(&target, w, cx),
                     "archive" => this.archive_mono(&target, true, cx),
                     "restore" => this.archive_mono(&target, false, cx),
                     "delete" => this.delete_mono(&target, w, cx),
+                    action if action.starts_with("category:") => {
+                        let category = &action["category:".len()..];
+                        if category == "new" {
+                            this.open_category_editor(
+                                CategoryEdit::Create {
+                                    assign: Some(target.clone()),
+                                },
+                                w,
+                                cx,
+                            );
+                            return;
+                        } else if category == "none" {
+                            this.assign_category(&target, None, cx);
+                        } else {
+                            this.assign_category(&target, Some(category), cx);
+                        }
+                    }
+                    "rename-category" => {
+                        if let Some(category) = this
+                            .roster
+                            .get(&target)
+                            .and_then(|mono| mono.category.clone())
+                        {
+                            this.open_category_editor(CategoryEdit::Rename { id: category }, w, cx);
+                            return;
+                        }
+                    }
+                    "delete-category" => {
+                        if let Some(category) = this
+                            .roster
+                            .get(&target)
+                            .and_then(|mono| mono.category.clone())
+                        {
+                            this.delete_category(&category, cx);
+                        }
+                    }
                     _ => {}
                 }
             }
