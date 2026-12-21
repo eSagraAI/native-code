@@ -35,6 +35,7 @@ impl Render for RailTooltip {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RailDestination {
     Bots,
+    Projects,
     Search,
     Inbox,
     Email,
@@ -45,8 +46,9 @@ enum RailDestination {
 }
 
 impl RailDestination {
-    const MAIN: [Self; 8] = [
+    const MAIN: [Self; 9] = [
         Self::Bots,
+        Self::Projects,
         Self::Search,
         Self::Inbox,
         Self::Email,
@@ -59,6 +61,7 @@ impl RailDestination {
     fn slug(self) -> &'static str {
         match self {
             Self::Bots => "bots",
+            Self::Projects => "projects",
             Self::Search => "search",
             Self::Inbox => "inbox",
             Self::Email => "email",
@@ -71,7 +74,8 @@ impl RailDestination {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Bots => "Bots & threads",
+            Self::Bots => "Bots",
+            Self::Projects => "Projects & threads",
             Self::Search => "Search",
             Self::Inbox => "Inbox",
             Self::Email => "Email",
@@ -85,6 +89,7 @@ impl RailDestination {
     fn glyph(self) -> &'static str {
         match self {
             Self::Bots => "chatting",
+            Self::Projects => AppView::Projects.icon(),
             Self::Search => "search",
             Self::Inbox => AppView::Inbox.icon(),
             Self::Email => AppView::Email.icon(),
@@ -98,6 +103,7 @@ impl RailDestination {
     fn shortcut(self) -> Option<String> {
         match self {
             Self::Bots => Some(format!("{MOD}B")),
+            Self::Projects => Some(format!("{MOD}⇧T")),
             Self::Search => Some(format!("{MOD}K")),
             Self::Marketplace => Some(format!("{MOD}⇧M")),
             _ => None,
@@ -115,7 +121,9 @@ impl RailDestination {
     /// navigation rows honored, so hiding a destination there hides its icon.
     fn visible(self, shell: &Shell) -> bool {
         match self {
-            Self::Bots | Self::Search | Self::Artifacts | Self::Marketplace => true,
+            Self::Bots | Self::Projects | Self::Search | Self::Artifacts | Self::Marketplace => {
+                true
+            }
             Self::Inbox => shell.workspace.sidebar_inbox_visible,
             Self::Email => shell.workspace.sidebar_email_visible,
             Self::Todos => {
@@ -133,6 +141,7 @@ impl RailDestination {
             Self::Artifacts => Some(AppView::Artifacts),
             Self::Automations => Some(AppView::Automations),
             Self::Marketplace => Some(AppView::Marketplace),
+            Self::Projects => Some(AppView::Projects),
             _ => None,
         }
     }
@@ -163,6 +172,7 @@ impl Shell {
             AppView::Artifacts => self.open_artifacts(window, cx),
             AppView::Automations => self.open_automations(window, cx),
             AppView::Marketplace => self.open_marketplace(window, cx),
+            AppView::Projects => self.open_projects(window, cx),
         }
     }
 

@@ -102,6 +102,80 @@ se lanzó la suite entera). No se hizo inspección visual manual con capturas de
 la ventana real; las superficies nuevas se verificaron con `VisualTestContext`
 de GPUI (bounds, clics, teclado y foco).
 
+## P6b — Bots (pin/categorías), Projects & threads y tarjeta viva (2026-12-21)
+
+Rama `nc/p6b-bots-nav-livecard`, worktree
+`NativeCode-worktrees/nc-p6b-bots-nav-livecard`, Windows 11 x64, Rust 1.100.1,
+Cargo 1.100.1, Node 24.22.3. Base inicial `dev` `23ec731`; rebasada sobre
+`dev` `de38789` (P6 onboarding/estados vacíos/foco) antes del PR, conservando
+ambas tandas de cambios y tests. Todos los tests usan ventanas y datos
+temporales; no se tocó el árbol principal ni se mató ningún `native-code.exe`
+por nombre.
+
+**Cambios.**
+- **Bots: fijados y categorías** (`crates/native-code-core/src/mono.rs`,
+  `mono/api.rs`, `mono/bridge.rs`, `mono/work.rs`, `store/monos.rs`,
+  `external_bridge.rs`, `crates/native-code-gpui/src/monos/categories.rs`,
+  `monos/{mod,host,external,panels,cards}.rs`): modelo persistente
+  `Mono.pinned`/`Mono.category` + `Roster.categories` ordenadas y colapsables,
+  normalización compatible con rosters antiguos; `monos.update`/`create`
+  aceptan `pinned` y `category`; `monos.list/read` los exponen; nuevas acciones
+  `monos.categories.list/create/rename/delete/reorder` (alias externo
+  `bots.categories.*`) con validación de `newName`; UI de Pinned, categorías
+  colapsables con contador y Uncategorized, menús de Bot/categoría, renombrado
+  en línea y acciones por teclado.
+- **Sidebar de Bots y destino Projects & threads**
+  (`crates/native-code-gpui/src/projects_threads.rs`, `preview_text.rs`,
+  `monos/mod.rs`, `shell/{app_views,icon_rail,project_rail,sidebar_list,title_tabs,quick_open}.rs`,
+  `shell/{projects_view_tests,icon_rail_tests,unified_nav_tests}.rs`,
+  `workspace.rs`, `app_menu.rs`, `settings/keymap.rs`, `shell.rs`): columna
+  Focused solo de Bots con tarjeta de 60 px/avatar 38 px, segunda línea con
+  `plain_preview`, hora relativa, pin y acciones al hover; sin sección Projects
+  & threads. Nuevo `AppView::Projects` con icono, tooltip, atajo
+  `Ctrl/Cmd+Shift+T`, búsqueda, filtros (All/Running/With changes/Archived),
+  tarjetas por proyecto, hilos con estado/modelo/rama/worktree/actividad/snippet,
+  acciones de hilo/proyecto, colapso persistido, rejilla 2→1 y estados vacíos.
+  El layout clásico conserva Pinned/Folders/renombrado/arrastre/Compact view
+  (`classic_session_card_at_depth`, `change_sidebar_option`).
+- **Tarjeta viva de hilo lanzado** (`transcript.rs`, `monos/cards.rs`,
+  `shell/monos.rs`, `conversation/mono.rs`, `mono/work.rs`): detección de
+  `sessions.start`/`sessions.send` por CLI/shell/MCP, `LaunchView` derivado de
+  sesión viva + resumen + `Mono::Launch` persistido, estados working/done/
+  failed, ticker de tiempo, reduced-motion, dedupe en `set_launches`, clic/
+  teclado que emite `CardAction` y refresco en `SessionChanged`/recargas
+  (`mono_track_sessions` + `refresh_launch_cards_for`).
+- **Docs:** `CHANGELOG.md` (`[Unreleased]`), `docs/ARCHITECTURE.md` (sidebar,
+  destino Projects y tarjetas vivas) y esta sección.
+
+**Comprobaciones ejecutadas (worktree P6b; la tabla principal es tras el
+rebase sobre `dev` `de38789` y tras el último cambio de código):**
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --all -- --check` (en `crates/native-code-gpui`) | **OK** (sin diferencias). |
+| Compilación | `cargo check --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (40.12 s). |
+| Clippy estricto | `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0, sin avisos; 43.74 s). |
+| Core (mono, pre-rebase) | `cargo test --locked -p native-code-core --profile native-dev mono::` | **OK** — 66 passed, 0 failed. |
+| Core (suite, post-rebase) | `cargo test --locked -p native-code-core --profile native-dev -- --skip browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn` | **OK** — 1061 passed, 0 failed, 2 ignored, 1 filtered. |
+| Core (browser aislado) | `cargo test --locked -p native-code-core --profile native-dev browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn` | **OK** — 1 passed, 0 failed (en paralelo con la suite completa falla de forma intermitente por el fixture compartido; no relacionado con este cambio). |
+| GPUI (suite completa, post-rebase) | ejecutable de tests: `--test-threads=4` | **OK** — 1075 passed, 0 failed, 0 ignored (incluye los tests de P6 onboarding/estados vacíos/foco); 263.12 s. |
+| GPUI integración | `cargo test --locked -p native-code-gpui --profile native-dev --test review_wheel_tmp` | **OK** — 3 passed, 0 failed. |
+| Project view (dirigido) | ejecutable: `projects_view_tests` | **OK** — 3 passed, 0 failed (rail/atajo/apertura de hilo, filtros/búsqueda/estado vacío/menú/nuevo hilo, colapso + una columna en estrecho). |
+| Bots pin/categorías (dirigido) | ejecutable: `sidebar_pins_and_categories` | **OK** — 1 passed (pin, persistencia, submenú de categoría, colapso, reordenar, renombrar con teclado, crear y eliminar preservando Bots). |
+| Launch card (dirigido) | ejecutable: `launch_card_tracks_live`, `bot_launch_card_tracks` | **OK** — 2 passed (running→completed→failed, dedupe, clic/acción, persistencia y reload). |
+| Sidebar/legacy/empty state (dirigido) | ejecutable: `session_groups::tests`, `classic_session_cards_switch`, `orchestrator_threads_hang`, `main_pane_covers`, `sidebar_highlights_only`, `empty_bots_column_offers` | **OK** — 11 + 1 + 1 + 1 + 1 + 1 passed. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones (84 archivos obligatorios, versión 0.3.0, sin workflows, 241 includes en 627 `.rs`, 538 enlaces en 45 Markdown, sin secretos en 718 archivos). |
+| Check rápido | `npm run check:fast` | **OK** — higiene + bundles del editor (24 fuentes/5 artefactos) + fork GPUI (8 fuentes/194 archivos) + 23 tests de scripts passed, 2 skipped. |
+
+**No ejecutado / avisos:** no se tomó captura de la ventana real ni se hizo
+inspección manual con proveedores en vivo; las superficies se verificaron con
+`VisualTestContext` (bounds, clics, teclado, persistencia y apertura). La suite
+completa de core en paralelo (`--test-threads` por defecto) falla solo en
+`browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn`
+por `"Invalid browser tool reply"`; el test aislado pasa (1/1) y la misma suite
+con `--skip` pasa 1061/1061. `cargo test --test-threads=1` de todo core excede
+5 min en esta máquina y se cortó por timeout.
+
 ## Integración v0.3.0 y release (2026-12-21)
 
 - Integrados en `main`/`dev` (`6d27e6f`): **Marketplace + Settings** (#61/#62, `82e308e`), **Adjuntos de imagen** (#63/#64, `34ac32d`) y **Uso/coste** (#65/#66, `6d27e6f`), sobre **Cua Driver 0.81.1** (`88c9a37`).

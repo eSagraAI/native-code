@@ -335,7 +335,10 @@ fn mcp_protocol_serves_initialize_tools_and_calls() {
         .reply(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
         .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 25);
+    assert!(tools
+        .iter()
+        .any(|tool| tool["name"].as_str() == Some("bots_categories_reorder")));
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert!(

@@ -13,12 +13,6 @@ fn bind(cx: &mut TestAppContext) {
     });
 }
 
-/// `debug_bounds` wants a static selector; dynamic ones are leaked like the
-/// other sidebar tests do.
-fn selector(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
-}
-
 /// Adds a named Bot to the roster the way the section's New bot action does.
 fn add_bot(shell: &mut Shell, name: &str, cx: &mut Context<Shell>) -> String {
     let id = shell
@@ -50,6 +44,7 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
         "icon-rail",
         "icon-rail-brand",
         "icon-rail-bots",
+        "icon-rail-projects",
         "icon-rail-search",
         "icon-rail-inbox",
         "icon-rail-email",
@@ -301,57 +296,34 @@ fn icon_rail_bots_button_toggles_the_secondary_column(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn unread_tab_counts_filters_and_persists(cx: &mut TestAppContext) {
+fn unread_tab_filters_bots_and_persists_without_project_threads(cx: &mut TestAppContext) {
     bind(cx);
-    let (window, a, b) = window(cx);
-    window
-        .update(cx, |shell, _, cx| {
-            shell.sessions[&b].update(cx, |session, _| session.summary.has_messages = true);
-            shell.invalidate_chrome(cx);
-        })
+    let (window, _, _) = window(cx);
+    let bot = window
+        .update(cx, |shell, _, cx| add_bot(shell, "Quiet bot", cx))
         .unwrap();
     cx.run_until_parked();
     cx.refresh().unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    let row_a = selector(format!("sidebar-session-{a}"));
-    let row_b = selector(format!("sidebar-session-{b}"));
-    assert!(visual.debug_bounds(row_a).is_some());
-    assert!(visual.debug_bounds(row_b).is_some());
-    // Nothing unread yet: no badge.
+    // No unread Bot: no badge.
     assert!(visual.debug_bounds("sidebar-unread-count").is_none());
-    // A background turn finishes unseen, as refresh_session_mark records.
-    window
-        .update(visual, |shell, _, cx| {
-            shell.unseen_finished.insert(a);
-            shell.notify_sidebar(cx);
-            cx.notify();
-        })
-        .unwrap();
-    visual.run_until_parked();
-    assert!(visual.debug_bounds("sidebar-unread-count").is_some());
-    // The Unread tab narrows the list to that thread; the read project's
-    // group hides entirely.
+    assert!(visual.debug_bounds("sidebar-projects-heading").is_none());
+    // Unread narrows the Bots column and hides the read Bot.
     let tab = visual.debug_bounds("sidebar-tab-unread").unwrap();
     visual.simulate_click(tab.center(), Default::default());
     visual.run_until_parked();
     window
-        .read_with(visual, |shell, _| {
-            assert!(shell.workspace.sidebar_unread_only)
-        })
-        .unwrap();
-    assert!(visual.debug_bounds(row_a).is_some());
-    assert!(visual.debug_bounds(row_b).is_none());
-    assert!(
-        visual
-            .debug_bounds("sidebar-project-group-/work/native-code")
-            .is_none()
-    );
-    // Keyboard stepping follows the filtered list.
-    window
         .read_with(visual, |shell, cx| {
-            let ids = shell.sidebar_navigation_ids(cx);
-            assert!(ids.contains(&a));
-            assert!(!ids.contains(&b));
+            assert!(shell.workspace.sidebar_unread_only);
+            assert!(
+                shell
+                    .monos
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .rail_ids_for_test()
+                    .is_empty()
+            );
         })
         .unwrap();
     // The choice survives a restart.
@@ -362,53 +334,53 @@ fn unread_tab_counts_filters_and_persists(cx: &mut TestAppContext) {
             assert!(restored.sidebar_unread_only);
         })
         .unwrap();
-    // All brings every thread back.
+    // All brings the Bot back.
     let all = visual.debug_bounds("sidebar-tab-all").unwrap();
     visual.simulate_click(all.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds(row_a).is_some());
-    assert!(visual.debug_bounds(row_b).is_some());
+    window
+        .read_with(visual, |shell, cx| {
+            assert_eq!(
+                shell.monos.as_ref().unwrap().read(cx).rail_ids_for_test(),
+                vec![bot]
+            );
+        })
+        .unwrap();
 }
 
 #[gpui::test]
-fn column_search_field_filters_threads_and_bots(cx: &mut TestAppContext) {
+fn column_search_field_filters_bots_not_project_threads(cx: &mut TestAppContext) {
     bind(cx);
-    let (window, a, b) = window(cx);
-    let bot = window
+    let (window, _, _) = window(cx);
+    let (shepherd, planner) = window
         .update(cx, |shell, _, cx| {
-            shell.sessions[&b].update(cx, |session, _| session.summary.has_messages = true);
-            shell.sessions[&b].update(cx, |session, _| {
-                session.summary.title = "Quarterly planning notes".into();
-            });
-            let bot = add_bot(shell, "Release shepherd", cx);
+            let shepherd = add_bot(shell, "Release shepherd", cx);
+            let planner = add_bot(shell, "Quarterly planner", cx);
             shell.invalidate_chrome(cx);
-            bot
+            (shepherd, planner)
         })
         .unwrap();
     cx.run_until_parked();
     cx.refresh().unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    let row_a = selector(format!("sidebar-session-{a}"));
-    let row_b = selector(format!("sidebar-session-{b}"));
-    let bot_row = selector(format!("mono-rail-{bot}"));
-    assert!(visual.debug_bounds(row_a).is_some());
-    assert!(visual.debug_bounds(row_b).is_some());
-    assert!(visual.debug_bounds(bot_row).is_some());
-    // Typing in the column's field narrows threads and Bots by title/name.
+    // Typing in the column's field narrows the Bots roster by name.
     window
         .update(visual, |shell, _, cx| {
             shell.classic_session_search.update(cx, |input, cx| {
-                input.set_text("planning".into(), cx);
+                input.set_text("planner".into(), cx);
             });
         })
         .unwrap();
     visual.run_until_parked();
     window
-        .read_with(visual, |shell, _| assert_eq!(shell.query, "planning"))
+        .read_with(visual, |shell, cx| {
+            assert_eq!(shell.query, "planner");
+            assert_eq!(
+                shell.monos.as_ref().unwrap().read(cx).rail_ids_for_test(),
+                vec![planner.clone()]
+            );
+        })
         .unwrap();
-    assert!(visual.debug_bounds(row_a).is_none());
-    assert!(visual.debug_bounds(row_b).is_some());
-    assert!(visual.debug_bounds(bot_row).is_none());
     // A Bot's name matches too.
     window
         .update(visual, |shell, _, cx| {
@@ -418,9 +390,15 @@ fn column_search_field_filters_threads_and_bots(cx: &mut TestAppContext) {
         })
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds(row_b).is_none());
-    assert!(visual.debug_bounds(bot_row).is_some());
-    // Clearing restores everything.
+    window
+        .read_with(visual, |shell, cx| {
+            assert_eq!(
+                shell.monos.as_ref().unwrap().read(cx).rail_ids_for_test(),
+                vec![shepherd.clone()]
+            );
+        })
+        .unwrap();
+    // Clearing restores every Bot.
     window
         .update(visual, |shell, _, cx| {
             shell.classic_session_search.update(cx, |input, cx| {
@@ -429,7 +407,12 @@ fn column_search_field_filters_threads_and_bots(cx: &mut TestAppContext) {
         })
         .unwrap();
     visual.run_until_parked();
-    assert!(visual.debug_bounds(row_a).is_some());
-    assert!(visual.debug_bounds(row_b).is_some());
-    assert!(visual.debug_bounds(bot_row).is_some());
+    window
+        .read_with(visual, |shell, cx| {
+            let ids = shell.monos.as_ref().unwrap().read(cx).rail_ids_for_test();
+            assert_eq!(ids.len(), 2);
+            assert!(ids.contains(&shepherd));
+            assert!(ids.contains(&planner));
+        })
+        .unwrap();
 }

@@ -121,30 +121,31 @@
 - El layout Focused organiza la navegación izquierda en dos regiones
   (`shell/layout.rs`): un **rail primario de iconos** de 52 px
   (`shell/icon_rail.rs`, `Shell::icon_rail`, ancho en
-  `Shell::icon_rail_drawn_width`) y la **columna secundaria** de Bots/Hilos
-  (el sidebar de siempre, `Workspace::sidebar_width`). El rail solo existe
+  `Shell::icon_rail_drawn_width`) y la **columna secundaria** centrada en
+  Bots (el sidebar de siempre, `Workspace::sidebar_width`). El rail solo existe
   fuera del layout clásico y lleva la marca arriba, los destinos reales como
-  iconos (Bots/Hilos, Search, Inbox, Email, To-dos, Artifacts, Automations,
-  Marketplace) y Settings al pie, con tooltip, estado activo monocromo e
-  insignias; Marketplace (`AppView::Marketplace`) también vive en la navegación
-  del sidebar clásico, en el rail compacto colapsado, en el menú View, en el
-  command palette y en el atajo `Ctrl/Cmd+Shift+M`; cada
-  icono respeta los interruptores de `sidebar_options_menu_items`. La
-  cabecera de la columna (`Shell::unified_sidebar_header` en
-  `sidebar_list.rs`) reúne el campo de búsqueda (la misma `query` que filtra
-  la lista, compartirla con el input clásico `classic_session_search`), el
-  botón New y las pestañas **All / Unread** (`Workspace::sidebar_unread_only`);
-  «Unread» filtra en `sidebar_project_ids` (hilos con `unseen_finished`) y en
-  `Monos::sidebar_rail` (Bots con respuestas sin ver, `Monos::mono_unread`),
+  iconos (Bots/Hilos, Projects & threads, Search, Inbox, Email, To-dos,
+  Artifacts, Automations, Marketplace) y Settings al pie, con tooltip, estado
+  activo monocromo e insignias; Marketplace (`AppView::Marketplace`) y
+  Projects & threads (`AppView::Projects`) viven también en la navegación del
+  sidebar clásico, en el rail compacto colapsado, en el menú View, en el
+  command palette y en atajo (`Ctrl/Cmd+Shift+M` y `Ctrl/Cmd+Shift+T`
+  respectivamente); cada icono respeta los interruptores de
+  `sidebar_options_menu_items`. La cabecera de la columna
+  (`Shell::unified_sidebar_header` en `sidebar_list.rs`) reúne el campo de
+  búsqueda (la misma `query` que filtra los Bots, compartida con el input
+  clásico `classic_session_search`), el botón New y las pestañas **All /
+  Unread** (`Workspace::sidebar_unread_only`); «Unread» filtra
+  `Monos::sidebar_rail` por Bots con respuestas sin ver (`Monos::mono_unread`)
   y el contador es `Shell::sidebar_unread_count`.
 - `crates/native-code-gpui/src/shell/sidebar_list.rs` construye la navegación
-  izquierda del layout Focused como un árbol único con dos secciones:
-  - **Bots** (siempre visible, sin filtrar por proyecto) y **Projects &
-  threads** (un grupo colapsable por proyecto con sus hilos, Pinned, Folders
-  y fechas). El selector de proyecto de la cabecera y su `MenuTarget::Header`
-  ya no existen; las acciones del proyecto (New thread, Open project, Switch
-  worktree, Theme colors, Background image) viven en la cabecera de cada
-  grupo (`MenuTarget::Project { rail: false }`).
+  izquierda del layout Focused como una columna **solo de Bots**: Projects &
+  threads ya no es una sección del sidebar, sino el destino de primer nivel
+  `AppView::Projects`. El selector de proyecto de la cabecera y su
+  `MenuTarget::Header` no existen en el layout Focused; las acciones del
+  proyecto (New thread, Open project, Switch worktree, Theme colors, Background
+  image) viven en el menú de cada tarjeta de proyecto (`MenuTarget::Project {
+  rail: false }`).
 - **La conversación del Bot es de primera clase** (`monos/mod.rs`,
   `conversation/mono.rs`): abrir un Bot (`Monos::open`, desde el dock, el
   rail, la tarjeta o el panel flotante) oculta antes el flotante si lo
@@ -190,49 +191,88 @@
   roster completo (no archivados) sin depender del proyecto activo; la
   asignación de proyectos de cada Bot sigue siendo dato interno de gestión.
   Acepta la query de la cabecera y el flag Unread para filtrar el roster por
-  nombre o por respuestas sin ver. El colapso se persiste en
-  `Workspace::sidebar_bots_collapsed` y el de cada proyecto en
-  `Workspace::sidebar_collapsed_projects`.
+  nombre, rol, categoría o respuestas sin ver. El colapso se persiste en
+  `Workspace::sidebar_bots_collapsed`.
+- **Fijados y categorías de Bots** (`crates/native-code-core/src/mono.rs`,
+  `mono/api.rs`, `store/monos.rs`, `crates/native-code-gpui/src/monos/categories.rs`):
+  `Mono.pinned` y `Mono.category` (id de categoría o `None`) se persisten en
+  el roster existente; `Roster.categories` guarda categorías ordenadas
+  (`BotCategory { id, name, collapsed }`). `Roster::load` normaliza datos
+  antiguos (Bots sin `pinned`/`category`, referencias huérfanas) sin perder
+  nada; cada Bot vive en 0 o 1 categoría. `monos.update`/`monos.create`
+  aceptan `pinned` y `category` (id o nombre, `null` = Uncategorized),
+  `monos.list`/`monos.read` exponen ambos, y se añaden
+  `monos.categories.list/create/rename/delete/reorder` (alias `bots.*` en la
+  API externa). La columna muestra **Pinned** arriba (si hay), cabeceras de
+  categoría colapsables con contador (colapso persistido en el roster),
+  Bots sin categoría directamente cuando no hay categorías o bajo
+  **Uncategorized** al final cuando sí existen. El menú contextual de Bot
+  (hover/pin, click derecho, `p`/`Enter`/`Space`/`F10`) ofrece Fijar/Quitar
+  fijado, Mover a categoría ▸ (incluida Nueva categoría…), Renombrar/Eliminar
+  categoría, perfil, fondo, archivar/restaurar y eliminar; el menú de
+  categoría permite renombrar, reordenar, eliminar (sus Bots pasan a
+  Uncategorized) y editar el nombre en línea.
 - Los Bots son los protagonistas de la columna, al estilo de openbot.run:
   `Monos::rail_card` pinta cada Bot como una **tarjeta de 60 px** con el
   avatar Bloub a **38 px** (frente a la fila de 32 px y avatar de 16 px del
-  rail clásico, que sigue en `Monos::rail_row`), el nombre en negrita sobre
-  una línea de contexto atenuada (`Monos::rail_subtitle`: estado «Thinking…»/
-  «Responding…»/«Needs your approval»/«Usage limit reached», si no la última
-  actividad, si no el proyecto, si no «No activity yet»), el tiempo relativo
-  (`artifacts::relative_time`) y la insignia de no leídos a la derecha; el
-  hover intercambia la insignia por la acción de opciones y la fila activa
-  lleva superficie destacada con borde sutil. Un punto de estado sobre el
-  avatar solo aparece cuando el Bot piensa, trabaja o espera. Los estados
-  vacíos son «No bots yet» / «No bots match».
-- La sección **Projects & threads** es secundaria y colapsable desde su
-  propia cabecera (chevron + contador de proyectos + acciones de añadir
-  proyecto y filtro, en la misma columna trailing que el resto de secciones);
-  su estado se persiste en `Workspace::sidebar_projects_collapsed` (visible
-  por defecto) y buscar la expande siempre para no ocultar coincidencias.
-  Con la sección colapsada, `sidebar_navigation_ids` no ofrece ningún hilo
-  al stepping de teclado. Sus estados vacíos son «No threads yet» /
-  «No projects match» / «No unread activity».
-- Cada proyecto conserva su propio ámbito de worktree
-  (`in_project_sidebar_worktree_scope` y `worktree_flyout_for` en
-  `shell/worktrees.rs`) y sus carpetas/pins (`session_entries_for` en
-  `shell/session_groups.rs`). `Shell::unified_project_entries` lista los
-  proyectos de `Workspace::visible_project_order()` con sus sesiones
-  (`sidebar_project_ids`, el mismo filtro que `sidebar_session_ids` pero
-  parametrizado por proyecto), y `sidebar_scope` cubre el orden de proyectos
-  visibles para invalidar la estructura al cambiar. Abrir un hilo cambia el
-  proyecto activo solo (`activate_session` fija `workspace.project` al `cwd`
-  de la sesión), así que no hace falta «entrar» en un proyecto.
-  `sidebar_navigation_ids` recorre todos los proyectos en orden de
-  visualización y respeta el colapso. El filtro de sesiones vive ahora en la
-  cabecera de la sección Projects, en la misma columna trailing que el resto
-  de acciones de sección.
-- El layout clásico mantiene su sidebar por proyecto (`prepare_classic_sidebar_list`
-  y `sidebar_session_ids`); la paridad móvil no se toca. Límites: el contador
-  y el punto «en marcha» de cada grupo se calculan al reconstruir la
-  estructura de la lista (invalidaciones de datos + refresco por minuto), y la
-  multiselección contextual (`session_menu_ids`) sigue acotada al proyecto
-  activo.
+  rail clásico, que sigue en `Monos::rail_row`), el nombre en semibold sobre
+  una segunda línea con rol/categoría o snippet limpio de la última
+  conversación (`Monos::rail_subtitle` y `preview_text::plain_preview`, que
+  quita markdown crudo y trunca con elipsis; los estados «Thinking…»/
+  «Responding…»/«Needs your approval»/«Usage limit reached» mandan), el
+  tiempo relativo (`artifacts::relative_time`), el pin visible y la insignia
+  de no leídos a la derecha; el hover intercambia la insignia por las acciones
+  de pin y opciones, y la fila activa lleva superficie y borde monocromo. Un
+  punto de estado sobre el avatar solo aparece cuando el Bot piensa, trabaja
+  o espera. Los estados vacíos son «No bots yet» / «No bots match».
+- **Destino Projects & threads** (`crates/native-code-gpui/src/projects_threads.rs`,
+  `shell/app_views.rs::open_projects`, `shell/icon_rail.rs`,
+  `shell/projects_view_tests.rs`): `AppView::Projects` es una página completa
+  con búsqueda local y filtros **All / Running / With changes / Archived**,
+  tarjetas por proyecto (`unified_project_order`) con contador de hilos,
+  apariencia del proyecto y rejilla responsive (dos columnas en ancho,
+  apilada en estrecho). Cada hilo muestra título, estado (working/waiting/
+  error/idle), modelo/harness, rama/worktree, actividad relativa y snippet
+  derivado del historial, con acciones para abrir el hilo, crear un hilo en
+  el proyecto y abrir el menú del proyecto; las cabeceras de proyecto se
+  colapsan y persisten en `Workspace::sidebar_collapsed_projects`. Shell
+  empuja el snapshot (`Shell::refresh_projects_view`/`projects_snapshot`) con
+  cada invalidación y `ProjectsThreads` emite eventos `OpenThread`,
+  `NewThread`, `ProjectMenu`, `ProjectCollapsed` y `OpenProject`. La vista es
+  accesible por teclado (filas `tab_stop`, `Enter`/`Space`, `aria_label`,
+  estados vacíos con acción para limpiar filtros/crear hilo) y respeta
+  reduced-motion y los dos temas monocromos.
+- **Tarjetas vivas de hilos lanzados** (`crates/native-code-gpui/src/transcript.rs`,
+  `monos/cards.rs`, `shell/monos.rs`, `crates/native-code-core/src/mono/work.rs`):
+  `sessions.start` (CLI `native-code app`, shell o herramienta MCP
+  `native_code_app`) y `sessions.send` se reconocen con
+  `mono::work::app_session_receipts`; `transcript::run_launches` deduplica
+  sesión lanzada por turno y sustituye el recibo por una tarjeta
+  `Body::Launch` (`cards::launch`) con cabecera «<Bot> started a thread»,
+  título, proyecto, modelo/harness, estado y tiempo. Mientras la sesión está
+  `working` pinta punto pulsante/spinner (estático con reduced-motion) y
+  contador que avanza con un ticker de 1 s (`sync_launch_ticker`); al terminar
+  muestra tick verde y duración; si falla, estado/error rojo. `LaunchView` se
+  deriva de la sesión viva (`launch_view_for`/`launch_views`/
+  `session_launch_views`), de su resumen persistido y de
+  `Mono::Launch { started_at, completed_at, failed, error }` para sobrevivir
+  recargas (`Monos::refresh_cards`, `apply_launch_views`,
+  `Shell::refresh_launch_cards_for` y `mono_track_sessions`, que recarga los
+  resúmenes ocultos al abrir el chat); `TranscriptView::set_launches` ignora
+  actualizaciones idénticas (dedupe sin rebuild/notify). Clic o `Enter`/`Space`
+  emite `CardAction { type: "session", sessionId }`: en un chat de Bot abre la
+  vista de sesión del Bot y en el shell abre el hilo lanzado. Funciona igual
+  en hilos de Bots y en transcripts normales/paneles que reutilizan
+  `TranscriptView`.
+- El layout clásico mantiene su sidebar por proyecto (`prepare_classic_sidebar_list`,
+  `sidebar_session_ids`, `classic_session_card_at_depth`) con sus Pinned,
+  Folders, colapso, renombrado en línea, arrastre a carpetas/paneles y la
+  opción Compact view (`Workspace::compact_session_cards`, que ahora también
+  compacta las tarjetas clásicas); la paridad móvil no se toca. El layout
+  Focused ya no lista hilos en el sidebar: `sidebar_navigation_ids` conserva
+  el stepping de teclado sobre los proyectos visibles (respetando proyectos
+  colapsados y carpetas) y `ProjectsThreads` cubre la navegación completa por
+  proyectos.
 
 ## Sidebar derecho y hub de herramientas
 

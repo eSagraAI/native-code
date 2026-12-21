@@ -42,8 +42,13 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "diary.add" => "text",
         "monos.list" => "includeArchived",
         "monos.read" | "monos.archive" | "monos.restore" => "id",
-        "monos.create" => "name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
-        "monos.update" => "id name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions",
+        "monos.create" => "name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions pinned category",
+        "monos.update" => "id name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions pinned category",
+        "monos.categories.list" => "",
+        "monos.categories.create" => "name",
+        "monos.categories.rename" => "id name newName",
+        "monos.categories.delete" => "id name",
+        "monos.categories.reorder" => "order",
         "monos.send" => "id name text threadId",
         _ => return Err("Unknown app action. Run app help".into()),
     };
@@ -62,6 +67,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "showStartedSessionsInSidebar",
             "useSidebarFolders",
             "pin",
+            "pinned",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -109,6 +115,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "showStartedSessionsInSidebar",
             "useSidebarFolders",
             "pin",
+            "pinned",
+            "category",
+            "order",
             "before",
             "limit",
             "offset",
@@ -144,6 +153,23 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err("projects must be an array of up to 20 project paths".into());
         }
+        if key == "category"
+            && !value.is_null()
+            && value.as_str().is_none_or(|target| target.len() > 256)
+        {
+            return Err("category must be null or a category id or name".into());
+        }
+        if key == "order"
+            && value.as_array().is_none_or(|items| {
+                items.len() > crate::mono::MAX_CATEGORIES
+                    || items.iter().any(|item| {
+                        item.as_str()
+                            .is_none_or(|name| name.trim().is_empty() || name.len() > 256)
+                    })
+            })
+        {
+            return Err("order must be an array of category ids or names".into());
+        }
         if key == "subsessions"
             && !value.is_null()
             && value.as_object().is_none_or(|object| {
@@ -166,6 +192,58 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if name.as_str().is_none_or(|s| s.chars().count() > 40) {
             return Err("name must be at most 40 characters".into());
         }
+    }
+    if let Some(new_name) = input.get("newName") {
+        let valid = new_name.as_str().is_some_and(|name| {
+            let trimmed = name.trim();
+            !trimmed.is_empty() && trimmed.chars().count() <= crate::mono::MAX_CATEGORY_NAME_CHARS
+        });
+        if !valid {
+            return Err(format!(
+                "newName must contain 1–{} characters",
+                crate::mono::MAX_CATEGORY_NAME_CHARS
+            ));
+        }
+    }
+    if action == "monos.categories.create"
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("monos.categories.create needs a category name".into());
+    }
+    if action == "monos.categories.rename"
+        && input
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("monos.categories.rename needs id or name".into());
+    }
+    if action == "monos.categories.rename"
+        && input
+            .get("newName")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("monos.categories.rename needs newName".into());
+    }
+    if action == "monos.categories.delete"
+        && input
+            .get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("monos.categories.delete needs id or name".into());
     }
     if let Some(role) = input.get("role") {
         if role
@@ -401,6 +479,43 @@ mod tests {
         assert!(validate("monos.archive", &json!({"id": 12})).is_err());
         assert!(validate("monos.update", &json!({"id": "m1", "archived": true})).is_err());
         assert!(validate("monos.list", &json!({"includeArchived": "yes"})).is_err());
+        assert!(validate(
+            "monos.update",
+            &json!({"id": "m1", "pinned": true, "category": "Personal"})
+        )
+        .is_ok());
+        assert!(validate("monos.update", &json!({"id": "m1", "pinned": "yes"})).is_err());
+        assert!(validate("monos.update", &json!({"id": "m1", "category": 4})).is_err());
+        assert!(validate("monos.update", &json!({"id": "m1", "category": null})).is_ok());
+        assert!(validate("monos.categories.list", &json!({})).is_ok());
+        assert!(validate("monos.categories.create", &json!({"name": "Personal"})).is_ok());
+        assert!(validate("monos.categories.create", &json!({})).is_err());
+        assert!(validate("monos.categories.create", &json!({"name": "  "})).is_err());
+        assert!(validate(
+            "monos.categories.rename",
+            &json!({"id": "c1", "newName": "Projects"})
+        )
+        .is_ok());
+        assert!(validate(
+            "monos.categories.rename",
+            &json!({"name": "Personal", "newName": "Projects"})
+        )
+        .is_ok());
+        assert!(validate("monos.categories.rename", &json!({"id": "c1"})).is_err());
+        assert!(validate(
+            "monos.categories.rename",
+            &json!({"id": "c1", "newName": " "})
+        )
+        .is_err());
+        assert!(validate("monos.categories.delete", &json!({"name": "Personal"})).is_ok());
+        assert!(validate("monos.categories.delete", &json!({})).is_err());
+        assert!(validate(
+            "monos.categories.reorder",
+            &json!({"order": ["Projects", "Personal"]})
+        )
+        .is_ok());
+        assert!(validate("monos.categories.reorder", &json!({"order": "Projects"})).is_err());
+        assert!(validate("monos.categories.reorder", &json!({"order": [1, 2]})).is_err());
         assert!(validate(
             "monos.send",
             &json!({"name": "Correo", "text": "Revisa el PR"})

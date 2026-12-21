@@ -47,6 +47,73 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   preferencia marcada y CTA de Marketplace), estado vacío del sidebar con CTA
   de nuevo hilo/limpiar búsqueda, foco de Settings y de confirmaciones con
   Tab/Enter, y listado real de atajos en Settings → Keybindings.
+- **Bots: fijados y categorías** (`crates/native-code-core/src/mono.rs`,
+  `mono/api.rs`, `store/monos.rs`, `external_bridge.rs`,
+  `crates/native-code-gpui/src/monos/categories.rs`, `monos/mod.rs`,
+  `monos/panels.rs`, `monos/host.rs`, `monos/external.rs`):
+  - `Mono.pinned` y `Mono.category` persistentes junto a categorías ordenadas
+    (`Roster.categories`, con nombre y colapso), con migración/normalización
+    compatible con rosters existentes (sin `pinned`/`category` o con
+    referencias huérfanas).
+  - `monos.update`/`monos.create` aceptan `pinned` y `category` (id/nombre o
+    `null`), `monos.list`/`monos.read` los exponen y se añaden
+    `monos.categories.list/create/rename/delete/reorder` (también disponibles
+    como `bots.categories.*` en la API externa/CLI); Leader sigue usando las
+    acciones existentes sin cambios de contrato.
+  - Sidebar de Bots con sección **Pinned** arriba, cabeceras de categoría
+    colapsables con contador (colapso persistido) y **Uncategorized** al final
+    cuando existen categorías; menú contextual de Bot con Fijar/Quitar fijado,
+    Mover a categoría ▸ (incluida Nueva categoría…), Renombrar/Eliminar
+    categoría, perfil, fondo, archivar/restaurar y eliminar. Pin visible,
+    acciones al hover, navegación por teclado (`Enter`/`Space`/`P`/`F10`) y
+    menú de categoría con renombrar/reordenar/eliminar.
+- **Sidebar de Bots pulido y destino Projects & threads**
+  (`crates/native-code-gpui/src/monos/mod.rs`,
+  `preview_text.rs`, `projects_threads.rs`, `shell/app_views.rs`,
+  `shell/icon_rail.rs`, `shell/sidebar_list.rs`, `shell/project_rail.rs`,
+  `shell/title_tabs.rs`, `shell/quick_open.rs`, `app_menu.rs`,
+  `settings/keymap.rs`, `workspace.rs`):
+  - La columna Focused queda centrada en Bots: avatar Bloub de 38 px, nombre
+    semibold, segunda línea con rol/categoría/snippet limpio de la última
+    conversación (markdown crudo recortado por `preview_text::plain_preview`,
+    truncado con elipsis), hora/fecha relativa, punto de trabajo/no leídos,
+    pin visible y acciones de pin/opciones al hover; se elimina la sección
+    Projects & threads de la columna y los hilos de un Bot siguen abriéndose
+    en su chat.
+  - Nuevo destino de primer nivel **Projects & threads** (`AppView::Projects`)
+    en el rail de iconos (tooltip y atajo `Ctrl/Cmd+Shift+T`), menú View,
+    command palette, navegación clásica y rail compacto: búsqueda, filtros
+    Todos/En marcha/Con cambios/Archivados, tarjetas por proyecto con contador
+    e hilos con estado, modelo/harness, rama/worktree, última actividad y
+    snippet; abrir hilo, nuevo hilo en el proyecto, menú de proyecto y
+    proyectos colapsables persistidos. Rejilla de dos columnas que pasa a una
+    en ventanas estrechas, estados vacíos accionables y accesibilidad por
+    teclado.
+  - El layout clásico conserva su sidebar de sesiones con Pinned/Folders,
+    renombrado en línea, arrastre y Compact view (que ahora también compacta
+    las tarjetas clásicas); la paridad móvil no se toca.
+- **Tarjeta viva de hilo lanzado** (`crates/native-code-gpui/src/transcript.rs`,
+  `monos/cards.rs`, `shell/monos.rs`, `conversation/mono.rs`,
+  `crates/native-code-core/src/mono/work.rs`, `mono.rs`):
+  - Los recibos de `sessions.start`/`sessions.send` (CLI `native-code app`,
+    shell o herramienta MCP `native_code_app`) se convierten en una tarjeta
+    rica en el transcript del chat llamante: «<Bot> started a thread», título,
+    proyecto, modelo/harness y fila de estado con punto pulsante/spinner y
+    tiempo transcurrido mientras está `working`; al terminar muestra tick
+    verde y duración; si falla, estado y error. Clic o `Enter`/`Space` abre el
+    hilo; en un chat de Bot navega a su vista de sesión y en el shell abre la
+    sesión lanzada.
+  - El estado se deriva de la sesión viva y de los metadatos persistidos del
+    lanzamiento (`started_at`/`completed_at`/`failed`/`error`) y se refresca
+    con los eventos de sesión, deduplicando actualizaciones idénticas y
+    recargando resúmenes ocultos al abrir el chat para sobrevivir reinicios.
+    Respeta reduced-motion (sin pulsación animada, manteniendo el contador),
+    ambos temas monocromos y accesibilidad.
+- **Tests y documentación**: tests deterministas nuevos/actualizados en core
+  (`mono::tests`, `mono::api`, `mono::work`, `external_bridge`) y GPUI
+  (`monos::tests`, `transcript`, `shell::projects_view_tests`,
+  `shell::icon_rail_tests`, `shell::session_groups`, `shell::sidebar_list`,
+  `shell::tests`); docs `ARCHITECTURE.md`, `VERIFICATION.md` y `CHANGELOG.md`.
 
 ### Corregido
 

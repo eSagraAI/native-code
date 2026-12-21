@@ -117,6 +117,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Toggle Session Sidebar", ToggleRightPanel),
             MenuItem::action("Toggle Layout", ToggleLayout),
             MenuItem::action("Toggle Workspace Style", ToggleWorkspaceStyle),
+            MenuItem::action("Projects & threads", OpenProjects),
             MenuItem::action("Inbox", OpenInbox),
             MenuItem::action("Email", OpenEmail),
             MenuItem::action("To-dos", OpenTodos),

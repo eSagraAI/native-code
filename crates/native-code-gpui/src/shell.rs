@@ -62,6 +62,8 @@ use terminal_panes::terminal_drag_ghost;
 pub(crate) use top_dock::bot_state_color;
 // Shared with the Bot profile's state line.
 pub(crate) use top_dock::bot_word;
+#[cfg(test)]
+mod projects_view_tests;
 mod title_tabs;
 #[cfg(test)]
 mod todos_tests;
@@ -162,6 +164,7 @@ actions!(
         OpenEmail,
         OpenTodos,
         OpenMarketplace,
+        OpenProjects,
         CheckForUpdates,
         MinimizeWindow,
         ZoomWindow,
@@ -239,6 +242,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-shift-p"), OpenCommandPalette, context),
         KeyBinding::new(&format!("{modifier}-,"), OpenSettings, context),
         KeyBinding::new(&format!("{modifier}-shift-m"), OpenMarketplace, context),
+        KeyBinding::new(&format!("{modifier}-shift-t"), OpenProjects, context),
         KeyBinding::new(&format!("{modifier}-w"), CloseTab, context),
         KeyBinding::new(&format!("{modifier}-shift-w"), CloseAllTabs, context),
         KeyBinding::new(
@@ -774,6 +778,7 @@ pub(crate) struct Shell {
     email: Option<Entity<crate::email::Email>>,
     automations: Option<Entity<crate::automations::Automations>>,
     marketplace: Option<Entity<crate::marketplace::Marketplace>>,
+    projects_view: Option<Entity<crate::projects_threads::ProjectsThreads>>,
     active_app_view: Option<app_views::AppView>,
     app_view_events: Vec<Subscription>,
     automation_state: automation_runs::State,
@@ -1240,6 +1245,7 @@ impl Shell {
             email: None,
             automations: None,
             marketplace: None,
+            projects_view: None,
             active_app_view: None,
             app_view_events: Vec::new(),
             automation_state: Default::default(),
@@ -1625,6 +1631,7 @@ impl Shell {
                 this.update_chat_visibility(cx);
                 this.sync_right_panel(cx);
                 this.invalidate_chrome(cx);
+                this.refresh_launch_cards_for(id, cx);
                 cx.notify();
             }));
         self.observations
@@ -1833,12 +1840,13 @@ impl Shell {
         self.sidebar_list.invalidate_structure();
         self.sidebar_frame.update(cx, |_, cx| cx.notify());
     }
-    fn invalidate_chrome(&self, cx: &mut Context<Self>) {
+    fn invalidate_chrome(&mut self, cx: &mut Context<Self>) {
         self.notify_sidebar(cx);
         self.tabs_frame.update(cx, |_, cx| cx.notify());
         if self.workspace.classic_layout {
             self.projects_frame.update(cx, |_, cx| cx.notify());
         }
+        self.refresh_projects_view(cx);
     }
     fn reveal_active_tab(&self, cx: &App) {
         if self.workspace.classic_layout {
@@ -7411,15 +7419,32 @@ impl Shell {
     fn sidebar_session_ids(&self, cx: &App) -> Vec<i64> {
         self.sidebar_project_ids(&self.workspace.project, cx)
     }
-    /// One project's sessions as the sidebar lists them. The unified
-    /// navigation calls this for every project, so all threads stay visible
-    /// at once; each project keeps its own selected-worktree scope.
+    /// One project's sessions as the classic sidebar lists them. The unified
+    /// sidebar no longer lists projects or threads; the Projects & threads
+    /// view reads [`Shell::project_thread_ids`] instead.
     fn sidebar_project_ids(&self, project: &str, cx: &App) -> Vec<i64> {
         let start = self
             .workspace
             .session_filters
             .time
             .start(native_code_core::time::now_ms());
+        let mut ids: Vec<_> = self
+            .project_thread_ids(project, cx)
+            .into_iter()
+            .filter(|id| {
+                self.filter_session(*id, start, cx)
+                    && (self.query.is_empty() || self.classic_session_matches_query(*id, cx))
+            })
+            .collect();
+        ids.sort_by_key(|id| {
+            std::cmp::Reverse((self.session_metadata(*id, cx).summary.updated_at, *id))
+        });
+        ids
+    }
+
+    /// Every listable thread of one project, newest first, including archived
+    /// ones. Shared by classic navigation and the Projects & threads view.
+    pub(super) fn project_thread_ids(&self, project: &str, cx: &App) -> Vec<i64> {
         // No selected worktree means the whole project, as in the desktop
         // sidebar. Tab restoration still uses the stricter execution scope.
         let listable = |id: i64| {
@@ -7444,53 +7469,26 @@ impl Shell {
             .iter()
             .copied()
             .filter(|id| {
-                let s = self.session_metadata(*id, cx);
                 listable(*id)
                     && (!self.sidebar_hidden_sessions.contains(id)
                         || self
                             .started_by
                             .get(id)
                             .is_some_and(|caller| shown.contains(caller)))
-                    && self.filter_session(*id, start, cx)
-                    && (self.query.is_empty()
-                        || if self.workspace.classic_layout {
-                            self.classic_session_matches_query(*id, cx)
-                        } else {
-                            format!("{} {}", s.summary.title, s.summary.provider)
-                                .to_lowercase()
-                                .contains(&self.query)
-                        })
             })
             .collect();
-        // The unified column's Unread tab: only threads whose last turn
-        // finished while they were not being watched. Keyboard stepping
-        // reads this same list, so it follows the tab automatically.
-        if self.workspace.sidebar_unread_only && !self.workspace.classic_layout {
-            ids.retain(|id| self.unseen_finished.contains(id));
-        }
         ids.sort_by_key(|id| {
             std::cmp::Reverse((self.session_metadata(*id, cx).summary.updated_at, *id))
         });
         ids
     }
 
-    /// Threads with an unseen finished turn plus Bots with unseen replies,
-    /// across every visible project: the Unread tab's badge. Whether the tab
-    /// is active or not, the count is the same unread set.
+    /// Bots with unseen replies: the unified column's Unread badge. Threads
+    /// from projects live in the Projects & threads destination.
     fn sidebar_unread_count(&self, cx: &App) -> usize {
-        let mut count = 0;
-        for path in self.unified_project_order() {
-            for id in self.sidebar_project_ids(&path, cx) {
-                if self.unseen_finished.contains(&id) {
-                    count += 1;
-                }
-            }
-        }
-        count
-            + self
-                .monos
-                .as_ref()
-                .map_or(0, |monos| monos.read(cx).unread_count(cx))
+        self.monos
+            .as_ref()
+            .map_or(0, |monos| monos.read(cx).unread_count(cx))
     }
     /// `Session: Previous/Next` opens the sidebar's neighbour of the active
     /// session; `in_tab` swaps it into the current tab instead.
@@ -9432,6 +9430,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenMarketplace, window, cx| {
                 this.open_marketplace(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &OpenProjects, window, cx| this.open_projects(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
                 this.notification_state
                     .updater
@@ -9943,6 +9944,9 @@ mod tests {
         let (window, a, b) = window(cx);
         window
             .update(cx, |shell, _, cx| {
+                // Sessions live in the original layout's sidebar; the Focused
+                // column is Bots-only and Projects & threads owns the rest.
+                shell.workspace.classic_layout = true;
                 shell.sessions[&a].update(cx, |session, _| {
                     session.summary.cwd = "/work/native-code".into();
                     session.summary.has_messages = true;
@@ -10087,12 +10091,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sidebar_rows_have_a_gap_and_preview_survives_crossing_into_the_card(
-        cx: &mut TestAppContext,
-    ) {
+    fn classic_sidebar_rows_keep_their_gap_and_hover_reveals_archive(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (window, a, b) = window(cx);
+        assert_eq!((a, b), (1, 2));
         window
             .update(cx, |shell, _, cx| {
+                shell.workspace.classic_layout = true;
                 shell.sessions[&a].update(cx, |session, _| {
                     session.summary.cwd = "/work/native-code".into();
                     session.summary.has_messages = true;
@@ -10101,76 +10106,30 @@ mod tests {
                 shell.invalidate_chrome(cx);
             })
             .unwrap();
+        cx.run_until_parked();
         cx.refresh().unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let first = visual
-            .debug_bounds(Box::leak(format!("sidebar-session-{b}").into_boxed_str()))
-            .unwrap();
-        let second = visual
-            .debug_bounds(Box::leak(format!("sidebar-session-{a}").into_boxed_str()))
-            .unwrap();
-        assert_eq!(first.size.height, px(32.));
+        let first = visual.debug_bounds("sidebar-session-2").unwrap();
+        let second = visual.debug_bounds("sidebar-session-1").unwrap();
+        assert!(first.size.height > px(40.));
         assert_eq!(
             second.top() - first.bottom(),
-            px(1.),
-            "rows retain their 1px gap"
+            px(2.),
+            "classic rows keep the 2px gap between session cards"
         );
-        let move_to = |position, cx: &mut TestAppContext| {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.simulate_mouse_move(position, cx)
-            })
-            .unwrap();
-            cx.run_until_parked();
-            cx.refresh().unwrap();
-        };
-        move_to(first.origin + gpui::point(px(20.), px(16.)), cx);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(130));
-        cx.run_until_parked();
-        cx.refresh().unwrap();
-        let (first, surface) = window
-            .update(cx, |shell, _, _| {
-                let preview = shell
-                    .session_preview
-                    .as_ref()
-                    .expect("hover opens a preview");
-                assert_eq!(preview.id, b);
-                (
-                    preview.anchor.get().unwrap(),
-                    preview.surface.get().unwrap(),
-                )
-            })
-            .unwrap();
-        // The close timer lets the pointer cross the 8px gap into the preview.
-        move_to(
-            gpui::point(first.right() + px(4.), first.top() + px(16.)),
-            cx,
+        visual.simulate_mouse_move(first.center(), None, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(
+            visual.debug_bounds("archive-session-2").is_some(),
+            "hovering a classic row reveals its archive action"
         );
-        move_to(surface.center(), cx);
         window
-            .update(cx, |shell, _, _| {
-                assert!(shell.session_preview.is_some());
-                assert!(
-                    shell.preview_close.is_none(),
-                    "entering the card cancels the close timer"
-                );
-            })
-            .unwrap();
-        move_to(second.origin + gpui::point(px(20.), px(16.)), cx);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(130));
-        cx.run_until_parked();
-        cx.refresh().unwrap();
-        window
-            .update(cx, |shell, window, cx| {
-                let preview = shell.session_preview.as_ref().unwrap();
-                assert_eq!(preview.id, a, "another row replaces the old preview");
-                assert_eq!(preview.anchor.get().unwrap().top() - first.bottom(), px(1.));
-                shell.open(a, window, cx);
+            .read_with(visual, |shell, _| {
                 assert!(
                     shell.session_preview.is_none(),
-                    "selection dismisses the card"
-                );
+                    "classic cards carry details inline"
+                )
             })
             .unwrap();
     }
@@ -12168,14 +12127,20 @@ mod tests {
         use std::time::Duration;
         let (window, _, active) = window(cx);
         window
-            .update(cx, |shell, _, cx| {
+            .update(cx, |shell, window, cx| {
                 shell.sessions[&active].update(cx, |session, _| {
                     session.summary.has_messages = true;
                 });
+                // An active Bot card is the selected row in the Focused
+                // column; its 60px card background follows the sidebar fade.
+                shell
+                    .mono_manager()
+                    .update(cx, |m, cx| m.create(window, cx));
                 shell.invalidate_chrome(cx);
                 cx.notify();
             })
             .unwrap();
+        cx.run_until_parked();
         cx.update_window(window.into(), |_, w, cx| {
             w.simulate_next_frame(cx);
             w.draw(cx).clear(cx);
@@ -12187,14 +12152,14 @@ mod tests {
                     .into_iter()
                     .find(|q| {
                         q.background == content(0.1).into()
-                            && q.bounds.size.height.0 == 32. * w.scale_factor()
+                            && q.bounds.size.height.0 == 60. * w.scale_factor()
                             && q.bounds.size.width.0
                                 > shell.workspace.sidebar_width / 2. * w.scale_factor()
                             && q.bounds.right().0
                                 < (icon_rail::ICON_RAIL_WIDTH + shell.workspace.sidebar_width)
                                     * w.scale_factor()
                     })
-                    .expect("selected session has a painted background")
+                    .expect("selected Bot card has a painted background")
                     .bounds
             })
             .unwrap();
@@ -13077,6 +13042,8 @@ mod tests {
         });
         window
             .update(cx, |shell, w, cx| {
+                // The sidebar drag source is the classic session list.
+                shell.workspace.classic_layout = true;
                 shell.sessions[&b].update(cx, |chat, _| chat.summary.has_messages = true);
                 shell.open(b, w, cx);
                 shell.focus_active(w, cx);

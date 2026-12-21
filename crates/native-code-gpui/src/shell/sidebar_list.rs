@@ -8,28 +8,8 @@ use std::cell::{Cell, RefCell};
 enum Row {
     MonosHeading,
     Monos,
-    ProjectsHeading {
-        count: usize,
-    },
-    ProjectGroup {
-        path: String,
-        count: usize,
-        running: bool,
-    },
-    Pinned,
-    Folders,
     Group(Entry),
-    Gap,
-    Heading {
-        label: &'static str,
-        first: bool,
-    },
     Session(i64),
-    GroupedSession {
-        id: i64,
-        first: bool,
-        last: bool,
-    },
     ClassicGroupMember {
         entry: Entry,
         id: i64,
@@ -127,19 +107,6 @@ impl SidebarList {
         self.rows = rows;
         // Navigation and the Mono overview can change height independently.
         self.state.remeasure_items(0..self.rows.len().min(2));
-    }
-}
-
-fn age_label(updated_at: u64, now: u64) -> &'static str {
-    let today = chrono::DateTime::from_timestamp_millis(now.min(i64::MAX as u64) as i64)
-        .map(|t| t.with_timezone(&chrono::Local).date_naive());
-    let day = chrono::DateTime::from_timestamp_millis(updated_at.min(i64::MAX as u64) as i64)
-        .map(|t| t.with_timezone(&chrono::Local).date_naive());
-    match today.zip(day).map(|(today, day)| (today - day).num_days()) {
-        Some(days) if days <= 0 => "Today",
-        Some(1) => "Yesterday",
-        Some(2..=6) => "Last 7 days",
-        _ => "Older",
     }
 }
 
@@ -256,20 +223,9 @@ impl Shell {
                 self.retain_sidebar_bounds(&ids, &entries);
                 self.prepare_classic_sidebar_list(&entries);
             } else {
-                // The unified navigation lists every project with its
-                // threads, so all of them feed the rails and the bounds.
-                let projects = self.unified_project_entries(cx);
-                let ids: Vec<i64> = projects
-                    .iter()
-                    .flat_map(|(_, ids, _)| ids.iter().copied())
-                    .collect();
-                self.sync_rails(&ids, cx);
-                let entries: Vec<Entry> = projects
-                    .iter()
-                    .flat_map(|(_, _, entries)| entries.iter().cloned())
-                    .collect();
-                self.retain_sidebar_bounds(&ids, &entries);
-                self.prepare_unified_sidebar_list(&projects, cx);
+                // The Bots column owns the unified sidebar now; Projects &
+                // threads lives in its own first-level destination.
+                self.prepare_unified_sidebar_list();
             }
         }
         self.sync_sidebar_list_visibility();
@@ -296,19 +252,6 @@ impl Shell {
         }
     }
 
-    /// Every visible project with its listable sessions and grouped entries,
-    /// in the order the unified sidebar shows them.
-    fn unified_project_entries(&self, cx: &App) -> Vec<(String, Vec<i64>, Vec<Entry>)> {
-        self.unified_project_order()
-            .into_iter()
-            .map(|path| {
-                let ids = self.sidebar_project_ids(&path, cx);
-                let entries = self.session_entries_for(&path, &ids, cx);
-                (path, ids, entries)
-            })
-            .collect()
-    }
-
     fn sidebar_scope(&self) -> String {
         // The unified navigation lists every project, so its scope follows
         // the visible project order instead of only the active project.
@@ -331,130 +274,17 @@ impl Shell {
         )
     }
 
-    /// The unified navigation: the global Bots section, then every project
-    /// as a collapsible group with its own folders, pins and dated threads,
-    /// all visible at once without entering a project.
-    fn prepare_unified_sidebar_list(
-        &mut self,
-        projects: &[(String, Vec<i64>, Vec<Entry>)],
-        cx: &App,
-    ) {
+    /// The unified sidebar is the Bots column: one global roster grouped by
+    /// pinned state, categories and Uncategorized. Projects & threads is a
+    /// first-level destination of its own.
+    fn prepare_unified_sidebar_list(&mut self) {
         let searching = !self.query.is_empty();
-        let unread_only = self.workspace.sidebar_unread_only;
-        let now = native_code_core::time::now_ms();
-        // The app's destinations live in the icon rail and the column header;
-        // the list itself is the Bots section and every project with its
-        // threads.
         let mut rows = Vec::new();
         if self.workspace.preferences.monos {
             rows.push(Row::MonosHeading);
             if !self.workspace.sidebar_bots_collapsed || searching {
                 rows.push(Row::Monos);
             }
-        }
-        let project_count = projects
-            .iter()
-            .filter(|(_, ids, _)| !unread_only || !ids.is_empty())
-            .count();
-        rows.push(Row::ProjectsHeading {
-            count: project_count,
-        });
-        // The whole section collapses under its heading, staying secondary
-        // to the Bots above it; searching always expands it so a query
-        // never hides a match.
-        let expanded = !self.workspace.sidebar_projects_collapsed || searching;
-        let visible: &[(String, Vec<i64>, Vec<Entry>)] = if expanded { projects } else { &[] };
-        let mut first = true;
-        for (path, ids, entries) in visible {
-            // The Unread tab hides projects with nothing unread to show.
-            if unread_only && ids.is_empty() {
-                continue;
-            }
-            let collapsed = self.workspace.sidebar_collapsed_projects.contains(path);
-            let running = ids.iter().any(|id| self.session_metadata(*id, cx).busy);
-            rows.push(Row::ProjectGroup {
-                path: path.clone(),
-                count: ids.len(),
-                running,
-            });
-            if collapsed && !searching {
-                continue;
-            }
-            let groups = self.groups.get(path).cloned().unwrap_or_default();
-            let mut folders = false;
-            for entry in entries {
-                let (members, collapsed) = match entry {
-                    Entry::Pinned { sessions } => {
-                        // Pins sit between the folders and the dated sessions,
-                        // as ordinary cards under a plain label.
-                        if folders {
-                            rows.push(Row::Gap);
-                            folders = false;
-                        }
-                        rows.push(Row::Pinned);
-                        rows.extend(
-                            sessions
-                                .iter()
-                                .filter(|id| !self.rails.children.contains(id))
-                                .map(|id| Row::Session(*id)),
-                        );
-                        rows.push(Row::Gap);
-                        continue;
-                    }
-                    Entry::Reminders {
-                        sessions,
-                        collapsed,
-                    } => (sessions, *collapsed),
-                    Entry::Folder { id, sessions } => {
-                        (sessions, groups.folder(id).is_some_and(|g| g.collapsed))
-                    }
-                    Entry::Session(_) => continue,
-                };
-                if !folders {
-                    rows.push(Row::Folders);
-                    folders = true;
-                }
-                rows.push(Row::Group(entry.clone()));
-                if !collapsed || searching {
-                    let members: Vec<_> = members
-                        .iter()
-                        .copied()
-                        .filter(|id| !self.rails.children.contains(id))
-                        .collect();
-                    rows.extend(
-                        members
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, id)| Row::GroupedSession {
-                                id: *id,
-                                first: ix == 0,
-                                last: ix + 1 == members.len(),
-                            }),
-                    );
-                }
-            }
-            if folders {
-                rows.push(Row::Gap);
-            }
-            let mut previous = None;
-            for entry in entries {
-                let Entry::Session(id) = entry else {
-                    continue;
-                };
-                if self.rails.children.contains(id) {
-                    continue;
-                }
-                let label = age_label(self.session_metadata(*id, cx).summary.updated_at, now);
-                if previous != Some(label) {
-                    rows.push(Row::Heading { label, first });
-                    previous = Some(label);
-                    first = false;
-                }
-                rows.push(Row::Session(*id));
-            }
-        }
-        if expanded && projects.iter().all(|(_, ids, _)| ids.is_empty()) {
-            rows.push(Row::Empty);
         }
         self.sidebar_list.update(self.sidebar_scope(), rows);
     }
@@ -517,11 +347,8 @@ impl Shell {
         // Open rails have variable height. Remeasure only materialized rows,
         // rather than scanning every session in the project every frame.
         for ix in self.sidebar_list.visible_rows.borrow_mut().drain(..) {
-            if let Some(
-                Row::Session(id)
-                | Row::GroupedSession { id, .. }
-                | Row::ClassicGroupMember { id, .. },
-            ) = self.sidebar_list.rows.get(ix)
+            if let Some(Row::Session(id) | Row::ClassicGroupMember { id, .. }) =
+                self.sidebar_list.rows.get(ix)
                 && (self.rails.started.contains_key(id)
                     || self.orchestration_summaries.contains_key(id))
             {
@@ -583,16 +410,6 @@ impl Shell {
                     })
                     .unwrap_or_else(|| div().into_any());
             }
-            Row::ProjectsHeading { count } => return self.sidebar_projects_heading(count, cx),
-            Row::ProjectGroup {
-                path,
-                count,
-                running,
-            } => {
-                return self.sidebar_project_group_row(&path, count, running, cx);
-            }
-            Row::Pinned => section_label("Pinned").into_any(),
-            Row::Folders => section_label("Folders").into_any(),
             Row::Group(entry) => {
                 if let Entry::Folder { id, .. } = &entry
                     && let Some(anchor) = self.folder_bounds.get(id)
@@ -601,22 +418,7 @@ impl Shell {
                 }
                 self.sidebar_group_header(&entry, cx)
             }
-            Row::Gap => return div().h(px(12.)).into_any(),
-            Row::Heading { label, first } => {
-                section_label(label).when(!first, |d| d.mt_3()).into_any()
-            }
             Row::Session(id) => self.session_card(id, cx),
-            Row::GroupedSession { id, first, last } => {
-                return div()
-                    .px_2()
-                    .child(
-                        div()
-                            .ml(px(10.))
-                            .when(first, |d| d.pt_1())
-                            .child(rails::step(last, self.nested_session_card(id, cx))),
-                    )
-                    .into_any();
-            }
             Row::ClassicGroupMember {
                 entry,
                 id,
@@ -1146,246 +948,11 @@ impl Shell {
             )
             .into_any()
     }
-
-    /// The unified sidebar's Projects & threads heading: a collapse toggle
-    /// with the project count, plus the add-project action and the session
-    /// filter on the section rows' trailing axis. The section stays
-    /// secondary to the Bots above it; searching always expands it.
-    fn sidebar_projects_heading(&mut self, count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let collapsed = self.workspace.sidebar_projects_collapsed;
-        div()
-            .id("sidebar-projects-heading")
-            .debug_selector(|| "sidebar-projects-heading".into())
-            .px_2()
-            .pb_px()
-            .child(
-                div()
-                    .id("sidebar-projects-heading-row")
-                    .role(Role::Button)
-                    .aria_label("Projects & threads")
-                    .aria_expanded(!collapsed)
-                    .cursor_pointer()
-                    .h(px(28.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(0.5))
-                    .hover(|s| s.text_color(content(0.8)))
-                    .child(icon(
-                        if collapsed {
-                            "chevron-right"
-                        } else {
-                            "chevron-down"
-                        },
-                        14.,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child("Projects & threads"),
-                    )
-                    .when(count > 0, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(content(0.35))
-                                .child(count.to_string()),
-                        )
-                    })
-                    .child(
-                        icon_button("sidebar-add-project", "Open project", "plus")
-                            .debug_selector(|| "sidebar-add-project".into())
-                            .size(px(20.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open_project(cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("sidebar-projects-filter-slot")
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(self.sidebar_filter_button(cx)),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.workspace.sidebar_projects_collapsed =
-                            !this.workspace.sidebar_projects_collapsed;
-                        this.persist(cx);
-                        cx.notify();
-                    })),
-            )
-            .into_any()
-    }
-
-    /// One project's group header in the unified sidebar: collapse toggle,
-    /// identity, branch, running state, thread count and the project
-    /// actions, with no modal project selector in between.
-    fn sidebar_project_group_row(
-        &mut self,
-        path: &str,
-        count: usize,
-        running: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let searching = !self.query.is_empty();
-        let collapsed = self.workspace.sidebar_collapsed_projects.contains(path);
-        let expanded = searching || !collapsed;
-        let active = self.workspace.project == path;
-        let label = self.project_label(path);
-        let branch = self
-            .worktree_focus
-            .get(path)
-            .and_then(|focus| focus.branch.clone());
-        let toggle = path.to_owned();
-        let new_thread = path.to_owned();
-        let menu = path.to_owned();
-        div()
-            .id(SharedString::from(format!("sidebar-project-group-{path}")))
-            .debug_selector({
-                let path = path.to_owned();
-                move || format!("sidebar-project-group-{path}")
-            })
-            .px_2()
-            .pb_px()
-            .child(
-                div()
-                    .id(SharedString::from(format!("sidebar-project-row-{path}")))
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .aria_expanded(expanded)
-                    .cursor_pointer()
-                    .h(px(32.))
-                    .px_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_color(content(if active { 0.9 } else { 0.5 }))
-                    .when(expanded, |d| d.bg(content(0.05)))
-                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                    .child(
-                        icon(
-                            if expanded {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                            14.,
-                        )
-                        .text_color(content(0.45)),
-                    )
-                    .child(self.project_mark(path, 16.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(label),
-                    )
-                    .when_some(branch, |d, branch| {
-                        d.child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(content(0.45))
-                                .child(branch),
-                        )
-                    })
-                    .when(running, |d| {
-                        d.child(
-                            div()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(picked_accent())
-                                .flex_shrink_0(),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(content(0.4))
-                            .child(count.to_string()),
-                    )
-                    .child(
-                        icon_button("sidebar-project-new", "New thread", "plus")
-                            .debug_selector({
-                                let path = path.to_owned();
-                                move || format!("sidebar-project-new-{path}")
-                            })
-                            .size(px(20.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                if this.workspace.project != new_thread {
-                                    this.select_project(new_thread.clone(), window, cx);
-                                }
-                                this.new_chat(cx);
-                            })),
-                    )
-                    .child(
-                        icon_button("sidebar-project-menu", "Project actions", "more-horizontal")
-                            .debug_selector({
-                                let path = path.to_owned();
-                                move || format!("sidebar-project-menu-{path}")
-                            })
-                            .size(px(20.))
-                            .mr(px(-3.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(
-                                move |this, event: &gpui::ClickEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    let at = match event {
-                                        gpui::ClickEvent::Mouse(click) => click.up.position,
-                                        gpui::ClickEvent::Touch(touch) => touch.position,
-                                        gpui::ClickEvent::Keyboard(click) => click.bounds.center(),
-                                    };
-                                    this.open_menu(
-                                        MenuTarget::Project {
-                                            path: menu.clone(),
-                                            rail: false,
-                                        },
-                                        Anchor::Point(at),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            )),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.query.is_empty() {
-                            return;
-                        }
-                        if this.workspace.sidebar_collapsed_projects.contains(&toggle) {
-                            this.workspace.sidebar_collapsed_projects.remove(&toggle);
-                        } else {
-                            this.workspace
-                                .sidebar_collapsed_projects
-                                .insert(toggle.clone());
-                        }
-                        this.persist(cx);
-                        cx.notify();
-                    })),
-            )
-            .into_any()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use super::age_label;
-    use chrono::TimeZone;
     use gpui::TestAppContext;
 
     #[gpui::test]
@@ -1410,7 +977,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn empty_sidebar_offers_a_real_new_thread_cta(cx: &mut TestAppContext) {
+    fn empty_bots_column_offers_a_real_new_bot_cta(cx: &mut TestAppContext) {
         let store = std::sync::Arc::new(std::sync::Mutex::new(
             native_code_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
         ));
@@ -1426,18 +993,20 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let before = window
-            .read_with(visual, |shell, _| shell.order.len())
+            .read_with(visual, |shell, cx| {
+                shell.monos.as_ref().unwrap().read(cx).roster.monos.len()
+            })
             .unwrap();
         let action = visual
-            .debug_bounds("sidebar-empty-action")
-            .expect("the no-threads empty state renders a CTA");
+            .debug_bounds("new-mono")
+            .expect("the no-bots empty state renders a CTA");
         visual.simulate_click(action.center(), Default::default());
         visual.run_until_parked();
         window
-            .update(visual, |shell, _, _| {
+            .read_with(visual, |shell, cx| {
                 assert!(
-                    shell.order.len() > before,
-                    "the CTA starts a new thread instead of being decorative"
+                    shell.monos.as_ref().unwrap().read(cx).roster.monos.len() > before,
+                    "the CTA creates a Bot instead of being decorative"
                 );
             })
             .unwrap();
@@ -1445,10 +1014,10 @@ mod tests {
 
     #[gpui::test]
     fn empty_sidebar_search_clears_the_filter_from_its_cta(cx: &mut TestAppContext) {
-        let (window, a, _) = super::super::tests::window(cx);
+        let (window, _, _) = super::super::tests::window(cx);
         window
             .update(cx, |shell, _, cx| {
-                shell.query = "no-such-session".into();
+                shell.query = "no-such-bot".into();
                 shell.invalidate_chrome(cx);
                 shell.notify_sidebar(cx);
             })
@@ -1458,10 +1027,11 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let action = visual
-            .debug_bounds("sidebar-empty-action")
+            .debug_bounds("monos-empty-clear")
             .expect("the no-results empty state renders a CTA");
         visual.simulate_click(action.center(), Default::default());
         visual.run_until_parked();
+        visual.refresh().unwrap();
         window
             .update(visual, |shell, _, _cx| {
                 assert!(shell.query.is_empty(), "Clear search resets the query");
@@ -1470,11 +1040,12 @@ mod tests {
                         .sidebar_list
                         .rows
                         .iter()
-                        .any(|row| matches!(row, super::Row::Session(id) if *id == a)),
-                    "clearing the filter restores the listed threads"
+                        .any(|row| matches!(row, super::Row::Monos)),
+                    "clearing the filter restores the Bots column"
                 );
             })
             .unwrap();
+        assert!(visual.debug_bounds("new-mono").is_some());
     }
 
     #[gpui::test]
@@ -1591,11 +1162,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sidebar_options_switch_card_heights_and_persist_without_loading_history(
-        cx: &mut TestAppContext,
-    ) {
+    fn classic_session_cards_switch_between_compact_and_detailed_heights(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
         let (window, _, _) = super::super::tests::window(cx);
-        let (id, loaded) = window
+        let loaded = window
             .update(cx, |shell, _, cx| {
                 let mut summary = locked(&shell.store)
                     .unwrap()
@@ -1605,6 +1175,7 @@ mod tests {
                 summary.title =
                     "A detailed session with a long title that must stay inside its card".into();
                 let id = summary.id;
+                assert_eq!(id, 3, "the in-memory fixture has two sessions already");
                 shell.session_details.insert(
                     id,
                     native_code_core::store::MobileSessionMetadata {
@@ -1615,18 +1186,13 @@ mod tests {
                 );
                 shell.session_summaries.insert(id, summary);
                 shell.order.insert(0, id);
-                shell.notify_sidebar(cx);
-                (id, shell.sessions.len())
+                shell.workspace.classic_layout = true;
+                shell.workspace.project = "/work/native-code".into();
+                shell.invalidate_chrome(cx);
+                shell.sessions.len()
             })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let selector: &'static str = Box::leak(format!("sidebar-session-{id}").into_boxed_str());
-        let model_selector: &'static str =
-            Box::leak(format!("session-model-{id}").into_boxed_str());
-        let workspace_selector: &'static str =
-            Box::leak(format!("session-workspace-{id}").into_boxed_str());
-        let title_selector: &'static str =
-            Box::leak(format!("session-title-{id}").into_boxed_str());
         for boxy in [false, true] {
             window
                 .update(visual, |shell, _, cx| {
@@ -1635,48 +1201,61 @@ mod tests {
                 })
                 .unwrap();
             visual.run_until_parked();
-            assert_eq!(visual.debug_bounds(selector).unwrap().size.height, px(32.));
-            let options = visual.debug_bounds("sidebar-options").unwrap();
-            visual.simulate_click(options.center(), Default::default());
-            visual.run_until_parked();
-            let compact = visual
-                .debug_bounds("menu-action-compact-session-cards")
+            visual.refresh().unwrap();
+            // Compact is the default: the model header collapses while the
+            // title and workspace line stay readable.
+            assert!(visual.debug_bounds("session-model-3").is_none());
+            assert!(visual.debug_bounds("session-title-3").is_some());
+            assert!(visual.debug_bounds("session-workspace-3").is_some());
+            let compact = visual.debug_bounds("sidebar-session-3").unwrap();
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.change_sidebar_option("compact-session-cards", cx);
+                })
                 .unwrap();
-            visual.simulate_click(compact.center(), Default::default());
             visual.run_until_parked();
-            let row = visual.debug_bounds(selector).unwrap();
-            assert_eq!(row.size.height, px(60.));
-            let model = visual.debug_bounds(model_selector).unwrap();
-            let workspace = visual.debug_bounds(workspace_selector).unwrap();
-            let title = visual.debug_bounds(title_selector).unwrap();
-            assert!(row.top() <= title.top() && title.bottom() <= workspace.top());
-            assert_eq!(model.center().y, workspace.center().y);
-            assert!(workspace.right() <= model.left());
-            assert!(workspace.bottom() <= row.bottom());
+            visual.refresh().unwrap();
+            let detailed = visual.debug_bounds("sidebar-session-3").unwrap();
             assert!(
-                model.right() <= row.right()
-                    && workspace.right() <= row.right()
-                    && title.right() <= row.right()
+                detailed.size.height > compact.size.height,
+                "detailed cards with a model header are taller"
+            );
+            let model = visual.debug_bounds("session-model-3").unwrap();
+            let workspace = visual.debug_bounds("session-workspace-3").unwrap();
+            let title = visual.debug_bounds("session-title-3").unwrap();
+            assert!(detailed.top() <= model.top() && model.bottom() <= title.top());
+            assert!(title.bottom() <= workspace.top() && workspace.bottom() <= detailed.bottom());
+            assert!(
+                model.right() <= detailed.right()
+                    && workspace.right() <= detailed.right()
+                    && title.right() <= detailed.right()
             );
             window
                 .update(visual, |shell, _, _| {
                     assert_eq!(shell.sessions.len(), loaded);
-                    assert!(!shell.sessions.contains_key(&id));
+                    assert!(!shell.sessions.contains_key(&3));
                     let saved = shell.latest_state.lock().unwrap().clone();
                     let restored = Workspace::restore(Some(&saved), &[], "/work/native-code");
                     assert!(!restored.compact_session_cards);
                 })
                 .unwrap();
-            // Switches keep the popover open for more choices.
-            let compact = visual
-                .debug_bounds("menu-action-compact-session-cards")
+            window
+                .update(visual, |shell, _, cx| {
+                    shell.change_sidebar_option("compact-session-cards", cx);
+                })
                 .unwrap();
-            visual.simulate_click(compact.center(), Default::default());
             visual.run_until_parked();
-            assert_eq!(visual.debug_bounds(selector).unwrap().size.height, px(32.));
-            assert!(visual.debug_bounds(model_selector).is_none());
-            visual.simulate_click(options.center(), Default::default());
-            visual.run_until_parked();
+            visual.refresh().unwrap();
+            let compact_again = visual.debug_bounds("sidebar-session-3").unwrap();
+            assert_eq!(compact_again.size.height, compact.size.height);
+            assert!(visual.debug_bounds("session-model-3").is_none());
+            window
+                .update(visual, |shell, _, _| {
+                    let saved = shell.latest_state.lock().unwrap().clone();
+                    let restored = Workspace::restore(Some(&saved), &[], "/work/native-code");
+                    assert!(restored.compact_session_cards);
+                })
+                .unwrap();
         }
     }
 
@@ -1907,7 +1486,7 @@ mod tests {
                 shell.query.push_str("unmatched-session-query");
                 shell.refresh_sidebar_structure(cx);
                 assert_eq!(shell.sidebar_list.structural_rebuilds, rebuilds + 3);
-                assert!(shell.sidebar_list.rows.contains(&super::Row::Empty));
+                assert!(shell.sidebar_list.rows.contains(&super::Row::Monos));
             })
             .unwrap();
     }
@@ -1935,6 +1514,7 @@ mod tests {
                     shell.order.push(summary.id);
                     shell.session_summaries.insert(summary.id, summary);
                 }
+                shell.workspace.classic_layout = true;
                 shell.workspace.open(first);
                 shell.select_project("/work/many-sessions".into(), window, cx);
                 (first, last)
@@ -2031,24 +1611,5 @@ mod tests {
                 assert!(shell.session_row_bounds[&(first - 1)].get().is_none());
             })
             .unwrap();
-    }
-
-    #[test]
-    fn sidebar_dates_use_local_calendar_days_and_match_the_tauri_sections() {
-        let ms = |day, hour, minute| {
-            chrono::Local
-                .with_ymd_and_hms(2026, 10, day, hour, minute, 0)
-                .single()
-                .unwrap()
-                .timestamp_millis() as u64
-        };
-        let now = ms(20, 0, 5);
-        assert_eq!(age_label(ms(20, 0, 1), now), "Today");
-        assert_eq!(age_label(ms(19, 23, 59), now), "Yesterday");
-        assert_eq!(age_label(ms(14, 0, 0), now), "Last 7 days");
-        assert_eq!(age_label(ms(13, 23, 59), now), "Older");
-        assert_eq!(age_label(0, now), "Older");
-        // A local calendar day remains Yesterday across daylight-saving changes.
-        assert_eq!(age_label(ms(25, 0, 1), ms(26, 0, 5)), "Yesterday");
     }
 }

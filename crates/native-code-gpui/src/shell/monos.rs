@@ -107,12 +107,18 @@ impl Shell {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                let ids: Vec<i64> = found.iter().map(|summary| summary.id).collect();
                 for summary in found {
                     if this.session_summaries.contains_key(&summary.id) {
                         continue;
                     }
                     this.sidebar_hidden_sessions.insert(summary.id);
                     this.session_summaries.insert(summary.id, summary);
+                }
+                // The summaries are what let a launch card derive its state on
+                // reload; refresh right away instead of leaving it unavailable.
+                for id in ids {
+                    this.refresh_launch_cards_for(id, cx);
                 }
                 if let Some(monos) = &this.monos {
                     monos.update(cx, |_, cx| cx.notify());
@@ -123,6 +129,70 @@ impl Shell {
     }
     pub(crate) fn mono_session_entity(&self, id: i64) -> Option<Entity<Conversation>> {
         self.sessions.get(&id).cloned()
+    }
+    pub(crate) fn session_saved_model(&self, id: i64) -> Option<String> {
+        self.session_details
+            .get(&id)
+            .and_then(|details| details.model.clone())
+    }
+
+    /// Refresh the launch card of a Bot-started thread from the session's
+    /// live state. Deferred so Monos' persistence and change events never run
+    /// inside a Shell update.
+    pub(crate) fn refresh_launch_cards_for(&mut self, session: i64, cx: &mut Context<Self>) {
+        let Some(monos) = self.monos.clone() else {
+            return;
+        };
+        let owner = monos
+            .read(cx)
+            .roster
+            .monos
+            .iter()
+            .find(|mono| mono.launches.iter().any(|l| l.session_id == session))
+            .cloned();
+        if let Some(mono) = owner {
+            let launches = crate::monos::cards::launch_views(&mono, self, cx);
+            let mono_id = mono.id.clone();
+            cx.defer(move |cx| {
+                monos.update(cx, |monos, cx| {
+                    monos.apply_launch_views(&mono_id, launches, cx)
+                });
+            });
+        } else {
+            self.refresh_non_mono_launch_cards(cx);
+        }
+    }
+
+    /// Updates launch cards in ordinary (non-Bot) caller transcripts from
+    /// their launched sessions' live state.
+    fn refresh_non_mono_launch_cards(&mut self, cx: &mut Context<Self>) {
+        let mono_chats: HashSet<i64> = self
+            .monos
+            .as_ref()
+            .map(|monos| {
+                monos
+                    .read(cx)
+                    .roster
+                    .monos
+                    .iter()
+                    .filter_map(|mono| mono.session_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let views: Vec<(Entity<crate::transcript::TranscriptView>, Vec<i64>)> = self
+            .sessions
+            .iter()
+            .filter(|(id, _)| !mono_chats.contains(id))
+            .map(|(_, view)| {
+                let transcript = view.read(cx).transcript.clone();
+                (transcript.clone(), transcript.read(cx).launch_ids())
+            })
+            .filter(|(_, ids)| !ids.is_empty())
+            .collect();
+        for (transcript, ids) in views {
+            let launches = crate::monos::cards::session_launch_views(&ids, self, cx);
+            transcript.update(cx, |transcript, cx| transcript.set_launches(launches, cx));
+        }
     }
     pub(crate) fn mono_ensure_session(
         &mut self,

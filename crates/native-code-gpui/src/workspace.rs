@@ -14,6 +14,7 @@ pub(crate) enum AppView {
     Automations,
     Email,
     Marketplace,
+    Projects,
 }
 impl AppView {
     pub fn label(self) -> &'static str {
@@ -24,6 +25,7 @@ impl AppView {
             Self::Automations => "Automations",
             Self::Email => "Email",
             Self::Marketplace => "Marketplace",
+            Self::Projects => "Projects & threads",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -34,6 +36,7 @@ impl AppView {
             Self::Automations => "zap",
             Self::Email => "mail",
             Self::Marketplace => "marketplace",
+            Self::Projects => "folder-tree",
         }
     }
 }

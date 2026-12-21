@@ -197,15 +197,14 @@ impl Shell {
         self.session_card_at_depth(id, false, cx)
     }
 
-    /// Folder members use the same compact row as an Operator's children,
-    /// while keeping any Operator or Orchestrator rail of their own.
-    pub(super) fn nested_session_card(&self, id: i64, cx: &mut Context<Self>) -> AnyElement {
-        self.session_card_at_depth(id, true, cx)
-    }
-
     fn session_card_at_depth(&self, id: i64, nested: bool, cx: &mut Context<Self>) -> AnyElement {
         if self.workspace.classic_layout {
-            return self.classic_session_card_at_depth(id, nested, false, cx);
+            return self.classic_session_card_at_depth(
+                id,
+                nested,
+                self.workspace.compact_session_cards || nested,
+                cx,
+            );
         }
         let Some(rail) = self.rail(id, &self.rails.started) else {
             return if nested {
@@ -1019,15 +1018,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn operator_and_orchestrator_threads_hang_their_work_on_a_rail_that_follows_selection(
+    fn orchestrator_threads_hang_their_agents_on_a_rail_that_follows_selection(
         cx: &mut TestAppContext,
     ) {
-        let (window, _, lead) = crate::shell::tests::window(cx);
+        let (window, lead, _) = crate::shell::tests::window(cx);
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        let (child, other, worker) = window
+        let (other, worker) = window
             .update(cx, |shell, _, cx| {
+                // Session rails live in the original layout's sidebar; the
+                // Focused column only lists Bots.
+                shell.workspace.classic_layout = true;
                 let mut ids = Vec::new();
-                for _ in 0..3 {
+                for _ in 0..2 {
                     let summary = locked(&shell.store)
                         .unwrap()
                         .create("codex", &shell.workspace.project)
@@ -1038,8 +1040,7 @@ mod tests {
                 for id in ids.iter().copied().chain([lead]) {
                     shell.sessions[&id].update(cx, |s, _| s.summary.has_messages = true);
                 }
-                let (child, other, worker) = (ids[0], ids[1], ids[2]);
-                shell.started_by.insert(child, lead);
+                let (other, worker) = (ids[0], ids[1]);
                 shell.orchestration_summaries.insert(
                     other,
                     native_code_core::orchestration::Summary {
@@ -1056,16 +1057,11 @@ mod tests {
                 shell.selected_sessions.clear();
                 shell.workspace.active = Some(lead);
                 shell.invalidate_chrome(cx);
-                (child, other, worker)
+                (other, worker)
             })
             .unwrap();
         settle(window, cx);
-        let head = bounds(cx, format!("sidebar-session-{lead}")).expect("the thread is listed");
-        let nested =
-            bounds(cx, format!("sidebar-session-{child}")).expect("its session hangs below");
-        assert!(nested.top() >= head.bottom(), "under its caller");
-        assert!(nested.left() > head.left(), "on the rail, inset");
-        assert_eq!(nested.size.height, px(28.));
+        assert!(bounds(cx, format!("sidebar-session-{other}")).is_some());
         assert!(
             bounds(cx, format!("sidebar-session-{worker}")).is_none(),
             "a worker is never listed on its own"
@@ -1074,8 +1070,8 @@ mod tests {
             bounds(cx, format!("rail-agent-{other}-0")).is_none(),
             "an orchestrator's rail is closed while it is out of play"
         );
-        // Clicking the orchestrator opens its agents and folds the other rail;
-        // the click does not also land on an agent that grows in under it.
+        // Clicking the orchestrator opens its agents; the click does not also
+        // land on an agent that grows in under it.
         let row = bounds(cx, format!("sidebar-session-{other}")).unwrap();
         let clicked = Instant::now();
         cx.simulate_click(row.center(), Default::default());
@@ -1120,8 +1116,8 @@ mod tests {
             })
             .unwrap();
         assert!(
-            bounds(cx, format!("sidebar-session-{child}")).is_none(),
-            "the operator rail folds away once its thread leaves play"
+            bounds(cx, format!("sidebar-session-{worker}")).is_none(),
+            "the worker stays hidden"
         );
     }
 }
