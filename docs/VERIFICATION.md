@@ -16,6 +16,13 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-21**.
 
+## Integración v0.3.0 y release (2026-12-21)
+
+- Integrados en `main`/`dev` (`6d27e6f`): **Marketplace + Settings** (#61/#62, `82e308e`), **Adjuntos de imagen** (#63/#64, `34ac32d`) y **Uso/coste** (#65/#66, `6d27e6f`), sobre **Cua Driver 0.81.1** (`88c9a37`).
+- La rama de uso (`nc/usage-dashboard`) se rebasó sobre `34ac32d`; únicos conflictos en `CHANGELOG.md`, `docs/ARCHITECTURE.md` y `docs/VERIFICATION.md`, resueltos conservando ambas secciones.
+- Verificación en la rama rebasada: `cargo fmt --all -- --check` OK; `node scripts/check-repo.mjs` OK (6 comprobaciones); core `usage_ledger` 10/10; GPUI `usage` 21/21; `cargo build --bin native-code --profile native-dev` OK (1m 49s). No se repitió la suite completa tras el rebase.
+- Versión `0.3.0` sincronizada (`package.json`, Cargo, `mobile-link`) y release publicada con `npm run release` (instalador NSIS, portable, `SHA256SUMS.txt`, `latest.json` firmado).
+
 ## Marketplace en el rail y Settings simplificado (2026-12-21)
 
 Rama `nc/native-5409465112856602-1797804214065` (base inicial `dev` `a56a849`;

@@ -39,7 +39,7 @@ import {
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-test("versions parse, compare and stay synchronized from package.json", () => {
+test("versions parse, compare and stay synchronized from package.json", async () => {
   assert.deepEqual(parseVersion("0.2.0-preview.10"), {
     raw: "0.2.0-preview.10",
     major: 0,
@@ -66,7 +66,8 @@ test("versions parse, compare and stay synchronized from package.json", () => {
 
   const sync = checkVersionSync(root);
   assert.deepEqual(sync.errors, []);
-  assert.equal(sync.version, "0.2.0");
+  const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+  assert.equal(sync.version, pkg.version);
 });
 
 test("changelog parser matches the app's Keep a Changelog rules", async () => {
@@ -100,10 +101,11 @@ test("changelog parser matches the app's Keep a Changelog rules", async () => {
     null,
   );
   const changelog = await readFile(join(root, "CHANGELOG.md"), "utf8");
+  const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
   const shipped = extractChangelogNotes(changelog, "0.1.0");
   assert.ok(shipped && shipped.includes("Servidor MCP externo"));
-  const unreleased = extractChangelogNotes(changelog, "Unreleased");
-  assert.ok(unreleased && unreleased.length > 100);
+  const current = extractChangelogNotes(changelog, pkg.version);
+  assert.ok(current && current.length > 100);
 });
 
 test("canonical JSON is deterministic and escapes strings like serde_json", () => {

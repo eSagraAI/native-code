@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Añadido
 
 - **Marketplace en el rail de iconos** (`crates/native-code-gpui/src/marketplace/`,
