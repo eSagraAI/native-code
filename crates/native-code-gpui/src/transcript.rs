@@ -17,6 +17,8 @@ mod measurements;
 mod mono_divider;
 mod notices;
 mod outline;
+#[cfg(test)]
+mod perf_probes;
 mod perf_scroll;
 pub(crate) mod phases;
 mod provider_switch;
@@ -675,6 +677,9 @@ pub(crate) struct TranscriptView {
     source_bytes: usize,
     attachment_images: HashMap<String, gpui::Entity<attachments::Photo>>,
     visuals: HashMap<usize, visuals::CachedVisual>,
+    /// Effective publication row of each visual id, kept in sync with
+    /// `source` so streaming deltas do not re-scan the whole transcript.
+    latest_visuals: HashMap<String, usize>,
     /// Control-event logs of this conversation's visuals by visual id: a view
     /// recreated on reload replays them so the user's choices survive.
     visual_state: HashMap<String, Vec<(String, serde_json::Value)>>,
@@ -2722,6 +2727,7 @@ impl TranscriptView {
             source_bytes: 0,
             attachment_images: HashMap::new(),
             visuals: HashMap::new(),
+            latest_visuals: HashMap::new(),
             visual_state: HashMap::new(),
             store: None,
             artifact_cards: HashMap::new(),
@@ -3184,7 +3190,15 @@ impl TranscriptView {
             "transcript patches must be contiguous"
         );
         let known = self.source.len();
-        let previous_latest = visuals::latest_publications(&self.source);
+        let old_has_visual =
+            start < known && self.source[start..].iter().any(|row| row.role == "visual");
+        let new_has_visual = rows.iter().any(|row| row.role == "visual");
+        let visuals_touched = start == 0 || old_has_visual || new_has_visual;
+        let previous_latest = if visuals_touched {
+            self.latest_visuals.clone()
+        } else {
+            HashMap::new()
+        };
         for (ix, row) in rows.into_iter().enumerate() {
             let ix = start + ix;
             let bytes = row.text.capacity().saturating_add(row.role.capacity());
@@ -3203,30 +3217,32 @@ impl TranscriptView {
         // renders: refresh the caches and rebuild from the earliest row that
         // showed the previous publication or placed it in prose.
         let mut affected: Vec<String> = Vec::new();
-        let mut scan = start;
-        while scan < self.source.len() {
-            let mut end = scan + 1;
-            while end < self.source.len() && !self.source[end].first {
-                end += 1;
-            }
-            if self.source[scan].role == "visual" {
-                let text: String = self.source[scan..end]
-                    .iter()
-                    .map(|row| row.text.as_str())
-                    .collect();
-                if let Ok(document) =
-                    serde_json::from_str::<native_code_core::visual::VisualDocument>(&text)
-                {
-                    self.published.remove(&document.id);
-                    if document.removed || previous_latest.contains_key(&document.id) {
-                        self.visual_state.remove(&document.id);
-                    }
-                    if !affected.contains(&document.id) {
-                        affected.push(document.id);
+        if new_has_visual || old_has_visual {
+            let mut scan = start;
+            while scan < self.source.len() {
+                let mut end = scan + 1;
+                while end < self.source.len() && !self.source[end].first {
+                    end += 1;
+                }
+                if self.source[scan].role == "visual" {
+                    let text: String = self.source[scan..end]
+                        .iter()
+                        .map(|row| row.text.as_str())
+                        .collect();
+                    if let Ok(document) =
+                        serde_json::from_str::<native_code_core::visual::VisualDocument>(&text)
+                    {
+                        self.published.remove(&document.id);
+                        if document.removed || previous_latest.contains_key(&document.id) {
+                            self.visual_state.remove(&document.id);
+                        }
+                        if !affected.contains(&document.id) {
+                            affected.push(document.id);
+                        }
                     }
                 }
+                scan = end;
             }
-            scan = end;
         }
         let mut affected_start = None;
         if !affected.is_empty() {
@@ -3256,6 +3272,9 @@ impl TranscriptView {
                         Some(affected_start.map_or(block, |earliest: usize| earliest.min(block)));
                 }
             }
+        }
+        if visuals_touched {
+            self.latest_visuals = visuals::latest_publications(&self.source);
         }
         self.visuals.retain(|&start, _| {
             self.source
@@ -3531,13 +3550,19 @@ impl TranscriptView {
                 message_ix -= 1;
             }
         }
+        let current_turn_rows = {
+            let first = self.messages.partition_point(|m| m.turn < current_turn);
+            self.messages.get(first).map_or(self.rows.len(), |message| {
+                message.display_start.min(self.rows.len())
+            })
+        };
         if !self.mono
             && (self.source[current_turn..current_end].iter().any(|row| {
                 row.role == "tool"
                     && row.first
                     && serde_json::from_str::<ToolCall>(&row.text)
                         .is_ok_and(|call| matches!(call.panel(), Some(Panel::Agent(_))))
-            }) || self.rows.iter().any(|row| {
+            }) || self.rows[current_turn_rows..].iter().any(|row| {
                 self.messages
                     .get(row.message)
                     .is_some_and(|message| message.turn == current_turn)
@@ -3611,7 +3636,7 @@ impl TranscriptView {
         } else {
             phases::collect(&self.source, source_start, self.streaming)
         };
-        let latest_visuals = visuals::latest_publications(&self.source);
+        let latest_visuals = self.latest_visuals.clone();
         let mut at = source_start;
         let mut turn = 0;
         let mut turn_end = 0;
@@ -4405,16 +4430,19 @@ impl TranscriptView {
         };
         self.phase_toggle = None;
         self.rows.extend(merged);
-        let visible_panels: HashSet<usize> = self
-            .rows
-            .iter()
-            .filter_map(|row| match row.body {
-                Body::Activity { turn } => Some(turn),
-                _ => None,
-            })
-            .collect();
-        self.activity_panels
-            .retain(|turn, _| self.activity_open.contains(turn) || visible_panels.contains(turn));
+        if self.mono {
+            let visible_panels: HashSet<usize> = self
+                .rows
+                .iter()
+                .filter_map(|row| match row.body {
+                    Body::Activity { turn } => Some(turn),
+                    _ => None,
+                })
+                .collect();
+            self.activity_panels.retain(|turn, _| {
+                self.activity_open.contains(turn) || visible_panels.contains(turn)
+            });
+        }
         self.windowed_phases = self
             .rows
             .iter()
@@ -4442,7 +4470,7 @@ impl TranscriptView {
             }) && self.phases.get(&group).copied().unwrap_or(opens_running);
             scroll.enable(enabled);
         }
-        self.index_messages();
+        self.index_messages_from(display_start, message_ix);
         // Preserve surviving indices and scroll offsets while the tail reflows.
         let common = old_count.min(self.rows.len());
         self.measurements.rows_changed();
@@ -4564,6 +4592,24 @@ impl TranscriptView {
         }
         let mut next = self.rows.len();
         for (ix, message) in self.messages.iter_mut().enumerate().rev() {
+            if let Some(at) = first.get(&ix) {
+                next = *at;
+            }
+            message.display_start = next;
+        }
+    }
+    /// Reindex only the messages rebuilt from `message_ix` onward. Rows before
+    /// `display_start` belong to earlier messages and were not touched.
+    fn index_messages_from(&mut self, display_start: usize, message_ix: usize) {
+        let mut first = HashMap::new();
+        for (ix, row) in self.rows.iter().enumerate().skip(display_start) {
+            first.entry(row.message).or_insert(ix);
+        }
+        let mut next = self.rows.len();
+        for (ix, message) in self.messages.iter_mut().enumerate().rev() {
+            if ix < message_ix {
+                break;
+            }
             if let Some(at) = first.get(&ix) {
                 next = *at;
             }

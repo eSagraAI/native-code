@@ -343,8 +343,21 @@ fn split_runs(runs: &[InlineRun]) -> Vec<Vec<InlineRun>> {
                 lines = 0;
                 continue;
             }
-            if let Some((at, _)) = text[..end].match_indices('\n').nth(11 - lines) {
-                end = at + 1;
+            // Clamp at the 12th newline and count newlines in one pass.
+            let limit = 12 - lines.min(12);
+            let mut newlines = 0;
+            let mut clamp = None;
+            for (offset, byte) in text.as_bytes()[..end].iter().enumerate() {
+                if *byte == b'\n' {
+                    newlines += 1;
+                    if newlines == limit {
+                        clamp = Some(offset + 1);
+                        break;
+                    }
+                }
+            }
+            if let Some(at) = clamp {
+                end = at;
             }
             let slice = &text[..end];
             part.push(InlineRun {
@@ -352,7 +365,7 @@ fn split_runs(runs: &[InlineRun]) -> Vec<Vec<InlineRun>> {
                 style: run.style.clone(),
             });
             bytes += end;
-            lines += slice.matches('\n').count();
+            lines += newlines;
             text = &text[end..];
         }
     }
@@ -362,11 +375,28 @@ fn split_runs(runs: &[InlineRun]) -> Vec<Vec<InlineRun>> {
     parts
 }
 
+fn count_words(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut in_word = false;
+    for &byte in text.as_bytes() {
+        if byte >= 0x80 {
+            return text.split_whitespace().count();
+        }
+        if byte.is_ascii_whitespace() {
+            in_word = false;
+        } else if !in_word {
+            count += 1;
+            in_word = true;
+        }
+    }
+    count
+}
+
 pub(crate) fn word_count(row: &MarkdownRow) -> usize {
     let count = |runs: &[InlineRun]| {
         runs.iter()
             .filter(|r| !r.style.code && !r.style.math && r.style.link.is_none())
-            .map(|r| r.text.split_whitespace().count())
+            .map(|r| count_words(&r.text))
             .sum::<usize>()
     };
     match &row.part {
@@ -1071,6 +1101,55 @@ pub(crate) fn selection_text(row: &MarkdownRow) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => row_text(row),
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use crate::markdown_model::InlineStyle;
+
+    #[test]
+    fn paragraph_chunks_stay_bounded_and_keep_text_and_style() {
+        let runs = vec![
+            InlineRun {
+                text: "line\n".repeat(15),
+                style: InlineStyle {
+                    bold: true,
+                    ..Default::default()
+                },
+            },
+            InlineRun {
+                text: "x".repeat(PART_BYTES + 10),
+                style: InlineStyle::default(),
+            },
+        ];
+        let chunks = split_runs(&runs);
+        assert!(
+            chunks.len() >= 3,
+            "expected bounded chunks, got {}",
+            chunks.len()
+        );
+        for chunk in &chunks {
+            let bytes: usize = chunk.iter().map(|run| run.text.len()).sum();
+            let lines: usize = chunk.iter().map(|run| run.text.matches('\n').count()).sum();
+            assert!(bytes <= PART_BYTES, "chunk has {bytes} bytes");
+            assert!(lines <= 12, "chunk has {lines} lines");
+            for run in chunk {
+                if run.text.starts_with("line") {
+                    assert!(run.style.bold);
+                } else {
+                    assert!(!run.style.bold);
+                }
+            }
+        }
+        let rejoined: String = chunks
+            .iter()
+            .flatten()
+            .map(|run| run.text.as_str())
+            .collect();
+        let original: String = runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(rejoined, original);
     }
 }
 

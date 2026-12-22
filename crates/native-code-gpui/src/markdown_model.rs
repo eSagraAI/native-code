@@ -1,6 +1,6 @@
 //! Native Markdown model for AgentMarkdown's Streamdown elements.
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use std::{iter::Peekable, ops::Range, sync::Arc};
+use std::{borrow::Cow, iter::Peekable, ops::Range, sync::Arc};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct InlineStyle {
@@ -172,7 +172,7 @@ impl MarkdownParser {
             self.display_dirty = false;
             self.display = Vec::new();
             let repaired = mend_stream(&self.source);
-            if repaired == self.source {
+            if repaired.as_ref() == self.source {
                 self.full_display = None;
                 return self.tree.clone();
             }
@@ -180,7 +180,7 @@ impl MarkdownParser {
                 source: self.source.clone(),
                 tree: self.tree.clone(),
             });
-            display.set_text(repaired);
+            display.set_text(&repaired);
             // Unrepaired prefix blocks share canonical storage, including on
             // the next commit when its closing marker has finally arrived.
             for (display, canonical) in display.tree.blocks.iter_mut().zip(&self.tree.blocks) {
@@ -199,12 +199,12 @@ impl MarkdownParser {
                 .map_or(self.source.len(), |next| next.range.start);
             let source = &self.source[block.range.start..end];
             let repaired = mend_stream(source);
-            let display = if repaired == source {
+            let display = if repaired.as_ref() == source {
                 BlockTree {
                     blocks: vec![block.clone()],
                 }
             } else {
-                parse_full(&repaired)
+                parse_full(repaired.as_ref())
             };
             self.display.push((block.clone(), display));
         }
@@ -231,7 +231,7 @@ struct DisplayCache {
     tree: BlockTree,
 }
 impl DisplayCache {
-    fn set_text(&mut self, text: String) {
+    fn set_text(&mut self, text: &str) {
         if self.source == text {
             return;
         }
@@ -255,46 +255,66 @@ impl DisplayCache {
         self.tree
             .blocks
             .extend(parse_at(&text[boundary..], boundary).blocks);
-        self.source = text;
+        self.source.clear();
+        self.source.push_str(text);
     }
 }
 
 // streamingMarkdown.ts / remend: repair prose blocks while leaving literal
 // fences untouched. Repairs affect only the display tree, never stored text.
-fn mend_stream(source: &str) -> String {
-    let mut out = String::with_capacity(source.len() + 32);
-    let mut prose = String::new();
-    let mut fence = None;
+// Borrows the input when no repair is needed and only copies the chunks that
+// actually change, so streaming prose does not allocate on every delta.
+fn mend_stream(source: &str) -> Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut emitted = 0usize;
+    let mut prose_start = 0usize;
+    let mut offset = 0usize;
+    let mut fence: Option<(u8, usize)> = None;
+    let flush = |start: usize, end: usize, out: &mut Option<String>, emitted: &mut usize| {
+        if start >= end {
+            return;
+        }
+        if let Cow::Owned(repaired) = mend_prose(&source[start..end]) {
+            let buffer = out.get_or_insert_with(|| String::with_capacity(source.len() + 32));
+            buffer.push_str(&source[*emitted..start]);
+            buffer.push_str(&repaired);
+            *emitted = end;
+        }
+    };
     for line in source.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
         let trimmed = line.trim_start_matches(' ');
         let indent = line.len() - trimmed.len();
         let marker = trimmed.as_bytes().first().copied().unwrap_or(0);
         let width = trimmed.bytes().take_while(|b| *b == marker).count();
         let is_fence = indent <= 3 && matches!(marker, b'`' | b'~') && width >= 3;
         if let Some((opened, count)) = fence {
-            out.push_str(line);
             if is_fence && marker == opened && width >= count && trimmed[width..].trim().is_empty()
             {
                 fence = None;
             }
+            prose_start = offset;
         } else if is_fence {
-            out.push_str(&mend_prose(&prose));
-            prose.clear();
-            out.push_str(line);
+            flush(prose_start, line_start, &mut out, &mut emitted);
             fence = Some((marker, width));
-        } else {
-            prose.push_str(line);
-            if line.trim().is_empty() {
-                out.push_str(&mend_prose(&prose));
-                prose.clear();
-            }
+            prose_start = offset;
+        } else if line.trim().is_empty() {
+            flush(prose_start, offset, &mut out, &mut emitted);
+            prose_start = offset;
         }
     }
-    out.push_str(&mend_prose(&prose));
-    out
+    flush(prose_start, source.len(), &mut out, &mut emitted);
+    match out {
+        Some(mut text) => {
+            text.push_str(&source[emitted..]);
+            Cow::Owned(text)
+        }
+        None => Cow::Borrowed(source),
+    }
 }
-fn mend_prose(source: &str) -> String {
-    let mut text = source.to_owned();
+fn mend_prose(source: &str) -> Cow<'_, str> {
+    let mut text = Cow::Borrowed(source);
     let mut stack: Vec<String> = Vec::new();
     let mut brackets = Vec::new();
     let mut code = None;
@@ -319,7 +339,31 @@ fn mend_prose(source: &str) -> String {
             continue;
         }
         if code.is_some() {
-            at += text[at..].chars().next().unwrap().len_utf8();
+            if byte < 0x80 {
+                at += 1;
+                while at < text.len() {
+                    let next = text.as_bytes()[at];
+                    if next >= 0x80 || next == b'\\' || next == b'`' {
+                        break;
+                    }
+                    at += 1;
+                }
+            } else {
+                at += text[at..].chars().next().unwrap().len_utf8();
+            }
+            continue;
+        }
+        if byte < 0x80 && !matches!(byte, b'\\' | b'`' | b'<' | b'[' | b']' | b'*' | b'_' | b'~') {
+            at += 1;
+            while at < text.len() {
+                let next = text.as_bytes()[at];
+                if next >= 0x80
+                    || matches!(next, b'\\' | b'`' | b'<' | b'[' | b']' | b'*' | b'_' | b'~')
+                {
+                    break;
+                }
+                at += 1;
+            }
             continue;
         }
         if byte == b'<'
@@ -330,7 +374,7 @@ fn mend_prose(source: &str) -> String {
                 .next()
                 .is_some_and(|c| c.is_ascii_alphabetic())
         {
-            text.truncate(at);
+            text.to_mut().truncate(at);
             break;
         }
         if byte == b'[' {
@@ -361,10 +405,11 @@ fn mend_prose(source: &str) -> String {
             }
             if depth != 0 {
                 if open > 0 && text.as_bytes()[open - 1] == b'!' {
-                    text.truncate(open - 1);
+                    text.to_mut().truncate(open - 1);
                 } else {
-                    text.truncate(at + 2);
-                    text.push_str("streamdown:incomplete-link)");
+                    let buffer = text.to_mut();
+                    buffer.truncate(at + 2);
+                    buffer.push_str("streamdown:incomplete-link)");
                 }
                 break;
             }
@@ -402,31 +447,42 @@ fn mend_prose(source: &str) -> String {
             }
             at += n;
         } else {
-            at += text[at..].chars().next().unwrap().len_utf8();
+            at += if byte < 0x80 {
+                1
+            } else {
+                text[at..].chars().next().unwrap().len_utf8()
+            };
         }
     }
     if code.is_none()
         && let Some(open) = brackets.last().copied()
     {
         if open > 0 && text.as_bytes()[open - 1] == b'!' {
-            text.truncate(open - 1);
+            text.to_mut().truncate(open - 1);
         } else if !text[open + 1..].trim().is_empty() {
-            text.push_str("](streamdown:incomplete-link)");
+            text.to_mut().push_str("](streamdown:incomplete-link)");
         }
     }
     let whitespace = text.len() - text.trim_end().len();
-    let tail = text.split_off(text.len() - whitespace);
-    if let Some(width) = code {
-        text.push_str(&"`".repeat(width));
+    if code.is_some() || !stack.is_empty() {
+        let buffer = text.to_mut();
+        let tail = buffer.split_off(buffer.len() - whitespace);
+        if let Some(width) = code {
+            buffer.push_str(&"`".repeat(width));
+        }
+        for delimiter in stack.into_iter().rev() {
+            buffer.push_str(&delimiter);
+        }
+        buffer.push_str(&tail);
     }
-    for delimiter in stack.into_iter().rev() {
-        text.push_str(&delimiter);
-    }
-    text.push_str(&tail);
-    let last = text.trim_end().rsplit('\n').next().unwrap_or("");
-    if matches!(last.trim(), "-" | "--" | "=" | "==") && text.trim_end().contains('\n') {
-        let at = text.trim_end().len();
-        text.insert(at, '\u{200b}');
+    let trimmed_len = text.trim_end().len();
+    let delimiter_line = {
+        let trimmed = &text[..trimmed_len];
+        let last = trimmed.rsplit('\n').next().unwrap_or("");
+        matches!(last.trim(), "-" | "--" | "=" | "==") && trimmed.contains('\n')
+    };
+    if delimiter_line {
+        text.to_mut().insert(trimmed_len, '\u{200b}');
     }
     text
 }
