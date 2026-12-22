@@ -326,6 +326,28 @@ impl Store {
         }
     }
 
+    /// Thread overrides for several sessions with one settings scan. Invalid
+    /// entries fall back to the default override, matching callers of
+    /// `session_capabilities`.
+    pub fn session_capabilities_many(
+        &self,
+        sessions: &[i64],
+    ) -> std::collections::HashMap<i64, CapabilityOverrides> {
+        let wanted: std::collections::HashSet<i64> = sessions.iter().copied().collect();
+        let mut out = std::collections::HashMap::with_capacity(sessions.len());
+        let Ok(saved) = self.settings_with_prefix("session-capabilities:") else {
+            return out;
+        };
+        for (id, text) in saved {
+            if wanted.contains(&id) {
+                if let Ok(capabilities) = serde_json::from_str(&text) {
+                    out.insert(id, capabilities);
+                }
+            }
+        }
+        out
+    }
+
     pub fn save_session_capabilities(
         &self,
         session: i64,
@@ -493,5 +515,27 @@ mod tests {
         assert_eq!(resolved.browser_source, CapabilitySource::Bot);
         let roster = crate::mono::Roster::load(&store).unwrap();
         assert_eq!(roster.owner_of_session(session.id).unwrap().id, "mono-a");
+    }
+
+    #[test]
+    fn session_capabilities_many_matches_per_session_reads() {
+        for store in [
+            Store::open(std::path::Path::new(":memory:")).unwrap(),
+            Store::open_desktop(std::path::Path::new(":memory:")).unwrap(),
+        ] {
+            let first = store.create("codex", "/project").unwrap();
+            let second = store.create("claude", "/project").unwrap();
+            let mut caps = CapabilityOverrides::default();
+            caps.set(Capability::Sandbox, CapabilityOverride::On);
+            store.save_session_capabilities(first.id, &caps).unwrap();
+            store
+                .save_setting(&format!("session-capabilities:{}", second.id), "{broken")
+                .unwrap();
+            let batch = store.session_capabilities_many(&[first.id, second.id, 999_999]);
+            assert_eq!(batch.get(&first.id), Some(&caps));
+            assert_eq!(batch.get(&second.id), None);
+            assert_eq!(batch.len(), 1);
+            assert!(store.session_capabilities(second.id).is_err());
+        }
     }
 }

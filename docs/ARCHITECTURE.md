@@ -870,7 +870,29 @@ que el proveedor entrante no llegó a aceptar).
   persistencia: esas tareas se lanzan en el executor de fondo.
 - El composer no reconstruye el transcript: las filas tienen identidades
   estables, bloques acotados y layout virtualizado; las actualizaciones en
-  streaming preservan la posición del lector.
+  streaming preservan la posición del lector. Los parches en streaming no
+  re-escanean el historial: `TranscriptView::patch_view` mantiene
+  `latest_visuals` solo cuando un parche toca filas `visual`,
+  `rebuild_rows` reindexa únicamente desde el mensaje reconstruido
+  (`index_messages_from`), omite los paneles de actividad fuera de chats de Bot
+  y acota la búsqueda de tools `Agent` al turno actual. El parser Markdown es
+  incremental y `mend_stream`/`mend_prose` devuelven `Cow` (prestan el texto
+  sin reparar y hacen escaneo ASCII rápido), mientras `split_runs` y
+  `word_count` evitan dobles pasadas y el conteo Unicode en texto ASCII.
+- El almacén evita trabajo O(historial) en rutas calientes:
+  `Store::session_provider_matches` responde con una consulta puntual lo que
+  antes cargaba todas las sesiones/remotas en cada evento de proveedor o
+  guardado de contexto; `session_sidebar_metadata` deriva `worktrees` del
+  mismo recorrido de `mobile_session_metadata`; `blocks::merge` proyecta cada
+  bloque una sola vez y no clona el historial no afectado; y
+  `Store::session_capabilities_many` resuelve en una pasada los overrides de
+  hasta 50 hilos de Settings → Computer Use (antes: dos consultas y una carga
+  de roster por fila, en cada frame con Settings abierto).
+- La CLI de bridges/MCP y el parseo de flags de escritorio viven en
+  `crates/native-code-gpui/src/cli.rs` (tabla única de comandos, salida y
+  códigos de error testeables); `main.rs` conserva solo el arranque de la app.
+  Los micro-benchmarks acotados viven en `store::perf_probes` y
+  `transcript::perf_probes` (core y GPUI), junto a `provider::perf_probes`.
 - Los visuales interactivos se ejecutan en un intérprete QuickJS acotado
   (16 MiB de memoria y 60 ms por llamada, entre otros límites; ver
   [`VISUALS.md`](VISUALS.md)). Los artifacts aplican límites propios por tipo

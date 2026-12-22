@@ -115,8 +115,54 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   `shell::icon_rail_tests`, `shell::session_groups`, `shell::sidebar_list`,
   `shell::tests`); docs `ARCHITECTURE.md`, `VERIFICATION.md` y `CHANGELOG.md`.
 
+### Cambiado
+
+- **CLI y arranque** (`crates/native-code-gpui/src/cli.rs`, `main.rs`): el
+  despacho de subcomandos de bridges/MCP (`visual`, `artifact`, `app`,
+  `browser`, `sandbox`, `computer`, `vault`, `email`, `connectors`, `mcp` y sus
+  variantes `-mcp`) sale de `main.rs` a `cli::run_bridge`, con una tabla única
+  de comandos y helpers de salida (`text_client`/`json_client`) que eliminan
+  ~250 líneas duplicadas. El análisis de flags de escritorio
+  (`cli::parse_launch_args`) devuelve error y sale con código 2 si falta la ruta
+  de `--cwd`, `--native-code-db` o `--legacy-db`. El arranque lee
+  `Store::sessions()` una sola vez antes de restaurar el workspace (solo lo
+  refresca tras sembrar fixtures) en lugar de repetir la consulta para
+  recuperar proyecto/cwd.
+- **Almacén** (`crates/native-code-core/src/store.rs`,
+  `store/session_metadata.rs`, `store/shared.rs`, `store/shared/blocks.rs`,
+  `capabilities.rs`): `Store::session_provider_matches` resuelve la
+  comprobación de proveedor de una sesión con una consulta puntual (el runtime
+  y la persistencia de contexto ya no cargan todas las sesiones/remotas);
+  `session_sidebar_metadata` deriva `worktrees` de `mobile_session_metadata`
+  (un único recorrido de sesiones+ajustes); `blocks::merge` proyecta cada bloque
+  una sola vez y mueve sin clonar el historial no afectado; y
+  `Store::session_capabilities_many` lee todos los overrides de un prefijo en
+  una sola pasada para que Settings → Computer Use no haga dos consultas y una
+  carga de roster por cada una de hasta 50 filas.
+- **Transcript y Markdown GPUI** (`transcript.rs`,
+  `transcript/activity_panel.rs`, `transcript/history.rs`, `markdown.rs`,
+  `markdown_model.rs`): `TranscriptView` cachea `latest_visuals` y solo lo
+  recalcula cuando un parche toca filas `visual`; `rebuild_rows` reindexa solo
+  los mensajes reconstruidos (`index_messages_from`), omite los escaneos de
+  paneles de actividad en chats normales y limita la búsqueda de tools `Agent`
+  al turno actual; `mend_stream`/`mend_prose` devuelven `Cow` (sin asignar
+  cuando no hay reparación, con escaneo ASCII rápido) y `split_runs`/`word_count`
+  evitan dobles pasadas y conteo Unicode innecesario en texto ASCII.
+- **Settings** (`shell/settings.rs`): `sync_settings` pasa las preferencias por
+  referencia (sin clonar los mapas JSON en cada frame) y `capability_threads`
+  resuelve overrides y roster una vez por refresco.
+- **Probes de rendimiento acotados**: `store::perf_probes` y
+  `transcript::perf_probes` (`--nocapture`) miden consultas de arranque,
+  guardado/lectura de sesiones de escritorio, overrides de capacidades,
+  parseo/streaming Markdown, visuales y parches del transcript; los números
+  antes/después están en `docs/VERIFICATION.md`.
+
 ### Corregido
 
+- El arranque de escritorio informa y sale con código 2 cuando falta el
+  argumento de `--cwd`, `--native-code-db` o `--legacy-db`, en lugar de entrar
+  en pánico con `expect`; un error al leer las sesiones guardadas se comunica
+  por stderr con código 1.
 - El foco vuelve al control anterior al cerrar Settings, confirmaciones o el
   perfil de Bot; Escape en el perfil de Bot y en overlays deja de perder el
   foco en un control desaparecido.

@@ -37,21 +37,28 @@ impl Shell {
         }
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
         sessions.truncate(50);
+        // One settings scan and one roster parse per refresh instead of two
+        // queries and a roster load for each of up to 50 rows on the UI thread.
+        let ids: Vec<i64> = sessions.iter().map(|session| session.id).collect();
+        let overrides_by_id = store
+            .map(|store| store.session_capabilities_many(&ids))
+            .unwrap_or_default();
+        let roster = store.and_then(|store| native_code_core::mono::Roster::load(store).ok());
         sessions
             .into_iter()
             .map(|session| {
-                let overrides = store
-                    .and_then(|store| store.session_capabilities(session.id).ok())
+                let overrides = overrides_by_id
+                    .get(&session.id)
+                    .copied()
                     .unwrap_or_default();
-                let effective = store
-                    .map(|store| store.resolve_session_capabilities(session.id, None))
-                    .unwrap_or_else(|| {
-                        native_code_core::capabilities::resolve(
-                            native_code_core::capabilities::global(),
-                            overrides,
-                            None,
-                        )
-                    });
+                let effective = native_code_core::capabilities::resolve(
+                    native_code_core::capabilities::global(),
+                    overrides,
+                    roster
+                        .as_ref()
+                        .and_then(|roster| roster.owner_of_session(session.id))
+                        .map(|mono| mono.capabilities),
+                );
                 let title = if session.title.trim().is_empty() {
                     "Untitled thread".to_owned()
                 } else {
@@ -135,6 +142,21 @@ impl Shell {
         let store_guard = locked(&self.store).ok();
         let store = store_guard.as_deref();
         let threads = self.capability_threads(cx, store);
+        let mono_sessions: Vec<i64> = self
+            .monos
+            .as_ref()
+            .map(|m| {
+                m.read(cx)
+                    .roster
+                    .monos
+                    .iter()
+                    .filter_map(|mono| mono.session_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mono_overrides = store
+            .map(|store| store.session_capabilities_many(&mono_sessions))
+            .unwrap_or_default();
         let monos: Vec<MonoSetting> = self
             .monos
             .as_ref()
@@ -145,15 +167,14 @@ impl Shell {
                     .iter()
                     .map(|mono| {
                         let overrides = mono.capabilities;
-                        let effective = store
-                            .map(|store| store.resolve_bot_capabilities(mono))
-                            .unwrap_or_else(|| {
-                                native_code_core::capabilities::resolve(
-                                    native_code_core::capabilities::global(),
-                                    Default::default(),
-                                    Some(overrides),
-                                )
-                            });
+                        let effective = native_code_core::capabilities::resolve(
+                            native_code_core::capabilities::global(),
+                            mono.session_id
+                                .and_then(|id| mono_overrides.get(&id))
+                                .copied()
+                                .unwrap_or_default(),
+                            Some(overrides),
+                        );
                         MonoSetting {
                             id: mono.id.clone(),
                             name: mono.label(),
@@ -447,10 +468,10 @@ impl Shell {
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.settings.clone() {
             let context = self.settings_context(cx);
-            let prefs = self.workspace.preferences.clone();
+            let prefs = &self.workspace.preferences;
             view.update(cx, |v, cx| {
                 v.set_context(context, cx);
-                v.set_preferences(&prefs, cx);
+                v.set_preferences(prefs, cx);
             });
         }
     }

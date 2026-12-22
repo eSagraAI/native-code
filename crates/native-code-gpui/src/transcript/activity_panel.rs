@@ -136,7 +136,15 @@ impl TranscriptView {
                 .take_while(|(old, new)| old == new)
                 .count();
             if shrunk {
-                self.source.truncate(rows.len());
+                if self.source[rows.len()..]
+                    .iter()
+                    .any(|row| row.role == "visual")
+                {
+                    self.source.truncate(rows.len());
+                    self.latest_visuals = super::visuals::latest_publications(&self.source);
+                } else {
+                    self.source.truncate(rows.len());
+                }
                 self.source_bytes = self
                     .source
                     .iter()
@@ -155,6 +163,11 @@ impl TranscriptView {
     }
 
     pub(super) fn sync_activity_panels(&mut self, cx: &mut Context<Self>) {
+        // Activity panels only exist in Bot chats; plain transcripts skip the
+        // per-row scans entirely on every streaming update.
+        if !self.mono {
+            return;
+        }
         let open: Vec<usize> = self.activity_open.iter().copied().collect();
         for turn in open {
             let rows = self.activity_rows_for(turn);

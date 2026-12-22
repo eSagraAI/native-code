@@ -435,69 +435,96 @@ fn update(old: Option<&Value>, rows: &[Row]) -> Result<Value, String> {
     }
     Ok(block)
 }
-pub(super) fn merge(blocks: &[Value], start: usize, delta: &[Row]) -> Result<Vec<Value>, String> {
-    let mut rows = project(blocks)?;
-    let original_len = rows.len();
-    if start > rows.len() {
+/// Apply a row delta to owned source blocks. Each block is projected once and
+/// untouched history is moved without cloning or re-projecting it.
+pub(super) fn merge(
+    mut blocks: Vec<Value>,
+    start: usize,
+    delta: &[Row],
+) -> Result<Vec<Value>, String> {
+    let mut flat = Vec::new();
+    let mut spans = Vec::with_capacity(blocks.len());
+    for block in &blocks {
+        let from = flat.len();
+        let displayed = project_block(block)?;
+        flat.extend(displayed);
+        spans.push((from, flat.len() - from));
+    }
+    let original_len = flat.len();
+    if start > original_len {
         return Err(
             "Transcript changed; refusing to overwrite a different conversation revision".into(),
         );
     }
-    for (ix, row) in delta.iter().enumerate() {
-        if let Some(existing) = rows.get_mut(start + ix) {
-            *existing = row.clone();
+    let final_len = original_len.max(start + delta.len());
+    let row_at = |index: usize| -> &Row {
+        if index >= start && index - start < delta.len() {
+            &delta[index - start]
         } else {
-            rows.push(row.clone());
+            &flat[index]
+        }
+    };
+    let mut group_starts = Vec::new();
+    for index in 0..final_len {
+        if index == 0 || row_at(index).first {
+            group_starts.push(index);
         }
     }
-    let mut groups = std::collections::BTreeMap::new();
-    let mut from = 0;
-    while from < rows.len() {
-        let mut to = from + 1;
-        while to < rows.len() && !rows[to].first {
-            to += 1;
-        }
-        groups.insert(from, &rows[from..to]);
-        from = to;
-    }
-    let mut offset = 0;
-    let mut result = Vec::new();
-    for block in blocks {
-        let displayed = project_block(block)?;
-        if displayed.is_empty() {
-            result.push(block.clone());
+    let mut consumed = vec![false; group_starts.len()];
+    let group_at = |boundary: usize| -> Result<(usize, usize), String> {
+        let slot = group_starts.binary_search(&boundary).map_err(|_| {
+            "A saved message boundary changed; the original conversation was preserved"
+        })?;
+        let end = group_starts.get(slot + 1).copied().unwrap_or(final_len);
+        Ok((slot, end))
+    };
+    let rows_between = |from: usize, to: usize| -> Vec<Row> {
+        (from..to).map(|index| row_at(index).clone()).collect()
+    };
+    for (ix, (block_start, block_len)) in spans.into_iter().enumerate() {
+        if block_len == 0 {
             continue;
         }
-        let mut value = block.clone();
+        let mut changed: Option<Value> = None;
         let mut local = 0;
-        while local < displayed.len() {
-            let end = (local + 1..displayed.len())
-                .find(|&i| displayed[i].first)
-                .unwrap_or(displayed.len());
-            let group = groups.remove(&(offset + local)).ok_or(
-                "A saved message boundary changed; the original conversation was preserved",
-            )?;
-            let original = &displayed[local..end];
-            if group != original {
-                if group[0].role == "mono-card" && value["monoCard"].is_object() {
-                    let card: Value =
-                        super::parse(&group.iter().map(|r| r.text.as_str()).collect::<String>())?;
-                    let external = value["monoCard"]["sessionId"].clone();
-                    value["monoCard"] = card;
+        while local < block_len {
+            let end = (local + 1..block_len)
+                .find(|&i| flat[block_start + i].first)
+                .unwrap_or(block_len);
+            let boundary = block_start + local;
+            let (slot, group_end) = group_at(boundary)?;
+            consumed[slot] = true;
+            let original = &flat[boundary..block_start + end];
+            let same = group_end - boundary == original.len()
+                && (boundary..group_end)
+                    .zip(original)
+                    .all(|(index, row)| row_at(index) == row);
+            if !same {
+                let current = changed.as_ref().unwrap_or(&blocks[ix]);
+                if row_at(boundary).role == "mono-card" && current["monoCard"].is_object() {
+                    let text: String = (boundary..group_end)
+                        .map(|index| row_at(index).text.as_str())
+                        .collect();
+                    let card: Value = super::parse(&text)?;
+                    let mut next = current.clone();
+                    let external = next["monoCard"]["sessionId"].clone();
+                    next["monoCard"] = card;
                     if external.is_string() {
-                        value["monoCard"]["sessionId"] = external;
+                        next["monoCard"]["sessionId"] = external;
                     }
-                    if let Some(object) = value["monoCard"].as_object_mut() {
+                    if let Some(object) = next["monoCard"].as_object_mut() {
                         object.remove("id");
                     }
+                    changed = Some(next);
                 } else if !matches!(
-                    group[0].role.as_str(),
+                    row_at(boundary).role.as_str(),
                     "mono-document"
                         | "mono-note"
                         | "mono-launch"
                         | crate::transcript::attachments::ROLE
                 ) {
-                    value = update(Some(&value), group)?;
+                    let rows = rows_between(boundary, group_end);
+                    changed = Some(update(Some(current), &rows)?);
                 } else {
                     return Err(
                         "Card references changed; the original conversation was preserved".into(),
@@ -506,15 +533,21 @@ pub(super) fn merge(blocks: &[Value], start: usize, delta: &[Row]) -> Result<Vec
             }
             local = end;
         }
-        result.push(value);
-        offset += displayed.len();
+        if let Some(value) = changed {
+            blocks[ix] = value;
+        }
     }
-    for (offset, rows) in groups {
-        if offset < original_len {
+    for (slot, &boundary) in group_starts.iter().enumerate() {
+        if consumed[slot] {
+            continue;
+        }
+        if boundary < original_len {
             return Err("Invalid transcript update".into());
         }
+        let end = group_starts.get(slot + 1).copied().unwrap_or(final_len);
+        let rows = rows_between(boundary, end);
         if rows[0].role == crate::transcript::attachments::ROLE {
-            let prompt = result
+            let prompt = blocks
                 .last_mut()
                 .filter(|block| block["role"] == "user")
                 .ok_or("Attachment manifest has no user message; history was preserved")?;
@@ -525,10 +558,10 @@ pub(super) fn merge(blocks: &[Value], start: usize, delta: &[Row]) -> Result<Vec
             }
             prompt["attachments"] = files;
         } else {
-            result.push(update(None, rows)?);
+            blocks.push(update(None, &rows)?);
         }
     }
-    Ok(result)
+    Ok(blocks)
 }
 
 #[cfg(test)]
@@ -540,13 +573,10 @@ mod notice_tests {
         let source = json!({"id":"failure","role":"system","notice":"error","text":"Stopped","sentAt":123,"future":{"keep":true}});
         let mut rows = project(std::slice::from_ref(&source)).unwrap();
         assert_eq!(rows[0].role, "error");
-        assert_eq!(
-            merge(std::slice::from_ref(&source), 0, &rows).unwrap(),
-            [source]
-        );
+        assert_eq!(merge(vec![source.clone()], 0, &rows).unwrap(), [source]);
 
         rows[0].text = "Provider disconnected".into();
-        let fresh = merge(&[], 0, &rows).unwrap();
+        let fresh = merge(Vec::new(), 0, &rows).unwrap();
         assert_eq!(fresh[0]["role"], "system");
         assert_eq!(fresh[0]["notice"], "error");
         assert_eq!(project(&fresh).unwrap(), rows);
@@ -575,7 +605,7 @@ mod panel_tests {
         transcript.begin("visual");
         transcript.append(&serde_json::to_string(&document).unwrap());
         assert!(transcript.rows.len() > 1);
-        let saved = merge(&[], 0, &transcript.rows).unwrap();
+        let saved = merge(Vec::new(), 0, &transcript.rows).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0]["role"], "visual");
         let rows = project(&saved).unwrap();
@@ -588,7 +618,7 @@ mod panel_tests {
         let start = transcript.rows.len();
         transcript.begin("assistant");
         transcript.append("The interactive results are ready.");
-        let saved = merge(&saved, start, &transcript.rows[start..]).unwrap();
+        let saved = merge(saved, start, &transcript.rows[start..]).unwrap();
         assert_eq!(project(&saved).unwrap(), transcript.rows);
     }
     fn row(call: &ToolCall) -> Row {
@@ -609,7 +639,7 @@ mod panel_tests {
         };
         list.items[0].status = tasks::TaskStatus::Completed;
         call.panel = Some(Panel::Tasks(list));
-        let merged = merge(&[source], 0, &[row(&call)]).unwrap();
+        let merged = merge(vec![source], 0, &[row(&call)]).unwrap();
         assert_eq!(merged[0]["unknown"], 7);
         assert_eq!(merged[0]["taskList"]["futureField"], "keep");
         assert_eq!(merged[0]["taskList"]["items"][0]["future"], true);
@@ -622,7 +652,7 @@ mod panel_tests {
             explanation: "Explicit clear".into(),
         };
         call.panel = Some(Panel::Tasks(empty));
-        let cleared = merge(&merged, 0, &[row(&call)]).unwrap();
+        let cleared = merge(merged, 0, &[row(&call)]).unwrap();
         assert_eq!(cleared[0]["taskList"]["items"], json!([]));
     }
     #[test]
@@ -642,7 +672,7 @@ mod panel_tests {
             detail: "actual result".into(),
             ..AgentStep::default()
         });
-        let merged = merge(&[source], 0, &[row(&call)]).unwrap();
+        let merged = merge(vec![source], 0, &[row(&call)]).unwrap();
         assert_eq!(merged[0]["agentRun"]["unknownAgent"], true);
         assert_eq!(
             merged[0]["agentRun"]["steps"][0]["preview"]["path"],
@@ -681,10 +711,10 @@ mod card_tests {
                 "mono-card"
             ]
         );
-        assert_eq!(merge(&source, 0, &rows).unwrap(), source);
+        assert_eq!(merge(source.clone(), 0, &rows).unwrap(), source);
         let mut reply = rows[4].clone();
         reply.text = "Written and checked".into();
-        let merged = merge(&source, 4, &[reply]).unwrap();
+        let merged = merge(source.clone(), 4, &[reply]).unwrap();
         assert_eq!(merged[0], source[0]);
         assert_eq!(merged[2], source[2]);
         assert_eq!(merged[1]["future"], source[1]["future"]);
@@ -693,7 +723,7 @@ mod card_tests {
         let mut value: Value = serde_json::from_str(&card.text).unwrap();
         value["title"] = json!("Live title");
         card.text = value.to_string();
-        let patched = merge(&merged, 5, &[card]).unwrap();
+        let patched = merge(merged, 5, &[card]).unwrap();
         assert_eq!(patched[2]["monoCard"]["sessionId"], "app-child");
     }
     #[test]
@@ -703,11 +733,8 @@ mod card_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].role, "mono-system");
         assert_eq!(rows[0].sent_at, Some(123));
-        assert_eq!(
-            merge(std::slice::from_ref(&source), 0, &rows).unwrap(),
-            [source]
-        );
-        let native = merge(&[], 0, &rows).unwrap();
+        assert_eq!(merge(vec![source.clone()], 0, &rows).unwrap(), [source]);
+        let native = merge(Vec::new(), 0, &rows).unwrap();
         assert_eq!(native[0]["role"], "user");
         assert_eq!(native[0]["internal"], true);
         assert_eq!(project(&native).unwrap(), rows);
@@ -719,7 +746,7 @@ mod card_tests {
             &json!({"id":"card-identity","type":"choices","options":["Yes","No"]}),
         );
         row.sent_at = Some(123);
-        let saved = merge(&[], 0, std::slice::from_ref(&row)).unwrap();
+        let saved = merge(Vec::new(), 0, std::slice::from_ref(&row)).unwrap();
         assert_eq!(saved[0]["id"], "card-identity");
         let reloaded = project(&saved).unwrap();
         assert_eq!(reloaded.len(), 1);
@@ -752,7 +779,7 @@ mod tool_presentation_tests {
         assert_eq!(shown.start_line, Some(18));
         assert_eq!(call.output, "18  fn main() {}");
         assert_eq!(
-            merge(std::slice::from_ref(&source), 0, &projected).unwrap(),
+            merge(vec![source.clone()], 0, &projected).unwrap(),
             vec![source]
         );
     }
@@ -769,7 +796,7 @@ mod tool_presentation_tests {
         assert_eq!(call.output, "permission denied");
         let projected = project(std::slice::from_ref(&source)).unwrap();
         assert_eq!(
-            merge(std::slice::from_ref(&source), 0, &projected).unwrap(),
+            merge(vec![source.clone()], 0, &projected).unwrap(),
             vec![source]
         );
     }
@@ -799,7 +826,7 @@ mod tool_presentation_tests {
             first: true,
             sent_at: None,
         };
-        let saved = merge(&[source], 0, &[row]).unwrap();
+        let saved = merge(vec![source], 0, &[row]).unwrap();
         assert_eq!(saved[0]["tool"]["nativeInput"], raw);
         assert_eq!(saved[0]["tool"]["future"], true);
         let reloaded = tool(&saved[0]);
@@ -831,7 +858,7 @@ mod artifact_tests {
         let mut transcript = Transcript::default();
         transcript.begin(crate::artifacts::ROLE);
         transcript.append(&serde_json::to_string(&reference).unwrap());
-        let saved = merge(&[], 0, &transcript.rows).unwrap();
+        let saved = merge(Vec::new(), 0, &transcript.rows).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0]["role"], crate::artifacts::ROLE);
         assert_eq!(project(&saved).unwrap(), transcript.rows);
@@ -846,7 +873,7 @@ mod artifact_tests {
         transcript.append("Updated the report.");
         transcript.begin(crate::artifacts::ROLE);
         transcript.append(&serde_json::to_string(&revision).unwrap());
-        let saved = merge(&saved, start, &transcript.rows[start..]).unwrap();
+        let saved = merge(saved, start, &transcript.rows[start..]).unwrap();
         assert_eq!(saved.len(), 3);
         assert_eq!(saved[2]["role"], crate::artifacts::ROLE);
         assert_eq!(project(&saved).unwrap(), transcript.rows);

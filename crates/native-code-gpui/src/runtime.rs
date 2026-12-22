@@ -946,10 +946,8 @@ fn run_turn_using(
                                     pending.provider_id = Some(id.clone());
                                     store.save_agent_settings(summary.id, &settings)?;
                                 } else if settings.account.id == source_account
-                                    && store.sessions()?.iter().any(|session| {
-                                        session.id == summary.id
-                                            && session.provider == summary.provider
-                                    })
+                                    && store
+                                        .session_provider_matches(summary.id, &summary.provider)?
                                 {
                                     store.provider_id(summary.id, &id)?;
                                 }
@@ -979,9 +977,7 @@ fn run_turn_using(
                                 }
                                 pending.model_settings.extend(model_settings.clone());
                             } else if settings.account.id == source_account
-                                && store.sessions()?.iter().any(|session| {
-                                    session.id == summary.id && session.provider == summary.provider
-                                })
+                                && store.session_provider_matches(summary.id, &summary.provider)?
                             {
                                 if let Some(id) = &changed_model {
                                     settings.model = Some(id.clone());

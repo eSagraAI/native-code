@@ -15,6 +15,8 @@ pub use session_metadata::{MobileSessionMetadata, SessionSidebarMetadata};
 mod session_preview;
 pub use session_preview::SessionPreviewData;
 mod edit;
+#[cfg(test)]
+mod perf_probes;
 mod shared;
 mod side_threads;
 mod thread_files;
@@ -429,6 +431,44 @@ impl Store {
         self.conn.execute("INSERT INTO native_settings(key,value) VALUES('workspace',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[state]).map_err(|e|e.to_string())?;
         Ok(())
     }
+    /// Whether `id` names a session of `provider`, without loading every
+    /// session summary. Remote and migrated legacy identities fall back to the
+    /// full listing so their rules stay identical to `sessions()`.
+    pub fn session_provider_matches(&self, id: i64, provider: &str) -> Result<bool, String> {
+        use rusqlite::OptionalExtension;
+        let local = if self.shared.is_some() {
+            let Ok(original) = self.persisted_session_id(id) else {
+                return Ok(false);
+            };
+            self.conn
+                .query_row(
+                    "SELECT harness, cwd FROM sessions WHERE id=?1",
+                    [original],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT provider, cwd FROM native_sessions WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+        };
+        if let Some((local_provider, cwd)) = local {
+            if !cwd.starts_with("remote://") && !self.hidden_legacy_remote_sessions()?.contains(&id)
+            {
+                return Ok(local_provider == provider);
+            }
+        }
+        Ok(self
+            .sessions()?
+            .iter()
+            .any(|session| session.id == id && session.provider == provider))
+    }
     fn local_sessions(&self) -> Result<Vec<Session>, String> {
         if self.shared.is_some() {
             return self.shared_sessions();
@@ -503,7 +543,7 @@ impl Store {
         self.save_setting(&format!("orchestration:{lead}"), &value)
     }
     /// `prefix<session id>` settings, by session id.
-    fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(i64, String)>, String> {
+    pub(crate) fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(i64, String)>, String> {
         if self.shared.is_some() {
             return self.shared_settings_with_prefix(prefix);
         }
@@ -1500,5 +1540,40 @@ mod tests {
             store.sessions().unwrap()[0].provider_id.as_deref(),
             Some("thread-1")
         );
+    }
+    #[test]
+    fn session_provider_matches_local_remote_and_shared_identity() {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let local = store.create("codex", "/project").unwrap();
+        assert!(store.session_provider_matches(local.id, "codex").unwrap());
+        assert!(!store.session_provider_matches(local.id, "claude").unwrap());
+        assert!(!store.session_provider_matches(999_999, "codex").unwrap());
+        assert!(!store.session_provider_matches(-7, "codex").unwrap());
+        store
+            .conn
+            .execute(
+                "INSERT INTO native_sessions(title,provider,cwd,updated_at) VALUES('Remote','claude','remote://box/repo',0)",
+                [],
+            )
+            .unwrap();
+        let remote = store.conn.last_insert_rowid();
+        let expected = store
+            .sessions()
+            .unwrap()
+            .iter()
+            .any(|session| session.id == remote && session.provider == "claude");
+        assert_eq!(
+            store.session_provider_matches(remote, "claude").unwrap(),
+            expected
+        );
+        let shared = Store::open_desktop(Path::new(":memory:")).unwrap();
+        let desktop = shared.create("claude", "/project").unwrap();
+        assert!(shared
+            .session_provider_matches(desktop.id, "claude")
+            .unwrap());
+        assert!(!shared
+            .session_provider_matches(desktop.id, "codex")
+            .unwrap());
+        assert!(!shared.session_provider_matches(123, "codex").unwrap());
     }
 }
