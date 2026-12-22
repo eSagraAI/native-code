@@ -1219,7 +1219,7 @@ impl Store {
         {
             return Err("This conversation changed in another window. Reopen it before saving; its data was preserved.".into());
         }
-        let mut next = blocks::merge(&current, start, rows)?;
+        let mut next = blocks::merge(current, start, rows)?;
         if let Some(message) = message_id {
             if let Some(prompt) = next
                 .iter_mut()
