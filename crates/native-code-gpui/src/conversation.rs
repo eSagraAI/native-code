@@ -1084,6 +1084,48 @@ impl Conversation {
             .update(cx, |input, cx| input.set_text(prompt, cx));
         self.send(cx);
     }
+    /// Ask the screen: sends a cropped image and an optional note from outside
+    /// the composer. Waits for history restoration so the thread's saved
+    /// settings are used, and refuses to overwrite an unsent draft.
+    pub(crate) fn ask_screen_submit(
+        &mut self,
+        prompt: String,
+        attachment: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.settings.mono.is_some() {
+            return Err("Bot chats are messaged through their Bot.".into());
+        }
+        if self.is_remote() {
+            return Err("Ask the screen is not available for remote threads.".into());
+        }
+        if !attachment.is_file() {
+            return Err("The captured image is no longer available.".into());
+        }
+        if self.stopping || self.needs_history_restore() || !self.loaded {
+            let replay = attachment.clone();
+            let replay_prompt = prompt.clone();
+            self.defer_history_action(
+                move |this, cx| {
+                    let _ = this.ask_screen_submit(replay_prompt, replay, cx);
+                },
+                cx,
+            );
+            return Ok(());
+        }
+        if !self.input.read(cx).content.trim().is_empty() || self.draft_active(cx) {
+            return Err(
+                "That thread has an unsent draft. Clear it or choose another target.".into(),
+            );
+        }
+        if !self.attachments.contains(&attachment) {
+            self.attachments.push(attachment);
+        }
+        self.input
+            .update(cx, |input, cx| input.set_text(prompt, cx));
+        self.send(cx);
+        Ok(())
+    }
     fn send(&mut self, cx: &mut Context<Self>) {
         self.send_follow_up(false, cx);
     }

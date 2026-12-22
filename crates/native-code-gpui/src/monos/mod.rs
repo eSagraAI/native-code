@@ -803,6 +803,56 @@ impl Monos {
     ) -> Result<(), String> {
         self.mobile_send(id, text, Vec::new(), cx)
     }
+    /// Ask the screen: queues a cropped image + optional note for a Bot,
+    /// adopting the temporary PNG into its chat's attachments directory (or a
+    /// stable Bot folder before the Bot's first chat session exists).
+    pub(crate) fn ask_screen_send(
+        &mut self,
+        id: &str,
+        text: String,
+        attachment: PathBuf,
+        staging: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(mono) = self.roster.get(id).cloned() else {
+            return Err("That Bot is no longer available. Choose another target.".into());
+        };
+        if mono.archived {
+            return Err("That Bot is archived. Restore it or choose another target.".into());
+        }
+        let stored = if let Some(session) = mono.session_id {
+            locked(&self.store)?
+                .adopt_attachments(
+                    session,
+                    staging,
+                    vec![attachment.clone()],
+                    std::slice::from_ref(&attachment),
+                )?
+                .into_iter()
+                .next()
+                .unwrap_or(attachment)
+        } else {
+            let dir = self.root.join(&mono.id).join("attachments");
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("Could not store the captured image: {e}"))?;
+            let name = attachment
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("ask-screen.png"));
+            let target = dir.join(name);
+            if std::fs::rename(&attachment, &target).is_err() {
+                std::fs::copy(&attachment, &target)
+                    .map_err(|e| format!("Could not store the captured image: {e}"))?;
+                let _ = std::fs::remove_file(&attachment);
+            }
+            target
+        };
+        let result = self.mobile_send(id, text, vec![stored.to_string_lossy().into_owned()], cx);
+        if result.is_err() {
+            let _ = std::fs::remove_file(&stored);
+        }
+        result
+    }
     pub(crate) fn account_changed(
         &mut self,
         kind: Kind,
