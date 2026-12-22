@@ -1697,7 +1697,7 @@ fn a_notification_continuing_a_turn_does_not_move_the_chat(cx: &mut TestAppConte
     let opening = visual.debug_bounds("mono-prose-2-16").unwrap();
     let answer = visual.debug_bounds("mono-prose-6-16").unwrap();
     let above = card.top() - opening.bottom();
-    let below = answer.top() + px(12.) - card.bottom();
+    let below = answer.top() - card.bottom();
     assert_eq!(above, px(26.));
     assert_eq!(below, above, "the card sits equally far from both replies");
 }

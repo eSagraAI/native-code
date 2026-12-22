@@ -16,6 +16,64 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-22**.
 
+## Ajustes visuales de Bots: sidebar, topbar y delegación (2026-12-22)
+
+Rama `nc/native-704641586604848-1797934632404` sobre `dev` (`f4e1b64`),
+worktree `nc-native-704641586604848-1797934632404`, Windows 11 x64. Los tests
+usan SQLite en memoria y ventanas/entornos temporales; no tocan el perfil real
+del usuario. Cambios de UI GPUI y tests: no modifican esquemas persistentes ni
+contratos de proveedor.
+
+**Cambios cubiertos.**
+- **Sidebar Focused de Bots**: se elimina el pie `sidebar-settings` que
+  duplicaba el icono `icon-rail-settings` del rail; siguen disponibles el
+  atajo `Ctrl+,`/`Cmd+,`, Settings dentro del perfil del Bot
+  (`mono-profile-settings`) y el pie `rail-settings` del layout clásico.
+- **Topbar del chat de Bot**: desaparecen los pills `mono-topbar-model` y
+  `mono-topbar-effort`; quedan identidad + New thread a la izquierda y pin +
+  panel/herramientas a la derecha. El composer conserva `mono-model` y
+  `mono-model-effort`; se retiran anchors, pickers y helpers que solo usaban
+  las pills del topbar (`topbar_model_anchor`, `topbar_effort_anchor`,
+  `open_topbar_model_picker`, `open_topbar_effort_picker`,
+  `mono_effort_label`, `mono_effort_options`).
+- **Tarjetas de delegación Bot→Bot**: `mono_card_spacing` deja 12 px antes del
+  siguiente mensaje/bloque y entre tarjetas contiguas (sin dobles márgenes; el
+  layout sin chat conserva el leading propio del prose); cabecera con avatares
+  Bloub, chip de estado (`✓ Replied`), cita con límite y
+  `Show more`/`Show less`, tiempo relativo y acción `Open <Bot> ›`; tonos AA en
+  claro/oscuro; entrada con fade/slide/elevación y transición de estado con
+  reloj por id de tarjeta, desactivadas por `reduce_motion` y sin re-animarse
+  en repintados ni parches de streaming.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`
+  y `cargo fmt --manifest-path crates/native-code-core/Cargo.toml -- --check`:
+  OK.
+- `cargo check --all-targets` en core y gpui: OK.
+- `cargo clippy --all-targets -- -D warnings` en core y gpui: OK.
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones, versión 0.4.0).
+- `npm run check:fast`: OK (23 pasan, 2 omitidos macOS; bundles del editor y
+  fork GPUI sin deriva).
+- Tests GPUI dirigidos: `monos::` (107 pasan), `delegation` (6 pasan:
+  animación determinista, espaciado, AA, atribución y ruteo), `shell::icon_rail_tests`
+  (8 pasan), `project_menu_drops_settings_and_the_rail_entry_opens_it`,
+  `collapsed_sidebar_peeks_from_the_edge_and_the_toggle`,
+  `boxy_collapsed_sidebar_peeks_too`,
+  `a_notification_continuing_a_turn_does_not_move_the_chat` y
+  `mono_topbar_*`: OK.
+- Suite GPUI completa (`cargo test --bin native-code`): **1099 pasan, 3 fallan**
+  fuera de los módulos tocados: `editor_analysis::parity_tests::tokens_and_folds_cover_files_past_the_initial_parse_viewport`
+  y `editor_analysis::parity_tests::large_tsx_analysis_highlights_the_end_of_the_current_and_original_file`
+  (`Error blocking on a promise resulted in a dead lock`; el primero pasa
+  aislado) y `runtime::attachment_tests::bot_chat_turns_send_their_images_as_native_blocks`
+  (`lone leading surrogate in hex escape` al parsear el log del mock Python).
+  El resto de la suite, incluidos todos los tests nuevos/actualizados, pasa.
+
+**Verificación visual interactiva.** No ejecutada en esta sesión; la
+geometría, ausencia de controles duplicados, estados Replied/expandido y
+opacidad/animación se comprobaron con tests GPUI deterministas y pintura de
+quads. No se añadieron capturas a `docs/`.
+
 ## Release v0.4.0 (2026-12-22)
 
 - Integrados tras `v0.3.0`: **P6** (onboarding de primer arranque, estados
