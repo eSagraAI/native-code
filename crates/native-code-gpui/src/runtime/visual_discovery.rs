@@ -2,7 +2,7 @@
 use native_code_core::{provider::Kind, store::Store};
 use std::path::Path;
 
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 
 pub(super) struct Discovery {
     key: String,
@@ -39,7 +39,7 @@ impl Discovery {
     pub(super) fn prepend(&self, prompt: String) -> String {
         let executable = super::shlex_quote(&self.executable);
         format!(
-            "Optional native visuals and artifacts are available; API references: {executable} visual docs and {executable} artifact docs.\n\n{prompt}",
+            "Native GenUI visuals and artifacts are enabled by default for explanations (architecture, comparisons, steps, data, plans, decisions, task status, diagrams, tables and interactive widgets/forms), not only charts. API references: {executable} visual docs and {executable} artifact docs. Use the native visual SDK, never HTML or a webview.\n\n{prompt}",
         )
     }
 

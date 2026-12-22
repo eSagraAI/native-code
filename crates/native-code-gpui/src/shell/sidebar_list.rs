@@ -506,7 +506,13 @@ impl Shell {
                             "sidebar-empty-new",
                             "New thread",
                             true,
-                            cx.listener(|this, _, _, cx| this.new_chat(cx)),
+                            cx.listener(|this, _, window, cx| {
+                                this.request_new_thread(
+                                    new_thread::NewThreadContext::Default,
+                                    window,
+                                    cx,
+                                )
+                            }),
                         )
                         .debug_selector(|| "sidebar-empty-action".into()),
                     );
@@ -654,7 +660,13 @@ impl Shell {
                                 })
                                 .into()
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.request_new_thread(
+                                    new_thread::NewThreadContext::Default,
+                                    window,
+                                    cx,
+                                )
+                            })),
                     ),
             )
             .child(self.unified_sidebar_tabs(cx))

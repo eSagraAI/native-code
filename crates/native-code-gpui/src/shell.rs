@@ -27,6 +27,7 @@ pub(crate) mod monos;
 mod new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
+mod new_thread;
 mod notifications;
 mod onboarding;
 mod orchestration;
@@ -796,13 +797,13 @@ pub(crate) struct Shell {
     settings_overlay_watch: Option<Subscription>,
     /// The control focused before Settings opened, restored when it closes.
     settings_restore: Option<FocusHandle>,
+    /// The project + mode chooser opened by every user-facing New thread action.
+    new_thread: Option<new_thread::Open>,
     /// First-run onboarding, when it is currently open.
     onboarding: Option<onboarding::Open>,
     /// Whether the workspace had saved UI state at launch; prior state counts
     /// as usage and suppresses first-run onboarding.
     had_saved_state: bool,
-    /// The native secret-request form agents trigger with `vault_request`.
-    vault_requests: Entity<crate::vault_requests::VaultRequests>,
     app_search: Option<search::Open>,
     saved_search: Option<(String, native_code_core::search::Scope)>,
     order: Vec<i64>,
@@ -1005,9 +1006,6 @@ impl Shell {
         if let Err(error) = native_code_core::email::init_global(remote_dir.join("email")) {
             log::warn!("The email service is unavailable: {error}");
         }
-        // The secret-request form polls the shared vault for the pending
-        // requests agents block on, and answers them with the user's decision.
-        let vault_requests = cx.new(crate::vault_requests::VaultRequests::new);
         let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
             .unwrap_or_else(|_| {
                 Arc::new(
@@ -1269,9 +1267,9 @@ impl Shell {
             settings_events: None,
             settings_overlay_watch: None,
             settings_restore: None,
+            new_thread: None,
             onboarding: None,
             had_saved_state,
-            vault_requests,
             app_search: None,
             saved_search: None,
             order: Vec::new(),
@@ -5452,6 +5450,7 @@ impl Shell {
         })
         .detach();
     }
+    #[cfg(test)]
     pub(crate) fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.create_session(self.default_choice(), false, cx);
     }
@@ -6735,7 +6734,7 @@ impl Shell {
             MenuTarget::Actions => self.run_actions_menu(action, window, cx),
             MenuTarget::NewTab => match action {
                 "terminal" => self.new_title_terminal(window, cx),
-                _ => self.new_chat(cx),
+                _ => self.request_new_thread(new_thread::NewThreadContext::Default, window, cx),
             },
             MenuTarget::TerminalDock => {
                 let side = match action {
@@ -6779,12 +6778,13 @@ impl Shell {
             }
             MenuTarget::Project { path, .. } => {
                 if action == "new-thread" {
-                    // The unified sidebar's project groups start their own
-                    // threads without a modal project selector.
-                    if self.workspace.project != path {
-                        self.select_project(path.clone(), window, cx);
-                    }
-                    self.new_chat(cx);
+                    // Preload this project, but keep both project and mode
+                    // changeable in the chooser.
+                    self.request_new_thread(
+                        new_thread::NewThreadContext::Project(path.clone()),
+                        window,
+                        cx,
+                    );
                 } else if action == "select-project" {
                     self.select_project(path.clone(), window, cx);
                 } else if action == "toggle-collapsed" {
@@ -9015,7 +9015,11 @@ impl Shell {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 // Title bar terminals: pick a session or a terminal.
                                 if !this.terminal_in_title() {
-                                    this.new_chat(cx);
+                                    this.request_new_thread(
+                                        new_thread::NewThreadContext::Default,
+                                        window,
+                                        cx,
+                                    );
                                 } else if this.menu_open(&MenuTarget::NewTab) {
                                     this.close_menu(cx);
                                 } else {
@@ -9509,7 +9513,7 @@ impl Render for Shell {
                 if this.dock_focused(window, cx).is_some() {
                     this.new_terminal(window, cx);
                 } else {
-                    this.new_chat(cx);
+                    this.request_new_thread(new_thread::NewThreadContext::Default, window, cx);
                 }
             }))
             .on_action(
@@ -9887,6 +9891,7 @@ impl Render for Shell {
             .children(self.action_modal(window, cx))
             .children(self.resource_modal(window, cx))
             .children(self.quick_open_modal(window, cx))
+            .children(self.new_thread_modal(window, cx))
             .children(self.search_modal(window, cx))
             .children(self.remote_project_modal(window, cx))
             .children(self.notice_modals(window, cx))
@@ -9898,10 +9903,6 @@ impl Render for Shell {
                 self.settings
                     .clone()
                     .and_then(|view| view.update(cx, |view, cx| view.mobile_overlay(window, cx))),
-            )
-            .children(
-                self.vault_requests
-                    .update(cx, |view, cx| view.overlay(window, cx)),
             )
             .children(
                 self.image_lightbox

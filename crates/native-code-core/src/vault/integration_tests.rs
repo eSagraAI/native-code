@@ -155,26 +155,19 @@ fn tampering_with_the_file_is_detected() {
 }
 
 #[test]
-fn auto_lock_wipes_secrets_after_inactivity() {
+fn vault_never_auto_locks_after_inactivity() {
     let (_dir, service) = unlocked_service();
     service
         .add_entry(entry("GitHub", "example-token-0002"))
         .unwrap();
+    // Legacy callers can still set the old value, but the normal desktop vault
+    // never locks itself after inactivity.
     service.set_auto_lock_minutes(5).unwrap();
-    // Not idle yet: no lock.
-    assert!(!service.tick());
-    assert!(!service.status().locked);
-    // Simulate six minutes of inactivity.
+    assert_eq!(service.status().auto_lock_minutes, 0);
     service.force_idle_for_test(Duration::from_secs(6 * 60));
-    assert!(service.tick());
-    assert!(service.status().locked);
-    assert!(service.list(None, None, None).is_err());
-    // Auto-lock disabled with 0 minutes.
-    service.unlock(Some(PASSPHRASE)).unwrap();
-    service.set_auto_lock_minutes(0).unwrap();
-    service.force_idle_for_test(Duration::from_secs(3600));
     assert!(!service.tick());
     assert!(!service.status().locked);
+    assert_eq!(service.list(None, None, None).unwrap().len(), 1);
 }
 
 #[test]
@@ -404,7 +397,7 @@ fn locked_vault_fails_requests_fast() {
             Duration::from_secs(5),
         )
         .unwrap_err();
-    assert!(error.contains("locked"));
+    assert!(error.contains("not available"));
 }
 
 #[test]
@@ -518,11 +511,159 @@ fn tool_execution_never_returns_values() {
     let docs = super::tools::execute("vault_docs", &serde_json::json!({}), &service, 1).unwrap();
     assert!(docs.contains("vault_request"));
     assert!(super::tools::execute("vault_bogus", &serde_json::json!({}), &service, 1).is_err());
-    // Locked vault: list fails with an actionable error.
+    // A vault that is not available (legacy migration or DPAPI error) fails
+    // with an actionable error instead of asking the user to unlock it.
     service.lock();
     let error =
         super::tools::execute("vault_list", &serde_json::json!({}), &service, 1).unwrap_err();
-    assert!(error.contains("locked"));
+    assert!(error.contains("not available"));
+}
+
+#[test]
+fn approving_an_existing_entry_grants_a_handle_without_retyping_the_secret() {
+    let (_dir, service) = unlocked_service();
+    let saved = service
+        .add_entry(entry("Existing OpenAI", "existing-secret-0006"))
+        .unwrap();
+    let worker = {
+        let service = service.clone();
+        std::thread::spawn(move || {
+            service.request_secret(
+                12,
+                SecretRequestInput {
+                    name: "OpenAI".into(),
+                    kind: EntryKind::ApiKey,
+                    description: String::new(),
+                    reason: "Use the saved production key".into(),
+                    scope: Scope::Global,
+                    ttl_seconds: 600,
+                    env_name: Some("OPENAI_API_KEY".into()),
+                },
+                Duration::from_secs(30),
+            )
+        })
+    };
+    let request = wait_for_request(&service);
+    service
+        .resolve_request(
+            &request.id,
+            RequestDecision::ApproveExisting {
+                entry_id: saved.id.clone(),
+                ttl_seconds: 600,
+                env_name: "OPENAI_API_KEY".into(),
+            },
+        )
+        .unwrap();
+    let outcome = worker.join().unwrap().unwrap();
+    assert_eq!(outcome.status, "approved");
+    assert_eq!(outcome.entry_id.as_deref(), Some(saved.id.as_str()));
+    assert_eq!(outcome.name, "Existing OpenAI");
+    // No duplicate entry was created and no value travelled in the outcome.
+    assert_eq!(service.list(None, None, None).unwrap().len(), 1);
+    let encoded = serde_json::to_string(&outcome).unwrap();
+    assert!(!encoded.contains("existing-secret-0006"));
+    // The handle uses the existing entry and output is redacted.
+    let command = if cfg!(windows) {
+        "echo %OPENAI_API_KEY%"
+    } else {
+        "echo $OPENAI_API_KEY"
+    };
+    let result = service
+        .exec_with_handle(
+            12,
+            ExecInput {
+                handle: outcome.handle,
+                command: command.into(),
+                mode: ExecMode::Env,
+                env_name: None,
+                cwd: None,
+                timeout_seconds: Some(30),
+            },
+        )
+        .unwrap();
+    assert!(!result.stdout.contains("existing-secret-0006"));
+    assert!(result.stdout.contains("[redacted]"));
+}
+
+#[cfg(windows)]
+#[test]
+fn dpapi_vault_is_ready_at_start_and_legacy_passphrase_migrates_non_destructively() {
+    // A fresh DPAPI vault is created by ensure_ready and is immediately usable.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    let service = VaultService::start(root.clone()).unwrap();
+    assert!(!service.status().initialized);
+    service.ensure_ready().unwrap();
+    assert!(!service.status().migration_required);
+    assert!(!service.status().locked);
+    let saved = service
+        .add_entry(entry("Connectors", "connector-secret-0007"))
+        .unwrap();
+
+    // Restarting the app auto-unlocks the existing DPAPI vault.
+    let reopened = VaultService::start(root.clone()).unwrap();
+    let status = reopened.status();
+    assert!(status.initialized);
+    assert!(!status.locked);
+    assert_eq!(status.key_mode, Some(KeyMode::Dpapi));
+    assert_eq!(reopened.list(None, None, None).unwrap().len(), 1);
+    assert_eq!(
+        reopened.reveal(&saved.id).unwrap().as_str(),
+        "connector-secret-0007"
+    );
+
+    // A legacy passphrase vault stays untouched until the one-time migration.
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let legacy_root = legacy_dir.path().join("vault");
+    let legacy = VaultService::start(legacy_root.clone()).unwrap();
+    legacy
+        .initialize(KeyMode::Passphrase, Some(PASSPHRASE))
+        .unwrap();
+    legacy
+        .add_entry(entry("Mail", "legacy-secret-0008"))
+        .unwrap();
+    drop(legacy);
+    let before = std::fs::read(legacy_root.join("vault.ncv")).unwrap();
+
+    let migrated = VaultService::start(legacy_root.clone()).unwrap();
+    let status = migrated.status();
+    assert!(status.initialized);
+    assert!(status.migration_required);
+    assert!(status.locked);
+    assert!(migrated
+        .migrate_passphrase_to_dpapi("wrong-passphrase")
+        .is_err());
+    assert_eq!(
+        std::fs::read(legacy_root.join("vault.ncv")).unwrap(),
+        before,
+        "a failed migration must not modify the original vault"
+    );
+
+    migrated.migrate_passphrase_to_dpapi(PASSPHRASE).unwrap();
+    let status = migrated.status();
+    assert!(!status.migration_required);
+    assert!(!status.locked);
+    assert_eq!(status.key_mode, Some(KeyMode::Dpapi));
+    let entries = migrated.list(None, None, None).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        migrated.reveal(&entries[0].id).unwrap().as_str(),
+        "legacy-secret-0008"
+    );
+    // The backup is the original encrypted envelope (no plaintext secret).
+    let backup = std::fs::read_to_string(legacy_root.join("vault.ncv.passphrase.bak")).unwrap();
+    assert!(!backup.contains("legacy-secret-0008"));
+    let current = std::fs::read_to_string(legacy_root.join("vault.ncv")).unwrap();
+    assert!(!current.contains("legacy-secret-0008"));
+    let envelope: super::types::Envelope = serde_json::from_str(&current).unwrap();
+    assert_eq!(envelope.header.key_mode, KeyMode::Dpapi);
+    assert!(envelope.header.kdf.is_none());
+
+    // The next plain startup sees the migrated DPAPI vault unlocked, no prompt.
+    let after = VaultService::start(legacy_root).unwrap();
+    assert!(!after.status().migration_required);
+    assert!(!after.status().locked);
+    assert_eq!(after.list(None, None, None).unwrap().len(), 1);
 }
 
 fn wait_for_request(service: &VaultService) -> super::service::PendingRequestView {

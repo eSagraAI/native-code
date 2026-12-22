@@ -3,6 +3,34 @@
 //! Documents and visual deliverables belong to Artifacts; a To-do is a unit of
 //! work with a status, optional priority, project, tags and a linked thread.
 use serde::{Deserialize, Serialize};
+use std::sync::{LazyLock, Mutex};
+
+static CHANGE_LISTENERS: LazyLock<Mutex<Vec<async_channel::Sender<()>>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// Subscribe to live To-do changes (board, plan panel, Bots and bridges all
+/// share the same SQLite rows). The channel carries a coalescible change ping;
+/// callers reload from the store.
+pub fn subscribe_changes() -> async_channel::Receiver<()> {
+    let (sender, receiver) = async_channel::unbounded();
+    if let Ok(mut listeners) = CHANGE_LISTENERS.lock() {
+        listeners.push(sender);
+    }
+    receiver
+}
+
+/// Notifies every subscribed UI surface after a To-do mutation. Never blocks.
+pub fn notify_changed() {
+    if let Ok(mut listeners) = CHANGE_LISTENERS.lock() {
+        listeners.retain(|sender| {
+            if sender.is_closed() {
+                return false;
+            }
+            let _ = sender.try_send(());
+            true
+        });
+    }
+}
 
 pub const MAX_TITLE: usize = 200;
 pub const MAX_BODY: usize = 100_000;

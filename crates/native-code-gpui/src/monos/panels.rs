@@ -1251,6 +1251,7 @@ impl Monos {
         let working = matches!(state, "thinking" | "working" | "waiting" | "blocked");
         let owner = self.owner.clone();
         let new_owner = owner.clone();
+        let new_id = mono.id.clone();
         let pin_id = mono.id.clone();
         let dot_color = super::floating::status_fill(state, mono.color);
         let profile_button = div()
@@ -1368,9 +1369,11 @@ impl Monos {
                         cx.new(move |_| crate::shell::icon_rail::RailTooltip(label.to_owned()))
                             .into()
                     })
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(move |_, _, window, cx| {
                         if let Some(owner) = new_owner.upgrade() {
-                            owner.update(cx, |shell, cx| shell.new_chat(cx));
+                            owner.update(cx, |shell, cx| {
+                                shell.request_new_thread_for_bot(new_id.clone(), window, cx);
+                            });
                         }
                     })),
             )

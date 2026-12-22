@@ -578,7 +578,7 @@ pub fn instructions(environment: &HashMap<String, String>, deferred: bool) -> Op
             ""
         };
         format!(
-            "### Encrypted vault\n\nWhen a task needs one of the user's API keys, passwords, tokens or connection strings, use the native_code_vault tools: read `vault_docs` once, check `vault_status`, and call `vault_list` to see which secrets exist (metadata only). To use a secret, call `vault_request` with an honest reason: a native form opens in Native Code and the user approves or denies it. On approval you receive a handle, never the value; run commands with `vault_exec` (the secret is injected as an environment variable or temporary file and redacted from the output) and revoke it with `vault_forget` when done. Never ask the user to paste a secret into chat, never print a secret or the NATIVE_CODE_VAULT_* variables, and never retry a denied request.{suffix}"
+            "### Encrypted vault\n\nWhen a task needs one of the user's API keys, passwords, tokens or connection strings, use the native_code_vault tools: read `vault_docs` once, check `vault_status`, and call `vault_list` to see which secrets exist (metadata only). The vault is ready and unlocked automatically at startup. To use a secret, call `vault_request` with an honest reason: an inline native credential card opens in the conversation; the user can paste a masked value (saved encrypted) or choose an existing vault entry, then approve or deny. On approval you receive a handle, never the value; run commands with `vault_exec` (the secret is injected as an environment variable or temporary file and redacted from the output) and revoke it with `vault_forget` when done. Never ask the user to paste a secret into chat, never print a secret or the NATIVE_CODE_VAULT_* variables, and never retry a denied request.{suffix}"
         )
     })
 }
@@ -593,7 +593,7 @@ pub fn cli_hint(executable: &std::path::Path) -> String {
         exe.into_owned()
     };
     format!(
-        "Encrypted vault: when a task needs one of the user's secrets, run `{quoted} vault docs` once for the guide, then `{quoted} vault <tool> --json '{{...}}'` (status, list, request, exec, forget; the vault_ prefix is optional). `vault request` opens a native approval form in Native Code and returns a handle, never the value; `vault exec` runs a command with the secret injected and redacted from the output. Never ask the user to paste a secret into chat and never print secrets or the NATIVE_CODE_VAULT_* variables."
+        "Encrypted vault: when a task needs one of the user's secrets, run `{quoted} vault docs` once for the guide, then `{quoted} vault <tool> --json '{{...}}'` (status, list, request, exec, forget; the vault_ prefix is optional). The vault is ready and unlocked automatically at startup. `vault request` opens an inline native credential card in the conversation (new masked value saved to the vault or an existing entry) and returns a handle, never the value; `vault exec` runs a command with the secret injected and redacted from the output. Never ask the user to paste a secret into chat and never print secrets or the NATIVE_CODE_VAULT_* variables."
     )
 }
 

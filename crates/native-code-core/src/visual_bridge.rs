@@ -120,11 +120,21 @@ visual_remove with an id stops every publication of it from rendering. Reuse
 requestId only to retry an uncertain call, never for a new publication.
 User choices inside a visual (control state) are remembered per conversation
 and restored when the transcript reloads.
+
+Default explanation layer: prefer a concise native visual whenever you explain
+architecture, a comparison/trade-off, steps/process, data/trends/breakdown,
+a plan, a decision, task status, a diagram, table, timeline or an interactive
+choice/calculator/form. Put the embed line next to the supporting prose; do
+not answer rich explanations with text alone. Use interactive controls
+(button, radio, select, tabs, slider, input, checkbox and visual.send) so
+choices and forms return a confirmed answer to the conversation. Keep each
+visual focused, use semantic colors/type sizes, and never use HTML or a webview.
 "#;
 
-/// The system-prompt rule for when to reach for a visual or artifact. Only
-/// the triggers live here; both SDK references stay behind their docs tools.
-const USAGE: &str = "### Native visuals\n\nAnswer data with a trend, comparison or breakdown with an inline visual, and show any chart, diagram or visualizer the user asks for the same way: read `visual_docs` once, then `visual_check` and `visual_show`. Never start a server, open a browser or write an HTML file to show it. Ordinary coding answers need no visual.";
+/// The system-prompt rule for when to reach for a visual or artifact. GenUI is
+/// the default explanation layer, not an opt-in for charts only; the SDK
+/// reference stays behind visual_docs so ordinary prompts stay compact.
+const USAGE: &str = "### Native visuals (default explanation layer)\n\nBy default, explain with native GenUI visuals whenever an answer involves architecture, comparisons/trade-offs, steps or processes, data/trends/breakdowns, plans, decisions, task status, diagrams, tables, timelines, or interactive calculators/forms/widgets. Publish a concise visual alongside supporting prose instead of answering only in text; only trivial chat or single-fact replies should stay prose. Read `visual_docs` once, then validate with `visual_check` and publish with `visual_show` (reuse `id` with `visual_update` for live state). A visual can include buttons, selects, inputs, sliders, checkboxes and `visual.send` forms whose confirmed choices come back to you as the user's next message. Never start a server, open a browser, write an HTML file or use a webview; everything is native and safe. If the user asks for a chart, diagram or visualizer, always use these tools.";
 
 /// Usage guidance for a provider that received the visual MCP server. Claude
 /// Code may defer MCP tools behind ToolSearch, so it is told how to load them.
@@ -1200,7 +1210,7 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({"name":"visual_docs","description":"Read the native visual SDK reference, examples and styling rules before building an inline chart, diagram or visualizer. Does not publish.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
         json!({"name":"visual_check","description":"Validate a native visual program and representative controls without publishing. Returns its component tree. Read visual_docs for the SDK reference.","inputSchema":{"type":"object","properties":properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
-        json!({"name":"visual_show","description":"Publish a native visual (chart, stat row, diagram, interactive explainer) inline in this conversation. Use it for data with a trend, comparison or breakdown, and whenever the user asks for a visual. Returns an embed line: put it on its own line in your final reply where the visual belongs, between the sentences it supports. Read visual_docs first; validate with visual_check.","inputSchema":{"type":"object","properties":show_properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
+        json!({"name":"visual_show","description":"Publish a native visual inline in this conversation. Preferred by default for explanations involving architecture, comparisons, steps, data, plans, decisions, task status, diagrams, tables, timelines and interactive widgets/forms — not only charts. Returns an embed line: put it on its own line in your final reply where the visual belongs, between the sentences it supports. Read visual_docs first; validate with visual_check.","inputSchema":{"type":"object","properties":show_properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
         json!({"name":"visual_update","description":"Update the visual with this id in this conversation: the newest publication replaces what the chat shows for that id, so a chart or mockup can evolve during the turn. Requires the id visual_show returned. Read visual_docs first; validate with visual_check.","inputSchema":{"type":"object","properties":update_properties,"required":["source","id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
         json!({"name":"visual_remove","description":"Remove the visual with this id from this conversation. Use it when a visual is no longer wanted; earlier publications of the id stop rendering.","inputSchema":{"type":"object","properties":remove_properties,"required":["id"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}}),
         json!({"name":"artifact_docs","description":"Read the native artifacts guide: kinds (document, code, mermaid, visual, image), fields, versions and streaming. Does not publish.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
@@ -1213,7 +1223,7 @@ fn mcp_response(request: Value, environment: &HashMap<String, String>) -> Option
     let id = request.get("id")?.clone();
     let result = match request["method"].as_str().unwrap_or("") {
         "initialize" => Ok(
-            json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"native_code_visual","version":env!("CARGO_PKG_VERSION")}}),
+            json!({"protocolVersion":request["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"native_code_visual","version":env!("CARGO_PKG_VERSION")},"instructions":format!("{USAGE}\n\n{}", artifacts::USAGE)}),
         ),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools":tool_definitions()})),
@@ -1401,7 +1411,12 @@ mod tests {
             &environment,
         )
         .unwrap();
-        assert!(initialization["result"].get("instructions").is_none());
+        let instructions = initialization["result"]["instructions"]
+            .as_str()
+            .expect("initialize advertises the concise GenUI default");
+        assert!(instructions.contains("default explanation layer"));
+        assert!(instructions.contains("visual_show"));
+        assert!(!instructions.contains("visual.column"));
         let catalog = mcp_response(json!({"id":2,"method":"tools/list"}), &environment).unwrap();
         let metadata = catalog["result"].to_string();
         assert!(

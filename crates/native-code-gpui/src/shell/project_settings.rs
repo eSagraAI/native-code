@@ -25,7 +25,11 @@ impl Shell {
             .unwrap_or_default()
     }
     pub(super) fn project_label(&self, path: &str) -> String {
-        self.appearance(path).label(path)
+        if path == "~" {
+            "Sin proyecto".into()
+        } else {
+            self.appearance(path).label(path)
+        }
     }
     pub(super) fn project_mark(&self, path: &str, side: f32) -> AnyElement {
         project_icon(&self.appearance(path), path, side)

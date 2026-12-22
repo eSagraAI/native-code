@@ -105,6 +105,9 @@ impl Protocol {
         let settings = &self.request.settings;
         let mut servers = crate::visual_bridge::acp_servers(&settings.environment);
         if let Some(list) = servers.as_array_mut() {
+            if let Some(interact) = crate::interact::acp_servers(&settings.environment).as_array() {
+                list.extend(interact.iter().cloned());
+            }
             if let Some(browser) =
                 crate::browser_bridge::acp_servers(&settings.environment).as_array()
             {

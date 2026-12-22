@@ -129,6 +129,12 @@ pub(crate) struct Preferences {
     pub model_picker_tab: Option<String>,
     /// The last access mode picked in a composer; new chats start with it.
     pub default_access: Option<String>,
+    /// Last New thread selector choice: project path, `"~"` for Sin proyecto.
+    pub new_thread_project: Option<String>,
+    /// Last New thread mode: `"thread"` or `"bot"`.
+    pub new_thread_mode: Option<String>,
+    /// Last Bot chosen in the New thread selector.
+    pub new_thread_bot: Option<String>,
     /// Last explicit effort choice for each provider, shared across projects.
     pub provider_efforts: HashMap<String, String>,
     /// The model for session titles, branch names, commit messages and pull
@@ -245,6 +251,9 @@ impl Default for Preferences {
             recent_models: Vec::new(),
             model_picker_tab: None,
             default_access: None,
+            new_thread_project: None,
+            new_thread_mode: None,
+            new_thread_bot: None,
             provider_efforts: HashMap::new(),
             background_model: None,
             monos: true,

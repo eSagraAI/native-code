@@ -4,11 +4,32 @@
 > para conservar versiones y abrirlos en el visor de Artifacts. La publicación,
 > el modelo y el visor se describen en [`ARTIFACTS.md`](ARTIFACTS.md).
 
-Un agente puede publicar un **visual interactivo** dentro de una conversación
-normal: gráficos, comparativas, calculadoras, diagramas o explicaciones 3D. El
-visual permanece en el transcript junto al resto de la respuesta y sigue siendo
-utilizable cuando termina el turno. Los Bots usan la misma capacidad en sus
+Un agente publica **GenUI nativa** por defecto para explicar, no solo texto:
+arquitectura, comparativas, pasos, datos, planes, decisiones, estado de tareas,
+diagramas, tablas, gráficos, timelines y widgets interactivos (calculadoras,
+formularios, botones, selects, sliders). El visual permanece en el transcript
+junto al resto de la respuesta y sigue siendo utilizable cuando termina el
+turno. Los Bots usan la misma capacidad y la misma guía por defecto en sus
 conversaciones.
+
+## GenUI por defecto
+
+- El puente visual de sesión (`visual_bridge.rs`) se arranca en **todos** los
+  turnos foreground, incluidos los chats de Bot; no es opt-in.
+- Claude, Codex y ACP reciben el servidor MCP `native_code_visual` y el prompt
+  de sistema/instrucciones de desarrollador/instrucciones del servidor MCP
+  declara la GenUI como **capa de explicación por defecto** (no solo para
+  gráficos). Pi, omp, OpenCode, Grok y fx reciben el descubrimiento CLI una vez
+  por contexto, con la misma guía; el SDK completo sigue cargándose bajo
+  demanda con `visual_docs`.
+- La guía cubre arquitectura, comparativas/trade-offs, pasos, datos, planes,
+  decisiones, estado de tareas, diagramas, tablas y formularios interactivos;
+  las respuestas triviales pueden seguir en prosa.
+- Las instrucciones de cada Bot (`mono::instructions`) repiten el uso por
+  defecto de GenUI, `ask_user`, el plan de sesión y el Vault para secretos.
+- Las tarjetas del chat y el visor de Artifacts dibujan el **mismo**
+  `VisualView` nativo (sin HTML/webview) y el mismo SDK QuickJS; un artifact de
+  tipo `visual` conserva versiones.
 
 El renderizado interactivo es una función nativa de escritorio: la app dibuja los
 componentes directamente con GPUI y el programa se ejecuta en un intérprete
@@ -17,6 +38,9 @@ La app móvil (no incluida en este repositorio) solo mostraba el título del vis
 con una indicación de abrirlo en escritorio.
 
 ## Cómo pedir un visual
+
+- No hace falta pedirlo: los agentes deben usar GenUI por defecto al explicar.
+  `/visualize` sigue disponible para forzar una publicación.
 
 - Escribe `/visualize` en una conversación local de escritorio inactiva para pedir
   un visual del tema actual, o `/visualize <petición>` para concretar qué
@@ -28,9 +52,11 @@ con una indicación de abrirlo en escritorio.
   remotas ni en chats de Bots (allí pide el visual en lenguaje natural). Si se
   rechaza, el borrador y los adjuntos se conservan.
 - Un agente con sesión activa recibe las herramientas MCP `visual_docs`,
-  `visual_check`, `visual_show`, `visual_update` y `visual_remove` cuando el
+  `visual_check`, `visual_show`, `visual_update`, `visual_remove` y las de
+  artifacts (`artifact_docs`, `artifact_publish`, `artifact_update`) cuando el
   proveedor admite herramientas inyectadas. Las descripciones son resúmenes
-  breves; la API completa se obtiene con `visual_docs`.
+  breves; la API completa se obtiene con `visual_docs` / `artifact_docs`.
+  El `initialize` del servidor MCP anuncia la guía breve de GenUI por defecto.
 - Claude Code recibe una guía breve en su prompt de sistema añadido y Codex en
   sus instrucciones de desarrollador cuando el puente visual de la sesión está
   configurado. Las herramientas de sesión `native_code_visual` de Claude se permiten
@@ -39,7 +65,8 @@ con una indicación de abrirlo en escritorio.
 - Pi, omp y OpenCode usan el respaldo ejecutable (el binario con subcomandos
   `visual`). Grok y fx también reciben descubrimiento del respaldo al reanudar
   por un protocolo que no puede refrescar herramientas MCP. Estas rutas reciben
-  una referencia CLI compacta y opcional una vez por conversación de proveedor
+  una referencia CLI de descubrimiento de GenUI (no opcional como capacidad)
+  una vez por conversación de proveedor
   (un recibo guardado evita repetirla; una conversación, cuenta o ejecutable
   nuevos reciben una referencia nueva). El SDK solo se carga con `visual docs` o
   `visual --help`.
@@ -78,7 +105,9 @@ con una indicación de abrirlo en escritorio.
   transcript; al reiniciar la aplicación se parte de los valores iniciales.
 - `visual.send(label, texto, onClick?)` es un botón que, tras confirmarlo el
   usuario en una tarjeta aparte, envía `texto` a la conversación como mensaje
-  de seguimiento (nunca se envía sin confirmación).
+  de seguimiento (nunca se envía sin confirmación). Así los botones, opciones y
+  formularios de una GenUI devuelven la respuesta al agente que espera en la
+  conversación.
 
 `visual_check` ejecuta el programa y valida el árbol de componentes nativos y los
 controles representativos; no genera una captura. Publicar valida de nuevo antes

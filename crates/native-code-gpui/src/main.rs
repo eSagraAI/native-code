@@ -113,7 +113,6 @@ mod transcript;
 mod tray;
 mod usage_dashboard;
 mod usage_footer;
-mod vault_requests;
 mod visuals;
 #[cfg(test)]
 mod wheel_glide_tests;
