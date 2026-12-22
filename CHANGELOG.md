@@ -45,6 +45,64 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     con adjunto y rechazo de borrador. Verificación manual en Windows y
     resultados en `docs/VERIFICATION.md` / `docs/ASK_SCREEN.md`.
 
+- **Plantillas portables de Bots/equipos y biblioteca de skills versionadas**
+  (`crates/native-code-core/src/mono/template.rs`, `mono/memory.rs`,
+  `mono/api.rs`, `mono/bridge.rs`, `skills/library.rs`, `skills.rs`,
+  `provider/commands.rs`, `composer.rs`, `provider/{follow_up,opencode}.rs`,
+  `crates/native-code-gpui/src/monos/{template,skills,host,mod,panels,profile,categories}.rs`,
+  `settings/{mod,data,pages/skills,pages/monos}.rs`, `shell.rs`,
+  `shell/settings.rs`, `composer_completion.rs`, `conversation/mono.rs`,
+  `runtime.rs`, `docs/{BOTS,SKILLS,ARCHITECTURE,VERIFICATION}.md`):
+  - **Plantillas de Bot/equipo v1** (`native-code-bot-template`, JSON portable
+    más resumen Markdown opcional): exporta uno o varios Bots con nombre, rol,
+    avatar/color, settings de sesiones/modelo/capacidades, SOUL, semillas de
+    memoria curadas, skills referenciadas o embebidas y hábitos sin historial.
+    No incluye proyectos, workspaces, chats, sesiones, outbox, delegaciones,
+    documentos, cuentas ni claves; el esquema rechaza campos desconocidos y
+    cualquier secreto detectado en texto (los secretos se redactan/omiten al
+    exportar y se rechazan al importar). Los hábitos se importan siempre
+    desactivados/pausados.
+  - **Importación con preview y conflictos seguros**: `preview_import` detalla
+    cada Bot (nombre final, crear/renombrar/reemplazar, rol, avatar, SOUL,
+    seeds, hábitos, skills), cada skill (instalar/actualizar/al día),
+    referencias no instaladas y hábitos pausados. Por defecto los nombres
+    repetidos se renombran (`Nombre 2`, `Nombre 3`, …) y también se deduplican
+    nombres repetidos dentro de la plantilla; solo con `overwrite` explícito se
+    reemplaza la configuración de un Bot existente conservando su `id`,
+    historial, proyectos y documentos. IDs nuevos generados, limpieza de
+    carpetas si falla la escritura y roster intacto hasta completar.
+  - **Biblioteca de skills instalables** en `<datos>/skills-library`
+    (`index.json` + `SKILL.md`/recursos materializados): metadatos name,
+    description, version, tags, author/source, entry e instructions/recursos;
+    preview antes de instalar desde `.md`, bundle `.json`, carpeta con
+    `SKILL.md` o catálogo local; actualización solo al cambiar la versión
+    (misma versión con contenido distinto no se sobrescribe); desinstalación
+    con confirmación; límites de tamaño/rutas portables y recursos solo texto,
+    sin symlinks, binarios ni ejecución automática. El descubrimiento existente
+    se conserva y las skills instaladas se añaden con `source: "library"` y
+    scope `user` con la precedencia más baja.
+  - **Enable/disable por Bot y global**: `Mono.disabledSkills` (opcional,
+    normalizado y persistido en el roster) oculta skills del picker `/` del Bot
+    y evita su expansión en prompts (`composer::prepare_prompt_for`,
+    `provider::prepare_prompt_for`); el toggle global sigue usando
+    `disabled_skill_paths`. UI en Settings → Skills (lista instalada con
+    versión/estado/fuente, preview, actualizar, desinstalar, toggle, estados
+    vacío/carga/error), perfil del Bot, Ajustes del Bot → Skills y modal de
+    preview de importación de plantillas; acciones de perfil/menú/categoría y
+    Settings → Bots → Templates con diálogos nativos de archivo/guardado.
+  - **Acciones app/CLI** `monos.export_template`, `monos.import_template`
+    (preview por defecto; aplicar con `preview:false` y `overwrite` explícito),
+    `skills.list/preview/install/remove/assign`, con validación y HELP del
+    bridge actualizados.
+  - **Tests nuevos**: 8 de biblioteca de skills (validación, roundtrip,
+    instalación/actualización/desinstalación, carpeta/recursos, bundles,
+    catálogo, migración de índice, descubrimiento/precedencia/disable); 7 de
+    plantillas (roundtrip Bot y equipo con redacción/privacidad, conflictos
+    rename/replace, dedupe interno, esquema/versión/campos creíbles, rechazo de
+    secretos, seeds curados, asignación por Bot y persistencia); prompt con
+    skills deshabilitadas; validación de acciones; y test GPUI de acciones
+    app/CLI de plantillas y skills con asignación por Bot.
+
 - **Projects & threads: pulido visual y acciones por hilo**
   (`crates/native-code-gpui/src/projects_threads.rs`,
   `shell/{app_views,session_groups,notifications}.rs`, `shell.rs`,

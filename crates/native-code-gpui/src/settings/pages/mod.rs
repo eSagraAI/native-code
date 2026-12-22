@@ -14,6 +14,7 @@ mod monos;
 mod providers;
 mod sandbox;
 mod skills;
+pub(super) use skills::SkillsLibraryState;
 mod vault;
 mod worktrees;
 

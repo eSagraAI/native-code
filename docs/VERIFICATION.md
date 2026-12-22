@@ -16,6 +16,78 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-22**.
 
+## Plantillas portables de Bots y biblioteca de skills versionadas (2026-12-22)
+
+Rama `nc/native-4971239890366526-1797947624114` sobre `dev` (`83c2593`),
+worktree `NativeCode-worktrees/nc-native-4971239890366526-1797947624114`,
+Windows 11 x64. Los tests usan SQLite/archivos temporales o en memoria; los
+tests GPUI renderizan las superficies reales y simulan clics sobre los
+controles nuevos. No se tocaron datos del perfil real ni se ejecutaron
+diálogos nativos de archivo en una ventana interactiva (la UI se verificó con
+tests GPUI de layout/interacción; los selectores usan
+`prompt_for_paths`/`prompt_for_new_path` ya usados por la app).
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`:
+  OK.
+- Tests Rust dirigidos (`--profile native-dev`):
+  - core `skills::` (descubrimiento existente + biblioteca): 32 pasan.
+  - core `mono::template::tests`: 7 pasan.
+  - core `composer::tests::skills_and_text_attachments_reach_the_prompt`: 1 pasa.
+  - core `mono::api::tests`: 3 pasan.
+  - GPUI `settings::layout_tests`: 11 pasan (incluye
+    `skills_library_shows_installed_metadata_install_preview_and_cancel` y el
+    test previo de layout del visor de skills).
+  - GPUI `template_` (monos): 2 pasan
+    (`template_and_skill_actions_round_trip_and_assign_per_bot`,
+    `template_import_modal_previews_conflict_toggles_overwrite_and_cancels`).
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones; 84 archivos
+  obligatorios, versión `0.4.0`, 241 includes literales en 657 `.rs`, 540
+  enlaces en 46 Markdown y 726 archivos escaneados sin patrones de secretos).
+
+**Cobertura específica.**
+- Plantillas: roundtrip Bot y equipo (JSON + Markdown), SOUL, seeds curados con
+  redacción y omisión de secretos, ausencia de proyectos/chats/sesiones/outbox/
+  claves, hábitos importados pausados, conflicto por nombre con renombrado
+  (`Nombre 2`, `Nombre 3`) y reemplazo solo con `overwrite` explícito
+  conservando `id`, proyectos, sesión y documentos; dedupe de nombres repetidos
+  dentro de la plantilla; rechazo de esquema inválido, versión futura, campos
+  desconocidos (`apiKey`, `projects`, `sessionId`, `outbox`, tokens de
+  conector), rangos inválidos y secretos en texto importado.
+- Skills: validación de nombre/versión/entry/tags/rutas, frontera de tamaño y
+  binarios/NUL/symlinks; parseo de `SKILL.md` (frontmatter mínimo y folded);
+  preview sin escritura; instalación, actualización por versión, no
+  sobrescritura con misma versión y desinstalación; importación desde `.md`,
+  bundle JSON, carpeta con recursos y catálogo local; índice portable y
+  recarga; descubrimiento con `source: "library"` sin pisar skills de
+  proyecto/personal/harness; ruta deshabilitada oculta la entrada; asignación
+  por Bot normalizada y persistida en el roster (compatibilidad con rosters
+  sin `disabledSkills`); prompt `/skill` expandido y filtrado por Bot;
+  validación de acciones `monos.export_template`, `monos.import_template` y
+  `skills.*`; roundtrip de acciones app/CLI y asignación por Bot en GPUI.
+- UI GPUI: Settings → Skills muestra biblioteca instalada (nombre, versión,
+  estado, fuente/etiquetas), preview de instalación con instrucciones y avisos,
+  cancelación del preview, confirmación inline de desinstalación y estados
+  vacío/error; modal de importación de plantillas con preview por Bot, switch
+  de overwrite que recalcula acciones y cancelación sin aplicar; perfil/Ajustes
+  del Bot y acciones de menú/Settings cableadas al mismo servicio.
+
+**Limitaciones conocidas.**
+- No hay catálogo remoto ni descarga automática; la instalación es desde
+  archivo/carpeta/catálogo local elegido por el usuario.
+- Los recursos binarios se omiten con aviso y solo se admiten recursos de
+  texto; las skills no se editan desde la UI (se importan desde archivo o se
+  editan en el editor de archivos).
+- La verificación visual fue por tests GPUI de render/clic; no se abrieron los
+  diálogos nativos Windows de archivo/guardado de forma interactiva en esta
+  pasada.
+- No se ejecutó la suite completa de core/GPUI, solo los filtros dirigidos
+  anteriores más `--all-targets` y clippy estricto.
+
 ## Ask the screen: atajo global de Windows + overlay (2026-12-22)
 
 Rama `nc/native-5344671376097875-1797947624112` sobre `dev` (`83c2593`),

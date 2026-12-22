@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::scm::shell::dirs_home;
+
+pub mod library;
 fn expand_home(path: &str) -> PathBuf {
     crate::scm::expand_home(Path::new(path))
 }
@@ -88,6 +90,17 @@ pub fn list_skills(
     cwd: String,
     disabled_paths: Option<Vec<String>>,
 ) -> Result<Vec<DiscoveredSkill>, String> {
+    list_skills_with_library(cwd, disabled_paths, library::global_root().as_deref())
+}
+
+/// Discovery with an explicit installed-skills library root (the catalog's
+/// installed skills are appended with source `library`, lowest priority, so an
+/// existing project, personal or harness skill keeps winning a shared name).
+pub fn list_skills_with_library(
+    cwd: String,
+    disabled_paths: Option<Vec<String>>,
+    library_root: Option<&Path>,
+) -> Result<Vec<DiscoveredSkill>, String> {
     let project = expand_home(&cwd);
     let home = dirs_home().map(PathBuf::from);
     let mut skills = list_skills_from(&project, home.as_deref(), disabled_paths.as_deref());
@@ -113,7 +126,44 @@ pub fn list_skills(
         }
         skills.sort_by(|a, b| a.name.cmp(&b.name));
     }
+    append_library_skills(&mut skills, library_root, disabled.as_ref());
     Ok(skills)
+}
+
+fn append_library_skills(
+    skills: &mut Vec<DiscoveredSkill>,
+    library_root: Option<&Path>,
+    disabled: Option<&DisabledFilter>,
+) {
+    let Some(library_root) = library_root else {
+        return;
+    };
+    let mut seen: HashSet<String> = skills.iter().map(|s| s.name.clone()).collect();
+    for skill in scan_root(&library_root.join(library::SKILLS_DIR), "user", "library") {
+        if skills.len() >= MAX_SKILLS {
+            break;
+        }
+        if disabled.is_some_and(|f| f.is_disabled(&skill.path)) {
+            continue;
+        }
+        if seen.insert(skill.name.clone()) {
+            skills.push(skill);
+        }
+    }
+    skills.sort_by(|a, b| a.name.cmp(&b.name));
+}
+
+#[cfg(test)]
+pub(crate) fn list_skills_from_with_library(
+    project: &Path,
+    home: Option<&Path>,
+    disabled_paths: Option<&[String]>,
+    library_root: Option<&Path>,
+) -> Vec<DiscoveredSkill> {
+    let mut skills = list_skills_from(project, home, disabled_paths);
+    let disabled = DisabledFilter::new(disabled_paths);
+    append_library_skills(&mut skills, library_root, disabled.as_ref());
+    skills
 }
 
 pub(crate) fn list_skills_from(

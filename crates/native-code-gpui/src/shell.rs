@@ -969,6 +969,11 @@ impl Shell {
             .unwrap_or_else(|| {
                 std::env::temp_dir().join(format!("native-code-remote-{}", std::process::id()))
             });
+        if !cx.is_test() {
+            native_code_core::skills::library::init_global(
+                native_code_core::skills::library::root_for_data(&remote_dir),
+            );
+        }
         // The integrated browser lives beside the app data (isolated profile,
         // downloads, history and bookmarks) and is shared by every window.
         let browser_service = native_code_core::browser::init_global(remote_dir.join("browser"))

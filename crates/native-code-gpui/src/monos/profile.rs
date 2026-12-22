@@ -128,6 +128,7 @@ impl Monos {
         let Some(mono) = self.roster.get(id).cloned() else {
             return;
         };
+        self.refresh_skill_library();
         if self.active.as_deref() != Some(id) {
             self.open(id, window, cx);
         }
@@ -676,6 +677,35 @@ impl Monos {
             })
             .child(
                 crate::settings::widgets::secondary_button(
+                    "mono-profile-export-template",
+                    "Export template",
+                    false,
+                    false,
+                )
+                .child("Export template…")
+                .on_click({
+                    let target = id.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        this.profile = None;
+                        this.export_template_dialog(Some(target.clone()), cx);
+                    })
+                }),
+            )
+            .child(
+                crate::settings::widgets::secondary_button(
+                    "mono-profile-import-template",
+                    "Import template",
+                    false,
+                    false,
+                )
+                .child("Import template…")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.profile = None;
+                    this.choose_template_import(cx);
+                })),
+            )
+            .child(
+                crate::settings::widgets::secondary_button(
                     "mono-profile-archive",
                     if archived {
                         "Restore bot"
@@ -740,6 +770,8 @@ impl Monos {
             .child(memory)
             .child(divider())
             .child(activity)
+            .child(divider())
+            .child(self.profile_skills(mono, cx))
             .child(divider())
             .child(actions)
             .into_any_element()

@@ -336,6 +336,10 @@ impl Monos {
                         .disabled(index + 1 >= total)
                         .into(),
                     MenuItem::Separator,
+                    MenuAction::new("export-category", "Export team template…")
+                        .icon("share")
+                        .into(),
+                    MenuItem::Separator,
                     MenuAction::new("delete-category", "Delete category")
                         .description("Its Bots move to Uncategorized")
                         .icon("trash")
@@ -360,6 +364,18 @@ impl Monos {
                 }
                 "move-category-up" => this.move_category(&target, -1, cx),
                 "move-category-down" => this.move_category(&target, 1, cx),
+                "export-category" => {
+                    let ids: Vec<String> = this
+                        .roster
+                        .monos
+                        .iter()
+                        .filter(|mono| {
+                            !mono.archived && mono.category.as_deref() == Some(target.as_str())
+                        })
+                        .map(|mono| mono.id.clone())
+                        .collect();
+                    this.export_template_ids(ids, cx);
+                }
                 "delete-category" => this.delete_category(&target, cx),
                 _ => {}
             }

@@ -23,8 +23,10 @@ mod panels;
 mod profile;
 mod scheduler;
 mod search;
+mod skills;
 #[cfg(all(target_os = "macos", not(test)))]
 mod status;
+mod template;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -149,6 +151,12 @@ pub(crate) struct Monos {
     profile: Option<(String, Entity<profile::ProfileEditor>, Vec<Subscription>)>,
     profile_restore: Option<gpui::FocusHandle>,
     profile_anchor: Anchor,
+    /// Installed skills library snapshot (metadata + definitions) shown in the
+    /// Bot profile/settings and refreshed after install/import actions.
+    skill_library: Vec<native_code_core::skills::library::InstalledSkill>,
+    skill_library_error: Option<String>,
+    /// Detailed preview of a Bot template import waiting for confirmation.
+    template_import: Option<template::TemplateImport>,
     documents: HashMap<String, Entity<crate::transcript::TranscriptView>>,
     html_documents: HashMap<String, Entity<html::Html>>,
     /// Native visuals the Mono published in its chat, opened as documents.
@@ -437,6 +445,17 @@ impl Monos {
                 Err(_) => (None, None),
             }
         };
+        let skills_root = locked(&store).ok().and_then(|db| {
+            db.data_dir()
+                .map(native_code_core::skills::library::root_for_data)
+        });
+        let (skill_library, skill_library_error) = match skills_root {
+            Some(root) => match native_code_core::skills::library::list(&root) {
+                Ok(items) => (items, None),
+                Err(error) => (Vec::new(), Some(error)),
+            },
+            None => (Vec::new(), None),
+        };
         let persisted_messages = roster
             .monos
             .iter()
@@ -506,6 +525,9 @@ impl Monos {
             profile: None,
             profile_restore: None,
             profile_anchor: Anchor::Point(gpui::Point::default()),
+            skill_library,
+            skill_library_error,
+            template_import: None,
             documents: HashMap::new(),
             html_documents: HashMap::new(),
             visual_documents: HashMap::new(),
@@ -1457,6 +1479,10 @@ impl Monos {
         }
     }
     pub(crate) fn dismiss_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.template_import.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if self.profile.is_some() {
             self.close_profile(window, cx);
             return true;
@@ -3123,6 +3149,15 @@ impl gpui::Render for Monos {
             .bg(chat_surface())
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape"
+                    && this
+                        .template_import
+                        .as_ref()
+                        .is_some_and(|state| !state.busy)
+                {
+                    this.template_import = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if event.keystroke.key == "escape"
                     && this.settings.is_some()
                     && this.picker.is_none()
                     && this.menu.is_none()
@@ -3167,6 +3202,7 @@ impl gpui::Render for Monos {
                     .when(!self.original_chrome, |d| d.child(self.topbar(&mono, cx))),
             )
             .children(self.settings_modal(&mono, window, cx))
+            .children(self.template_modal(window, cx))
             .children(self.picker_surface(cx))
             .children(self.options_surface(cx))
             .children(self.profile_surface(cx))

@@ -197,9 +197,11 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
+        let data_dir = store.and_then(|store| store.data_dir().map(std::path::Path::to_path_buf));
         drop(store_guard);
         SettingsContext {
             remote: Some(self.remote.clone()),
+            data_dir,
             mobile: self.mobile_status(),
             mobile_invite: self.mobile.invite.clone(),
             threads,
@@ -369,6 +371,21 @@ impl Shell {
                     this.sync_settings(cx);
                 }
                 SettingsEvent::RetryAskScreen => this.retry_ask_screen_hotkey(cx),
+                SettingsEvent::ExportMonoTemplate(id) => {
+                    if let Some(m) = this.monos.clone() {
+                        m.update(cx, |m, cx| m.export_template_dialog(Some(id.clone()), cx));
+                    }
+                }
+                SettingsEvent::ExportTeamTemplate => {
+                    if let Some(m) = this.monos.clone() {
+                        m.update(cx, |m, cx| m.export_template_dialog(None, cx));
+                    }
+                }
+                SettingsEvent::ImportMonoTemplate => {
+                    if let Some(m) = this.monos.clone() {
+                        m.update(cx, |m, cx| m.choose_template_import(cx));
+                    }
+                }
                 SettingsEvent::MobileRefresh => this.sync_settings(cx),
                 SettingsEvent::MobileConfigure {
                     enabled,
