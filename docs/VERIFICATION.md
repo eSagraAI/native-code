@@ -16,6 +16,26 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-22**.
 
+## Release v0.4.0 (2026-12-22)
+
+- Integrados tras `v0.3.0`: **P6** (onboarding de primer arranque, estados
+  vacíos accionables, foco/teclado en modales, tabla de atajos; #68/#69,
+  `de38789`), **Bots fijados y categorías + Projects & threads + tarjeta viva
+  de hilo** (#70/#71, `fc2b981`), **refactor y optimización** (#72/#73,
+  `ae592f2`) y **evolución visual estilo Dot para Bots, chat y rail**
+  (#74/#75, `878ca8c`).
+- Versión `0.4.0` sincronizada (`package.json`, Cargo, `mobile-link`,
+  `Cargo.lock`) con `npm run version:set -- 0.4.0` y `npm run version:check`
+  OK.
+- `CHANGELOG.md`: `[Unreleased]` pasa a `[0.4.0] - 2026-12-22` y queda vacío
+  para la siguiente versión.
+- `npm run check:fast` OK (23 pasan, 2 omitidos macOS) y
+  `node scripts/check-repo.mjs` OK (6 comprobaciones, versión 0.4.0).
+- `npm run release` (build `release`, `makensis` NSIS y clave privada
+  `~/.native-code/update-key.json`): release `v0.4.0` con portable, instalador
+  NSIS, `SHA256SUMS.txt` y `latest.json` firmado (verificado por el verificador
+  Rust offline). `native-dev` recompilado en el commit de release.
+
 ## Evolución visual Dot de Bots, chat y rail (2026-12-22)
 
 Rama `feat/ui-dot-evolution` sobre `dev` (`ae592f2`), worktree

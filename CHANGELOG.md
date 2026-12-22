@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
 ### Añadido
 
 - **Evolución visual estilo Dot para Bots, chat y rail** (`crates/native-code-gpui/src/theme.rs`,
