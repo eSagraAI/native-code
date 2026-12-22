@@ -984,7 +984,11 @@ fn multiline_sends_keep_sliding_when_the_composer_shrinks_and_delivery_is_immedi
                     .painted_quads()
                     .into_iter()
                     .find(|quad| {
-                        (quad.corner_radii.top_left.0 / window.scale_factor() - 16.).abs() < 0.1
+                        // The user bubble wears the Mono's accent (still tinted
+                        // while its entrance fades); the assistant card is grey.
+                        quad.background
+                            .as_solid()
+                            .is_some_and(|color| color.s > 0.2)
                             && quad.bounds.size.height.0 / window.scale_factor() > 40.
                     })
                     .map(|quad| quad.bounds.top().0 / window.scale_factor())
@@ -1694,7 +1698,7 @@ fn a_notification_continuing_a_turn_does_not_move_the_chat(cx: &mut TestAppConte
     let answer = visual.debug_bounds("mono-prose-6-16").unwrap();
     let above = card.top() - opening.bottom();
     let below = answer.top() + px(12.) - card.bottom();
-    assert_eq!(above, px(12.));
+    assert_eq!(above, px(26.));
     assert_eq!(below, above, "the card sits equally far from both replies");
 }
 
@@ -3341,4 +3345,143 @@ fn mono_response_show_activity_action_opens_the_inline_panel(cx: &mut TestAppCon
     window
         .update(cx, |view, _, _| assert!(view.activity_open.contains(&1)))
         .unwrap();
+}
+
+#[gpui::test]
+fn mono_meta_line_reports_steps_memory_and_duration_and_opens_activity(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    let memory_tool = |id: &str, action: &str| {
+        let mut call = ToolCall::new(id, "mcp__native_code_app__app");
+        call.input = serde_json::json!({"action": action, "input": {"fact": "x"}}).to_string();
+        call.state = ToolState::Completed;
+        row("tool", &serde_json::to_string(&call).unwrap())
+    };
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.elapsed.insert(1, std::time::Duration::from_secs(198));
+            view.patch(
+                0,
+                vec![
+                    row("user", "Remember this"),
+                    row("assistant", "Checking memory."),
+                    memory_tool("add", "memory.add"),
+                    memory_tool("forget", "memory.forget"),
+                    row("assistant", "Done."),
+                ],
+                cx,
+            );
+            let meta = view.mono_turn_meta(1, false);
+            assert_eq!(meta.steps, 2);
+            assert_eq!(meta.memory_saved, 1);
+            assert_eq!(meta.memory_forgotten, 1);
+            assert_eq!(meta.duration, Some(std::time::Duration::from_secs(198)));
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    let meta = visual
+        .debug_bounds("mono-turn-meta-1")
+        .expect("the turn paints its meta line");
+    assert!(visual.debug_bounds("mono-turn-steps-1").is_some());
+    assert!(visual.debug_bounds("mono-turn-memory-1").is_some());
+    let duration = visual
+        .debug_bounds("mono-turn-duration-1")
+        .expect("the settled turn shows its total duration");
+    assert!(duration.size.width < meta.size.width);
+    // Clicking the meta line expands the shared inline activity panel.
+    visual.simulate_click(meta.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    window
+        .update(cx, |view, _, _| assert!(view.activity_open.contains(&1)))
+        .unwrap();
+}
+
+#[gpui::test]
+fn mono_unread_separator_marks_the_first_unseen_reply(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.patch(
+                0,
+                vec![
+                    row("user", "First question"),
+                    row("assistant", "First answer"),
+                    row("user", "Follow-up"),
+                    row("assistant", "Unseen answer"),
+                ],
+                cx,
+            );
+            view.set_unread_from(Some(3), cx);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    let separator = visual
+        .debug_bounds("mono-unread-separator")
+        .expect("the first unseen reply carries the NEW divider");
+    assert!(separator.size.width > px(100.));
+    // Reading the chat clears the divider.
+    window
+        .update(visual, |view, _, cx| view.set_unread_from(None, cx))
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-unread-separator").is_none());
+}
+
+#[gpui::test]
+fn mono_user_bubble_uses_identity_color_and_regular_chats_keep_theme_accent(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let bubble_with =
+        |window: gpui::WindowHandle<TranscriptView>, cx: &mut TestAppContext, fill: gpui::Hsla| {
+            window
+                .update(cx, |_, window, _| {
+                    let scale = window.scale_factor();
+                    window.painted_quads().into_iter().any(|quad| {
+                        quad.background == fill.into()
+                            && quad.bounds.size.width.0 > 60. * scale
+                            && quad.bounds.size.height.0 > 20. * scale
+                    })
+                })
+                .unwrap()
+        };
+    let mono_fill = crate::theme::identity_bubble_fill(0xe86b5f);
+    let mono_window = chat_mode(cx, true);
+    mono_window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.patch(0, vec![row("user", "Colour this bubble")], cx);
+        })
+        .unwrap();
+    render(mono_window, cx);
+    assert!(
+        bubble_with(mono_window, cx, mono_fill),
+        "the Mono user bubble paints with the Bot identity fill"
+    );
+
+    let classic_fill = crate::theme::user_bubble_fill();
+    let classic_window = chat_mode(cx, false);
+    classic_window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.patch(0, vec![row("user", "Colour this bubble")], cx);
+        })
+        .unwrap();
+    render(classic_window, cx);
+    assert!(
+        bubble_with(classic_window, cx, classic_fill),
+        "a regular chat keeps the theme accent bubble"
+    );
+    assert_ne!(mono_fill, classic_fill);
 }

@@ -350,15 +350,6 @@ pub(crate) fn brand_cyan(alpha: f32) -> Hsla {
 pub(crate) fn brand_azure(alpha: f32) -> Hsla {
     brand_mix(BRAND_AZURE, 0.5, alpha)
 }
-/// The hairline catch of light along a raised surface's top edge. In the
-/// monochrome default it is a white catch in dark and a quiet ink hairline
-/// in light, where a light catch would be invisible on paper.
-pub(crate) fn edge_sheen() -> Hsla {
-    if accent_is_neutral() {
-        return if is_light() { black(0.14) } else { white(0.5) };
-    }
-    brand_cyan(if is_light() { 0.34 } else { 0.46 })
-}
 /// The outer glow of an active or focused interactive surface.
 pub(crate) fn brand_glow(alpha: f32) -> Hsla {
     brand_cyan(alpha * if is_light() { 0.7 } else { 1. })
@@ -387,6 +378,7 @@ pub(crate) fn chat_canvas_base_top() -> Hsla {
         canvas_tone(84. / 360., 0.2, 0.105, 0.94)
     }
 }
+#[cfg(test)]
 pub(crate) fn chat_canvas_base_bottom() -> Hsla {
     if is_light() {
         canvas_tone(88. / 360., 0.2, 0.905, 0.96)
@@ -441,6 +433,38 @@ pub(crate) fn accent_text() -> Hsla {
 pub(crate) fn user_bubble_fill() -> Hsla {
     picked_accent().opacity(if is_light() { 0.9 } else { 0.95 })
 }
+/// `var(--bot-color)` as a solid bubble surface: the Bot's identity colour
+/// darkened until white ink clears AA, whichever palette colour the Bot
+/// picked. A Mono chat signs its user turns with this instead of the theme
+/// accent, leaving coloured bubbles to the conversation's protagonist.
+pub(crate) fn identity_bubble_fill(color: u32) -> Hsla {
+    let c = rgb(color);
+    let linear = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance =
+        |r: f32, g: f32, b: f32| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    // White ink clears 4.5:1 against surfaces under ~0.183 luminance.
+    let mut scale = 1.0f32;
+    while luminance(c.r * scale, c.g * scale, c.b * scale) > 0.165 && scale > 0.25 {
+        scale -= 0.01;
+    }
+    gpui::Rgba {
+        r: c.r * scale,
+        g: c.g * scale,
+        b: c.b * scale,
+        a: 1.,
+    }
+    .into()
+}
+/// The ink on [`identity_bubble_fill`]: always white, AA by construction.
+pub(crate) fn identity_bubble_ink() -> Hsla {
+    white(1.)
+}
 /// The ink on the solid user bubble: black or white by the accent's relative
 /// luminance, the same AA rule `primary_action` uses for the send button.
 pub(crate) fn user_bubble_ink() -> Hsla {
@@ -451,18 +475,14 @@ pub(crate) fn user_bubble_ink() -> Hsla {
 pub(crate) fn bubble_chip_fill() -> Hsla {
     user_bubble_ink().opacity(0.14)
 }
-/// The assistant reply card's surface: a quiet lift over the chat canvas in
-/// dark themes, a white card over the warm paper in light ones.
+/// The assistant reply card's surface: graphite `#1b1b1e` over the flat
+/// dark chat canvas, a white card over the warm paper in light ones.
 pub(crate) fn assistant_card_fill() -> Hsla {
     if is_light() {
-        white(0.6)
+        white(0.86)
     } else {
-        content(0.035)
+        rgb(0x1b1b1c).into()
     }
-}
-/// The reply card's hairline edge.
-pub(crate) fn assistant_card_border() -> Hsla {
-    content(if is_light() { 0.1 } else { 0.075 })
 }
 /// `.user-message-bubble[data-draft]`: an 8% wash inside a 38% dashed edge.
 pub(crate) fn draft_bubble_fill() -> Hsla {
@@ -652,6 +672,25 @@ pub(crate) fn rail_color() -> Hsla {
 /// Apply to surrounding chrome, leaving the content on the window's glass.
 pub(crate) fn inset_chrome_wash() -> Hsla {
     content(0.05)
+}
+/// The Focused layout's flat chat canvas: `#0f0f11` in the dark default
+/// (and light equivalents on paper), replacing the old gradient atmosphere
+/// so bubbles and cards are the only raised surfaces behind the conversation.
+pub(crate) fn chat_surface() -> Hsla {
+    if is_light() {
+        rgb(0xffffff).into()
+    } else {
+        rgb(0x0f0f11).into()
+    }
+}
+/// The Bots column and icon rail: a graphite `#141416` slightly lighter than
+/// the chat canvas, with a quiet vertical hairline between the two.
+pub(crate) fn sidebar_surface() -> Hsla {
+    if is_light() {
+        rgb(0xf7f7f8).into()
+    } else {
+        rgb(0x141416).into()
+    }
 }
 pub(crate) fn inset_pane_fill() -> Hsla {
     TOKENS
@@ -974,6 +1013,29 @@ mod chat_surface_tests {
     }
 
     #[test]
+    fn bot_identity_bubbles_keep_white_ink_aa_for_every_palette_color() {
+        for color in [
+            0x000000, 0xffffff, 0xe45206, 0xe86b5f, 0x22c55e, 0x3b82f6, 0xfacc15, 0xa855f7,
+        ] {
+            let fill = identity_bubble_fill(color);
+            let (l_fill, l_ink) = (
+                relative_luminance(fill),
+                relative_luminance(identity_bubble_ink()),
+            );
+            let (hi, lo) = if l_fill > l_ink {
+                (l_fill, l_ink)
+            } else {
+                (l_ink, l_fill)
+            };
+            let ratio = (hi + 0.05) / (lo + 0.05);
+            assert!(
+                ratio >= 4.4,
+                "white ink keeps AA contrast on Bot identity {color:#08x}: {ratio}"
+            );
+        }
+    }
+
+    #[test]
     fn the_user_bubble_is_solid_and_its_ink_keeps_aa_contrast() {
         let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
         let mut preferences = crate::settings::Preferences::default();
@@ -1010,8 +1072,7 @@ mod chat_surface_tests {
         let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
         let mut preferences = crate::settings::Preferences::default();
         configure(&preferences, false);
-        assert_eq!(assistant_card_fill(), content(0.035));
-        assert!(assistant_card_border().a > 0.);
+        assert_eq!(assistant_card_fill(), rgb(0x1b1b1c).into());
         assert_eq!(bubble_chip_fill(), user_bubble_ink().opacity(0.14));
         preferences.theme = "light".into();
         configure(&preferences, false);
@@ -1020,6 +1081,49 @@ mod chat_surface_tests {
             fill.r > 0.9 && fill.g > 0.9 && fill.b > 0.9,
             "the light card is white paper"
         );
+    }
+    #[test]
+    fn identity_bubbles_keep_white_ink_aa_for_every_bot_palette_colour() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        for theme in ["dark", "light"] {
+            preferences.theme = theme.into();
+            configure(&preferences, false);
+            for color in native_code_core::project_appearance::BOT_COLORS {
+                let fill = identity_bubble_fill(color);
+                assert!(
+                    contrast(fill, identity_bubble_ink()) >= 4.5,
+                    "{theme} bot colour #{color:06x} keeps AA with white ink"
+                );
+                assert!(fill.a >= 0.99, "identity bubbles are solid surfaces");
+            }
+        }
+    }
+    #[test]
+    fn flat_chat_and_sidebar_surfaces_match_the_reference_graphite() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        configure(&preferences, false);
+        assert_eq!(chat_surface(), rgb(0x0f0f11).into());
+        assert_eq!(sidebar_surface(), rgb(0x141416).into());
+        assert!(chroma(chat_surface()) <= 3. / 255. + 1e-4);
+        assert!(chroma(sidebar_surface()) <= 3. / 255. + 1e-4);
+        preferences.theme = "light".into();
+        configure(&preferences, false);
+        assert!(chat_surface().l > 0.95 && sidebar_surface().l > 0.9);
+    }
+    #[test]
+    fn assistant_card_contrast_keeps_aa_in_both_themes() {
+        let _restore = Restore(TOKENS.with(|tokens| *tokens.borrow()));
+        let mut preferences = crate::settings::Preferences::default();
+        for theme in ["dark", "light"] {
+            preferences.theme = theme.into();
+            configure(&preferences, false);
+            assert!(
+                contrast(content(1.), assistant_card_fill()) >= 4.5,
+                "{theme} reply card keeps AA"
+            );
+        }
     }
 
     /// Channel spread of a color: zero means strictly achromatic.
@@ -1128,7 +1232,6 @@ mod chat_surface_tests {
                 (brand_cyan(0.5), "brand cyan"),
                 (brand_azure(0.5), "brand azure"),
                 (brand_glow(0.5), "brand glow"),
-                (edge_sheen(), "edge sheen"),
                 (text_selection(), "text selection"),
                 (user_bubble_fill(), "user bubble fill"),
                 (user_bubble_ink(), "user bubble ink"),
@@ -1141,7 +1244,6 @@ mod chat_surface_tests {
                 (composer_border(false), "resting composer border"),
                 (composer_fill(), "composer fill"),
                 (assistant_card_fill(), "assistant card fill"),
-                (assistant_card_border(), "assistant card border"),
                 (bubble_chip_fill(), "bubble chip"),
                 (content(1.), "content ink"),
                 (content(0.5), "muted ink"),

@@ -230,7 +230,7 @@ impl Monos {
                         mono.color,
                         state,
                         64.,
-                        true,
+                        false,
                     ))
                     .when(
                         matches!(state, "thinking" | "working" | "waiting" | "blocked"),

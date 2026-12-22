@@ -4,16 +4,100 @@
 //! keeps its original project rail instead.
 use super::*;
 use crate::workspace::AppView;
-use gpui::svg;
+use gpui::{AnyElement, PathBuilder, canvas, svg};
+use native_code_core::usage_ledger::UsageSummary;
 
 /// The rail's width: one icon column with breathing room, nothing else.
 pub(super) const ICON_RAIL_WIDTH: f32 = 52.;
 
-/// A destination button's edge inside the rail.
-const BUTTON: f32 = 32.;
+/// A destination button's edge inside the rail (a comfortable pill target).
+const BUTTON: f32 = 38.;
+
+/// Compact usage-ring data for the rail: today's share of the week and the
+/// week's share of the month, both clamped to `0..=1`, with the raw counts
+/// for the tooltip. Read once from the local usage ledger.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RailUsage {
+    pub(crate) session: f32,
+    pub(crate) weekly: f32,
+    pub(crate) today_turns: u64,
+    pub(crate) week_turns: u64,
+    pub(crate) month_turns: u64,
+    pub(crate) today_tokens: u64,
+    pub(crate) week_tokens: u64,
+}
+
+/// Derives the rail's two ring fractions from Today / 7 days / 30 days
+/// usage summaries. Pure so the ratio math is covered without a window.
+pub(crate) fn rail_usage_from(
+    today: &UsageSummary,
+    week: &UsageSummary,
+    month: &UsageSummary,
+) -> RailUsage {
+    let today_turns = today.totals.turns;
+    let week_turns = week.totals.turns;
+    let month_turns = month.totals.turns;
+    let ratio = |part: u64, whole: u64| {
+        if whole == 0 {
+            0.
+        } else {
+            (part as f32 / whole as f32).clamp(0., 1.)
+        }
+    };
+    RailUsage {
+        session: ratio(today_turns, week_turns),
+        weekly: ratio(week_turns, month_turns),
+        today_turns,
+        week_turns,
+        month_turns,
+        today_tokens: today.totals.tokens_without_cache_reads(),
+        week_tokens: week.totals.tokens_without_cache_reads(),
+    }
+}
+
+fn usage_ring_canvas(usage: Option<RailUsage>) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let mut draw_ring = |radius: f32, amount: f32, alpha: f32| {
+                let mut path = PathBuilder::stroke(px(1.6));
+                let steps = (amount.clamp(0., 1.) * 72.).ceil().max(1.) as usize;
+                for step in 0..=steps {
+                    let angle =
+                        step as f32 / steps as f32 * amount.clamp(0., 1.) * std::f32::consts::TAU
+                            - std::f32::consts::FRAC_PI_2;
+                    let point =
+                        center + gpui::point(px(radius * angle.cos()), px(radius * angle.sin()));
+                    if step == 0 {
+                        path.move_to(point);
+                    } else {
+                        path.line_to(point);
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, content(alpha));
+                }
+            };
+            draw_ring(8., 1., 0.14);
+            draw_ring(4.6, 1., 0.14);
+            if let Some(usage) = usage {
+                if usage.weekly > 0.001 {
+                    draw_ring(8., usage.weekly, 0.78);
+                }
+                if usage.session > 0.001 {
+                    draw_ring(4.6, usage.session, 0.95);
+                }
+            }
+        },
+    )
+    .size(px(22.))
+    .flex_shrink_0()
+    .into_any_element()
+}
 
 /// The rail's text tooltip, shaped like the project rail's.
-pub(super) struct RailTooltip(pub(super) String);
+pub(crate) struct RailTooltip(pub(crate) String);
 
 impl Render for RailTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -89,8 +173,8 @@ impl RailDestination {
     fn glyph(self) -> &'static str {
         match self {
             Self::Bots => "chatting",
-            Self::Projects => AppView::Projects.icon(),
-            Self::Search => "search",
+            Self::Projects => "folder-01",
+            Self::Search => "search-01",
             Self::Inbox => AppView::Inbox.icon(),
             Self::Email => AppView::Email.icon(),
             Self::Todos => AppView::Todos.icon(),
@@ -252,27 +336,27 @@ impl Shell {
             .relative()
             .size(px(BUTTON))
             .flex_shrink_0()
-            .rounded_md()
+            .rounded(px(11.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .text_color(content(if active { 1. } else { 0.5 }))
             .when(active, |d| {
-                d.bg(content(0.12)).child(
+                d.bg(content(0.1)).child(
                     div()
                         .absolute()
-                        .left(px(-8.))
-                        .top(px(8.))
-                        .bottom(px(8.))
+                        .left(px(-6.))
+                        .top(px(10.))
+                        .bottom(px(10.))
                         .w(px(2.))
                         .rounded_full()
                         .bg(content(0.9)),
                 )
             })
-            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+            .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
             .child(
-                icon(destination.glyph(), 16.)
+                icon(destination.glyph(), 20.)
                     .text_color(content(if active { 1. } else { 0.55 }))
                     .group_hover("icon-rail-button", |s| s.text_color(content(1.))),
             )
@@ -296,11 +380,74 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The usage rings button: today vs the week (inner ring) and the week vs
+    /// the month (outer ring), opening the full usage dashboard on click.
+    fn rail_usage_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let usage = self.rail_usage;
+        let tooltip = match usage {
+            Some(usage) if usage.week_turns > 0 || usage.month_turns > 0 => format!(
+                "Usage · Today {} turns ({} tokens) · 7 days {} turns ({} tokens) · 30 days {} turns",
+                usage.today_turns,
+                native_code_core::context::format_tokens(usage.today_tokens),
+                usage.week_turns,
+                native_code_core::context::format_tokens(usage.week_tokens),
+                usage.month_turns,
+            ),
+            _ => "Usage · Open the local usage dashboard".to_owned(),
+        };
+        div()
+            .id("icon-rail-usage")
+            .debug_selector(|| "icon-rail-usage".into())
+            .role(Role::Button)
+            .aria_label("Usage dashboard")
+            .group("icon-rail-button")
+            .relative()
+            .size(px(BUTTON))
+            .flex_shrink_0()
+            .rounded(px(11.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(content(0.08)))
+            .child(usage_ring_canvas(usage))
+            .tooltip(move |_, cx| cx.new(|_| RailTooltip(tooltip.clone())).into())
+            .on_click(cx.listener(|_, _, _, cx| {
+                if let Some(dashboard) = crate::usage_dashboard::get(cx) {
+                    dashboard.update(cx, |dashboard, cx| dashboard.open(cx));
+                }
+            }))
+            .into_any_element()
+    }
+
     /// The rail itself. In the boxy layouts the window's navigation overlay
     /// (traffic lights, sidebar toggle, visit arrows) covers the top strip,
     /// so the content starts below it, like the sidebar's own header does.
     pub(super) fn icon_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let boxy = self.workspace.boxy_layout();
+        let active_mono = self
+            .monos
+            .as_ref()
+            .and_then(|monos| monos.read(cx).current().cloned());
+        let brand = match &active_mono {
+            Some(mono) => {
+                crate::monos::avatar::avatar(&mono.mascot, mono.color, "idle", 26., false)
+            }
+            None => svg()
+                .path("native-code-mark-mono.svg")
+                .size(px(22.))
+                .text_color(content(0.85))
+                .flex_shrink_0()
+                .into_any_element(),
+        };
+        let foot = match &active_mono {
+            Some(mono) => {
+                crate::monos::avatar::avatar(&mono.mascot, mono.color, "idle", 24., false)
+            }
+            None => icon("account-user", 18.)
+                .text_color(content(0.55))
+                .into_any_element(),
+        };
         div()
             .id("icon-rail")
             .debug_selector(|| "icon-rail".into())
@@ -311,37 +458,31 @@ impl Shell {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(4.))
-            .when(!boxy, |d| d.bg(inset_chrome_wash()))
+            .gap(px(1.))
+            .bg(sidebar_surface())
             .when(boxy, |d| {
-                d.border_r_1()
-                    .border_color(crate::right_panel::stroke())
-                    .child(
-                        titlebar_drag_area()
-                            .w_full()
-                            .h(px(TITLE_BAR_HEIGHT))
-                            .flex_shrink_0(),
-                    )
+                d.border_r_1().border_color(content(0.06)).child(
+                    titlebar_drag_area()
+                        .w_full()
+                        .h(px(TITLE_BAR_HEIGHT))
+                        .flex_shrink_0(),
+                )
             })
             .child(
                 div()
                     .id("icon-rail-brand")
                     .debug_selector(|| "icon-rail-brand".into())
-                    .mt(px(if boxy { 2. } else { 6. }))
-                    .mb(px(2.))
-                    .size(px(BUTTON))
+                    .mt(px(if boxy { 4. } else { 10. }))
+                    .mb(px(6.))
+                    .size(px(36.))
                     .flex_shrink_0()
+                    .rounded(px(11.))
+                    .bg(content(0.07))
                     .flex()
                     .items_center()
                     .justify_center()
                     .tooltip(move |_, cx| cx.new(|_| RailTooltip("Native Code".to_owned())).into())
-                    .child(
-                        svg()
-                            .path("native-code-mark-mono.svg")
-                            .size(px(20.))
-                            .text_color(content(0.85))
-                            .flex_shrink_0(),
-                    ),
+                    .child(brand),
             )
             .children(
                 RailDestination::MAIN
@@ -349,8 +490,67 @@ impl Shell {
                     .filter(|destination| destination.visible(self))
                     .map(|destination| self.rail_button(destination, cx)),
             )
+            .child(
+                div()
+                    .w(px(22.))
+                    .h(px(1.))
+                    .my(px(4.))
+                    .flex_shrink_0()
+                    .bg(content(0.08)),
+            )
+            .child(self.rail_usage_button(cx))
             .child(div().flex_1())
-            .child(div().h(px(6.)))
+            .child(
+                div()
+                    .id("icon-rail-settings")
+                    .debug_selector(|| "icon-rail-settings".into())
+                    .role(Role::Button)
+                    .aria_label("Settings")
+                    .group("icon-rail-button")
+                    .cursor_pointer()
+                    .size(px(BUTTON))
+                    .flex_shrink_0()
+                    .rounded(px(11.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(content(0.08)))
+                    .tooltip(move |_, cx| cx.new(|_| RailTooltip("Settings".to_owned())).into())
+                    .child(
+                        icon("settings", 20.)
+                            .text_color(content(0.55))
+                            .group_hover("icon-rail-button", |s| s.text_color(content(1.))),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(crate::settings::Section::General, window, cx)
+                    })),
+            )
+            .child(
+                div()
+                    .id("icon-rail-profile")
+                    .debug_selector(|| "icon-rail-profile".into())
+                    .role(Role::Button)
+                    .aria_label("Bot identities and settings")
+                    .cursor_pointer()
+                    .mt(px(2.))
+                    .mb(px(10.))
+                    .size(px(32.))
+                    .flex_shrink_0()
+                    .rounded(px(9.))
+                    .bg(content(0.07))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(content(0.12)))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| RailTooltip("Bots & identities".to_owned()))
+                            .into()
+                    })
+                    .child(foot)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(crate::settings::Section::Monos, window, cx)
+                    })),
+            )
             .into_any_element()
     }
 }

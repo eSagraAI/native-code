@@ -16,6 +16,55 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-22**.
 
+## Evolución visual Dot de Bots, chat y rail (2026-12-22)
+
+Rama `feat/ui-dot-evolution` sobre `dev` (`ae592f2`), worktree
+`NativeCode-ui-dot-evolution`, Windows 11 x64. Los tests usan SQLite en
+memoria y ventanas/entornos temporales; no tocan el perfil real del usuario.
+El cambio es de UI/UX GPUI y tokens de tema: no modifica esquemas persistentes
+ni contratos de proveedor.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml` y
+  `cargo fmt --manifest-path crates/native-code-core/Cargo.toml`: aplicados y
+  verificados con `--check` (sin diferencias).
+- `cargo check --manifest-path crates/native-code-core/Cargo.toml --all-targets`:
+  OK.
+- `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --all-targets`:
+  OK.
+- `cargo clippy --manifest-path crates/native-code-core/Cargo.toml --all-targets -- -D warnings`:
+  OK.
+- `cargo clippy --manifest-path crates/native-code-gpui/Cargo.toml --all-targets -- -D warnings`:
+  OK.
+- Tests Rust dirigidos:
+  - core: `bloub` (38 pasan) y `usage_ledger` (10 pasan).
+  - GPUI: `monos::` (106), `transcript::` (169), `conversation::` (106),
+    `theme::` (13), `markdown::` (21), `input::` (22), `send_morph::` (2),
+    `shell::icon_rail_tests::` (8), `shell::sidebar_list::` (12),
+    `shell::session_groups::` (11), `shell::unified_nav_tests::` (4),
+    `shell::title_tabs::` (8), más los tests de geometría classic/compacta,
+    `main_pane_covers_a_fixed_sidebar_with_a_clipped_fade` y
+    `panes_split_resize_and_take_drops_from_panes_tabs_and_the_sidebar`.
+    Todos pasan.
+- `npm run check:fast`: OK (higiene de repo, bundles de editor, fork GPUI y
+  tests de scripts: 23 pasan, 2 omitidos).
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones de higiene).
+
+**Cobertura específica de la evolución.**
+- Avatares vivos (`monos/avatar.rs`): mapeo estado→animación (`idle`,
+  `thinking/working`, `waiting`, `blocked`, `error`, `done`, `unread`),
+  `gaze_offset` con signo y clamp radial, `smooth_gaze` sin sobrepasar,
+  transiciones de `done`/`error` y pausa total con `reduce_motion`.
+- Superficies: hero card de Bot fijado (tile 112 px + pin + nombre/rol),
+  fila de Bot (chip de rol truncado, fecha, preview), topbar (identidad,
+  modelo, effort, pin y panel), línea meta (pasos + memoria + duración +
+  apertura de actividad), separador NEW, burbuja de usuario con color de
+  identidad del Bot (contraste AA para la paleta) y anillos de uso del rail.
+
+**Verificación visual interactiva.** No ejecutada en esta sesión; la
+verificación de layout se hizo con los tests GPUI de geometría/bounds y
+pintura de quads descritos arriba. No se añadieron capturas a `docs/`.
+
 ## Refactor y rendimiento de deuda interna (2026-12-22)
 
 Rama `refactor/perf-debt-0.3` sobre `dev` (`fc2b981`), worktree

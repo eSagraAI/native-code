@@ -19,6 +19,9 @@ pub(super) struct ChatState {
     pub(super) models: Option<(Entity<ModelList>, Vec<Subscription>)>,
     /// The setting pills' anchors, by `ComposerMenu::Setting` index.
     pub(super) setting_anchors: Vec<AnchorSlot>,
+    /// Unseen-row boundary waiting for history to finish loading before it
+    /// reaches the transcript's NEW divider.
+    pub(super) unread_from: Option<usize>,
 }
 pub(crate) struct Submitted {
     pub text: String,
@@ -376,11 +379,41 @@ impl Conversation {
     pub(crate) fn mono_model(&self) -> Option<String> {
         self.model.clone()
     }
+    /// Marks the first unseen displayed row (the persisted `seen_rows` count)
+    /// so the transcript draws its NEW divider, deferring until history loads.
+    pub(crate) fn mono_unread_after(&mut self, rows: usize, cx: &mut Context<Self>) {
+        if self.history_ready() {
+            self.mono_ui.unread_from = None;
+            self.transcript.update(cx, |transcript, cx| {
+                transcript.set_unread_from(Some(rows), cx)
+            });
+        } else {
+            self.mono_ui.unread_from = Some(rows);
+        }
+    }
+    pub(crate) fn mono_clear_unread(&mut self, cx: &mut Context<Self>) {
+        self.mono_ui.unread_from = None;
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_unread_from(None, cx));
+    }
     pub(crate) fn branch_name(&self) -> Option<&str> {
         self.branch.as_deref()
     }
     pub(crate) fn mono_model_label(&self) -> SharedString {
         self.model_label()
+    }
+    /// The current effort/reasoning label (e.g. "High") for the chat topbar.
+    pub(crate) fn mono_effort_label(&self) -> Option<SharedString> {
+        self.trigger_effort_label()
+    }
+    /// Effort, fast mode and service-tier choices, for the Meta topbar
+    /// selector. Reuses the composer's own menu items so both paths agree.
+    pub(crate) fn mono_effort_options(&self) -> Vec<MenuItem> {
+        if self.model_info().is_some() {
+            self.mono_setting_menu(0).1
+        } else {
+            Vec::new()
+        }
     }
     /// Plain one-line preview of the last assistant reply, for Bot cards.
     pub(crate) fn mono_snippet(&self, cx: &App) -> Option<String> {
@@ -762,7 +795,7 @@ impl Conversation {
         let name = mono.label();
         // MausBot-grade copy: the composer addresses the bot by name.
         self.input.update(cx, |input, cx| {
-            input.set_placeholder(format!("Message {name}"), cx)
+            input.set_placeholder(format!("Send a message to {name}"), cx)
         });
         // MonoHeader's greeting: it shows only before the first message.
         let body = if !self.summary.has_messages {
@@ -1005,7 +1038,6 @@ impl Conversation {
                     .child({
                         let composer = div()
                             .child(self.mono_composer_box(window, cx))
-                            .child(self.mono_composer_tools(cx))
                             .into_any_element();
                         let focus = self.input.focus_handle(cx);
                         let card = self.questions.front().map(|(card, _)| card);
@@ -1151,10 +1183,13 @@ impl Conversation {
         }
         ("Model setting", items, 210., MenuStyle::Explorer)
     }
-    /// The session composer's box: the field, then a toolbar with the model
-    /// picker, its settings, access and send.
+    /// The Mono composer: a floating rounded pill with the circular add
+    /// button inside on the left, the field, the emoji/spark button and the
+    /// white circular send arrow on the right. A quiet toolbar inside the
+    /// pill keeps the model, effort, access, tools, Environment and context
+    /// meter controls reachable.
     fn mono_composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let radius = COMPOSER_RADIUS;
+        let radius = 26.;
         let has_value = self.input.read(cx).has_message_text() || !self.attachments.is_empty();
         // As the session composer: setting pills only with controls beside
         // the model, otherwise the effort rides inside the model pill.
@@ -1168,11 +1203,18 @@ impl Conversation {
         } else {
             Vec::new()
         };
+        let environment = self.environment_pill(cx);
         let models_open = self.menu_is(ComposerMenu::Model)
             || self.menu_is(ComposerMenu::Recent)
             || self.mono_ui.models.is_some();
         let kind = Kind::from_id(&self.summary.provider);
         let focused = self.input.focus_handle(cx).is_focused(window);
+        let look = self
+            .settings
+            .mono
+            .as_ref()
+            .map(|context| (context.mono.mascot.clone(), context.mono.color));
+        let avatar_state = self.bot_state();
         div()
             .id("mono-composer")
             .debug_selector(|| "mono-composer".into())
@@ -1199,19 +1241,150 @@ impl Conversation {
             .children(self.attachment_chips(cx))
             .child(
                 div()
-                    .px_3()
-                    .pt(px(10.))
-                    .pb(px(14.))
-                    .child(self.input.clone()),
+                    .flex()
+                    .items_end()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .child(
+                        div()
+                            .id("mono-attach")
+                            .debug_selector(|| "mono-attach".into())
+                            .role(Role::Button)
+                            .aria_label("Attach files")
+                            .group("mono-attach")
+                            .flex_shrink_0()
+                            .size(px(30.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(content(0.06))
+                            .hover(|s| s.bg(content(0.12)))
+                            .child(
+                                icon("plus", 16.)
+                                    .text_color(content(0.6))
+                                    .group_hover("mono-attach", |s| s.text_color(content(1.))),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_attachments(cx))),
+                    )
+                    .when_some(look, |d, (mascot, color)| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .size(px(26.))
+                                .mb(px(1.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::monos::avatar::avatar(
+                                    &mascot,
+                                    color,
+                                    avatar_state,
+                                    24.,
+                                    false,
+                                )),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pb(px(3.))
+                            .child(self.input.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("mono-emoji")
+                                    .debug_selector(|| "mono-emoji".into())
+                                    .role(Role::Button)
+                                    .aria_label("Add emoji")
+                                    .group("mono-emoji")
+                                    .size(px(30.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .when(self.mono_ui.emoji, |d| d.bg(content(0.1)))
+                                    .hover(|s| s.bg(content(0.09)))
+                                    .child(
+                                        icon("sparkles", 15.)
+                                            .text_color(content(if self.mono_ui.emoji {
+                                                1.
+                                            } else {
+                                                0.55
+                                            }))
+                                            .group_hover("mono-emoji", |s| {
+                                                s.text_color(content(1.))
+                                            }),
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if cfg!(target_os = "macos") {
+                                            window.focus(&this.input.focus_handle(cx), cx);
+                                            window.show_character_palette();
+                                            return;
+                                        }
+                                        this.mono_ui.emoji = !this.mono_ui.emoji;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "mono-send".into())
+                                    .flex_shrink_0()
+                                    .child(self.action_circle(has_value, window, cx)),
+                            ),
+                    ),
             )
+            .when(self.mono_ui.emoji, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.))
+                        .px(px(12.))
+                        .pb(px(6.))
+                        .children(
+                            ["👍", "❤️", "🙂", "🎉", "👀", "✨", "🙏", "🚀"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(ix, emoji)| {
+                                    div()
+                                        .id(("mono-emoji", ix))
+                                        .text_size(px(18.))
+                                        .rounded_md()
+                                        .px(px(4.))
+                                        .hover(|s| s.bg(content(0.1)))
+                                        .child(emoji)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.input.update(cx, |i, cx| {
+                                                i.replace_text_in_range(None, emoji, window, cx)
+                                            });
+                                            this.mono_ui.emoji = false;
+                                            cx.notify();
+                                        }))
+                                }),
+                        ),
+                )
+            })
             .child(
                 div()
                     .debug_selector(|| "mono-composer-toolbar".into())
                     .flex()
                     .items_center()
                     .gap_1()
-                    .px_2()
-                    .pb(px(10.))
+                    .px(px(8.))
+                    .pb(px(8.))
                     .child(
                         div()
                             .flex_1()
@@ -1304,16 +1477,12 @@ impl Conversation {
                                     .child(icon("cursor-magic", 14.).text_color(content(0.55)))
                                     .child(pill_label("Tools"))
                                     .child(icon("chevron-down", 12.)),
-                            ),
+                            )
+                            .children(environment),
                     )
-                    .child(
-                        div()
-                            .debug_selector(|| "mono-send".into())
-                            .flex_shrink_0()
-                            .child(self.action(has_value, window, cx)),
-                    ),
+                    .child(self.mono_composer_tools(cx)),
             )
-            .children(self.attachment_drop_overlay(12.))
+            .children(self.attachment_drop_overlay(14.))
             .into_any_element()
     }
     pub(super) fn model_controls(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1451,21 +1620,8 @@ impl Conversation {
     }
     /// Under the box: attach and emoji on the left, the context meter on the
     /// right.
+    /// The context meter beside the Mono composer's toolbar controls.
     fn mono_composer_tools(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let tool = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(label)
-                .group(id)
-                .flex_shrink_0()
-                .size(px(26.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(content(0.08)))
-        };
         let ratio = self.context.and_then(|usage| usage.ratio());
         let headline = ratio
             .map(|r| format!("{:.0}% context used", r * 100.))
@@ -1478,131 +1634,67 @@ impl Conversation {
             )
         });
         div()
+            .ml_auto()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .pt_1()
-            .pl_1()
-            // The box's 1px border plus its toolbar's 8px: the meter sits
-            // straight under send.
-            .pr(px(9.))
+            .gap_1()
             .child(
-                tool("mono-attach", "Attach files")
-                    .debug_selector(|| "mono-attach".into())
-                    .child(
-                        icon("mono-attach", 17.)
-                            .text_color(content(0.55))
-                            .group_hover("mono-attach", |s| s.text_color(content(1.))),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_attachments(cx))),
-            )
-            .child(
-                tool("mono-emoji", "Add emoji")
-                    .when(self.mono_ui.emoji, |d| d.bg(content(0.08)))
-                    .child(
-                        icon("smile", 13.)
-                            .text_color(content(if self.mono_ui.emoji { 1. } else { 0.55 }))
-                            .group_hover("mono-emoji", |s| s.text_color(content(1.))),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if cfg!(target_os = "macos") {
-                            window.focus(&this.input.focus_handle(cx), cx);
-                            window.show_character_palette();
-                            return;
-                        }
-                        this.mono_ui.emoji = !this.mono_ui.emoji;
-                        cx.notify();
-                    })),
-            )
-            .when(self.mono_ui.emoji, |d| {
-                d.child(
-                    div().flex().gap_1().children(
-                        ["👍", "❤️", "🙂", "🎉", "👀", "✨", "🙏", "🚀"]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(ix, emoji)| {
-                                div()
-                                    .id(("mono-emoji", ix))
-                                    .text_size(px(18.))
-                                    .rounded_md()
-                                    .hover(|s| s.bg(content(0.1)))
-                                    .child(emoji)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.input.update(cx, |i, cx| {
-                                            i.replace_text_in_range(None, emoji, window, cx)
-                                        });
-                                        this.mono_ui.emoji = false;
-                                        cx.notify();
-                                    }))
-                            }),
-                    ),
-                )
-            })
-            .child(
+                // A Mono is one long conversation; this is how full its
+                // current thread is. It rotates threads itself.
                 div()
-                    .ml_auto()
-                    .min_w_0()
+                    .id("mono-context-meter")
+                    .debug_selector(|| "mono-context-meter".into())
+                    .role(Role::Image)
+                    .aria_label(format!(
+                        "{headline}{}",
+                        detail
+                            .as_ref()
+                            .map(|s| format!(", {s}"))
+                            .unwrap_or_default()
+                    ))
+                    .flex_shrink_0()
+                    .size(px(26.))
+                    .rounded_full()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .child(
-                        // A Mono is one long conversation; this is how full its
-                        // current thread is. It rotates threads itself.
-                        div()
-                            .id("mono-context-meter")
-                            .debug_selector(|| "mono-context-meter".into())
-                            .role(Role::Image)
-                            .aria_label(format!(
-                                "{headline}{}",
-                                detail
-                                    .as_ref()
-                                    .map(|s| format!(", {s}"))
-                                    .unwrap_or_default()
-                            ))
-                            .flex_shrink_0()
-                            .size(px(26.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(content(0.08)))
-                            .child(self.context_anchor.probe())
-                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                this.context_hovered = *hovered;
-                                cx.notify();
-                            }))
-                            .child(crate::context_meter::ring(ratio.unwrap_or(0.)))
-                            .when(self.context_hovered, |d| {
-                                d.child(
-                                    popover(
-                                        "mono-context-tooltip",
-                                        Anchor::Slot(self.context_anchor.clone()),
-                                    )
-                                    .side(Side::Top)
-                                    .align(Align::End)
-                                    .max_width(240.)
-                                    .padding(10.)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .text_size(px(12.))
-                                            .line_height(px(16.))
-                                            .text_color(content(1.))
-                                            .child(headline)
-                                            .when_some(detail, |d, detail| {
-                                                d.child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .text_color(content(0.5))
-                                                        .child(detail),
-                                                )
-                                            }),
-                                    ),
-                                )
-                            }),
-                    ),
+                    .justify_center()
+                    .hover(|s| s.bg(content(0.08)))
+                    .child(self.context_anchor.probe())
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        this.context_hovered = *hovered;
+                        cx.notify();
+                    }))
+                    .child(crate::context_meter::ring(ratio.unwrap_or(0.)))
+                    .when(self.context_hovered, |d| {
+                        d.child(
+                            popover(
+                                "mono-context-tooltip",
+                                Anchor::Slot(self.context_anchor.clone()),
+                            )
+                            .side(Side::Top)
+                            .align(Align::End)
+                            .max_width(240.)
+                            .padding(10.)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(content(1.))
+                                    .child(headline)
+                                    .when_some(detail, |d, detail| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(content(0.5))
+                                                .child(detail),
+                                        )
+                                    }),
+                            ),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -1726,7 +1818,7 @@ mod tests {
             .update(visual, |chat, _, cx| {
                 assert_eq!(
                     chat.input.read(cx).placeholder_text(),
-                    "Message Brody",
+                    "Send a message to Brody",
                     "the composer addresses the bot by name"
                 );
             })

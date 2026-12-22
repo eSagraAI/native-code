@@ -9,6 +9,44 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Evolución visual estilo Dot para Bots, chat y rail** (`crates/native-code-gpui/src/theme.rs`,
+  `atmosphere.rs`, `markdown.rs`, `transcript.rs`,
+  `transcript/activity_panel.rs`, `conversation.rs`, `conversation/mono.rs`,
+  `send_morph.rs`, `input.rs`, `monos/{mod,avatar,panels,profile,floating,dashboard,categories,tests}.rs`,
+  `shell/{icon_rail,sidebar_list,layout,session_groups}.rs`, `shell.rs`,
+  `workspace.rs`):
+  - Superficies planas (`chat_surface`, `sidebar_surface`), sidebar Focused de
+    300 px por defecto y rail de iconos de 52 px con anillos de uso local
+    (hoy/semana/mes desde el usage ledger), engranaje de Settings y avatar
+    vivo al pie; se conservan todos los destinos reales existentes.
+  - Cabecera con buscador en píldora, filtro, botón New y pestañas All/Unread
+    con subrayado fino; cabecera Bots con contador, tarjeta hero de 112 px
+    para el Bot fijado (avatar 64 px, nombre y rol), cabeceras de sección con
+    carpeta y filas densas de 56 px (avatar 38 px, rol truncado, fecha corta
+    como «20 dic» y preview del último mensaje).
+  - Chat con topbar minimalista (identidad del Bot + nuevo hilo, modelo,
+    effort, pin y toggle de panel), columna centrada y fondo plano; línea meta
+    por turno (`N pasos · Memory: N saved/forgotten · duración`) clicable para
+    desplegar la actividad inline; separador **NEW** antes de la primera
+    respuesta no leída; burbuja del asistente grafito y burbuja del usuario con
+    el color de identidad del Bot (oscurecido para contraste AA; en hilos
+    normales mantiene el acento del tema); markdown 15 px/1.5 y composer en
+    píldora con «+», emoji, botón circular blanco de envío y toolbar de modelo/
+    effort/access/tools/Environment/medidor de contexto conservada.
+  - Avatares Bloub vivos en tarjeta hero, filas del sidebar, topbar, composer,
+    rail, perfil y dock: mapeo determinista estado→animación (`idle`,
+    `thinking/working`, `waiting`, `blocked`, `error`, `done`, `unread`),
+    mirada limitada y suavizada siguiendo el cursor (`gaze_offset`,
+    `smooth_gaze`), reacción hover, transiciones con easing, anillo pulsante en
+    trabajo/no leídos y pausa con `reduce_motion`; el reloj compartido solo
+    corre con la ventana activa y el avatar visible.
+  - Tests nuevos/actualizados para hero card, fila de Bot (rol/fecha/preview),
+    topbar (identidad/modelo/effort/pin/panel), línea meta (pasos + memoria +
+    duración y apertura de actividad), separador NEW, color de burbuja por
+    identidad, anillos de uso, avatares vivos (mapeo de estados, mirada con
+    signo y clamp, suavizado, transiciones, reduce-motion) y geometría/estilos
+    que fijaban la estructura anterior.
+
 - **Onboarding de primer arranque** (`crates/native-code-gpui/src/onboarding.rs`,
   `shell/onboarding.rs`, `main.rs`): modal nativo GPUI centrado en tres pasos
   (proveedor/modelo, conectar apps en Marketplace → Apps y crear el primer hilo
