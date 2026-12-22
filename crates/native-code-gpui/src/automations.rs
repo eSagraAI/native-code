@@ -1223,3 +1223,124 @@ impl Render for Automations {
         root
     }
 }
+
+#[cfg(test)]
+mod webhook_trigger_tests {
+    use super::*;
+    use gpui::{
+        Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, point, size,
+    };
+
+    #[gpui::test]
+    fn webhook_trigger_editor_renders_event_field_and_collects_its_value(cx: &mut TestAppContext) {
+        assert_eq!(
+            editor::events("webhook"),
+            vec![("custom".to_string(), "On webhook event".to_string())]
+        );
+        assert_eq!(
+            automations::event_label("webhook", "deploy"),
+            "Webhook: deploy"
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "nc-automations-webhook-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let service = Arc::new(Mutex::new(
+            Service::open(&dir.join("sessions.sqlite")).unwrap(),
+        ));
+        let handle = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1200.), px(900.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        Automations::new(service.clone(), cwd.clone(), vec![cwd.clone()], cx)
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        handle
+            .update(visual, |view, _, cx| {
+                view.begin(None, cx);
+                let editor = view.editor.as_mut().unwrap();
+                editor
+                    .name
+                    .update(cx, |input, cx| input.set_text("Deploy triage".into(), cx));
+                editor.prompt.update(cx, |input, cx| {
+                    input.set_text("Inspect the deploy event.".into(), cx)
+                });
+                editor.draft.triggers = Some(vec![
+                    AutomationTrigger::new("webhook", "deploy"),
+                    AutomationTrigger::new("time", "weekdays"),
+                ]);
+                view.rebuild_trigger_fields(cx);
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("automation-trigger-webhook").is_some());
+        assert!(visual.debug_bounds("automation-webhook-event").is_some());
+        assert!(visual.debug_bounds("automation-trigger-time").is_some());
+
+        let trigger_id = handle
+            .update(visual, |view, _, cx| {
+                let editor = view.editor.as_mut().unwrap();
+                let id = editor
+                    .draft
+                    .triggers
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .find(|trigger| trigger.kind == "webhook")
+                    .unwrap()
+                    .id
+                    .clone();
+                let field = editor.fields.iter().find(|field| field.id == id).unwrap();
+                field
+                    .event
+                    .update(cx, |input, cx| input.set_text("release".into(), cx));
+                cx.notify();
+                id
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let draft = handle
+            .update(visual, |view, _, cx| view.collected(cx).unwrap())
+            .unwrap();
+        let trigger = draft
+            .triggers
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|trigger| trigger.id == trigger_id)
+            .unwrap();
+        assert_eq!(trigger.kind, "webhook");
+        assert_eq!(trigger.event, "release");
+        // Saving validates and persists the webhook trigger with its event.
+        let saved = service.lock().unwrap().upsert(draft).unwrap();
+        assert_eq!(saved.trigger_kind, "time");
+        assert!(
+            saved
+                .triggers()
+                .iter()
+                .any(|trigger| trigger.kind == "webhook" && trigger.event == "release")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

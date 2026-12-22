@@ -1920,6 +1920,69 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                 },cx);
                 return;
             }
+            "webhooks.list"
+            | "webhooks.read"
+            | "webhooks.create"
+            | "webhooks.update"
+            | "webhooks.delete"
+            | "webhooks.rotate_secret"
+            | "webhooks.test"
+            | "webhooks.deliveries" => {
+                let Some(webhook_service) = native_code_core::webhooks::global() else {
+                    self.finish_call(
+                        call,
+                        Err("Incoming webhooks are unavailable in this window.".into()),
+                        cx,
+                    );
+                    return;
+                };
+                let action_name = action.clone();
+                let input = input.clone();
+                let scope_bot_id = mono.id.clone();
+                let workspace = native_code_core::mono::workspace(&root, &mono.id)
+                    .to_string_lossy()
+                    .into_owned();
+                let mut projects = mono.projects.clone();
+                projects.push(workspace);
+                let mutate = !matches!(
+                    action_name.as_str(),
+                    "webhooks.list" | "webhooks.read" | "webhooks.deliveries"
+                );
+                self.call_work(
+                    call,
+                    target,
+                    move |store| {
+                        let path = locked(&store)?.database_path().to_path_buf();
+                        let mut automations = native_code_core::automations::Service::open(&path)?;
+                        let events = native_code_core::webhooks::tools::event_names_for_projects(
+                            &mut automations,
+                            &projects,
+                        )?;
+                        let scope = native_code_core::webhooks::tools::ToolScope::for_bot(
+                            &scope_bot_id,
+                            events,
+                            projects,
+                        );
+                        let value = native_code_core::webhooks::tools::action(
+                            &webhook_service,
+                            &action_name,
+                            &input,
+                            &scope,
+                            now_ms().min(i64::MAX as u64) as i64,
+                        )?;
+                        Ok((
+                            value,
+                            if mutate {
+                                Effect::Webhooks
+                            } else {
+                                Effect::None
+                            },
+                        ))
+                    },
+                    cx,
+                );
+                return;
+            }
             _ => Err("Unknown action. Run app help to see supported actions".into()),
         };
         self.finish_call(call, result, cx);

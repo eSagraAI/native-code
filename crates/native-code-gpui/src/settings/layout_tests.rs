@@ -90,6 +90,167 @@ fn workspace_style_is_only_offered_under_the_new_layout(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn webhooks_page_lists_registry_masks_secrets_and_creates_from_the_dialog(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!(
+        "nc-webhooks-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let secrets = std::sync::Arc::new(native_code_core::webhooks::MemorySecrets::new());
+    let service = std::sync::Arc::new(
+        native_code_core::webhooks::WebhookService::open(&dir.join("webhooks.db"), secrets)
+            .unwrap(),
+    );
+    service
+        .create(
+            &native_code_core::webhooks::WebhookInput {
+                id: String::new(),
+                name: "GitHub deploys".into(),
+                description: "CI events".into(),
+                enabled: true,
+                destination: native_code_core::webhooks::Destination::Bot,
+                target: "bot-1".into(),
+                template: String::new(),
+            },
+            1_000,
+        )
+        .unwrap();
+    let context = SettingsContext {
+        webhooks: Some(service.clone()),
+        ..Default::default()
+    };
+    let window = cx.update(|cx| {
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(900.)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    SettingsView::new(Section::Webhooks, Preferences::default(), context, cx)
+                })
+            },
+        )
+        .unwrap()
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-page-header").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-group-webhooks-receiver")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-group-webhooks-list")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("settings-webhook-port").is_some());
+    assert!(visual.debug_bounds("settings-toggle-webhook-lan").is_some());
+    assert!(visual.debug_bounds("webhooks-new").is_some());
+    for selector in [
+        "webhook-card",
+        "webhook-url",
+        "webhook-toggle",
+        "webhook-actions",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered"
+        );
+    }
+    // The registry view never leaks the secret value, only a mask.
+    let views = serde_json::to_string(&service.views().unwrap()).unwrap();
+    assert!(!views.contains("whsec_"));
+    assert!(views.contains("••••"));
+    // The page and dialog are keyboard-focusable surfaces.
+    window
+        .update(visual, |view, _, cx| {
+            assert!(view.webhooks.loaded);
+            assert!(view.webhooks.editor.is_none());
+            cx.notify();
+        })
+        .unwrap();
+
+    // Create a new webhook from the dialog.
+    click_selector(visual, "webhooks-new");
+    assert!(visual.debug_bounds("webhook-editor-overlay").is_some());
+    assert!(visual.debug_bounds("webhook-editor-dialog").is_some());
+    assert!(visual.debug_bounds("settings-webhook-name").is_some());
+    assert!(visual.debug_bounds("settings-webhook-target").is_some());
+    assert!(visual.debug_bounds("settings-webhook-template").is_some());
+    window
+        .update(visual, |view, _, cx| {
+            for (key, text) in [
+                ("webhook-name", "Deploy hook"),
+                ("webhook-target", "deploy"),
+                ("webhook-template", "Ref {{ref}}"),
+            ] {
+                if let Some(input) = view.fields.get(key) {
+                    input.update(cx, |input, cx| input.set_text(text.to_string(), cx));
+                }
+            }
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    // Switch destination to an automation event with the segmented control.
+    click_selector(visual, "settings-webhook-destination-automation");
+    window
+        .update(visual, |view, _, cx| {
+            assert_eq!(
+                view.webhooks.editor.as_ref().unwrap().destination,
+                native_code_core::webhooks::Destination::Automation
+            );
+            if let Some(input) = view.fields.get("webhook-target") {
+                input.update(cx, |input, cx| input.set_text("deploy".into(), cx));
+            }
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    click_selector(visual, "webhook-edit-save");
+    visual.run_until_parked();
+    let saved = service.list().unwrap();
+    let created = saved
+        .iter()
+        .find(|item| item.name == "Deploy hook")
+        .expect("the dialog saved the new webhook");
+    assert_eq!(
+        created.destination,
+        native_code_core::webhooks::Destination::Automation
+    );
+    assert_eq!(created.target, "deploy");
+    assert_eq!(created.template, "Ref {{ref}}");
+    assert!(visual.debug_bounds("webhook-editor-dialog").is_none());
+    assert!(visual.debug_bounds("webhook-card").is_some());
+
+    // Escape closes the editor without saving.
+    click_selector(visual, "webhooks-new");
+    assert!(visual.debug_bounds("webhook-editor-dialog").is_some());
+    window
+        .update(visual, |view, window, cx| {
+            assert!(view.dismiss_transient(window, cx));
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("webhook-editor-dialog").is_none());
+    // The registry still holds exactly the two webhooks.
+    assert_eq!(service.list().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
 fn skills_document_has_its_own_full_height_pane_and_compact_actions(cx: &mut TestAppContext) {
     let window = window(Section::Skills, cx);
     window

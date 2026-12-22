@@ -131,7 +131,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             && key == "id"
             && value.as_str().is_none_or(|s| s.trim().is_empty())
         {
-            return Err(format!("{key} must be a Bot, automation or card ID string"));
+            return Err(format!(
+                "{key} must be a Bot, automation, webhook or card ID string"
+            ));
         }
         if ![
             "draft",

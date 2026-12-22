@@ -2,6 +2,7 @@
 //! agent guide without needing a running turn, and every other subcommand
 //! forwards a scoped `webhooks.*` app action over the turn's app capability.
 use crate::webhooks::tools::TOOL_NAMES;
+use crate::webhooks::{documentation_text, HELP};
 use serde_json::{json, Value};
 
 const ACTIONS: [&str; 8] = [
