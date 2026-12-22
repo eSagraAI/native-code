@@ -255,10 +255,10 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .overflow_hidden()
-                    .bg(inset_pane_fill())
+                    .bg(chat_surface())
                     .rounded(px(CARD_RADIUS))
                     .border_1()
-                    .border_color(content(0.08))
+                    .border_color(content(0.06))
                     .child(card),
             )
             .child(card_corner_mask(false));
@@ -292,7 +292,7 @@ impl Shell {
                             .w(px(sidebar_width))
                             .h_full()
                             .overflow_hidden()
-                            .bg(inset_chrome_wash())
+                            .bg(sidebar_surface())
                             .child(
                                 div()
                                     .absolute()

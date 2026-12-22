@@ -138,6 +138,8 @@ pub(crate) struct Monos {
     picker: Option<OpenPicker>,
     settings_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
+    topbar_model_anchor: AnchorSlot,
+    topbar_effort_anchor: AnchorSlot,
     subsession_model_anchor: AnchorSlot,
     subsession_effort_anchor: AnchorSlot,
     projects_anchor: AnchorSlot,
@@ -185,6 +187,9 @@ pub(crate) struct Monos {
     /// Prevents a synchronous conversation notification from re-entering its
     /// own dispatch loop while a card or pending report is being patched.
     dispatch_guard: HashSet<String>,
+    /// Seen-row boundaries captured for Bots whose chat was not loaded yet;
+    /// applied once the conversation exists so the NEW divider survives.
+    pending_unread: HashMap<String, usize>,
 }
 impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
@@ -494,6 +499,8 @@ impl Monos {
             picker: None,
             settings_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
+            topbar_model_anchor: AnchorSlot::default(),
+            topbar_effort_anchor: AnchorSlot::default(),
             subsession_model_anchor: AnchorSlot::default(),
             subsession_effort_anchor: AnchorSlot::default(),
             projects_anchor: AnchorSlot::default(),
@@ -530,6 +537,7 @@ impl Monos {
             app_pending: HashSet::new(),
             delegation_sync: HashSet::new(),
             dispatch_guard: HashSet::new(),
+            pending_unread: HashMap::new(),
         };
         if let Some(rx) = rx {
             this._bridge_task = Some(cx.spawn(async move |this, cx| {
@@ -951,6 +959,9 @@ impl Monos {
                 let prefs = this.prefs.clone();
                 view.update(cx, |view, cx| {
                     view.configure_mono(mono, root, env, cx);
+                    if let Some(rows) = this.pending_unread.remove(&id) {
+                        view.mono_unread_after(rows, cx);
+                    }
                     view.transcript.update(cx, |transcript, cx| {
                         transcript.apply_preferences(&prefs, cx)
                     });
@@ -1323,15 +1334,26 @@ impl Monos {
         if self.floating_shows(id, cx) {
             self.hide_floating(id, cx);
         }
+        let previous_seen = self.roster.get(id).map(|mono| mono.seen_rows).unwrap_or(0);
         self.make_active(id, cx);
         self.ensure_chat(id, cx);
         cx.emit(TabOpened(id.into()));
         self.focus_active(window, cx);
-        if let Some(view) = self.chats.get(id) {
+        if let Some(view) = self.chats.get(id).cloned() {
             let count = view.read(cx).mono_rows(cx).len();
-            if let Some(mono) = self.roster.get_mut(id) {
+            if previous_seen > 0 {
+                view.update(cx, |chat, cx| chat.mono_unread_after(previous_seen, cx));
+            } else {
+                view.update(cx, |chat, cx| chat.mono_clear_unread(cx));
+            }
+            self.pending_unread.remove(id);
+            if (count > 0 || previous_seen == 0)
+                && let Some(mono) = self.roster.get_mut(id)
+            {
                 mono.seen_rows = count;
             }
+        } else if previous_seen > 0 {
+            self.pending_unread.insert(id.to_owned(), previous_seen);
         }
         self.save(cx);
     }
@@ -1434,7 +1456,7 @@ impl Monos {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(avatar::avatar(&mono.mascot, mono.color, "idle", 48., true))
+            .child(avatar::avatar(&mono.mascot, mono.color, "idle", 48., false))
             .child(
                 div()
                     .text_size(px(13.))
@@ -1720,6 +1742,318 @@ impl Monos {
             .into_any_element()
     }
 
+    /// The pinned Bot shown in the centred hero card above the roster,
+    /// matching the column's current search and Unread filter.
+    fn hero_mono(&self, query: &str, unread_only: bool, cx: &App) -> Option<Mono> {
+        let category_names: HashMap<&str, String> = self
+            .roster
+            .categories
+            .iter()
+            .map(|category| (category.id.as_str(), category.name.to_lowercase()))
+            .collect();
+        self.roster
+            .monos
+            .iter()
+            .filter(|m| !m.archived && m.pinned)
+            .filter(|m| {
+                if query.is_empty() {
+                    return true;
+                }
+                let category = m
+                    .category
+                    .as_deref()
+                    .and_then(|id| category_names.get(id))
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                m.label().to_lowercase().contains(query)
+                    || m.role.to_lowercase().contains(query)
+                    || category.contains(query)
+            })
+            .find(|m| !unread_only || self.mono_unread(m, cx) > 0)
+            .cloned()
+    }
+
+    /// The centred pinned Bot hero card, if any pinned Bot matches.
+    pub(super) fn pinned_hero_for(
+        &mut self,
+        query: &str,
+        unread_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mono = self.hero_mono(query, unread_only, cx)?;
+        Some(self.rail_hero(&mono, cx))
+    }
+
+    /// Clean one-line preview of the Bot's latest message for its sidebar row.
+    fn rail_preview(&self, mono: &Mono, cx: &App) -> Option<String> {
+        let view = self.chats.get(&mono.id)?;
+        let chat = view.read(cx);
+        let preview = chat.mono_rows(cx).iter().rev().find_map(|row| {
+            if row.role == "mono-card" {
+                let value: serde_json::Value = serde_json::from_str(&row.text).ok()?;
+                let text = match value["type"].as_str() {
+                    Some("delegation") => value["text"].as_str().map(str::to_owned),
+                    Some("delegation-reply") => {
+                        value["text"].as_str().map(|text| format!("↩ {text}"))
+                    }
+                    _ => None,
+                }?;
+                return Some(text);
+            }
+            if matches!(
+                row.role.as_str(),
+                "mono-card"
+                    | "mono-system"
+                    | "mono-launch"
+                    | "mono-document"
+                    | "mono-note"
+                    | "tool"
+                    | "reasoning"
+            ) || row.text.trim().is_empty()
+            {
+                return None;
+            }
+            Some(row.text.clone())
+        });
+        preview
+            .map(|text| crate::preview_text::plain_preview(&text, 120))
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Short calendar date for a Bot row, e.g. "20 Dec".
+    fn short_date_label(at: u64) -> Option<String> {
+        if at == 0 {
+            return None;
+        }
+        use chrono::Datelike;
+        let date = chrono::DateTime::from_timestamp_millis(i64::try_from(at).ok()?)?
+            .with_timezone(&chrono::Local);
+        Some(format!("{} {}", date.day(), date.format("%b")))
+    }
+
+    /// The pinned Bot's centred hero card: a 112px graphite tile with the
+    /// 64px live Bloub avatar and the Bot's name under it. Hover exposes the
+    /// same pin/options actions as the compact rows; clicking opens the chat.
+    fn rail_hero(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.active.as_deref() == Some(&mono.id);
+        let state = self
+            .chats
+            .get(&mono.id)
+            .map(|v| v.read(cx).bot_state())
+            .unwrap_or("idle");
+        let unread = self.mono_unread(mono, cx);
+        let avatar_state = if state == "idle" && unread > 0 {
+            "unread"
+        } else {
+            state
+        };
+        let role = mono.role.trim().to_string();
+        let mut label = format!("{}, {state}", mono.label());
+        if mono.pinned {
+            label.push_str(", pinned");
+        }
+        if unread > 0 {
+            label.push_str(&format!(
+                ", {unread} new {}",
+                if unread == 1 { "reply" } else { "replies" }
+            ));
+        }
+        let id = mono.id.clone();
+        let options = id.clone();
+        let context = id.clone();
+        let drag = id.clone();
+        let open_id = id.clone();
+        let pin_id = id.clone();
+        let key_id = id.clone();
+        let key_pin_id = id.clone();
+        let slot = self.rail_bounds.entry(id.clone()).or_default().clone();
+        div()
+            .id(SharedString::from(format!("mono-hero-{id}")))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("mono-rail-{id}")
+            })
+            .group("mono-rail-row")
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_selected(active)
+            .focusable()
+            .tab_stop(true)
+            .relative()
+            .mx_2()
+            .mb_2()
+            .rounded_2xl()
+            .hover(|s| s.bg(content(0.035)))
+            .child(
+                div()
+                    .debug_selector(|| "mono-pinned-hero".into())
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .pt_1()
+                    .pb_2()
+                    .child(
+                        div()
+                            .debug_selector(|| "mono-rail-pinned".into())
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .debug_selector(|| "mono-hero-tile".into())
+                                    .size(px(112.))
+                                    .relative()
+                                    .rounded(px(16.))
+                                    .bg(content(0.07))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(avatar::avatar(
+                                        &mono.mascot,
+                                        mono.color,
+                                        avatar_state,
+                                        64.,
+                                        false,
+                                    ))
+                                    .when(mono.pinned, |d| {
+                                        d.child(
+                                            div()
+                                                .debug_selector({
+                                                    let id = id.clone();
+                                                    move || format!("mono-rail-pin-{id}")
+                                                })
+                                                .absolute()
+                                                .top(px(8.))
+                                                .right(px(8.))
+                                                .flex()
+                                                .items_center()
+                                                .child(icon("pin", 11.).text_color(content(0.55))),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || format!("mono-hero-name-{id}")
+                                    })
+                                    .max_w(px(180.))
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(content(1.))
+                                    .child(mono.label()),
+                            )
+                            .when(!role.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector({
+                                            let id = id.clone();
+                                            move || format!("mono-hero-role-{id}")
+                                        })
+                                        .h(px(18.))
+                                        .max_w(px(150.))
+                                        .px(px(7.))
+                                        .rounded_full()
+                                        .bg(content(0.07))
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(10.5))
+                                                .text_color(content(0.55))
+                                                .child(role.clone()),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .invisible()
+                    .group_hover("mono-rail-row", |s| s.visible())
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("mono-pin-toggle-{id}")))
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("mono-rail-pin-toggle-{id}")
+                            })
+                            .role(Role::Button)
+                            .aria_label("Unpin bot")
+                            .cursor_pointer()
+                            .size(px(24.))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(content(0.1)))
+                            .child(icon("pin-off", 13.).text_color(content(0.55)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_pin(&pin_id, cx);
+                            })),
+                    )
+                    .child(
+                        icon_button("mono-options", "Bot options", "more-horizontal")
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("mono-rail-options-{id}")
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.open_options(&options, None, w, cx);
+                            })),
+                    ),
+            )
+            .child(slot.probe())
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, w, cx| {
+                let key = event.keystroke.key.to_ascii_lowercase();
+                if key == "enter" || key == "space" {
+                    this.open(&key_id, w, cx);
+                    cx.stop_propagation();
+                } else if key == "p" {
+                    this.toggle_pin(&key_pin_id, cx);
+                    cx.stop_propagation();
+                } else if key == "f10" || key == "contextmenu" {
+                    this.open_options(&key_id, None, w, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if std::mem::take(&mut this.skip_click) {
+                    return;
+                }
+                this.open(&open_id, w, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, w, cx| {
+                    this.open_options(&context, Some(event.position), w, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                    this.skip_click = false;
+                    this.drag = Some((drag.clone(), event.position, None));
+                }),
+            )
+            .into_any_element()
+    }
+
     /// The Bots column in the unified sidebar: pinned Bots first, then each
     /// category (collapsible, persisted in the roster) and Uncategorized last.
     fn unified_rails(
@@ -1762,7 +2096,12 @@ impl Monos {
             self.rail_bounds.entry(mono.id.clone()).or_default();
         }
         let has = !roster.is_empty();
-        let pinned: Vec<Mono> = roster.iter().filter(|m| m.pinned).cloned().collect();
+        let hero_id = self.hero_mono(&query, unread_only, cx).map(|m| m.id);
+        let pinned: Vec<Mono> = roster
+            .iter()
+            .filter(|m| m.pinned && Some(&m.id) != hero_id.as_ref())
+            .cloned()
+            .collect();
         let unpinned: Vec<Mono> = roster.iter().filter(|m| !m.pinned).cloned().collect();
         let mut groups: Vec<(mono::BotCategory, Vec<Mono>)> = Vec::new();
         for category in &categories {
@@ -1881,6 +2220,7 @@ impl Monos {
                         .text_size(px(11.))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(content(0.5))
+                        .child(icon("folder-01", 13.).text_color(content(0.45)))
                         .child(div().flex_1().child("Uncategorized"))
                         .child(
                             div()
@@ -1922,6 +2262,7 @@ impl Monos {
         let menu_id = id.clone();
         let key_id = id.clone();
         let menu_button_id = id.clone();
+        let add_id = id.clone();
         let count_selector = format!("mono-category-count-{id}");
         let menu_selector = format!("mono-category-menu-{id}");
         div()
@@ -1970,10 +2311,11 @@ impl Monos {
                             } else {
                                 "chevron-down"
                             },
-                            13.,
+                            12.,
                         )
                         .text_color(content(0.4)),
                     )
+                    .child(icon("folder-01", 13.).text_color(content(0.45)))
                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .child(
                         div()
@@ -1998,6 +2340,29 @@ impl Monos {
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_category_collapsed(&toggle_id, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("mono-category-add-{id}")))
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("mono-category-add-{id}")
+                    })
+                    .role(Role::Button)
+                    .aria_label(format!("New bot in {name}"))
+                    .cursor_pointer()
+                    .size(px(22.))
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(icon("plus", 12.).text_color(content(0.45)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.create_in_category(&add_id, w, cx);
                     })),
             )
             .child(
@@ -2103,7 +2468,7 @@ impl Monos {
                     .size(px(16.))
                     .relative()
                     .flex_shrink_0()
-                    .child(avatar::avatar(&mono.mascot, mono.color, state, 16., true))
+                    .child(avatar::avatar(&mono.mascot, mono.color, state, 16., false))
                     .child(
                         div()
                             .absolute()
@@ -2218,45 +2583,21 @@ impl Monos {
     /// for the options action. The classic rail keeps [`Monos::rail_row`].
     fn rail_card(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active.as_deref() == Some(&mono.id);
-        let (state, updated_at, preview) = self
+        let (state, updated_at) = self
             .chats
             .get(&mono.id)
             .map(|v| {
                 let chat = v.read(cx);
-                let preview = chat.mono_rows(cx).iter().rev().find_map(|row| {
-                    if row.role == "mono-card" {
-                        let value: serde_json::Value = serde_json::from_str(&row.text).ok()?;
-                        let text = match value["type"].as_str() {
-                            Some("delegation") => value["text"].as_str().map(str::to_owned),
-                            Some("delegation-reply") => {
-                                value["text"].as_str().map(|text| format!("↩ {text}"))
-                            }
-                            _ => None,
-                        }?;
-                        return Some(text);
-                    }
-                    if matches!(
-                        row.role.as_str(),
-                        "mono-card"
-                            | "mono-system"
-                            | "mono-launch"
-                            | "mono-document"
-                            | "mono-note"
-                            | "tool"
-                            | "reasoning"
-                    ) || row.text.trim().is_empty()
-                    {
-                        return None;
-                    }
-                    Some(row.text.clone())
-                });
-                let preview = preview
-                    .map(|text| crate::preview_text::plain_preview(&text, 120))
-                    .filter(|text| !text.is_empty());
-                (chat.bot_state(), chat.summary.updated_at, preview)
+                (chat.bot_state(), chat.summary.updated_at)
             })
-            .unwrap_or(("idle", 0, None));
+            .unwrap_or(("idle", 0));
+        let preview = self.rail_preview(mono, cx);
         let unread = self.mono_unread(mono, cx);
+        let avatar_state = if state == "idle" && unread > 0 {
+            "unread"
+        } else {
+            state
+        };
         let mut label = format!("{}, {state}", mono.label());
         if mono.pinned {
             label.push_str(", pinned");
@@ -2275,15 +2616,12 @@ impl Monos {
             std::path::Path::new(path)
                 .file_name()
                 .and_then(|name| name.to_str())
+                .map(str::to_owned)
         });
-        let role = mono.role.trim();
-        let fallback = if !role.is_empty() {
-            Some(role)
-        } else {
-            category.as_deref().or(project)
-        };
+        let role = mono.role.trim().to_owned();
+        let fallback = category.as_deref().or(project.as_deref());
         let subtitle = Self::rail_subtitle(state, preview.as_deref(), fallback);
-        let time = (updated_at > 0).then(|| crate::artifacts::relative_time(updated_at));
+        let time = Self::short_date_label(updated_at);
         let working = matches!(state, "thinking" | "working" | "waiting" | "blocked");
         let id = mono.id.clone();
         let options = id.clone();
@@ -2306,18 +2644,16 @@ impl Monos {
             .aria_selected(active)
             .focusable()
             .tab_stop(true)
-            .mb(px(6.))
-            .h(px(60.))
+            .mb(px(4.))
+            .h(px(56.))
             .px(px(8.))
             .rounded_lg()
             .relative()
             .flex()
             .items_center()
             .gap(px(10.))
-            .when(active, |d| {
-                d.bg(content(0.1)).border_1().border_color(content(0.16))
-            })
-            .hover(|s| s.bg(content(if active { 0.12 } else { 0.06 })))
+            .when(active, |d| d.bg(content(0.1)))
+            .hover(|s| s.bg(content(if active { 0.12 } else { 0.05 })))
             .child(
                 div()
                     .debug_selector({
@@ -2327,7 +2663,13 @@ impl Monos {
                     .size(px(38.))
                     .relative()
                     .flex_shrink_0()
-                    .child(avatar::avatar(&mono.mascot, mono.color, state, 38., true))
+                    .child(avatar::avatar(
+                        &mono.mascot,
+                        mono.color,
+                        avatar_state,
+                        38.,
+                        false,
+                    ))
                     .when(working, |d| {
                         d.child(
                             div()
@@ -2341,7 +2683,7 @@ impl Monos {
                                 .size(px(10.))
                                 .rounded_full()
                                 .border_2()
-                                .border_color(shell_fill())
+                                .border_color(sidebar_surface())
                                 .bg(floating::status_fill(state, mono.color)),
                         )
                     }),
@@ -2352,18 +2694,54 @@ impl Monos {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
+                    .gap(px(2.))
                     .child(
                         div()
-                            .debug_selector({
-                                let id = id.clone();
-                                move || format!("mono-rail-name-{id}")
-                            })
-                            .truncate()
-                            .text_size(px(14.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(content(if active { 1. } else { 0.85 }))
-                            .child(mono.label()),
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .debug_selector({
+                                        let id = id.clone();
+                                        move || format!("mono-rail-name-{id}")
+                                    })
+                                    .min_w_0()
+                                    .flex_shrink_1()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(content(if active { 1. } else { 0.9 }))
+                                    .child(mono.label()),
+                            )
+                            .when(!role.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector({
+                                            let id = id.clone();
+                                            move || format!("mono-rail-role-{id}")
+                                        })
+                                        .h(px(16.))
+                                        .max_w(px(88.))
+                                        .min_w_0()
+                                        .flex_shrink_1()
+                                        .px(px(6.))
+                                        .rounded_full()
+                                        .bg(content(0.08))
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(10.))
+                                                .line_height(px(14.))
+                                                .text_color(content(0.52))
+                                                .child(role.clone()),
+                                        ),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2374,7 +2752,7 @@ impl Monos {
                             .truncate()
                             .text_size(px(12.))
                             .line_height(px(16.))
-                            .text_color(content(0.45))
+                            .text_color(content(0.43))
                             .child(subtitle),
                     ),
             )
@@ -2382,7 +2760,7 @@ impl Monos {
                 div()
                     .flex_shrink_0()
                     .h_full()
-                    .w(px(56.))
+                    .w(px(54.))
                     .flex()
                     .flex_col()
                     .justify_center()
@@ -2696,6 +3074,7 @@ impl gpui::Render for Monos {
             .min_w_0()
             .flex()
             .relative()
+            .bg(chat_surface())
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape"
                     && this.settings.is_some()

@@ -49,18 +49,22 @@ pub(crate) enum Tone {
     Normal,
     Work,
     Reasoning,
+    /// Assistant prose inside the chat reply bubble: 15px on a 1.5 line
+    /// height (22.5px) with stronger ink, matching the Dot reference.
+    Reply,
 }
 impl Tone {
     fn prose(self) -> f32 {
         match self {
             Self::Normal => 0.78,
+            Self::Reply => 0.94,
             Self::Work => 0.65,
             Self::Reasoning => 0.48,
         }
     }
     fn strong(self) -> f32 {
         match self {
-            Self::Normal => 1.,
+            Self::Normal | Self::Reply => 1.,
             Self::Work => 0.8,
             Self::Reasoning => 0.62,
         }
@@ -794,11 +798,16 @@ pub(crate) fn body_selected_scaled(
             |prepared| prepared.selection.clone(),
         ))
     });
+    let (base_size, base_line) = if tone == Tone::Reply {
+        (15., 22.5)
+    } else {
+        (14., 24.)
+    };
     let mut body = div()
         .w_full()
         .min_w_0()
-        .text_size(px(14. * scale))
-        .line_height(px(24. * scale));
+        .text_size(px(base_size * scale))
+        .line_height(px(base_line * scale));
     match &row.part {
         Part::Text { runs, heading } => {
             let mut runs = std::borrow::Cow::Borrowed(runs.as_slice());
@@ -828,7 +837,7 @@ pub(crate) fn body_selected_scaled(
                 (match heading {
                     1 => 22.,
                     2 => 18.,
-                    0 => 14.,
+                    0 => base_size,
                     _ => 16.,
                 }) * scale,
                 selection,

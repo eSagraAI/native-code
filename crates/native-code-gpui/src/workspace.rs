@@ -380,7 +380,7 @@ impl Default for Workspace {
             recent_files: HashMap::new(),
             collapsed: HashSet::new(),
             sidebar_visible: true,
-            sidebar_width: 260.,
+            sidebar_width: 300.,
             compact_session_cards: true,
             sidebar_search_visible: true,
             sidebar_todos_visible: true,

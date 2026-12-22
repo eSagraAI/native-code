@@ -709,6 +709,9 @@ pub(crate) struct TranscriptView {
     mono_groups: std::cell::RefCell<HashMap<usize, usize>>,
     /// The Mono's mascot, colour and name, which sign its turns.
     mono_look: Option<(String, u32, SharedString)>,
+    /// Absolute source index of the first row the reader has not seen yet;
+    /// the first assistant reply at or after it gets the "NEW" divider.
+    unread_from: Option<usize>,
     /// The turn whose actions show, and since when, as `.turn-actions-hover`.
     hovered_turn: Option<(usize, Instant)>,
     /// The prompt message whose copy action shows.
@@ -860,6 +863,88 @@ impl TranscriptView {
             offset_in_item: px(0.),
         });
         view
+    }
+    /// A user bubble's fill: a Mono signs its user turns with the Bot's
+    /// identity colour (AA-darkened for white ink); other threads keep the
+    /// theme accent.
+    fn bubble_fill(&self) -> gpui::Hsla {
+        if self.mono
+            && let Some((_, color, _)) = &self.mono_look
+        {
+            identity_bubble_fill(*color)
+        } else {
+            user_bubble_fill()
+        }
+    }
+    fn bubble_ink(&self) -> gpui::Hsla {
+        if self.mono && self.mono_look.is_some() {
+            identity_bubble_ink()
+        } else {
+            user_bubble_ink()
+        }
+    }
+    /// Marks the first unseen source row (`rows` is counted in the Bot's
+    /// displayed rows, like `Mono.seen_rows`). `None` clears the divider.
+    pub(crate) fn set_unread_from(&mut self, rows: Option<usize>, cx: &mut Context<Self>) {
+        let absolute = rows.map(|rows| self.base + rows);
+        if self.unread_from == absolute {
+            return;
+        }
+        self.unread_from = absolute;
+        if !self.rows.is_empty() {
+            self.list.remeasure_items(0..self.rows.len());
+        }
+        cx.notify();
+    }
+    /// The thin accent rule between read and unseen replies, labelled NEW.
+    fn unread_separator(&self, start: usize) -> Option<gpui::AnyElement> {
+        if !self.mono || self.document {
+            return None;
+        }
+        let from = self.unread_from?;
+        if from == 0 || start < from {
+            return None;
+        }
+        let message = self.messages.iter().find(|m| m.start == start)?;
+        if message.role != "assistant" {
+            return None;
+        }
+        // Only the first unseen assistant reply carries the divider.
+        if self
+            .messages
+            .iter()
+            .any(|m| m.role == "assistant" && m.start >= from && m.start < start)
+        {
+            return None;
+        }
+        let accent: gpui::Hsla = self
+            .mono_look
+            .as_ref()
+            .map(|(_, color, _)| rgb(*color).into())
+            .unwrap_or_else(accent_color);
+        Some(
+            div()
+                .id("mono-unread-separator")
+                .debug_selector(|| "mono-unread-separator".into())
+                .aria_label("New messages")
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .pt(px(6.))
+                .pb(px(10.))
+                .child(div().flex_1().h(px(1.)).bg(accent.opacity(0.55)))
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .line_height(px(14.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(accent)
+                        .child("NEW"),
+                )
+                .child(div().flex_1().h(px(1.)).bg(accent.opacity(0.55)))
+                .into_any_element(),
+        )
     }
     /// AgentTranscript with `agentMascot`, `bottomAligned` and `inlineWork`.
     pub(crate) fn mono_mode(&mut self, mascot: &str, color: u32, name: &str) {
@@ -1298,101 +1383,185 @@ impl TranscriptView {
         let Some((mascot, color, name)) = self.mono_look.clone() else {
             return div().into_any_element();
         };
+        let live = label.is_some();
+        let meta = self.mono_turn_meta(turn, live);
         let activity_open = self.activity_open.contains(&turn);
         let activity_enabled = self.activity_enabled() && turn < self.source.len();
-        // As a model's "Worked for" line: the Mono's mascot on a tile, then
-        // its name.
+        let steps = if meta.steps == 1 {
+            "1 step".to_owned()
+        } else {
+            format!("{} steps", meta.steps)
+        };
+        let mut memory_parts = Vec::new();
+        if meta.memory_saved > 0 {
+            memory_parts.push(format!("{} saved", meta.memory_saved));
+        }
+        if meta.memory_forgotten > 0 {
+            memory_parts.push(format!("{} forgotten", meta.memory_forgotten));
+        }
+        let memory =
+            (!memory_parts.is_empty()).then(|| format!("Memory: {}", memory_parts.join(", ")));
+        let duration = meta
+            .duration
+            .filter(|duration| !live || duration.as_millis() > 0)
+            .map(activity_panel::format_duration);
+        let mut aria = steps.clone();
+        if let Some(memory) = &memory {
+            aria.push_str(&format!(" · {memory}"));
+        }
+        if let Some(duration) = &duration
+            && !live
+        {
+            aria.push_str(&format!(" · {duration}"));
+        }
+        if activity_enabled {
+            aria.push_str(if activity_open {
+                ". Hide activity"
+            } else {
+                ". Show activity"
+            });
+        }
+        // The Mono's meta line: mascot and name, the turn's steps, memory
+        // events and total duration, with the live ticker while it works.
+        // Clicking anywhere on the line expands the inline activity panel.
         let pill = div()
             .debug_selector(|| "mono-signature-pill".into())
             .flex()
             .min_w_0()
             .flex_shrink_0()
-            .max_w(px(320.))
             .items_center()
-            .gap(px(8.))
+            .gap(px(5.))
             .child(
                 crate::tab_tile::mark_tile(
                     &crate::tab_tile::ACTIVITY_TILE,
                     crate::tab_tile::Face::Neutral,
-                    crate::monos::avatar::avatar(&mascot, color, "idle", 14., true),
+                    crate::monos::avatar::avatar(&mascot, color, "idle", 14., false),
                 )
                 .flex_shrink_0(),
             )
-            .child(div().min_w_0().truncate().child(name));
-        div()
+            .child(
+                div()
+                    .max_w(px(120.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(content(0.62))
+                    .child(name),
+            );
+        let dot = || div().flex_shrink_0().text_color(content(0.25)).child("·");
+        let mut row = div()
             .id(("mono-turn-header", turn))
+            .debug_selector(move || format!("mono-turn-meta-{turn}"))
+            .role(if activity_enabled {
+                Role::Button
+            } else {
+                Role::Label
+            })
+            .aria_label(aria)
+            .aria_expanded(activity_open)
             .flex()
-            .min_w_0()
+            .min_w(px(0.))
             .items_center()
-            .gap_1p5()
+            .gap(px(6.))
             .py_1()
-            .text_size(px(14.))
-            .line_height(px(20.))
-            .text_color(content(0.5))
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(content(0.42))
             .child(pill)
-            .when_some(label, |d, label| {
-                d.child(div().flex_shrink_0().text_color(content(0.25)).child("·"))
+            .child(dot())
+            .child(
+                div()
+                    .debug_selector({
+                        let selector = format!("mono-turn-steps-{turn}");
+                        move || selector.clone()
+                    })
+                    .flex_shrink_0()
+                    .child(steps),
+            )
+            .when_some(memory, |d, memory| {
+                d.child(dot()).child(
+                    div()
+                        .debug_selector({
+                            let selector = format!("mono-turn-memory-{turn}");
+                            move || selector.clone()
+                        })
+                        .flex_shrink_0()
+                        .child(memory),
+                )
+            });
+        if let Some(label) = label {
+            row = row.child(dot()).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .flex_1()
+                    .child(crate::primitives::working_dots(
+                        ("mono-working-dots", turn),
+                        rgb(color).into(),
+                        4.,
+                        2.5,
+                    ))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
+                            .id(("mono-turn-ticker", turn))
+                            .debug_selector(|| "mono-turn-ticker".into())
                             .min_w_0()
                             .flex_1()
-                            // The plush working dots in the Mono's own color:
-                            // the single spark of color while it works.
-                            .child(crate::primitives::working_dots(
-                                ("mono-working-dots", turn),
-                                rgb(color).into(),
-                                5.,
-                                3.,
-                            ))
-                            .child(
-                                div()
-                                    .id(("mono-turn-ticker", turn))
-                                    .debug_selector(|| "mono-turn-ticker".into())
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .hover(|s| s.opacity(0.7))
-                                    .child(if cx.reduce_motion() {
-                                        div().child(label).into_any_element()
-                                    } else {
-                                        crate::activity::shimmer(
-                                            label,
-                                            self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
-                                        )
-                                    })
-                                    .when(activity_enabled, |d| {
-                                        let label = if activity_open {
-                                            "Hide activity"
-                                        } else {
-                                            "Show activity"
-                                        };
-                                        d.role(Role::Button)
-                                            .aria_label(label)
-                                            .aria_expanded(activity_open)
-                                            .focusable()
-                                            .tab_stop(true)
-                                            .cursor_pointer()
-                                            .on_key_down(cx.listener(
-                                                move |this, event: &gpui::KeyDownEvent, _, cx| {
-                                                    let key =
-                                                        event.keystroke.key.to_ascii_lowercase();
-                                                    if key == "enter" || key == "space" {
-                                                        this.toggle_activity(turn, cx);
-                                                        cx.stop_propagation();
-                                                    }
-                                                },
-                                            ))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_activity(turn, cx)
-                                            }))
-                                    }),
-                            ),
+                            .truncate()
+                            .text_color(content(0.52))
+                            .child(if cx.reduce_motion() {
+                                div().child(label).into_any_element()
+                            } else {
+                                crate::activity::shimmer(
+                                    label,
+                                    self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                                )
+                            }),
+                    ),
+            );
+        } else if let Some(duration) = duration {
+            row = row.child(dot()).child(
+                div()
+                    .debug_selector({
+                        let selector = format!("mono-turn-duration-{turn}");
+                        move || selector.clone()
+                    })
+                    .flex_shrink_0()
+                    .font_features(crate::right_panel::tabular())
+                    .child(duration),
+            );
+        }
+        if activity_enabled {
+            row = row
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .hover(|s| s.text_color(content(0.75)))
+                .child(
+                    icon(
+                        if activity_open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        12.,
                     )
-            })
-            .into_any_element()
+                    .text_color(content(0.35))
+                    .flex_shrink_0(),
+                )
+                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                    let key = event.keystroke.key.to_ascii_lowercase();
+                    if key == "enter" || key == "space" {
+                        this.toggle_activity(turn, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_activity(turn, cx)));
+        }
+        row.into_any_element()
     }
     /// MonoReactionBadge, on the top left corner of the message it answers.
     fn reaction_badge(&self, prompt: usize) -> Option<gpui::AnyElement> {
@@ -2133,6 +2302,8 @@ impl TranscriptView {
         let attachments = attachments::Attachment::from_paths(&message.attachments);
         let attachment_body = (!attachments.is_empty())
             .then(|| self.attachment_row(&attachments, &format!("pending-{}", message.id), cx));
+        let bubble_fill = self.bubble_fill();
+        let bubble_ink = self.bubble_ink();
         div()
             .id(SharedString::from(format!("mono-pending-{}", message.id)))
             .debug_selector(|| "mono-pending-message".into())
@@ -2167,7 +2338,7 @@ impl TranscriptView {
                             .flex_col()
                             .px_3()
                             .py_2()
-                            .text_color(user_bubble_ink())
+                            .text_color(bubble_ink)
                             .child(
                                 canvas(
                                     |_, _, _| {},
@@ -2175,10 +2346,10 @@ impl TranscriptView {
                                         let radius = if bounds.size.height <= px(37.) {
                                             f32::from(bounds.size.height) * 0.5
                                         } else {
-                                            16.
+                                            18.
                                         };
                                         window.paint_quad(
-                                            gpui::fill(bounds, user_bubble_fill())
+                                            gpui::fill(bounds, bubble_fill)
                                                 .corner_radii(px(radius)),
                                         );
                                     },
@@ -2747,6 +2918,7 @@ impl TranscriptView {
             mono: false,
             mono_groups: Default::default(),
             mono_look: None,
+            unread_from: None,
             hovered_turn: None,
             hovered_prompt: None,
             hovered_prompt_actions: None,
@@ -5320,17 +5492,16 @@ impl TranscriptView {
             row.body,
             Body::Tool { .. } | Body::Phase { .. } | Body::Reasoning
         );
-        // The assistant's prose reads as a card in the chat layout: each
-        // contiguous run of markdown rows in an assistant message wears one
-        // rounded surface, like the reference capture's reply card. Work
-        // rails, reasoning, errors, Mono chats and the classic transcript
-        // layout keep their own look.
+        // The assistant's prose reads as one rounded graphite bubble in the
+        // chat layout (Mono chats included): each contiguous run of markdown
+        // rows in an assistant message shares a 18px-radius surface with 15px
+        // prose on a 1.5 line height. Work rails, reasoning and errors keep
+        // their own look.
         let card_prose = !user
             && !reasoning
             && !error
             && !row.work
             && row.thought_phase.is_none()
-            && !self.mono
             && self.chat_layout
             && matches!(row.body, Body::Markdown(..));
         let card_run = |at: usize| {
@@ -5740,6 +5911,8 @@ impl TranscriptView {
                             markdown::Tone::Reasoning
                         } else if row.work {
                             markdown::Tone::Work
+                        } else if card_prose {
+                            markdown::Tone::Reply
                         } else {
                             markdown::Tone::Normal
                         },
@@ -5762,7 +5935,9 @@ impl TranscriptView {
                     })
                     .w_full()
                     .flex()
-                    .pt(px(if first_prose {
+                    .pt(px(if card_prose {
+                        if card_first { 0. } else { md.gap }
+                    } else if first_prose {
                         if after_receipt || row.work { 4. } else { 12. }
                     } else if row.work {
                         md.gap.min(12.)
@@ -5784,21 +5959,17 @@ impl TranscriptView {
                     })
                     .child(body);
                 if card_prose {
-                    // The reply card bleeds 10px into the column's padding on
-                    // each side, so the prose keeps its exact measure while
-                    // the surface reads wider than the text. Contiguous rows
-                    // stack into one continuous card: side hairlines on every
-                    // row, top edge on the run's first, bottom edge and
-                    // breathing room on its last.
+                    // The assistant's reply bubble: a borderless 18px-radius
+                    // graphite card bleeding 14px into the column padding, with
+                    // 14px of vertical breathing room on its outer ends.
+                    // Contiguous rows stack into one continuous bubble.
                     div()
                         .relative()
-                        .mx(px(-10.))
-                        .px(px(10.))
+                        .mx(px(-14.))
+                        .px(px(14.))
                         .bg(assistant_card_fill())
-                        .border_x_1()
-                        .border_color(assistant_card_border())
-                        .when(card_first, |d| d.rounded_t_2xl().border_t_1())
-                        .when(card_last, |d| d.rounded_b_2xl().border_b_1().pb(px(12.)))
+                        .when(card_first, |d| d.rounded_t(px(18.)).pt(px(14.)))
+                        .when(card_last, |d| d.rounded_b(px(18.)).pb(px(14.)))
                         .child(prose)
                         .into_any_element()
                 } else {
@@ -5848,6 +6019,8 @@ impl TranscriptView {
                     && (!first
                         || self.clamped_prompts.contains(&message_start)
                         || self.prompt_lines(&text, window) > 4);
+                let bubble_fill = self.bubble_fill();
+                let bubble_ink = self.bubble_ink();
                 let bubble = div()
                     .when(photo_body.is_none(), |d| d.w_full())
                     .relative()
@@ -5856,8 +6029,9 @@ impl TranscriptView {
                     .text_color(if error {
                         rgb(0xf87171).into()
                     } else if user {
-                        // The bubble is a near-solid accent surface now.
-                        user_bubble_ink()
+                        // The bubble is the Bot's identity surface in a Mono
+                        // chat, or the theme accent otherwise.
+                        bubble_ink
                     } else {
                         content(1.)
                     })
@@ -5880,7 +6054,7 @@ impl TranscriptView {
                                             if first && last && bounds.size.height <= px(37.) {
                                                 f32::from(bounds.size.height) * 0.5
                                             } else {
-                                                16.
+                                                18.
                                             };
                                         let corners = gpui::Corners {
                                             top_left: px(if first { radius } else { 0. }),
@@ -5889,8 +6063,7 @@ impl TranscriptView {
                                             bottom_right: px(if last { radius } else { 0. }),
                                         };
                                         window.paint_quad(
-                                            gpui::fill(bounds, user_bubble_fill())
-                                                .corner_radii(corners),
+                                            gpui::fill(bounds, bubble_fill).corner_radii(corners),
                                         );
                                         if let Some(burst) = burst.filter(burst::Burst::behind_text)
                                         {
@@ -5962,7 +6135,7 @@ impl TranscriptView {
                                 let radius = if last && bounds.size.height <= px(37.) {
                                     f32::from(bounds.size.height) * 0.5
                                 } else {
-                                    16.
+                                    18.
                                 };
                                 let bottom = px(if last { radius } else { 0. });
                                 let corners = gpui::Corners {
@@ -6125,6 +6298,11 @@ impl TranscriptView {
             .flex_shrink_0()
             .flex()
             .flex_col()
+            .children(if first {
+                self.unread_separator(message_start)
+            } else {
+                None
+            })
             .children(if first {
                 self.mono_separator(message_start)
             } else {

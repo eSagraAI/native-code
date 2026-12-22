@@ -189,9 +189,17 @@ impl Morph {
     }
 }
 
-/// The colours: the active brand accent and its AA-contrasting ink.
+/// The colours: a bright white send circle with dark arrow in the dark
+/// theme, inverted ink on paper in light themes; disabled stays flat.
 fn palette(enabled: bool) -> (Hsla, Hsla) {
-    primary_action(enabled)
+    if !enabled {
+        return (primary_action(false).0, content(0.3));
+    }
+    if is_light() {
+        (content(0.92), white(1.))
+    } else {
+        (white(0.96), black(0.95))
+    }
 }
 
 fn shade(color: Hsla, by: f32) -> Hsla {

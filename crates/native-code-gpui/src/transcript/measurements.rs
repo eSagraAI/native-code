@@ -968,10 +968,12 @@ mod tests {
             view.begin_measurements(window, cx);
             let before = view.measurements.fresh;
             // With the first paragraph gone, the remaining row opens the
-            // assistant reply card and gains its 1px top hairline.
+            // assistant reply bubble: its 14px top padding replaces the
+            // continuation gap between paragraphs (-2px), and the card has
+            // no hairline border.
             assert_eq!(
                 view.measure_row_height(indices[0], window, cx),
-                long + px(1.)
+                long - px(2.)
             );
             assert_eq!(view.measurements.fresh, before + 1);
         });

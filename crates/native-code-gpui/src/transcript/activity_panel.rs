@@ -74,7 +74,7 @@ impl ActivityStats {
     }
 }
 
-fn format_duration(duration: Duration) -> String {
+pub(super) fn format_duration(duration: Duration) -> String {
     let ms = duration.as_millis();
     if ms < 1000 {
         return format!("{}ms", ms.max(1));
@@ -95,6 +95,41 @@ fn format_duration(duration: Duration) -> String {
 fn is_activate(event: &gpui::KeyDownEvent) -> bool {
     let key = event.keystroke.key.to_ascii_lowercase();
     key == "enter" || key == "space"
+}
+
+/// The turn's compact meta-line numbers: steps, memory events and duration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MonoTurnMeta {
+    pub(super) steps: usize,
+    pub(super) memory_saved: usize,
+    pub(super) memory_forgotten: usize,
+    pub(super) duration: Option<Duration>,
+}
+
+/// Recognizes an app action that writes or removes a memory fact.
+fn memory_event(call: &ToolCall) -> Option<bool> {
+    if !matches!(call.state, ToolState::Completed | ToolState::Running) {
+        return None;
+    }
+    let action = if native_code_core::tool::app_tool(&call.name) {
+        serde_json::from_str::<serde_json::Value>(&call.input)
+            .ok()?
+            .get("action")?
+            .as_str()?
+            .to_owned()
+    } else {
+        let shown = call.presentation();
+        shown
+            .command
+            .as_deref()
+            .and_then(native_code_core::tool::app_cli_action)?
+            .to_owned()
+    };
+    match action.as_str() {
+        "memory.add" | "memory.replace" => Some(true),
+        "memory.remove" | "memory.forget" => Some(false),
+        _ => None,
+    }
 }
 
 impl TranscriptView {
@@ -227,6 +262,46 @@ impl TranscriptView {
         let from = self.prompt_start(turn);
         let from = from.min(self.source.len().saturating_sub(1));
         self.rebuild(from, cx);
+    }
+
+    /// Steps, memory saves/forgets and elapsed time for the turn's meta line.
+    pub(super) fn mono_turn_meta(&self, turn: usize, live: bool) -> MonoTurnMeta {
+        let rows = self.activity_rows_for(turn);
+        let (stats, _) = ActivityStats::from_rows(&rows, live);
+        let end = (turn..self.source.len())
+            .find(|&at| self.source[at].is_prompt())
+            .unwrap_or(self.source.len());
+        let mut memory_saved = 0;
+        let mut memory_forgotten = 0;
+        let mut at = turn;
+        while at < end {
+            let mut next = at + 1;
+            while next < end && !self.source[next].first {
+                next += 1;
+            }
+            if self.source[at].role == "tool" {
+                let text: String = self.source[at..next]
+                    .iter()
+                    .map(|row| row.text.as_str())
+                    .collect();
+                if let Ok(call) = serde_json::from_str::<ToolCall>(&text)
+                    && let Some(saved) = memory_event(&call)
+                {
+                    if saved {
+                        memory_saved += 1;
+                    } else {
+                        memory_forgotten += 1;
+                    }
+                }
+            }
+            at = next;
+        }
+        MonoTurnMeta {
+            steps: stats.steps.max(1),
+            memory_saved,
+            memory_forgotten,
+            duration: self.turn_duration(turn, live),
+        }
     }
 
     fn turn_duration(&self, turn: usize, live: bool) -> Option<Duration> {
