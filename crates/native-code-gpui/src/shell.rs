@@ -57,6 +57,7 @@ mod terminal_panes;
 mod thread_popup;
 mod top_dock;
 mod tray_icon;
+mod webhooks;
 use terminal_panes::terminal_drag_ghost;
 // Re-exported so the theme's presentation tests can assert Bot chrome
 // parity without widening the module itself.
@@ -656,6 +657,12 @@ pub(crate) struct Shell {
     image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
     app_bridge: Option<native_code_core::mono::bridge::Server>,
     external_bridge: Option<native_code_core::external_bridge::Server>,
+    /// Incoming webhooks: shared service, receiver handle, event loop task and
+    /// the last applied (port, bind_lan, any_enabled) settings.
+    webhook_service: Option<Arc<native_code_core::webhooks::WebhookService>>,
+    webhook_server: Arc<std::sync::Mutex<Option<native_code_core::webhooks::WebhookServer>>>,
+    webhook_task: Option<gpui::Task<()>>,
+    webhook_applied: Option<(u16, bool, bool)>,
     mobile: mobile_host::Mobile,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
@@ -1006,6 +1013,13 @@ impl Shell {
         if let Err(error) = native_code_core::email::init_global(remote_dir.join("email")) {
             log::warn!("The email service is unavailable: {error}");
         }
+        // Incoming webhooks live beside the app data; their secrets are Vault
+        // entries, so the Vault above must be initialized first.
+        if !cx.is_test()
+            && let Err(error) = native_code_core::webhooks::init_global(remote_dir.join("webhooks"))
+        {
+            log::warn!("Incoming webhooks are unavailable: {error}");
+        }
         let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
             .unwrap_or_else(|_| {
                 Arc::new(
@@ -1158,6 +1172,10 @@ impl Shell {
             image_lightbox: None,
             app_bridge: None,
             external_bridge: None,
+            webhook_service: None,
+            webhook_server: Arc::new(std::sync::Mutex::new(None)),
+            webhook_task: None,
+            webhook_applied: None,
             mobile: mobile_host::Mobile::default(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
@@ -1533,6 +1551,7 @@ impl Shell {
         this.apply_preferences(cx);
         this.poll_reminders(cx);
         this.initialize_automations(cx);
+        this.init_webhooks(cx);
         if !cx.is_test() {
             let preview_rx = this.computer_service.subscribe_preview();
             this.preview_task = Some(cx.spawn(async move |this, cx| {

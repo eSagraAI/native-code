@@ -1175,6 +1175,47 @@ que el proveedor entrante no llegó a aceptar).
   enviar, cancelar o cerrar y se poda a las 24 h. Detalle y verificación manual
   en [`ASK_SCREEN.md`](ASK_SCREEN.md).
 
+## Webhooks entrantes
+
+- **Motor** (`crates/native-code-core/src/webhooks/`): registro SQLite en
+  `<datos>/webhooks/webhooks.db` con `public_id` opaco (`whk_…`), destino
+  Bot/automation, plantilla opcional, timestamps y última entrega; el secreto
+  (`whsec_…`) es una entrada del Vault (`Webhook "<nombre>" (<id>)`) y nunca se
+  guarda en SQLite, logs, transcripts, listados ni respuestas de tools.
+  `crypto.rs` implementa HMAC-SHA256 y comparación en tiempo constante sobre
+  `X-Hub-Signature-256`, `X-Webhook-Signature` y `X-Webhook-Token`;
+  `service.rs` añade validación, preview redactado (claves sensibles +
+  secreto), idempotencia (`X-GitHub-Delivery`/`Idempotency-Key` 24 h o hash
+  del cuerpo 10 min), rate limit (60/min por webhook) y claims de automations.
+- **Receptor local** (`webhooks/server.rs`): `POST /webhooks/<public_id>` en
+  `127.0.0.1:38471` por defecto (puerto configurable con fallback efímero si
+  está ocupado; opción explícita `0.0.0.0` con aviso en UI). Límites: cuerpo
+  256 KiB, cabeceras 16 KiB, timeouts 5 s, 16 conexiones, JSON/texto. Path
+  desconocido, webhook desactivado y firma inválida comparten `401` para no
+  filtrar existencia. Las respuestas son `202` aceptado, `200` duplicado,
+  `400/401/411/413/415/429/503` según el caso; el self-test firmado usa el
+  receptor real.
+- **Entrega**: al Bot (`Monos::deliver_webhook`, `monos/mod.rs`) se encola un
+  turno interno con envoltorio de datos no confiables, tarjeta `webhook` en el
+  chat (`monos/cards.rs`) y notificación de finalización, con los permisos ya
+  configurados en su chat; a las automations se reclama una ejecución por
+  automation con trigger `{kind:"webhook", event}`
+  (`automations::claim_event` + `automation_event_claims`) y el payload
+  acotado entra en el prompt del run. El registro del Bot muestra sus webhooks
+  en el perfil.
+- **Ciclo de vida** (`crates/native-code-gpui/src/shell/webhooks.rs`): el
+  receptor arranca con el primer webhook activo, se reinicia al cambiar
+  puerto/LAN/estado y se detiene al desactivar el último o al salir; los
+  errores de enlace se exponen en `ServerStatus` y en Settings → Webhooks.
+- **UI y agentes**: `settings/pages/webhooks.rs` (lista, URL con copiar,
+  secreto enmascarado/copiar/rotar, modal crear/editar, borrar con
+  confirmación, «Send test», entregas redactadas, puerto/LAN), tipo «Webhook»
+  en el editor de triggers (`automations/{trigger_menu,editor}.rs`), acciones
+  `webhooks.*` con scoping en app access/CLI (`mono/api.rs`,
+  `app_access.rs`, `shell/app_commands.rs`, `monos/host.rs`) y guía
+  `native-code webhooks docs` (`webhooks/docs.rs`, `webhooks_bridge.rs`).
+  Detalle y límites en [`WEBHOOKS.md`](WEBHOOKS.md).
+
 ## Deuda técnica conocida (ver ROADMAP)
 
 - El icono Liquid Glass `Assets.car` de macOS 26 se generará cuando se verifique

@@ -18,6 +18,7 @@ enum Effect {
     Groups(String, native_code_core::session_groups::Groups),
     Archive(i64),
     Todos,
+    Webhooks,
 }
 impl Shell {
     pub(super) fn init_app_bridge(&mut self, cx: &mut Context<Self>) {
@@ -125,6 +126,10 @@ impl Shell {
                             }
                         }
                         Effect::Todos => this.todos_changed(cx),
+                        Effect::Webhooks => {
+                            this.sync_webhook_server(false, cx);
+                            this.sync_settings(cx);
+                        }
                     }
                     this.invalidate_chrome(cx);
                     cx.notify();
@@ -180,6 +185,9 @@ impl Shell {
                     | "todos.list"
                     | "todos.read"
                     | "worktrees.list"
+                    | "webhooks.list"
+                    | "webhooks.read"
+                    | "webhooks.deliveries"
             )
         {
             return Err("This thread's access policy allows read-only app actions.".into());
@@ -566,6 +574,84 @@ impl Shell {
                 );
                 return;
             }
+            "webhooks.list"
+            | "webhooks.read"
+            | "webhooks.create"
+            | "webhooks.update"
+            | "webhooks.delete"
+            | "webhooks.rotate_secret"
+            | "webhooks.test"
+            | "webhooks.deliveries" => {
+                let Some(service) = native_code_core::webhooks::global() else {
+                    self.finish_app_call(
+                        call,
+                        Err("Incoming webhooks are unavailable in this window.".into()),
+                        cx,
+                    );
+                    return;
+                };
+                let bot_ids: Vec<String> = self
+                    .monos
+                    .as_ref()
+                    .map(|monos| {
+                        monos
+                            .read(cx)
+                            .roster
+                            .monos
+                            .iter()
+                            .filter(|mono| !mono.archived)
+                            .filter(|mono| {
+                                mono.projects.iter().any(|path| {
+                                    native_code_core::files::path_key(path)
+                                        == native_code_core::files::path_key(&project)
+                                })
+                            })
+                            .map(|mono| mono.id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let scope_project = project.clone();
+                let action_name = action.clone();
+                let input = input.clone();
+                let mutate = !matches!(
+                    action_name.as_str(),
+                    "webhooks.list" | "webhooks.read" | "webhooks.deliveries"
+                );
+                let project_for_events = project.clone();
+                self.app_background(
+                    call,
+                    move |store| {
+                        let path = locked(&store)?.database_path().to_path_buf();
+                        let mut automations = native_code_core::automations::Service::open(&path)?;
+                        let events = native_code_core::webhooks::tools::event_names_for_projects(
+                            &mut automations,
+                            std::slice::from_ref(&project_for_events),
+                        )?;
+                        let scope = native_code_core::webhooks::tools::ToolScope {
+                            bot_ids,
+                            events,
+                            projects: vec![scope_project],
+                        };
+                        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+                        Ok((
+                            native_code_core::webhooks::tools::action(
+                                &service,
+                                &action_name,
+                                &input,
+                                &scope,
+                                now,
+                            )?,
+                            if mutate {
+                                Effect::Webhooks
+                            } else {
+                                Effect::None
+                            },
+                        ))
+                    },
+                    cx,
+                );
+                return;
+            }
             "folders.list" => Ok(
                 json!({"cwd":project,"folders":self.groups.get(&project).cloned().unwrap_or_default().folders.iter().map(|f|json!({"id":f.id,"name":f.name,"sessionIds":f.session_ids})).collect::<Vec<_>>()}),
             ),
@@ -648,6 +734,9 @@ fn mutating(action: &str) -> bool {
             | "todos.list"
             | "todos.read"
             | "worktrees.list"
+            | "webhooks.list"
+            | "webhooks.read"
+            | "webhooks.deliveries"
     )
 }
 pub(super) fn worktree_json(tree: &native_code_core::git::Worktree) -> Value {

@@ -4,8 +4,9 @@
 use super::*;
 use crate::popover::{Menu, MenuAction, MenuEvent, MenuItem, Popover, menu_popover};
 
-const CATEGORIES: [(&str, &str, &str); 6] = [
+const CATEGORIES: [(&str, &str, &str); 7] = [
     ("time", "Scheduled", "clock"),
+    ("webhook", "Webhook", "zap"),
     ("github", "GitHub", "inbox-github"),
     ("linear", "Linear", "inbox-linear"),
     ("jira", "Jira", "inbox-jira"),
@@ -57,7 +58,9 @@ impl TriggerMenu {
             if !label.to_lowercase().contains(&query) {
                 continue;
             }
-            let ready = kind == "time" || connected.get(kind).copied().unwrap_or(false);
+            let ready = kind == "time"
+                || kind == "webhook"
+                || connected.get(kind).copied().unwrap_or(false);
             let color = match kind {
                 "jira" => rgb(0x2684ff).into(),
                 "gitlab" => rgb(0xfc6d26).into(),

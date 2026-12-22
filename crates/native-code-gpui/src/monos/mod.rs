@@ -813,6 +813,48 @@ impl Monos {
         self.enqueue(id, text, attachments, false, cx);
         Ok(())
     }
+    /// Delivers a verified incoming webhook to a Bot: queues an internal turn
+    /// carrying the untrusted-data envelope and a visible delivery card in the
+    /// Bot's chat. The turn runs with the Bot chat's own permissions, produces
+    /// the usual completion notification and cannot trigger another turn.
+    pub(crate) fn deliver_webhook(
+        &mut self,
+        webhook: &native_code_core::webhooks::Webhook,
+        delivery_id: &str,
+        message: String,
+        card: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let target = webhook.target.trim().to_owned();
+        let Some(mono) = self.roster.get(&target).cloned() else {
+            return Err("The Bot assigned to this webhook no longer exists.".into());
+        };
+        if mono.archived {
+            return Err(
+                "The Bot assigned to this webhook is archived; restore it to receive events."
+                    .into(),
+            );
+        }
+        self.ensure_chat(&target, cx);
+        if let Some(mono) = self.roster.get_mut(&target) {
+            mono.pending_reports.push(format!("mono-card:{card}"));
+        }
+        let id = native_code_core::mono::files::content_hash(&format!(
+            "mono-webhook:{}:{}",
+            webhook.id, delivery_id
+        ));
+        let message = Message {
+            id,
+            text: message,
+            sent_at: Some(native_code_core::time::now_ms()),
+            internal: true,
+            error: None,
+            attachments: Vec::new(),
+            delegation: None,
+        };
+        self.enqueue_message(&target, message, cx);
+        Ok(())
+    }
     /// Sends a message to a Bot from a surface outside its chat: the top dock's
     /// quick composer. Only queues the message; the caller (the Shell) lands
     /// the user in the Bot's conversation, where the message and its answer
