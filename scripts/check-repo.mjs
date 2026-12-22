@@ -64,6 +64,7 @@ const requiredFiles = [
   "docs/RELEASES.md",
   "docs/VERIFICATION.md",
   "docs/VISUALS.md",
+  "docs/WEBHOOKS.md",
   "docs/licenses/LICENSE-CUA-DRIVER-MIT",
   "docs/licenses/LICENSE-GPUI-APACHE",
   "docs/licenses/LICENSE-BLOUB-MIT",

@@ -133,6 +133,7 @@ Acciones disponibles:
 - `diary.read {limit?}` / `diary.add {text}` (continuidad diaria, secretos redactados)
 - `habits.list/add/update/run/remove`
 - `automations.list/read/create/update/pause/resume/run/delete/undo`
+- `webhooks.list/read/create/update/delete/rotate_secret/test/deliveries` (webhooks entrantes con scoping por Bot/eventos; nunca devuelven secretos; `native-code webhooks docs` tiene la guía con `curl` y verificación HMAC en Python/Node)
 - `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
 - `monos.list {includeArchived?}`, `monos.read {id}`, `monos.create`, `monos.update`, `monos.archive`, `monos.restore`
 - `monos.send {id|name, text, threadId?}`: envía un mensaje visible a otro Bot como delegación
@@ -164,6 +165,12 @@ Notas de seguridad y alcance:
   nunca puede superar el permiso efectivo del Bot y las automatizaciones con un
   modo superior solo pueden listarse/leerse. Un run programado (hábito o
   heartbeat) no puede mutar automatizaciones.
+- `webhooks.*` solo ve y gestiona webhooks que despiertan al propio Bot o
+  eventos usados por automatizaciones con trigger `webhook` en sus proyectos o
+  workspace; crear/editar fuera de ese ámbito se rechaza. Los secretos viven
+  solo en el Vault y nunca se devuelven a un agente (se copian desde Settings →
+  Webhooks). Los payloads de webhooks llegan al Bot y a las automatizaciones
+  envueltos como datos no confiables.
 
 ## Orquestación multi-hilo y notificaciones
 
@@ -262,9 +269,13 @@ en la app; los Bots las gestionan con las mismas acciones `automations.*`:
   `automations.delete {id}` y `automations.undo {id}`.
 
 `schedule` es `{kind: hourly|daily|weekdays|weekly, time?, minute?, dayOfWeek?}`
-y `triggers` es un array de disparadores de tiempo o eventos de Inbox
-(`time|github|linear|jira|gitlab|azuredevops` con `event`, `repos?`, `repo?`,
-`branch?`, `actor?`). No se pueden enviar `schedule` y `triggers` a la vez.
+y `triggers` es un array de disparadores de tiempo, eventos de Inbox o
+webhooks entrantes (`time|github|linear|jira|gitlab|azuredevops|webhook` con
+`event`, `repos?`, `repo?`, `branch?`, `actor?`). Los triggers `webhook`
+exigen un `event` no vacío y ejecutan la automatización cuando un webhook con
+`destination: "automation"` y `target: <event>` recibe una petición firmada;
+quedan cubiertos por el dedupe durable `automation_event_claims`. No se pueden
+enviar `schedule` y `triggers` a la vez.
 `create` usa por defecto un disparador `weekdays` a las 09:00, hereda harness y
 modelo del chat del Bot y usa `workspaceMode: worktree` salvo que se indique
 `current`; `reuseSession: true` exige `workspaceMode: current`. `delete` guarda

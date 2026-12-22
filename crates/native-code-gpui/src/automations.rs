@@ -44,6 +44,7 @@ fn trigger_mark(kind: &str, side: f32) -> AnyElement {
         "linear" => ("inbox-linear", content(0.65)),
         "jira" => ("inbox-jira", rgb(0x2684ff).into()),
         "azuredevops" => ("inbox-azuredevops", content(0.65)),
+        "webhook" => ("zap", content(0.65)),
         _ => ("zap", content(0.45)),
     };
     icon(path, side).text_color(color).into_any_element()
@@ -74,6 +75,8 @@ struct TriggerFields {
     time: Entity<Input>,
     repos: Entity<Input>,
     actor: Entity<Input>,
+    /// Event name of a `webhook` trigger, typed inline.
+    event: Entity<Input>,
 }
 struct Editor {
     draft: AutomationUpsert,
@@ -497,7 +500,17 @@ impl Automations {
                 cx,
             );
             let actor = field("Trigger actor", "Anyone", trigger.actor, cx);
-            for input in [&time, &repos, &actor] {
+            let event = field(
+                "Webhook event name",
+                "deploy",
+                if trigger.kind == "webhook" {
+                    trigger.event.clone()
+                } else {
+                    String::new()
+                },
+                cx,
+            );
+            for input in [&time, &repos, &actor, &event] {
                 editor._subscriptions.push(cx.subscribe(
                     input,
                     |this, _, _: &input::Changed, cx| {
@@ -513,6 +526,7 @@ impl Automations {
                 time,
                 repos,
                 actor,
+                event,
             });
         }
     }
@@ -539,6 +553,9 @@ impl Automations {
                     .map(str::to_string)
                     .collect();
                 trigger.actor = fields.actor.read(cx).content.trim().to_string();
+                if trigger.kind == "webhook" {
+                    trigger.event = fields.event.read(cx).content.trim().to_string();
+                }
             }
         }
         draft.sync_triggers(native_code_core::time::now_ms() as i64);

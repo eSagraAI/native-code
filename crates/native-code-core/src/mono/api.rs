@@ -65,6 +65,11 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "automations.update" => {
             "id name prompt project schedule triggers harness model modelSettings runtimeMode workspaceMode reuseSession missedRunGraceMinutes enabled"
         }
+        "webhooks.list" => "",
+        "webhooks.read" | "webhooks.delete" | "webhooks.rotate_secret" | "webhooks.test" => "id",
+        "webhooks.create" => "name description destination target template enabled",
+        "webhooks.update" => "id name description destination target template enabled",
+        "webhooks.deliveries" => "id limit",
         _ => return Err("Unknown app action. Run app help".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
@@ -121,6 +126,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         }
         if (action.starts_with("monos.")
             || action.starts_with("automations.")
+            || action.starts_with("webhooks.")
             || action == "cards.dismiss")
             && key == "id"
             && value.as_str().is_none_or(|s| s.trim().is_empty())
@@ -480,6 +486,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     if action.starts_with("automations.") {
         validate_automations(action, input)?;
     }
+    if action.starts_with("webhooks.") {
+        crate::webhooks::tools::validate(action, input)?;
+    }
     if action.starts_with("todos.") {
         if input.get("status").is_some_and(|v| {
             v.as_str()
@@ -574,10 +583,11 @@ fn validate_trigger_input(value: &Value) -> Result<(), String> {
     let kind = object.get("kind").and_then(Value::as_str).unwrap_or("time");
     if !matches!(
         kind,
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops"
+        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
     ) {
         return Err(
-            "trigger kind must be time, github, linear, jira, gitlab or azuredevops".into(),
+            "trigger kind must be time, github, linear, jira, gitlab, azuredevops or webhook"
+                .into(),
         );
     }
     if let Some(event) = object.get("event") {

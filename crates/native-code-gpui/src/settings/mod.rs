@@ -51,6 +51,8 @@ pub(crate) struct SettingsContext {
     pub remote: Option<std::sync::Arc<native_code_core::remote::Connections>>,
     /// App data folder holding the installed skills library and other data.
     pub data_dir: Option<std::path::PathBuf>,
+    /// The shared incoming-webhooks service, when the app initialized it.
+    pub webhooks: Option<std::sync::Arc<native_code_core::webhooks::WebhookService>>,
     pub monos: Vec<MonoSetting>,
     pub classic: bool,
     pub new_layout_boxy: bool,
@@ -87,6 +89,11 @@ pub(crate) struct CapabilityTarget {
 impl PartialEq for SettingsContext {
     fn eq(&self, other: &Self) -> bool {
         match (&self.remote, &other.remote) {
+            (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
+            (None, Some(_)) | (Some(_), None) => return false,
+            _ => {}
+        }
+        match (&self.webhooks, &other.webhooks) {
             (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
             (None, Some(_)) | (Some(_), None) => return false,
             _ => {}
@@ -186,6 +193,9 @@ pub(crate) enum SettingsEvent {
         capability: native_code_core::capabilities::Capability,
         value: native_code_core::capabilities::CapabilityOverride,
     },
+    /// Webhook definitions, secrets or receiver settings changed: the shell
+    /// re-applies the local receiver lifecycle.
+    WebhooksChanged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -328,6 +338,7 @@ pub(crate) struct SettingsView {
     computer: pages::ComputerState,
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
+    pub(super) webhooks: pages::WebhooksState,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -483,6 +494,7 @@ impl SettingsView {
             computer: pages::ComputerState::default(),
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
+            webhooks: pages::WebhooksState::default(),
             _subscriptions: subscriptions,
         };
         this.watch_mobile(cx);
@@ -490,6 +502,7 @@ impl SettingsView {
         this.watch_computer(cx);
         this.watch_sandbox(cx);
         this.watch_vault(cx);
+        this.watch_webhooks(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
@@ -562,12 +575,14 @@ impl SettingsView {
             self.leave_connections(cx);
             self.leave_sandbox(cx);
             self.leave_vault(cx);
+            self.leave_webhooks(cx);
             self.section = section;
             self.watch_mobile(cx);
             self.watch_connections(cx);
             self.watch_computer(cx);
             self.watch_sandbox(cx);
             self.watch_vault(cx);
+            self.watch_webhooks(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }
@@ -593,6 +608,9 @@ impl SettingsView {
             return true;
         }
         if self.dismiss_connections(cx) {
+            return true;
+        }
+        if self.dismiss_webhooks_transient(cx) {
             return true;
         }
         if self.recording.take().is_some() {
@@ -1247,6 +1265,7 @@ impl Render for SettingsView {
             })
             .children(self.management_overlay(window, cx))
             .children(self.notification_overlay(cx))
+            .children(self.webhooks_overlay(window, cx))
     }
 }
 

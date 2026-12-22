@@ -18,6 +18,7 @@ enum Effect {
     Groups(String, native_code_core::session_groups::Groups),
     Archive(i64),
     Todos,
+    Webhooks,
 }
 impl Shell {
     pub(super) fn init_app_bridge(&mut self, cx: &mut Context<Self>) {
@@ -125,6 +126,10 @@ impl Shell {
                             }
                         }
                         Effect::Todos => this.todos_changed(cx),
+                        Effect::Webhooks => {
+                            this.sync_webhook_server(false, cx);
+                            this.sync_settings(cx);
+                        }
                     }
                     this.invalidate_chrome(cx);
                     cx.notify();
@@ -180,6 +185,9 @@ impl Shell {
                     | "todos.list"
                     | "todos.read"
                     | "worktrees.list"
+                    | "webhooks.list"
+                    | "webhooks.read"
+                    | "webhooks.deliveries"
             )
         {
             return Err("This thread's access policy allows read-only app actions.".into());
@@ -648,6 +656,9 @@ fn mutating(action: &str) -> bool {
             | "todos.list"
             | "todos.read"
             | "worktrees.list"
+            | "webhooks.list"
+            | "webhooks.read"
+            | "webhooks.deliveries"
     )
 }
 pub(super) fn worktree_json(tree: &native_code_core::git::Worktree) -> Value {

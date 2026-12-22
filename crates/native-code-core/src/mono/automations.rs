@@ -343,10 +343,11 @@ fn parse_trigger(value: &Value) -> Result<AutomationTrigger, String> {
     };
     if !matches!(
         kind,
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops"
+        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
     ) {
         return Err(
-            "trigger kind must be time, github, linear, jira, gitlab or azuredevops".into(),
+            "trigger kind must be time, github, linear, jira, gitlab, azuredevops or webhook"
+                .into(),
         );
     }
     let event = match object.get("event") {

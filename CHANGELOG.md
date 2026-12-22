@@ -10,6 +10,50 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Webhooks entrantes para despertar Bots y automatizaciones (2026-12-22)**
+  (`crates/native-code-core/src/webhooks/`, `webhooks_bridge.rs`,
+  `automations.rs`, `mono/{api,automations}.rs`, `app_access.rs`,
+  `crates/native-code-gpui/src/settings/pages/webhooks.rs`,
+  `settings/model.rs`, `shell/{webhooks,app_commands,settings}.rs`,
+  `monos/{mod,cards,profile,host,tests}.rs`,
+  `automations/{trigger_menu,editor}.rs`, `automations.rs`,
+  `docs/WEBHOOKS.md`, `docs/ARCHITECTURE.md`, `docs/BOTS.md`,
+  `docs/VERIFICATION.md`):
+  - **Registro persistente y secretos en Vault**: SQLite
+    `<datos>/webhooks/webhooks.db` con URL opaca `whk_…` no adivinable,
+    destino Bot/automation, plantilla con variables del payload, timestamps y
+    última entrega/estado/error; el secreto `whsec_…` es una entrada del Vault
+    (`VaultService::peek` para verificar sin reescribir el fichero) y nunca
+    aparece en SQLite, logs, listados, transcripts ni tools.
+  - **Receptor HTTP local**: `POST /webhooks/<public_id>` en
+    `127.0.0.1:38471` (configurable, fallback efímero si el puerto está
+    ocupado; LAN `0.0.0.0` solo opt-in explícito con aviso). Límites de
+    cuerpo/cabeceras/timeouts/concurrencia, JSON y texto; firma HMAC-SHA256
+    estilo GitHub (`X-Hub-Signature-256`) y genérica
+    (`X-Webhook-Signature`/`X-Webhook-Token`) con comparación en tiempo
+    constante; `401` uniforme sin filtrar si el id existe; idempotencia
+    (`X-GitHub-Delivery`/`Idempotency-Key` 24 h, hash del cuerpo 10 min);
+    rate limit 60/min; log de las últimas 50 entregas con payload redactado
+    y acotado; self-test firmado real.
+  - **Disparo**: a Bots por la misma vía que sus turnos (`deliver_webhook`
+    interno con envoltorio anti prompt-injection, tarjeta `webhook` en el
+    chat, notificación al completar y permisos del chat sin elevación) y a
+    automatizaciones con nuevo trigger `kind: "webhook"` + `event` que
+    reutiliza `claim_event`/`automation_event_claims` sin dobles ejecuciones
+    y añade el payload acotado al prompt del run. Los Bots pueden declarar el
+    trigger vía `automations.create/update`.
+  - **UI**: Settings → Webhooks (estado del receptor, puerto/LAN, lista,
+    URL con copiar, secreto siempre enmascarado con copiar/rotar, modal
+    crear/editar, borrar con confirmación, «Send test», entregas recientes y
+    navegación/foco/aria); editor de triggers con tipo «Webhook» y campo de
+    evento; sección de webhooks en el perfil del Bot y tarjeta de entrega en
+    su chat.
+  - **Agentes/CLI**: acciones `webhooks.list/read/create/update/delete/
+    rotate_secret/test/deliveries` con scoping por Bot/proyectos/eventos
+    (nunca devuelven secretos) en Operator, Bots y CLI; guía
+    `native-code webhooks docs` con ejemplos `curl` y verificación HMAC en
+    Python y Node; ayuda de `native-code app` y `docs/BOTS.md` actualizadas.
+
 - **Vault simple sin fricción + interacción agente↔humano nativa (2026-12-22)**
   (`crates/native-code-core/src/vault/`, `vault_bridge.rs`, `interact.rs`,
   `session_plan.rs`, `store/{session_plan,todos}.rs`,

@@ -771,9 +771,83 @@ impl Monos {
             .child(divider())
             .child(activity)
             .child(divider())
+            .child(self.profile_webhooks(mono))
+            .child(divider())
             .child(self.profile_skills(mono, cx))
             .child(divider())
             .child(actions)
+            .into_any_element()
+    }
+
+    /// The incoming webhooks that wake this Bot, read from the shared
+    /// registry when it is available. Names and state only; the secret and
+    /// URL are managed in Settings → Webhooks.
+    fn profile_webhooks(&self, mono: &Mono) -> AnyElement {
+        let webhooks: Vec<native_code_core::webhooks::Webhook> =
+            native_code_core::webhooks::global()
+                .and_then(|service| service.list().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|webhook| {
+                    webhook.destination == native_code_core::webhooks::Destination::Bot
+                        && webhook.target == mono.id
+                })
+                .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(section_label("Webhooks"))
+            .children(webhooks.iter().take(5).map(|webhook| {
+                let state = if webhook.enabled { "Active" } else { "Paused" };
+                div()
+                    .debug_selector({
+                        let id = webhook.id.clone();
+                        move || format!("mono-profile-webhook-{id}")
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(icon("zap", 13.).text_color(content(0.55)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(content(0.8))
+                                    .child(webhook.name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(content(0.4))
+                            .child(state),
+                    )
+                    .into_any_element()
+            }))
+            .when(webhooks.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(content(0.45))
+                        .child("No webhooks wake this Bot yet."),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(content(0.38))
+                    .child("Manage URLs, secrets and deliveries in Settings → Webhooks."),
+            )
             .into_any_element()
     }
 }

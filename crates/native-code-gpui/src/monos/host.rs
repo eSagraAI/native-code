@@ -29,6 +29,7 @@ pub(super) enum Effect {
         card: Option<Value>,
         launch: Option<Box<DueAutomationRun>>,
     },
+    Webhooks,
 }
 pub(super) fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usize) -> usize {
     v.get(key)
@@ -513,6 +514,11 @@ impl Monos {
                         Effect::Todos => {
                             let _ = this.owner.update(cx, |owner, cx| {
                                 owner.todos_changed(cx);
+                            });
+                        }
+                        Effect::Webhooks => {
+                            let _ = this.owner.update(cx, |owner, cx| {
+                                owner.sync_webhook_server(false, cx);
                             });
                         }
                         Effect::Automation { card, launch } => {

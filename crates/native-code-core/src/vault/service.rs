@@ -800,6 +800,20 @@ impl VaultService {
         })
     }
 
+    /// Reads a secret value for internal app integrations (incoming webhooks)
+    /// without marking it used or rewriting the vault file.
+    pub fn peek(&self, id: &str) -> Result<Zeroizing<String>, String> {
+        self.with_unlocked(|unlocked| {
+            unlocked
+                .payload
+                .entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.value.clone())
+                .ok_or_else(|| format!("No vault entry with id {id:?}."))
+        })
+    }
+
     /// Reveals a value to the user (UI only). Marks the entry as used.
     pub fn reveal(&self, id: &str) -> Result<Zeroizing<String>, String> {
         self.with_unlocked(|unlocked| {
