@@ -132,6 +132,7 @@ Acciones disponibles:
 - `soul.read/update`, `memory.read/search/add/replace/remove`
 - `diary.read {limit?}` / `diary.add {text}` (continuidad diaria, secretos redactados)
 - `habits.list/add/update/run/remove`
+- `automations.list/read/create/update/pause/resume/run/delete/undo`
 - `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
 - `monos.list {includeArchived?}`, `monos.read {id}`, `monos.create`, `monos.update`, `monos.archive`, `monos.restore`
 - `monos.send {id|name, text, threadId?}`: envía un mensaje visible a otro Bot como delegación
@@ -158,6 +159,11 @@ Notas de seguridad y alcance:
 - `monos.send` rechaza enviarse a sí mismo, resuelve el destino por `id` o por
   nombre único sin distinguir mayúsculas y encola el mensaje en el outbox del
   destinatario con atribución del remitente.
+- `automations.*` solo ve y gestiona automatizaciones cuyo `cwd` esté en los
+  proyectos asignados al Bot o en su workspace propio; el `runtimeMode` pedido
+  nunca puede superar el permiso efectivo del Bot y las automatizaciones con un
+  modo superior solo pueden listarse/leerse. Un run programado (hábito o
+  heartbeat) no puede mutar automatizaciones.
 
 ## Orquestación multi-hilo y notificaciones
 
@@ -230,13 +236,55 @@ en otro Bot del roster:
   Bots pueden ejecutar hábitos/heartbeats en paralelo (`MAX_PARALLEL_RUNS = 3`).
   Si el chat del Bot tiene `usage_limit` activo (cuota del proveedor agotada),
   no se reclaman nuevos runs para ese Bot; se reanudan cuando la cuota vuelve.
-- Un run de hábito usa los permisos del Bot (`FullAccess` salvo si se eligió
-  otro); un heartbeat conserva los permisos seleccionados y usa un modelo
-  barato del catálogo cuando hay uno disponible, con backoff exponencial tras
-  tres chequeos silenciosos (hasta 4 h).
+- Los runs de hábito y los heartbeats usan los permisos efectivos del Bot (los
+  de su chat: Read-only, Supervised, Auto-accept edits, Auto o Full access),
+  incluso cuando su chat aún no está cargado (leen la configuración persistida
+  de su conversación). Nunca elevan a `FullAccess` por su cuenta: para subir de
+  permisos hay que cambiarlo explícitamente en el chat o en los ajustes del
+  Bot. Un heartbeat usa además un modelo barato del catálogo cuando hay uno
+  disponible, con backoff exponencial tras tres chequeos silenciosos (hasta
+  4 h).
 - Los heartbeats que no tienen nada que reportar ni tarjetas se descartan sin
   dejar sesión ni historial; los que proponen algo responden con un mensaje
   breve y, como mucho, tarjetas de opciones.
+
+## Automatizaciones
+
+Las automatizaciones programadas o disparadas por eventos de Inbox ya existían
+en la app; los Bots las gestionan con las mismas acciones `automations.*`:
+
+- `automations.list {project?, limit?, offset?}` y `automations.read {id}`
+  (incluye las últimas ejecuciones).
+- `automations.create {name, prompt, project?, schedule?, triggers?, harness?,
+  model?, modelSettings?, runtimeMode?, workspaceMode?, reuseSession?,
+  missedRunGraceMinutes?, enabled?}` y `automations.update {id, ...campos}`.
+- `automations.pause {id}`, `automations.resume {id}`, `automations.run {id}`,
+  `automations.delete {id}` y `automations.undo {id}`.
+
+`schedule` es `{kind: hourly|daily|weekdays|weekly, time?, minute?, dayOfWeek?}`
+y `triggers` es un array de disparadores de tiempo o eventos de Inbox
+(`time|github|linear|jira|gitlab|azuredevops` con `event`, `repos?`, `repo?`,
+`branch?`, `actor?`). No se pueden enviar `schedule` y `triggers` a la vez.
+`create` usa por defecto un disparador `weekdays` a las 09:00, hereda harness y
+modelo del chat del Bot y usa `workspaceMode: worktree` salvo que se indique
+`current`; `reuseSession: true` exige `workspaceMode: current`. `delete` guarda
+un snapshot que `automations.undo` restaura (rearma la próxima ejecución desde
+ahora; el historial anterior de ejecuciones no se conserva). Crear con el mismo
+`requestId` es idempotente y `automations.run` rechaza una automatización que ya
+tiene un run pendiente o en curso.
+
+Las automatizaciones respetan el permiso efectivo del Bot: `runtimeMode` no
+puede superar el suyo (si se omite, hereda el permiso del Bot) y cualquier
+automatización con un modo superior solo puede listarse o leerse; el Bot no
+puede cambiarla, ejecutarla, pausarla, reanudarla, borrarla ni restaurarla. Un
+run programado (hábito o heartbeat) tampoco puede mutar automatizaciones.
+
+Cada acción que afecta a una automatización mantiene una única tarjeta viva
+(`type: "automation"`) en el chat del Bot: título, disparador, proyecto, estado
+(`Active`/`Paused`/`Deleted`), próxima y última ejecución, error reciente y
+controles reales (toggle, pausar/reanudar, ejecutar ahora, editar en la vista de
+Automations y deshacer tras borrar). La tarjeta se refresca desde el motor de
+automatizaciones y sus controles emiten las mismas acciones validadas.
 
 ## Tarjetas
 
@@ -270,6 +318,12 @@ native-code app monos.restore --json '{"id":"<bot-id>"}'
 native-code app monos.send --json '{"name":"Correo","text":"Revisa el PR 42 y resume hallazgos"}'
 native-code app diary.add --json '{"text":"Revisado el PR #42; queda un test pendiente."}'
 native-code app diary.read --json '{"limit":10}'
+native-code app automations.create --json '{"name":"Morning digest","prompt":"Summarize the repository","project":"/ruta/al/repo","schedule":{"kind":"weekdays","time":"09:00"}}'
+native-code app automations.list --json '{}'
+native-code app automations.pause --json '{"id":"<automation-id>"}'
+native-code app automations.run --json '{"id":"<automation-id>"}'
+native-code app automations.delete --json '{"id":"<automation-id>"}'
+native-code app automations.undo --json '{"id":"<automation-id>"}'
 native-code app cards.list --json '{}'
 native-code app cards.dismiss --json '{"id":"<card-id>"}'
 native-code app sessions.start --json '{"project":"/ruta/al/repo","title":"Revisar PR","prompt":"Revisa el PR #42 y resume hallazgos","notifyOnComplete":true}'

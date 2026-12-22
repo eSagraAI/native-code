@@ -103,6 +103,41 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     skills deshabilitadas; validación de acciones; y test GPUI de acciones
     app/CLI de plantillas y skills con asignación por Bot.
 
+- **Automatizaciones para Bots y tarjeta viva en el chat**
+  (`crates/native-code-core/src/{automations.rs,mono/automations.rs,mono/api.rs,mono/bridge.rs,mono.rs,tool/presentation.rs}`,
+  `crates/native-code-gpui/src/{monos/host.rs,monos/cards.rs,automations.rs,automations/editor.rs,shell/app_views.rs,shell/automation_runs.rs,monos/tests.rs}`):
+  - Nuevas acciones `automations.list/read/create/update/pause/resume/run/delete/undo`
+    para la capa app de Bots, con validación estricta de campos, `schedule` y
+    `triggers` (tiempo y eventos de Inbox), scoping por proyectos asignados o
+    workspace del Bot y `runtimeMode` limitado al permiso efectivo del Bot
+    (las automatizaciones con un modo superior solo se listan/leen).
+  - `create` idempotente por `requestId` (id determinista), `run` rechaza
+    automatizaciones ya pendientes/en curso, `delete` guarda snapshot
+    restaurable con `undo` (tabla `automation_undo` en el motor), y los runs
+    programados (hábitos/heartbeats) no pueden mutar automatizaciones.
+  - Tarjeta `mono-card` tipo `automation` viva en el chat del Bot: título,
+    disparador, proyecto, estado Activa/Pausada/Eliminada, próxima y última
+    ejecución, error reciente y controles reales accesibles (toggle, ejecutar
+    ahora, pausar/reanudar, editar en Automations y deshacer tras borrar);
+    refresh desde el motor y respeto de `reduce_motion`.
+  - Se admite `read-only` como modo de ejecución de automatizaciones en core
+    y editor; tests de validación, permisos, scoping, idempotencia, undo,
+    render/acciones de tarjeta y apertura del editor.
+- **Notificaciones nativas en Windows**
+  (`crates/native-code-gpui/src/notifications/{platform.rs,platform_macos.rs,platform_windows.rs,delivery.rs}`,
+  `shell/notifications.rs`, `shell.rs`, `shell/classic_surface_tests.rs`,
+  `Cargo.toml`):
+  - `platform_windows.rs` implementa toasts WinRT reales mediante el puente de
+    plataforma de GPUI (AUMID `NativeCode.NativeCode`, `ToastNotificationManager`),
+    con comprobación de los switches de Windows (`ToastEnabled` y permiso por
+    app), degradación limpia si fallan y apertura de `ms-settings:notifications`.
+  - Dedupe y rate-limit (`NotificationGate`: dedupe 15 s por destino+cuerpo,
+    intervalo mínimo 1,5 s, máximo 5/minuto), clic que restaura la ventana
+    oculta en la bandeja y abre el hilo o Bot correcto, y supresión del globo
+    heredado cuando las notificaciones nativas están activas.
+  - Tests con el mock de plataforma de GPUI para identidad, dedupe/rate-limit,
+    permisos, clics y flujo desenfocado/oculto en bandeja para hilos y Bots.
+
 - **Projects & threads: pulido visual y acciones por hilo**
   (`crates/native-code-gpui/src/projects_threads.rs`,
   `shell/{app_views,session_groups,notifications}.rs`, `shell.rs`,
@@ -170,6 +205,16 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   claro/oscuro; entrada con fade/slide/elevación y transición de estado que
   respetan `reduce_motion`, conservan su reloj por id de tarjeta y no se
   re-animan en repintados ni parches de streaming.
+
+### Corregido
+
+- **Hábitos de Bots bajo sus permisos efectivos**
+  (`crates/native-code-gpui/src/monos/scheduler.rs`, `monos/tests.rs`,
+  `docs/BOTS.md`): los runs de hábito ya no fuerzan `FullAccess`; heredan los
+  permisos y el modelo del chat del Bot (o su configuración persistida si el
+  chat aún no está cargado), igual que los heartbeats y el trabajo normal del
+  Bot. Tests de regresión para todos los modos y para un Bot restringido con
+  el chat cerrado.
 
 ## [0.4.0] - 2026-12-22
 

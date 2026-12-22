@@ -228,6 +228,11 @@ pub(crate) fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
            event_key TEXT NOT NULL,
            created_at INTEGER NOT NULL,
            PRIMARY KEY (automation_id, event_key)
+         );
+         CREATE TABLE IF NOT EXISTS automation_undo (
+           id TEXT PRIMARY KEY,
+           definition_json TEXT NOT NULL,
+           deleted_at INTEGER NOT NULL
          );",
     )?;
 
@@ -290,7 +295,7 @@ fn validate_upsert(input: &AutomationUpsert, now: i64) -> Result<(), String> {
     }
     if !matches!(
         input.runtime_mode.as_str(),
-        "supervised" | "auto-accept-edits" | "auto" | "full-access"
+        "read-only" | "supervised" | "auto-accept-edits" | "auto" | "full-access"
     ) {
         return Err("Invalid automation run mode.".into());
     }
@@ -465,6 +470,18 @@ fn valid_time(value: &str) -> bool {
         && minute.len() == 2
         && hour.parse::<u8>().is_ok_and(|value| value < 24)
         && minute.parse::<u8>().is_ok_and(|value| value < 60)
+}
+
+fn deleted_snapshot(conn: &Connection, id: &str) -> Result<Option<Automation>, String> {
+    let raw = conn
+        .query_row(
+            "SELECT definition_json FROM automation_undo WHERE id = ?1",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    raw.map(parse_automation).transpose()
 }
 
 fn list(conn: &Connection) -> Result<Vec<Automation>, String> {
@@ -682,6 +699,19 @@ impl Service {
         list(conn)
     }
 
+    pub fn get(&mut self, id: &str) -> Result<Option<Automation>, String> {
+        validate_id(id, "automation")?;
+        let conn = self.lock_conn()?;
+        get(conn, id)
+    }
+
+    /// A hard-deleted automation that can still be restored by `undo_delete`.
+    pub fn deleted_snapshot(&mut self, id: &str) -> Result<Option<Automation>, String> {
+        validate_id(id, "automation")?;
+        let conn = self.lock_conn()?;
+        deleted_snapshot(conn, id)
+    }
+
     pub fn upsert(&mut self, automation: AutomationUpsert) -> Result<Automation, String> {
         let now = now_millis();
         validate_upsert(&automation, now)?;
@@ -732,6 +762,8 @@ impl Service {
             updated_at: now,
         };
         write_automation(conn, &saved)?;
+        conn.execute("DELETE FROM automation_undo WHERE id = ?1", [&saved.id])
+            .map_err(|error| error.to_string())?;
         Ok(saved)
     }
 
@@ -741,6 +773,46 @@ impl Service {
         conn.execute("DELETE FROM automations WHERE id = ?1", [id])
             .map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    /// Deletes an automation while keeping a snapshot that `undo_delete` can
+    /// restore. Run history still follows the table's ON DELETE CASCADE.
+    pub fn delete_undoable(&mut self, id: &str, now: i64) -> Result<Automation, String> {
+        validate_id(id, "automation")?;
+        let conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let automation = get(&tx, id)?.ok_or_else(|| "Automation not found.".to_string())?;
+        let raw = serde_json::to_string(&automation).map_err(|error| error.to_string())?;
+        tx.execute(
+            "INSERT INTO automation_undo (id, definition_json, deleted_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+               definition_json = excluded.definition_json,
+               deleted_at = excluded.deleted_at",
+            params![id, raw, now],
+        )
+        .map_err(|error| error.to_string())?;
+        tx.execute("DELETE FROM automations WHERE id = ?1", [id])
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(automation)
+    }
+
+    /// Restores the snapshot left by `delete_undoable`, re-arming its schedule
+    /// from now so a long-deleted automation does not fire immediately.
+    pub fn undo_delete(&mut self, id: &str) -> Result<Option<Automation>, String> {
+        validate_id(id, "automation")?;
+        let automation = {
+            let conn = self.lock_conn()?;
+            let Some(automation) = deleted_snapshot(conn, id)? else {
+                return Ok(None);
+            };
+            automation
+        };
+        let mut draft = AutomationUpsert::from_automation(&automation);
+        draft.enabled = automation.enabled;
+        draft.sync_triggers(now_millis());
+        self.upsert(draft).map(Some)
     }
 
     pub fn runs(&mut self, automation_id: &str) -> Result<Vec<AutomationRun>, String> {

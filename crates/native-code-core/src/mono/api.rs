@@ -56,6 +56,15 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "skills.preview" | "skills.install" => "definition",
         "skills.remove" => "name",
         "skills.assign" => "bot skill enabled",
+        "automations.list" => "project limit offset",
+        "automations.read" | "automations.pause" | "automations.resume" | "automations.run"
+        | "automations.delete" | "automations.undo" => "id",
+        "automations.create" => {
+            "name prompt project schedule triggers harness model modelSettings runtimeMode workspaceMode reuseSession missedRunGraceMinutes enabled"
+        }
+        "automations.update" => {
+            "id name prompt project schedule triggers harness model modelSettings runtimeMode workspaceMode reuseSession missedRunGraceMinutes enabled"
+        }
         _ => return Err("Unknown app action. Run app help".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
@@ -78,6 +87,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "preview",
             "overwrite",
             "importSkills",
+            "reuseSession",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -93,6 +103,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "heartbeatMinutes",
             "maxActiveSessions",
             "importance",
+            "missedRunGraceMinutes",
         ]
         .contains(&key.as_str())
             && value.as_u64().is_none()
@@ -108,11 +119,13 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err(format!("{key} must be an ID"));
         }
-        if (action.starts_with("monos.") || action == "cards.dismiss")
+        if (action.starts_with("monos.")
+            || action.starts_with("automations.")
+            || action == "cards.dismiss")
             && key == "id"
             && value.as_str().is_none_or(|s| s.trim().is_empty())
         {
-            return Err(format!("{key} must be a Bot or card ID string"));
+            return Err(format!("{key} must be a Bot, automation or card ID string"));
         }
         if ![
             "draft",
@@ -130,6 +143,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "preview",
             "overwrite",
             "importSkills",
+            "reuseSession",
             "category",
             "order",
             "before",
@@ -141,11 +155,13 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "heartbeatMinutes",
             "maxActiveSessions",
             "importance",
+            "missedRunGraceMinutes",
             "id",
             "sessionId",
             "besideSessionId",
             "modelSettings",
             "schedule",
+            "triggers",
             "tags",
             "options",
             "projects",
@@ -208,6 +224,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     if let Some(name) = input.get("name") {
         let limit = if action == "monos.export_template" {
             crate::mono::template::MAX_TEMPLATE_NAME_CHARS
+        } else if action.starts_with("automations.") {
+            200
         } else {
             40
         };
@@ -459,6 +477,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     if action == "monos.import_template" && input.get("template").is_none() {
         return Err("monos.import_template needs a template".into());
     }
+    if action.starts_with("automations.") {
+        validate_automations(action, input)?;
+    }
     if action.starts_with("todos.") {
         if input.get("status").is_some_and(|v| {
             v.as_str()
@@ -480,6 +501,243 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+
+fn valid_clock_time(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(hour, minute)| {
+        hour.len() == 2
+            && minute.len() == 2
+            && hour.parse::<u8>().is_ok_and(|hour| hour < 24)
+            && minute.parse::<u8>().is_ok_and(|minute| minute < 60)
+    })
+}
+
+fn validate_schedule_input(value: &Value) -> Result<(), String> {
+    let object = value.as_object().ok_or("schedule must be an object")?;
+    if let Some(key) = object.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "kind" | "time" | "minute" | "dayOfWeek" | "day_of_week"
+        )
+    }) {
+        return Err(format!("schedule does not take {key}"));
+    }
+    if let Some(kind) = object.get("kind") {
+        if !matches!(
+            kind.as_str(),
+            Some("hourly" | "daily" | "weekdays" | "weekly")
+        ) {
+            return Err("schedule.kind must be hourly, daily, weekdays or weekly".into());
+        }
+    }
+    if let Some(time) = object.get("time") {
+        if time.as_str().is_none_or(|time| !valid_clock_time(time)) {
+            return Err("schedule.time must be HH:MM".into());
+        }
+    }
+    if let Some(minute) = object.get("minute") {
+        if minute.as_u64().is_none_or(|minute| minute > 59) {
+            return Err("schedule.minute must be 0–59".into());
+        }
+    }
+    if let Some(day) = object
+        .get("dayOfWeek")
+        .or_else(|| object.get("day_of_week"))
+    {
+        if day.as_u64().is_none_or(|day| day > 6) {
+            return Err("schedule.dayOfWeek must be 0–6".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_trigger_input(value: &Value) -> Result<(), String> {
+    let object = value.as_object().ok_or("triggers must be objects")?;
+    if let Some(key) = object.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "id" | "kind"
+                | "event"
+                | "scheduleKind"
+                | "schedule_kind"
+                | "time"
+                | "minute"
+                | "dayOfWeek"
+                | "day_of_week"
+                | "repos"
+                | "repo"
+                | "branch"
+                | "actor"
+        )
+    }) {
+        return Err(format!("trigger does not take {key}"));
+    }
+    let kind = object.get("kind").and_then(Value::as_str).unwrap_or("time");
+    if !matches!(
+        kind,
+        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops"
+    ) {
+        return Err(
+            "trigger kind must be time, github, linear, jira, gitlab or azuredevops".into(),
+        );
+    }
+    if let Some(event) = object.get("event") {
+        if event.as_str().is_none_or(|event| event.len() > 200) {
+            return Err("trigger event must be text under 200 characters".into());
+        }
+    }
+    if kind != "time"
+        && object
+            .get("event")
+            .and_then(Value::as_str)
+            .is_none_or(|event| event.trim().is_empty())
+    {
+        return Err("Event triggers need an event".into());
+    }
+    if let Some(schedule) = object
+        .get("scheduleKind")
+        .or_else(|| object.get("schedule_kind"))
+    {
+        if !matches!(
+            schedule.as_str(),
+            Some("hourly" | "daily" | "weekdays" | "weekly")
+        ) {
+            return Err("trigger scheduleKind must be hourly, daily, weekdays or weekly".into());
+        }
+    }
+    if let Some(time) = object.get("time") {
+        if time.as_str().is_none_or(|time| !valid_clock_time(time)) {
+            return Err("trigger time must be HH:MM".into());
+        }
+    }
+    if let Some(minute) = object.get("minute") {
+        if minute.as_u64().is_none_or(|minute| minute > 59) {
+            return Err("trigger minute must be 0–59".into());
+        }
+    }
+    if let Some(day) = object
+        .get("dayOfWeek")
+        .or_else(|| object.get("day_of_week"))
+    {
+        if day.as_u64().is_none_or(|day| day > 6) {
+            return Err("trigger dayOfWeek must be 0–6".into());
+        }
+    }
+    for (key, max) in [("id", 200), ("repo", 400), ("branch", 400), ("actor", 200)] {
+        if let Some(value) = object.get(key) {
+            if value.as_str().is_none_or(|text| text.len() > max) {
+                return Err(format!("trigger {key} must be text under {max} characters"));
+            }
+        }
+    }
+    if let Some(repos) = object.get("repos") {
+        let items = repos
+            .as_array()
+            .ok_or("trigger repos must be an array of repository names")?;
+        if items.len() > 50
+            || items
+                .iter()
+                .any(|repo| repo.as_str().is_none_or(|repo| repo.len() > 400))
+        {
+            return Err("trigger repos must be up to 50 repository names".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_automations(action: &str, input: &Value) -> Result<(), String> {
+    if matches!(
+        action,
+        "automations.read"
+            | "automations.update"
+            | "automations.pause"
+            | "automations.resume"
+            | "automations.run"
+            | "automations.delete"
+            | "automations.undo"
+    ) && input
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.trim().is_empty())
+    {
+        return Err("Provide id of the automation".into());
+    }
+    if matches!(action, "automations.create" | "automations.update") {
+        for (key, max) in [("name", 200usize), ("prompt", 1_000_000)] {
+            if let Some(value) = input.get(key) {
+                if value
+                    .as_str()
+                    .is_none_or(|text| text.trim().is_empty() || text.len() > max)
+                {
+                    return Err(format!("{key} must contain 1–{max} bytes"));
+                }
+            } else if action == "automations.create" {
+                return Err(format!("{key} is required"));
+            }
+        }
+    }
+    if action == "automations.update" {
+        let field = [
+            "name",
+            "prompt",
+            "project",
+            "schedule",
+            "triggers",
+            "harness",
+            "model",
+            "modelSettings",
+            "runtimeMode",
+            "workspaceMode",
+            "reuseSession",
+            "missedRunGraceMinutes",
+            "enabled",
+        ]
+        .iter()
+        .any(|key| input.get(*key).is_some());
+        if !field {
+            return Err("automations.update needs a field to change".into());
+        }
+    }
+    if let Some(value) = input.get("runtimeMode") {
+        if !matches!(
+            value.as_str(),
+            Some("read-only" | "supervised" | "auto-accept-edits" | "auto" | "full-access")
+        ) {
+            return Err(
+                "runtimeMode must be read-only, supervised, auto-accept-edits, auto or full-access"
+                    .into(),
+            );
+        }
+    }
+    if let Some(value) = input.get("workspaceMode") {
+        if !matches!(value.as_str(), Some("current" | "worktree")) {
+            return Err("workspaceMode must be current or worktree".into());
+        }
+    }
+    if let Some(value) = input.get("missedRunGraceMinutes") {
+        if value.as_u64().is_none_or(|grace| grace > 43_200) {
+            return Err("missedRunGraceMinutes must be from 0 to 43200".into());
+        }
+    }
+    let has_schedule = input.get("schedule").is_some_and(|value| !value.is_null());
+    let has_triggers = input.get("triggers").is_some_and(|value| !value.is_null());
+    if has_schedule && has_triggers {
+        return Err("Provide schedule or triggers, not both".into());
+    }
+    if let Some(value) = input.get("schedule").filter(|value| !value.is_null()) {
+        validate_schedule_input(value)?;
+    }
+    if let Some(value) = input.get("triggers").filter(|value| !value.is_null()) {
+        let items = value.as_array().ok_or("triggers must be an array")?;
+        if items.len() > 20 {
+            return Err("triggers must contain at most 20 entries".into());
+        }
+        for item in items {
+            validate_trigger_input(item)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,5 +919,142 @@ mod tests {
             &json!({"bot": "m1", "skill": "review-pr", "enabled": "no"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn validates_bot_automations_actions() {
+        assert!(validate(
+            "automations.create",
+            &json!({
+                "name": "Morning digest",
+                "prompt": "Summarize changes",
+                "project": "/repo",
+                "schedule": {"kind": "daily", "time": "09:00"},
+                "runtimeMode": "auto",
+                "workspaceMode": "current",
+                "reuseSession": true,
+                "missedRunGraceMinutes": 720,
+                "enabled": true
+            })
+        )
+        .is_ok());
+        assert!(validate(
+            "automations.create",
+            &json!({
+                "name": "Review PRs",
+                "prompt": "Review",
+                "triggers": [
+                    {"kind": "github", "event": "pull_request_opened", "repos": ["acme/app"]},
+                    {"kind": "time", "scheduleKind": "weekly", "dayOfWeek": 1, "time": "10:00"}
+                ]
+            })
+        )
+        .is_ok());
+        assert!(validate("automations.create", &json!({"prompt": "x"})).is_err());
+        assert!(validate("automations.create", &json!({"name": "x"})).is_err());
+        assert!(validate("automations.create", &json!({"name": "  ", "prompt": "x"})).is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "extra": true})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "schedule": {"kind": "monthly"}})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "schedule": {"kind": "daily", "time": "25:00"}})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "schedule": {"kind": "daily", "minute": 60}})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "schedule": {"kind": "weekly", "dayOfWeek": 7}})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "schedule": {"kind": "daily", "extra": 1}})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "schedule": {"kind": "daily"}, "triggers": []})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "triggers": [{"kind": "github"}]})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "triggers": [{"kind": "slack", "event": "x"}]})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "triggers": "nope"})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "triggers": [{"kind": "github", "event": "x", "repos": "acme/app"}]})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "runtimeMode": "root"})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "runtimeMode": "read-only"})
+        )
+        .is_ok());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "workspaceMode": "existing"})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "reuseSession": "yes"})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "missedRunGraceMinutes": -1})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "missedRunGraceMinutes": 43201})
+        )
+        .is_err());
+        assert!(validate("automations.update", &json!({"id": "a1"})).is_err());
+        assert!(validate(
+            "automations.update",
+            &json!({"id": "a1", "name": "Renamed", "enabled": false})
+        )
+        .is_ok());
+        assert!(validate("automations.update", &json!({"id": 12, "name": "x"})).is_err());
+        assert!(validate("automations.pause", &json!({"id": "a1"})).is_ok());
+        assert!(validate("automations.resume", &json!({"id": "a1"})).is_ok());
+        assert!(validate("automations.run", &json!({"id": "a1"})).is_ok());
+        assert!(validate("automations.delete", &json!({"id": "a1"})).is_ok());
+        assert!(validate("automations.undo", &json!({"id": "a1"})).is_ok());
+        assert!(validate("automations.undo", &json!({"id": ""})).is_err());
+        assert!(validate("automations.undo", &json!({})).is_err());
+        assert!(validate("automations.list", &json!({})).is_ok());
+        assert!(validate("automations.list", &json!({"project": "/repo", "limit": 5})).is_ok());
+        assert!(validate("automations.list", &json!({"limit": "5"})).is_err());
+        assert!(validate("automations.read", &json!({"id": "a1"})).is_ok());
     }
 }

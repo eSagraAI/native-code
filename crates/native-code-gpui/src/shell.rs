@@ -1739,7 +1739,10 @@ impl Shell {
         } else if self.busy_sessions.remove(&id) && !focused && !session.summary.archived {
             self.unseen_finished.insert(id);
             #[cfg(all(target_os = "windows", not(test)))]
-            if !self.window_visible && self.workspace.preferences.tray_finish_notifications {
+            if !self.window_visible
+                && self.workspace.preferences.tray_finish_notifications
+                && !self.native_notifications_active()
+            {
                 crate::tray::balloon("Turn finished", &session.display_title());
             }
         }

@@ -861,6 +861,421 @@ fn delegation_card(
         )
         .into_any_element()
 }
+fn automation_status_label(status: Option<&str>) -> (&'static str, gpui::Hsla) {
+    match status {
+        Some("succeeded" | "completed") => ("Succeeded", content(0.72)),
+        Some("failed") => ("Failed", status_fail()),
+        Some("running") => ("Running", content(0.68)),
+        Some("pending") => ("Queued", content(0.6)),
+        Some("skipped") => ("Skipped", content(0.45)),
+        Some("cancelled") => ("Cancelled", content(0.45)),
+        _ => ("Never run", content(0.4)),
+    }
+}
+
+fn automation_button(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    glyph: Option<&'static str>,
+    primary: bool,
+    action: &'static str,
+    automation_id: String,
+    cx: &mut Context<crate::transcript::TranscriptView>,
+) -> Stateful<Div> {
+    let label = label.into();
+    let debug = id.clone();
+    let event = json!({
+        "type": "automation",
+        "action": action,
+        "automationId": automation_id,
+    });
+    let base = div()
+        .id(id)
+        .debug_selector(move || debug.to_string())
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .focus(crate::primitives::focus_ring)
+        .cursor_pointer()
+        .h(px(28.))
+        .px(px(10.))
+        .flex_shrink_0()
+        .rounded(px(8.))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .whitespace_nowrap();
+    let base = if primary {
+        base.bg(content(0.9))
+            .text_color(black(0.88))
+            .border_color(gpui::transparent_black())
+            .hover(|style| style.bg(content(1.)))
+    } else {
+        base.bg(content(0.05))
+            .text_color(content(0.78))
+            .border_color(content(0.1))
+            .hover(|style| style.bg(content(0.09)).text_color(content(1.)))
+    };
+    base.when_some(glyph, |d, glyph| {
+        d.child(icon(glyph, 12.).text_color(if primary { black(0.88) } else { content(0.7) }))
+    })
+    .child(label)
+    .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(event.clone()))))
+}
+
+/// AutomationCard: a live, interactive automation surface inside a Bot chat.
+/// Its controls are real: toggle/pause/resume, run now, edit in Automations,
+/// and undo for an automation deleted from this chat.
+fn automation(value: &Value, cx: &mut Context<crate::transcript::TranscriptView>) -> AnyElement {
+    let automation_id = value["automationId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let deleted = value["deleted"] == true;
+    let undoable = value["undoable"] == true;
+    let enabled = value["enabled"] == true;
+    let title = value["title"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or("Automation")
+        .to_string();
+    let trigger = value["trigger"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or("Manual only")
+        .to_string();
+    let trigger_kind = value["triggerKind"].as_str().unwrap_or("time");
+    let trigger_glyph: &'static str = match trigger_kind {
+        "time" => "clock",
+        "github" => "inbox-github",
+        "linear" => "inbox-linear",
+        "jira" => "inbox-jira",
+        "azuredevops" => "inbox-azuredevops",
+        "gitlab" => "inbox-gitlab",
+        _ => "zap",
+    };
+    let now = native_code_core::time::now_ms();
+    let next = value["nextRunAt"].as_u64().filter(|at| *at > 0);
+    let last = value["lastRunAt"].as_u64().filter(|at| *at > 0);
+    let status = value["lastRunStatus"].as_str();
+    let (status_label, status_ink) = automation_status_label(status);
+    let error = value["lastRunError"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty());
+    let project = value["cwd"]
+        .as_str()
+        .filter(|cwd| !cwd.trim().is_empty())
+        .map(|cwd| {
+            std::path::Path::new(cwd).file_name().map_or_else(
+                || cwd.to_string(),
+                |name| name.to_string_lossy().to_string(),
+            )
+        })
+        .unwrap_or_default();
+    let runtime = match value["runtimeMode"].as_str() {
+        Some("read-only") => "Read-only",
+        Some("supervised") => "Supervised",
+        Some("auto-accept-edits") => "Auto-accept edits",
+        Some("full-access") => "Full access",
+        _ => "Auto",
+    };
+    let state = if deleted {
+        ("Deleted", content(0.45))
+    } else if enabled {
+        ("Active", content(0.82))
+    } else {
+        ("Paused", content(0.5))
+    };
+    let next_label = if deleted {
+        "No longer scheduled".to_string()
+    } else if !enabled {
+        "Paused · no next run".to_string()
+    } else if let Some(at) = next {
+        format!("Next {}", super::scheduler::when(at, now))
+    } else {
+        "No scheduled runs".to_string()
+    };
+    let last_label = match last {
+        Some(at) => format!(
+            "Last {} · {}",
+            super::scheduler::when(at, now),
+            status_label
+        ),
+        None => "Not run yet".to_string(),
+    };
+    let automation_id_for_toggle = automation_id.clone();
+    let toggle = div()
+        .id(SharedString::from(format!(
+            "mono-automation-toggle-{automation_id}"
+        )))
+        .debug_selector({
+            let id = automation_id.clone();
+            move || format!("mono-automation-toggle-{id}")
+        })
+        .role(Role::Button)
+        .aria_label(if enabled {
+            "Pause automation"
+        } else {
+            "Resume automation"
+        })
+        .aria_toggled(if enabled {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .tab_index(0)
+        .focus(crate::primitives::focus_ring)
+        .cursor_pointer()
+        .h(px(22.))
+        .w(px(38.))
+        .flex_shrink_0()
+        .rounded_full()
+        .border_1()
+        .border_color(content(if enabled { 0.22 } else { 0.12 }))
+        .bg(content(if enabled { 0.16 } else { 0.05 }))
+        .px(px(3.))
+        .flex()
+        .items_center()
+        .when(enabled, |d| d.justify_end())
+        .when(!enabled, |d| d.justify_start())
+        .hover(|style| style.border_color(content(0.32)))
+        .child(
+            div()
+                .size(px(14.))
+                .rounded_full()
+                .bg(content(if enabled { 0.92 } else { 0.45 })),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| {
+            cx.emit(CardAction(json!({
+                "type": "automation",
+                "action": "toggle",
+                "automationId": automation_id_for_toggle,
+            })));
+        }));
+
+    let controls: AnyElement = if deleted {
+        if undoable {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(automation_button(
+                    SharedString::from(format!("mono-automation-undo-{automation_id}")),
+                    "Undo",
+                    Some("undo"),
+                    true,
+                    "undo",
+                    automation_id.clone(),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(content(0.4))
+                        .child("Restores the automation and its schedule."),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(11.5))
+                .text_color(content(0.4))
+                .child("This automation is no longer available.")
+                .into_any_element()
+        }
+    } else {
+        let pause_action = if enabled { "pause" } else { "resume" };
+        let pause_label = if enabled { "Pause" } else { "Resume" };
+        let pause_glyph = if enabled { "queue-pause" } else { "play" };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(toggle)
+            .child(automation_button(
+                SharedString::from(format!("mono-automation-run-{automation_id}")),
+                "Run now",
+                Some("play"),
+                true,
+                "run",
+                automation_id.clone(),
+                cx,
+            ))
+            .child(automation_button(
+                SharedString::from(format!("mono-automation-{pause_action}-{automation_id}")),
+                pause_label,
+                Some(pause_glyph),
+                false,
+                pause_action,
+                automation_id.clone(),
+                cx,
+            ))
+            .child(automation_button(
+                SharedString::from(format!("mono-automation-edit-{automation_id}")),
+                "Edit",
+                Some("pencil-edit"),
+                false,
+                "edit",
+                automation_id.clone(),
+                cx,
+            ))
+            .into_any_element()
+    };
+
+    div()
+        .id(SharedString::from(format!(
+            "mono-automation-card-{automation_id}"
+        )))
+        .debug_selector({
+            let id = automation_id.clone();
+            move || format!("mono-automation-card-{id}")
+        })
+        .role(Role::Group)
+        .aria_label(format!("Automation: {title}"))
+        .max_w(px(460.))
+        .min_w(px(280.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(content(if deleted { 0.08 } else { 0.12 }))
+        .bg(content(0.035))
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .when(deleted, |d| d.opacity(0.78))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .child(
+                    div()
+                        .size(px(30.))
+                        .flex_shrink_0()
+                        .rounded(px(9.))
+                        .bg(content(0.06))
+                        .border_1()
+                        .border_color(content(0.08))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("zap", 14.).text_color(content(if deleted {
+                            0.35
+                        } else {
+                            0.75
+                        }))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .debug_selector({
+                                    let id = automation_id.clone();
+                                    move || format!("mono-automation-title-{id}")
+                                })
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.5))
+                                .line_height(px(19.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(content(if deleted { 0.62 } else { 0.95 }))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .line_height(px(16.))
+                                .text_color(content(0.5))
+                                .child(icon(trigger_glyph, 12.).text_color(content(0.45)))
+                                .child(div().min_w_0().truncate().child(if project.is_empty() {
+                                    trigger.clone()
+                                } else {
+                                    format!("{trigger} · {project}")
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "mono-automation-state-{automation_id}"
+                        )))
+                        .debug_selector({
+                            let id = automation_id.clone();
+                            move || format!("mono-automation-state-{id}")
+                        })
+                        .role(Role::Status)
+                        .aria_label(format!("{} · {}", state.0, runtime))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .h(px(22.))
+                        .px_2()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(content(0.1))
+                        .bg(content(0.045))
+                        .text_size(px(11.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(state.1)
+                        .child(div().size(px(5.)).rounded_full().bg(state.1))
+                        .child(state.0),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector({
+                    let id = automation_id.clone();
+                    move || format!("mono-automation-runs-{id}")
+                })
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_2()
+                .gap_y_0p5()
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .text_color(content(0.45))
+                .child(next_label)
+                .child(div().size(px(3.)).rounded_full().bg(content(0.2)))
+                .child(div().text_color(status_ink.opacity(0.9)).child(last_label))
+                .child(div().text_color(content(0.32)).child(runtime)),
+        )
+        .when_some(error, |d, error| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(status_fail())
+                    .child(format!("Last error: {error}")),
+            )
+        })
+        .child(
+            div()
+                .pt_2()
+                .border_t_1()
+                .border_color(content(0.06))
+                .child(controls),
+        )
+        .into_any_element()
+}
+
 /// `chosen` is the reply sent after the card, if any, which answers it.
 pub(crate) fn render(
     value: &Value,
@@ -873,6 +1288,7 @@ pub(crate) fn render(
     match kind {
         "document" => return artifact(value, cx),
         "choices" => return choices(value, chosen, cx),
+        "automation" => return automation(value, cx),
         "delegation" => return delegation_card(value, false, motion, expanded, cx),
         "delegation-reply" => return delegation_card(value, true, motion, expanded, cx),
         "session" => {
@@ -1311,11 +1727,70 @@ impl Monos {
                 })
                 .detach();
                 continue;
+            } else if value["type"] == "automation" {
+                let Some(automation_id) = value["automationId"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                // A Bot-deleted card keeps its undo action until restored or
+                // undone; everything else stays live from the automation store.
+                if value["deleted"] == true && value["undoable"] == true {
+                    continue;
+                }
+                if self
+                    .card_refresh
+                    .get(&id)
+                    .is_some_and(|at| now.saturating_sub(*at) < 2000)
+                {
+                    continue;
+                }
+                self.card_refresh.insert(id.clone(), now);
+                let store = self.store.clone();
+                let view = chat.clone();
+                let original_value = value.clone();
+                let card_id = id.clone();
+                let work = cx.background_executor().spawn(async move {
+                    let path = {
+                        let db = locked(&store)?;
+                        db.database_path().to_path_buf()
+                    };
+                    let mut service = native_code_core::automations::Service::open(&path)?;
+                    service.get(&automation_id)
+                });
+                cx.spawn(async move |_, cx| {
+                    let Ok(automation) = work.await else {
+                        return;
+                    };
+                    let next = match automation {
+                        Some(automation) => {
+                            native_code_core::mono::automations::card_view(&automation)
+                        }
+                        None => {
+                            let mut card = original_value.clone();
+                            card["deleted"] = json!(true);
+                            card["undoable"] = json!(false);
+                            card
+                        }
+                    };
+                    if next != original_value {
+                        let _ =
+                            view.update(cx, |v, cx| v.mono_patch_card(index, &card_id, next, cx));
+                    }
+                })
+                .detach();
+                continue;
             }
             if value != original {
                 let _ = chat.update(cx, |v, cx| v.mono_patch_card(index, &id, value, cx));
             }
         }
+    }
+
+    /// Refresh automation cards immediately after the automation engine
+    /// starts or finishes a run, instead of waiting for the next tick.
+    pub(crate) fn refresh_automation_cards_now(&mut self, cx: &mut Context<Self>) {
+        self.card_refresh
+            .retain(|id, _| !id.starts_with("automation-"));
+        self.refresh_cards(cx);
     }
 
     /// Apply fresh launched-thread views to the Mono's chat transcript and
@@ -1487,6 +1962,7 @@ impl Monos {
                     self.open_from_card(id.to_owned(), cx);
                 }
             }
+            "automation" => self.automation_card_action(mono, value, cx),
             _ => (),
         }
         cx.notify();

@@ -334,9 +334,27 @@ impl Shell {
         .detach();
     }
 
+    /// Whether native OS notifications are enabled and authorized, replacing
+    /// the legacy hidden-to-tray balloon on Windows.
+    #[cfg(target_os = "windows")]
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn native_notifications_active(&self) -> bool {
+        self.workspace.preferences.notifications
+            && matches!(
+                self.notification_state.permission,
+                Permission::Prompt | Permission::Granted
+            )
+    }
+
+    pub(super) fn process_notice_clicks(&mut self, cx: &mut Context<Self>) {
+        for target in platform::drain_clicks() {
+            self.open_notice_target(target, cx);
+        }
+    }
+
     pub(super) fn start_native_notifications(&mut self, cx: &mut Context<Self>) {
         platform::set_dock_badge(0);
-        if platform::initialize() {
+        if platform::initialize(cx) {
             self.notification_state.permission = Permission::Prompt;
             self.notification_state.permission_probe = Some(platform::permission());
         }
@@ -357,9 +375,7 @@ impl Shell {
                             this.notification_state.permission_probe = None;
                             cx.notify();
                         }
-                        for target in platform::drain_clicks() {
-                            this.open_notice_target(target, cx);
-                        }
+                        this.process_notice_clicks(cx);
                         this.poll_reminders(cx);
                         this.poll_linked_activity(cx);
                         // Scheduled mutes expire without a preference change;
@@ -695,16 +711,19 @@ impl Shell {
         } else {
             body.to_owned()
         };
-        let receiver = platform::show(platform::Notification {
-            tag: target.tag(self.notification_state.sequence),
-            subtitle: if category == "reminders" {
-                "Session reminder".into()
-            } else {
-                summary.title.clone()
+        let receiver = platform::show(
+            cx,
+            platform::Notification {
+                tag: target.tag(self.notification_state.sequence),
+                subtitle: if category == "reminders" {
+                    "Session reminder".into()
+                } else {
+                    summary.title.clone()
+                },
+                body: delivery::clip_body(&body),
+                sound: prefs.sounds,
             },
-            body: delivery::clip_body(&body),
-            sound: prefs.sounds,
-        });
+        );
         let directory = summary.cwd.clone();
         let category = category.to_owned();
         let work = cx.background_executor().spawn(async move {
@@ -744,6 +763,14 @@ impl Shell {
                 this.close_settings(window, cx);
                 this.leave_app_views(cx);
                 this.leave_app_search(cx);
+                // A toast clicked while the window sits in the tray must
+                // restore the window before opening its target.
+                #[cfg(target_os = "windows")]
+                if !this.window_visible {
+                    crate::tray::show(window);
+                    this.window_visible = true;
+                    crate::tray::set_shown(true);
+                }
                 if let Some(monos) = this.monos.clone()
                     && monos.update(cx, |m, cx| m.open_notification_session(id, window, cx))
                 {
@@ -816,6 +843,7 @@ impl Shell {
         self.reminders
             .retain(|r| !(r.session_id == id && r.due_at == expected));
         platform::dismiss(
+            cx,
             &Target::Reminder {
                 session_id: id,
                 due_at: expected,
@@ -879,6 +907,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(_) => {
                     platform::dismiss(
+                        cx,
                         &Target::Reminder {
                             session_id: id,
                             due_at: expected,
@@ -1554,6 +1583,135 @@ mod tests {
             .update(visual, |shell, _, cx| {
                 assert!(shell.error.is_none());
                 assert!(!shell.notification_state.file_error.read(cx).is_visible());
+            })
+            .unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn windows_completion_toast_routes_clicks_to_the_bot_and_session(cx: &mut TestAppContext) {
+        use gpui::SystemNotificationResponse;
+        let (window, _, session) = crate::shell::tests::window(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        let manager = window
+            .update(visual, |shell, _, _| shell.mono_manager())
+            .unwrap();
+        window
+            .update(visual, |_, window, cx| {
+                manager.update(cx, |monos, cx| monos.create(window, cx))
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let (mono_id, mono_summary) = manager.read_with(visual, |monos, cx| {
+            let mono = monos.current().expect("Bot created");
+            let chat = monos.open_chat(&mono.id).expect("Bot chat loaded");
+            (mono.id.clone(), chat.read(cx).summary.clone())
+        });
+        let thread_summary = window
+            .update(visual, |shell, _, _| {
+                shell.session_summaries[&session].clone()
+            })
+            .unwrap();
+        // Unfocused and hidden to tray: both the Bot and a thread complete.
+        window
+            .update(visual, |shell, _, cx| {
+                shell.workspace.preferences.notifications = true;
+                shell.workspace.preferences.sounds = false;
+                shell.notification_state.permission = Permission::Granted;
+                shell.window_active = false;
+                shell.window_visible = false;
+                shell.deliver_session_notice(
+                    &mono_summary,
+                    "agentFinished",
+                    "Digest ready",
+                    None,
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let notifications = cx.delivered_system_notifications();
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].title.to_string(), mono_summary.title);
+        assert_eq!(notifications[0].body, "Digest ready");
+        let bot_tag = notifications[0].tag.to_string();
+
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: bot_tag.into(),
+            action_id: None,
+        });
+        window
+            .update(visual, |shell, _, cx| shell.process_notice_clicks(cx))
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert!(shell.mono_active(cx));
+                assert_eq!(
+                    shell.monos.as_ref().unwrap().read(cx).active.as_deref(),
+                    Some(mono_id.as_str())
+                );
+            })
+            .unwrap();
+
+        // A focused window does not produce a toast.
+        window
+            .update(visual, |shell, _, cx| {
+                shell.window_active = true;
+                shell.deliver_session_notice(
+                    &mono_summary,
+                    "agentFinished",
+                    "Second completion",
+                    None,
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+
+        // A background thread toast opens that thread on click. Cross the
+        // Windows rate-limit interval so this distinct toast is delivered.
+        std::thread::sleep(Duration::from_millis(1600));
+        window
+            .update(visual, |shell, _, cx| {
+                shell.window_active = false;
+                shell.window_visible = false;
+                shell.deliver_session_notice(
+                    &thread_summary,
+                    "agentFinished",
+                    "Thread ready",
+                    None,
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let notifications = cx.delivered_system_notifications();
+        assert_eq!(notifications.len(), 2);
+        let thread_tag = notifications
+            .iter()
+            .find(|notification| notification.body == "Thread ready")
+            .expect("thread toast delivered")
+            .tag
+            .to_string();
+        cx.simulate_system_notification_response(SystemNotificationResponse {
+            tag: thread_tag.into(),
+            action_id: None,
+        });
+        window
+            .update(visual, |shell, _, cx| shell.process_notice_clicks(cx))
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, cx| {
+                assert_eq!(shell.workspace.active, Some(session));
+                assert!(
+                    !shell.mono_active(cx),
+                    "clicking a thread toast leaves the Bot"
+                );
             })
             .unwrap();
     }

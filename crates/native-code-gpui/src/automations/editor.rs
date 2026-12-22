@@ -129,7 +129,7 @@ impl Automations {
                     .unwrap_or("auto");
                 d.child(icon(
                     match mode {
-                        "supervised" => "lock",
+                        "read-only" | "supervised" => "lock",
                         "auto-accept-edits" => "pencil",
                         "full-access" => "shield",
                         _ => "sparkles",
@@ -744,6 +744,7 @@ impl Automations {
         let kind = Kind::from_id(&draft.harness);
         let model = native_code_core::store::native_model(&draft.model, &draft.harness);
         let access = match draft.runtime_mode.as_str() {
+            "read-only" => "Read-only",
             "supervised" => "Supervised",
             "auto-accept-edits" => "Auto-accept edits",
             "full-access" => "Full access",
@@ -818,6 +819,7 @@ impl Automations {
                     access.into(),
                     Choice::Access,
                     options(&[
+                        ("read-only", "Read-only"),
                         ("supervised", "Supervised"),
                         ("auto-accept-edits", "Auto-accept edits"),
                         ("auto", "Auto"),
