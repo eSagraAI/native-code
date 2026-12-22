@@ -131,9 +131,8 @@ fn bots_column_is_bots_only_without_the_projects_section(cx: &mut TestAppContext
     let card = visual
         .debug_bounds("mono-rail-bot-one")
         .expect("the Bot card is listed");
-    // OpenBot-grade presence: a 60px card with a 38px avatar, not the old
-    // 32px row with a 16px avatar.
-    assert_eq!(card.size.height, px(60.));
+    // Dense Dot-style row: a 56px card with a 38px avatar.
+    assert_eq!(card.size.height, px(56.));
     let avatar = visual
         .debug_bounds("mono-rail-avatar-bot-one")
         .expect("the card leads with a large Bloub avatar");

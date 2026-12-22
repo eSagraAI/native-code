@@ -122,22 +122,26 @@
   (`shell/layout.rs`): un **rail primario de iconos** de 52 px
   (`shell/icon_rail.rs`, `Shell::icon_rail`, ancho en
   `Shell::icon_rail_drawn_width`) y la **columna secundaria** centrada en
-  Bots (el sidebar de siempre, `Workspace::sidebar_width`). El rail solo existe
-  fuera del layout clásico y lleva la marca arriba, los destinos reales como
-  iconos (Bots/Hilos, Projects & threads, Search, Inbox, Email, To-dos,
-  Artifacts, Automations, Marketplace) y Settings al pie, con tooltip, estado
-  activo monocromo e insignias; Marketplace (`AppView::Marketplace`) y
+  Bots (el sidebar de siempre, `Workspace::sidebar_width`, 300 px por defecto
+  en el layout Focused). El rail (52 px) solo existe fuera del layout clásico y
+  lleva la marca arriba, los destinos reales como iconos (Bots/Hilos, Projects
+  & threads, Search, Inbox, Email, To-dos, Artifacts, Automations,
+  Marketplace), dos anillos compactos de uso local —hoy/semana/mes derivados
+  del usage ledger (`icon_rail::rail_usage_from`)—, el engranaje de Settings y
+  el avatar vivo del Bot activo al pie, con tooltip, estado activo monocromo e
+  insignias; Marketplace (`AppView::Marketplace`) y
   Projects & threads (`AppView::Projects`) viven también en la navegación del
   sidebar clásico, en el rail compacto colapsado, en el menú View, en el
   command palette y en atajo (`Ctrl/Cmd+Shift+M` y `Ctrl/Cmd+Shift+T`
   respectivamente); cada icono respeta los interruptores de
   `sidebar_options_menu_items`. La cabecera de la columna
-  (`Shell::unified_sidebar_header` en `sidebar_list.rs`) reúne el campo de
-  búsqueda (la misma `query` que filtra los Bots, compartida con el input
-  clásico `classic_session_search`), el botón New y las pestañas **All /
-  Unread** (`Workspace::sidebar_unread_only`); «Unread» filtra
-  `Monos::sidebar_rail` por Bots con respuestas sin ver (`Monos::mono_unread`)
-  y el contador es `Shell::sidebar_unread_count`.
+  (`Shell::unified_sidebar_header` en `sidebar_list.rs`) apila dos filas: un
+  campo de búsqueda redondeado (la misma `query` que filtra los Bots,
+  compartida con el input clásico `classic_session_search`), el botón de filtro
+  y el botón New; debajo, las pestañas **All / Unread** con subrayado fino y el
+  botón Sidebar options en el extremo derecho (`Workspace::sidebar_unread_only`);
+  «Unread» filtra `Monos::sidebar_rail` por Bots con respuestas sin ver
+  (`Monos::mono_unread`) y el contador es `Shell::sidebar_unread_count`.
 - `crates/native-code-gpui/src/shell/sidebar_list.rs` construye la navegación
   izquierda del layout Focused como una columna **solo de Bots**: Projects &
   threads ya no es una sección del sidebar, sino el destino de primer nivel
@@ -212,19 +216,40 @@
   categoría, perfil, fondo, archivar/restaurar y eliminar; el menú de
   categoría permite renombrar, reordenar, eliminar (sus Bots pasan a
   Uncategorized) y editar el nombre en línea.
-- Los Bots son los protagonistas de la columna, al estilo de openbot.run:
-  `Monos::rail_card` pinta cada Bot como una **tarjeta de 60 px** con el
-  avatar Bloub a **38 px** (frente a la fila de 32 px y avatar de 16 px del
-  rail clásico, que sigue en `Monos::rail_row`), el nombre en semibold sobre
-  una segunda línea con rol/categoría o snippet limpio de la última
-  conversación (`Monos::rail_subtitle` y `preview_text::plain_preview`, que
-  quita markdown crudo y trunca con elipsis; los estados «Thinking…»/
-  «Responding…»/«Needs your approval»/«Usage limit reached» mandan), el
-  tiempo relativo (`artifacts::relative_time`), el pin visible y la insignia
-  de no leídos a la derecha; el hover intercambia la insignia por las acciones
-  de pin y opciones, y la fila activa lleva superficie y borde monocromo. Un
-  punto de estado sobre el avatar solo aparece cuando el Bot piensa, trabaja
-  o espera. Los estados vacíos son «No bots yet» / «No bots match».
+- Los Bots son los protagonistas de la columna, al estilo Dot:
+  `Monos::rail_hero` pinta al Bot fijado en una **tarjeta hero centrada de
+  112 px** (radio 16, fondo grafito elevado) con avatar Bloub de 64 px, nombre
+  y chip de rol; `Monos::rail_card` pinta el resto como **filas densas de
+  56 px** con avatar Bloub a **38 px** (frente a la fila de 32 px y avatar de
+  16 px del rail clásico, que sigue en `Monos::rail_row`), nombre en semibold,
+  chip de rol truncado (`mono-rail-role-*`), fecha corta como «20 dic»
+  (`Monos::short_date_label`) y una segunda línea con snippet limpio de la
+  última conversación (`Monos::rail_preview`/`rail_subtitle` y
+  `preview_text::plain_preview`, que quita markdown crudo y trunca con elipsis;
+  los estados «Thinking…»/«Responding…»/«Needs your approval»/«Usage limit
+  reached» mandan), el pin visible y la insignia de no leídos a la derecha; el
+  hover intercambia la insignia por las acciones de pin y opciones, y la fila
+  activa lleva superficie monocroma. Un punto de estado sobre el avatar solo
+  aparece cuando el Bot piensa, trabaja o espera. Los estados vacíos son «No
+  bots yet» / «No bots match».
+- **Chat de Bot estilo Dot** (`conversation/mono.rs`, `monos/panels.rs`,
+  `transcript.rs`, `transcript/activity_panel.rs`, `monos/avatar.rs`,
+  `theme.rs`): fondo plano `chat_surface` sin tarjetas de fondo y columna
+  centrada; topbar minimalista con avatar/nombre del Bot (abre perfil), nuevo
+  hilo, píldora de modelo, selector de effort, pin y toggle del panel de
+  herramientas; línea meta por turno (`N pasos · Memory: N saved/forgotten ·
+  duración`) que abre la actividad inline; separador **NEW** con el acento del
+  Bot entre lo leído y lo no leído; respuestas del asistente en burbuja grafito
+  sin borde con markdown 15 px/1.5; mensajes del usuario en burbuja sólida con
+  `identity_bubble_fill` del color del Bot (oscurecido para AA; hilos normales
+  usan el acento del tema); composer en píldora flotante con botón «+», avatar
+  vivo, emoji, envío circular blanco y toolbar de modelo/effort/access/tools/
+  Environment/medidor de contexto. Los avatares Bloub de las superficies
+  principales son vivos (`monos/avatar.rs`): mapeo estado→animación
+  (`AvatarMotion`/`animation_for`), mirada limitada y suavizada siguiendo el
+  cursor (`gaze_offset`, `smooth_gaze`), reacción hover, transiciones de
+  `done`/`error`/`blocked`, anillo pulsante en trabajo/no leídos, pausa con
+  `reduce_motion` y reloj compartido solo con ventana activa y avatar visible.
 - **Destino Projects & threads** (`crates/native-code-gpui/src/projects_threads.rs`,
   `shell/app_views.rs::open_projects`, `shell/icon_rail.rs`,
   `shell/projects_view_tests.rs`): `AppView::Projects` es una página completa

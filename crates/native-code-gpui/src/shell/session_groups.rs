@@ -2108,14 +2108,17 @@ mod tests {
         // groups in the list, with their own actions.
         assert!(visual.debug_bounds("sidebar-project-button").is_none());
         let options = visual.debug_bounds("sidebar-options").unwrap();
+        let filter = visual.debug_bounds("sidebar-filter-button").unwrap();
         let new = visual.debug_bounds("sidebar-new-button").unwrap();
         let search = visual.debug_bounds("sidebar-search-input").unwrap();
-        assert!(search.right() <= new.left());
-        assert!(new.right() <= options.left());
-        // The Bots heading action shares the header's trailing axis.
-        assert!(visual.debug_bounds("sidebar-filter-button").is_none());
+        assert!(search.right() <= filter.left());
+        assert!(filter.right() <= new.left());
+        // The Bots heading action shares the options button's trailing axis.
         let mono = visual.debug_bounds("sidebar-mono-button").unwrap();
-        assert!((options.center().x - mono.center().x).abs() <= px(1.));
+        assert!(
+            (options.center().x - mono.center().x).abs() <= px(1.),
+            "sidebar options {options:?} align with the Bots heading action {mono:?}"
+        );
     }
 
     #[gpui::test]

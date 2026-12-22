@@ -148,6 +148,23 @@ impl Render for CategoryEditor {
 }
 
 impl Monos {
+    /// Creates a Bot in `category` from that section's trailing add action.
+    pub(super) fn create_in_category(
+        &mut self,
+        category: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.roster.create(Vec::new()).id.clone();
+        if let Some(mono) = self.roster.get_mut(&id) {
+            mono.category = Some(category.to_owned());
+        }
+        self.save(cx);
+        self.open(&id, window, cx);
+        self.settings = Some(SettingsSection::General);
+        window.focus(&self.settings_focus, cx);
+        self.changed(cx);
+    }
     pub(super) fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(mono) = self.roster.get_mut(id) else {
             return;

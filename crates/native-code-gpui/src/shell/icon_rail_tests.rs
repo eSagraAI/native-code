@@ -52,6 +52,9 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
         "icon-rail-artifacts",
         "icon-rail-automations",
         "icon-rail-marketplace",
+        "icon-rail-usage",
+        "icon-rail-settings",
+        "icon-rail-profile",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
@@ -61,6 +64,18 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
     // The rail is the narrow strip left of the secondary column.
     let rail = visual.debug_bounds("icon-rail").unwrap();
     assert_eq!(rail.size.width, px(super::icon_rail::ICON_RAIL_WIDTH));
+    let usage = visual.debug_bounds("icon-rail-usage").unwrap();
+    let settings = visual.debug_bounds("icon-rail-settings").unwrap();
+    let profile = visual.debug_bounds("icon-rail-profile").unwrap();
+    assert!(usage.bottom() <= settings.top());
+    assert!(settings.bottom() <= profile.top());
+    assert!(profile.bottom() <= rail.bottom());
+    for control in [usage, settings, profile] {
+        assert!(
+            (control.center().x - rail.center().x).abs() <= px(1.),
+            "rail foot control is centered: {control:?} vs {rail:?}"
+        );
+    }
     let column = visual.debug_bounds("sidebar-frame").unwrap();
     assert!(rail.right() <= column.left());
     // The classic layout keeps its original project rail instead.
@@ -85,8 +100,8 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
         .unwrap();
     visual.run_until_parked();
     assert!(visual.debug_bounds("icon-rail").is_some());
-    // Settings has a single entry: the secondary column's footer row.
-    assert!(visual.debug_bounds("icon-rail-settings").is_none());
+    // Settings lives at the rail's foot; the secondary column keeps its footer entry.
+    assert!(visual.debug_bounds("icon-rail-settings").is_some());
     assert!(visual.debug_bounds("sidebar-settings").is_some());
 }
 
@@ -415,4 +430,31 @@ fn column_search_field_filters_bots_not_project_threads(cx: &mut TestAppContext)
             assert!(ids.contains(&planner));
         })
         .unwrap();
+}
+
+#[test]
+fn rail_usage_rings_clamp_today_and_week_shares() {
+    use native_code_core::usage_ledger::{UsageSummary, UsageTotals};
+    let summary = |turns: u64| UsageSummary {
+        totals: UsageTotals {
+            turns,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let usage = super::icon_rail::rail_usage_from(&summary(3), &summary(10), &summary(40));
+    assert_eq!(
+        (usage.today_turns, usage.week_turns, usage.month_turns),
+        (3, 10, 40)
+    );
+    assert!((usage.session - 0.3).abs() < 1e-6);
+    assert!((usage.weekly - 0.25).abs() < 1e-6);
+
+    let saturated = super::icon_rail::rail_usage_from(&summary(9), &summary(4), &summary(4));
+    assert_eq!(saturated.session, 1.);
+    assert_eq!(saturated.weekly, 1.);
+
+    let empty = super::icon_rail::rail_usage_from(&summary(0), &summary(0), &summary(0));
+    assert_eq!(empty.session, 0.);
+    assert_eq!(empty.weekly, 0.);
 }

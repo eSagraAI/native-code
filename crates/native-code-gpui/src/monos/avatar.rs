@@ -31,19 +31,22 @@
 //! not ported.
 
 use gpui::{
-    AnyElement, App, Bounds, Global, Hsla, Pixels, RenderImage, SharedString, TransformationMatrix,
-    Window, canvas, point, prelude::*, px, radians, rgb, size,
+    AnyElement, App, Bounds, Corners, Global, Hsla, Pixels, RenderImage, SharedString,
+    TransformationMatrix, Window, canvas, div, point, prelude::*, px, radians, rgb, size,
 };
 use native_code_core::bloub::{
     BloubAvatar, DotRender, Expression, EyeCfg, FlatState, HeadGaze, NOTIF_BLUE, NotifBadge,
     PlushCharacterId, PlushState, Pose, ShapeId, Silhouette, apply_tint, asleep_face, blink_scale,
     capsule_path, closed_path, default_bloub_avatar, eye_poses, eye_visibility, failed_face,
-    failed_shake, flat_state_for_status, liveliness, plush_state_for_status, pop_curve,
-    resolve_bloub_avatar, sleep_zs, thinking_dots, tint_ramp,
+    failed_shake, liveliness, pop_curve, resolve_bloub_avatar, sleep_zs, thinking_dots, tint_ramp,
 };
 use native_code_core::project_appearance::bot_color;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::bloub_assets;
 
@@ -259,26 +262,6 @@ fn zs_svg(zs: &[native_code_core::bloub::SleepZ]) -> String {
 // Pose sampling on the shared pulse clock
 // ---------------------------------------------------------------------------
 
-/// The animation rate a state needs: smooth for continuous motion, half for
-/// small steps.
-fn rate_for_flat(state: FlatState) -> crate::pulse::Rate {
-    match state {
-        FlatState::Thinking | FlatState::Notify | FlatState::Alert | FlatState::Sleep => {
-            crate::pulse::Rate::Smooth
-        }
-        _ => crate::pulse::Rate::Half,
-    }
-}
-
-fn rate_for_plush(state: PlushState) -> crate::pulse::Rate {
-    match state {
-        PlushState::Thinking | PlushState::Notify | PlushState::Failed | PlushState::Asleep => {
-            crate::pulse::Rate::Smooth
-        }
-        _ => crate::pulse::Rate::Half,
-    }
-}
-
 /// A pose transform: offset in pixels, scale and rotation around `center`.
 struct PoseTransform {
     dx: f32,
@@ -310,20 +293,28 @@ impl PoseTransform {
     }
 
     /// The same pose scaled vertically around a line at `line_y` Bloub units
-    /// below center — used to blink the eyes around the eye line.
-    fn matrix_around_line(
+    /// below center — used to blink the eyes around the eye line. The eye
+    /// layer is translated by the cursor gaze offset (in pixels) and scaled
+    /// by the blink lid, keeping the cached resting sprite intact.
+    fn matrix_eyes(
         &self,
         center: gpui::Point<Pixels>,
         scale_factor: f32,
         line_y: f32,
         unit_px: f32,
-        sy: f32,
+        gaze: (f32, f32),
+        lid: f32,
     ) -> TransformationMatrix {
         let pivot = point(
             px(center.x.as_f32()),
             px(center.y.as_f32() + line_y * unit_px),
         );
-        let offset = point(px(self.dx), px(self.dy));
+        let sy = if lid < 0.999 {
+            blink_scale(lid.clamp(0., 1.))
+        } else {
+            1.0
+        };
+        let offset = point(px(self.dx + gaze.0), px(self.dy + gaze.1));
         TransformationMatrix::unit()
             .translate(pivot.scale(scale_factor) + offset.scale(scale_factor))
             .rotate(radians(self.rot))
@@ -352,11 +343,404 @@ fn idle_transform(t: f32, phase: f32, side: f32) -> (PoseTransform, f32) {
 }
 
 // ---------------------------------------------------------------------------
-// Flat avatar painting
+// Live avatar states: deterministic motion, cursor gaze and transitions
 // ---------------------------------------------------------------------------
 
-/// Paint a flat Bloub avatar: vector contour body, projected capsule eyes,
-/// state dots and the notification badge, posed on the shared pulse clock.
+/// The live animation state a Bot is in. Coarser than Bloub's flat/plush
+/// states: it carries the lifecycle meaning (a done or failed turn plays a
+/// short transition and settles back to idle) and decides whether the avatar
+/// needs the smooth 30fps or the quiet 15fps clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AvatarMotion {
+    Idle,
+    Thinking,
+    Working,
+    Waiting,
+    Blocked,
+    Error,
+    Done,
+    Unread,
+}
+
+impl AvatarMotion {
+    fn base_rate(self) -> crate::pulse::Rate {
+        match self {
+            Self::Idle | Self::Unread => crate::pulse::Rate::Half,
+            _ => crate::pulse::Rate::Smooth,
+        }
+    }
+    fn in_ring(self) -> bool {
+        matches!(
+            self,
+            Self::Thinking | Self::Working | Self::Waiting | Self::Blocked | Self::Unread
+        )
+    }
+}
+
+/// Maps the real Bot lifecycle status onto a live animation state.
+pub(crate) fn motion_for_status(status: &str) -> AvatarMotion {
+    match status {
+        "thinking" => AvatarMotion::Thinking,
+        "working" | "responding" | "streaming" => AvatarMotion::Working,
+        "waiting" | "needs-you" => AvatarMotion::Waiting,
+        "blocked" => AvatarMotion::Blocked,
+        "error" | "failed" | "stopped" => AvatarMotion::Error,
+        "done" | "completed" => AvatarMotion::Done,
+        "unread" | "new" => AvatarMotion::Unread,
+        _ => AvatarMotion::Idle,
+    }
+}
+
+/// State -> animation plan, including the reduced-motion answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AvatarAnimation {
+    pub motion: AvatarMotion,
+    pub rate: crate::pulse::Rate,
+    pub animated: bool,
+}
+
+pub(crate) fn animation_for(status: &str, reduce_motion: bool) -> AvatarAnimation {
+    let motion = motion_for_status(status);
+    AvatarAnimation {
+        motion,
+        rate: motion.base_rate(),
+        animated: !reduce_motion,
+    }
+}
+
+/// Largest eye-layer travel as a fraction of the avatar's shorter side.
+pub(crate) const GAZE_MAX_FRACTION: f32 = 0.06;
+
+/// Deterministic eye-layer offset (in logical pixels) from the cursor's
+/// position and the avatar's geometry. Positive x looks right and positive y
+/// looks down; the vector is radially clamped inside the face, so a cursor
+/// far outside the window can never pull the eyes out of the body.
+pub(crate) fn gaze_offset(
+    cursor: Option<gpui::Point<Pixels>>,
+    bounds: Bounds<Pixels>,
+) -> (f32, f32) {
+    let Some(cursor) = cursor else {
+        return (0., 0.);
+    };
+    let side = bounds.size.width.as_f32().min(bounds.size.height.as_f32());
+    if side <= 0. || !side.is_finite() {
+        return (0., 0.);
+    }
+    let max = side * GAZE_MAX_FRACTION;
+    let center = bounds.center();
+    let nx = ((cursor.x - center.x).as_f32() / (side * 0.5)).clamp(-1., 1.);
+    let ny = ((cursor.y - center.y).as_f32() / (side * 0.5)).clamp(-1., 1.);
+    // Smoothstep keeps the sign and eases the eyes into the limited range.
+    let ease = |v: f32| v * v * v * (v * (v * 6. - 15.) + 10.);
+    let (mut dx, mut dy) = (ease(nx) * max, ease(ny) * max);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length > max && length > 0. {
+        dx *= max / length;
+        dy *= max / length;
+    }
+    (dx, dy)
+}
+
+/// Exponential smoothing toward `target`; `dt_secs` is the time since the
+/// previous sample. Never overshoots and preserves the direction of travel.
+pub(crate) fn smooth_gaze(current: (f32, f32), target: (f32, f32), dt_secs: f32) -> (f32, f32) {
+    if !dt_secs.is_finite() || dt_secs <= 0. {
+        return current;
+    }
+    let alpha = 1. - (-dt_secs.clamp(0., 0.25) / 0.085).exp();
+    (
+        current.0 + (target.0 - current.0) * alpha,
+        current.1 + (target.1 - current.1) * alpha,
+    )
+}
+
+/// How long a state-change or hover hop lasts, and how long the wink/alert
+/// expression holds before a finished or failed turn settles to idle.
+pub(crate) const HOP_SECS: f32 = 0.55;
+pub(crate) const TRANSITION_SECS: f32 = 1.2;
+
+/// A single eased hop envelope: zero at the start and end, peak around the
+/// first third, used for hover reactions and state-change bounces.
+pub(crate) fn hop_envelope(age: f32) -> f32 {
+    if !(0.0..HOP_SECS).contains(&age) {
+        return 0.;
+    }
+    let t = age / HOP_SECS;
+    1.8 * (std::f32::consts::PI * t).sin() * (1. - t)
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    1. - (1. - t).powi(3)
+}
+
+/// Bloub state shown for a lifecycle motion. `transition_age` is `Some`
+/// while a state change is still settling: Done winks and Error alerts during
+/// the window, then both ease back to the resting face.
+fn flat_state_for_motion(motion: AvatarMotion, transition_age: Option<f32>) -> FlatState {
+    match motion {
+        AvatarMotion::Idle | AvatarMotion::Unread => FlatState::Idle,
+        AvatarMotion::Thinking => FlatState::Thinking,
+        AvatarMotion::Working => FlatState::Wide,
+        AvatarMotion::Waiting => FlatState::Notify,
+        AvatarMotion::Blocked => FlatState::Alert,
+        AvatarMotion::Error => {
+            if transition_age.is_some_and(|age| age < TRANSITION_SECS) {
+                FlatState::Alert
+            } else {
+                FlatState::Idle
+            }
+        }
+        AvatarMotion::Done => {
+            if transition_age.is_some_and(|age| age < TRANSITION_SECS) {
+                FlatState::Wink
+            } else {
+                FlatState::Idle
+            }
+        }
+    }
+}
+
+fn plush_state_for_motion(motion: AvatarMotion, transition_age: Option<f32>) -> PlushState {
+    match motion {
+        AvatarMotion::Idle | AvatarMotion::Unread => PlushState::Idle,
+        AvatarMotion::Thinking | AvatarMotion::Working => PlushState::Thinking,
+        AvatarMotion::Waiting => PlushState::Notify,
+        AvatarMotion::Blocked => PlushState::Failed,
+        AvatarMotion::Error => {
+            if transition_age.is_some_and(|age| age < TRANSITION_SECS) {
+                PlushState::Failed
+            } else {
+                PlushState::Idle
+            }
+        }
+        AvatarMotion::Done => {
+            if transition_age.is_some_and(|age| age < TRANSITION_SECS) {
+                PlushState::Wink
+            } else {
+                PlushState::Idle
+            }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct HoverTrack {
+    since: Rc<Cell<Option<Instant>>>,
+}
+
+impl HoverTrack {
+    fn mark(&self, hovered: bool) {
+        if hovered {
+            self.since.set(Some(Instant::now()));
+        }
+    }
+    fn since(&self) -> Option<Instant> {
+        self.since.get()
+    }
+}
+
+struct AvatarMemory {
+    status: String,
+    previous: Option<AvatarMotion>,
+    changed_at: Instant,
+    gaze: (f32, f32),
+    gaze_at: Option<Instant>,
+}
+
+#[derive(Default)]
+struct AvatarLiveStates {
+    entries: HashMap<u64, AvatarMemory>,
+}
+impl Global for AvatarLiveStates {}
+
+fn live_key(name: &str, color: u32, bounds: Bounds<Pixels>) -> u64 {
+    let mut hash = DefaultHasher::new();
+    name.hash(&mut hash);
+    color.hash(&mut hash);
+    bounds.origin.x.as_f32().to_bits().hash(&mut hash);
+    bounds.origin.y.as_f32().to_bits().hash(&mut hash);
+    bounds.size.width.as_f32().to_bits().hash(&mut hash);
+    bounds.size.height.as_f32().to_bits().hash(&mut hash);
+    hash.finish()
+}
+
+struct LiveCtx {
+    motion: AvatarMotion,
+    animate: bool,
+    t: f32,
+    phase: f32,
+    transition_age: Option<f32>,
+    gaze: (f32, f32),
+    hover_age: Option<f32>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn live_context(
+    bounds: Bounds<Pixels>,
+    window: &Window,
+    cx: &mut App,
+    name: &str,
+    color: u32,
+    status: &str,
+    still: bool,
+    hover: Option<&HoverTrack>,
+    phase: f32,
+) -> LiveCtx {
+    let reduced = cx.reduce_motion();
+    let animation = animation_for(status, reduced);
+    let now = Instant::now();
+    let key = live_key(name, color, bounds);
+    let (transition_age, hover_age) = {
+        let store = cx.default_global::<AvatarLiveStates>();
+        if store.entries.len() > 512 {
+            store.entries.clear();
+        }
+        let entry = store.entries.entry(key).or_insert_with(|| AvatarMemory {
+            status: status.to_owned(),
+            previous: None,
+            changed_at: if matches!(animation.motion, AvatarMotion::Done | AvatarMotion::Error) {
+                now
+            } else {
+                now.checked_sub(std::time::Duration::from_secs(5))
+                    .unwrap_or(now)
+            },
+            gaze: (0., 0.),
+            gaze_at: None,
+        });
+        if entry.status != status {
+            entry.previous = Some(motion_for_status(&entry.status));
+            entry.status = status.to_owned();
+            entry.changed_at = now;
+        }
+        let age = now
+            .saturating_duration_since(entry.changed_at)
+            .as_secs_f32();
+        let transition_age = (age < TRANSITION_SECS
+            && (entry.previous.is_some()
+                || matches!(animation.motion, AvatarMotion::Done | AvatarMotion::Error)))
+        .then_some(age);
+        let hover_age = if reduced || still {
+            None
+        } else {
+            hover
+                .and_then(HoverTrack::since)
+                .map(|at| now.saturating_duration_since(at).as_secs_f32())
+                .filter(|age| *age < HOP_SECS)
+        };
+        (transition_age, hover_age)
+    };
+    let transitioning = transition_age.is_some_and(|age| age < HOP_SECS);
+    let rate =
+        if animation.rate == crate::pulse::Rate::Half && (transitioning || hover_age.is_some()) {
+            crate::pulse::Rate::Smooth
+        } else {
+            animation.rate
+        };
+    let active = window.is_window_active();
+    let animate = !still && !reduced && active && crate::pulse::request(rate, window, cx);
+    let t = if animate {
+        crate::pulse::elapsed(cx).as_secs_f32()
+    } else {
+        0.0
+    };
+    let target = if still || reduced || !animate {
+        (0., 0.)
+    } else {
+        let cursor = window.is_window_hovered().then(|| window.mouse_position());
+        gaze_offset(cursor, bounds)
+    };
+    let gaze = if target == (0., 0.) {
+        let store = cx.default_global::<AvatarLiveStates>();
+        if let Some(entry) = store.entries.get_mut(&key) {
+            entry.gaze = (0., 0.);
+            entry.gaze_at = None;
+        }
+        (0., 0.)
+    } else {
+        let store = cx.default_global::<AvatarLiveStates>();
+        let entry = store.entries.get_mut(&key).expect("live entry exists");
+        let dt = entry
+            .gaze_at
+            .map_or(0., |at| now.saturating_duration_since(at).as_secs_f32());
+        let next = if entry.gaze_at.is_none() {
+            target
+        } else {
+            smooth_gaze(entry.gaze, target, dt)
+        };
+        entry.gaze = next;
+        entry.gaze_at = Some(now);
+        next
+    };
+    LiveCtx {
+        motion: animation.motion,
+        animate,
+        t,
+        phase,
+        transition_age,
+        gaze,
+        hover_age,
+    }
+}
+
+/// Applies the active/hover hop and the extra working bounce to a pose
+/// transform, shared by both flat and plush avatars.
+fn apply_live_motion(transform: &mut PoseTransform, side: f32, live: &LiveCtx) {
+    if !live.animate {
+        return;
+    }
+    let hop = live
+        .transition_age
+        .map(hop_envelope)
+        .unwrap_or(0.)
+        .max(live.hover_age.map(hop_envelope).unwrap_or(0.));
+    if hop > 0. {
+        transform.dy -= side * 0.10 * hop;
+        transform.sy *= 1. + 0.04 * hop;
+        transform.sx *= 1. + 0.02 * hop;
+    }
+    if matches!(live.motion, AvatarMotion::Working | AvatarMotion::Thinking) {
+        let strength = live
+            .transition_age
+            .map_or(1., |age| ease_out_cubic((age / 0.28).min(1.)));
+        let wave = (live.t * 4.6 + live.phase).sin();
+        transform.dy -= side * 0.028 * strength * (0.5 + 0.5 * wave);
+        transform.rot += (0.025 * strength * (live.t * 3.1 + live.phase).sin()).to_radians();
+    }
+}
+
+/// Pulsing particles orbiting a working or unread mascot. Painted as small
+/// rounded quads around the body, so the cached SVG layers stay untouched.
+fn paint_live_ring(bounds: Bounds<Pixels>, window: &mut Window, live: &LiveCtx, color: Hsla) {
+    if !live.animate || !live.motion.in_ring() {
+        return;
+    }
+    let side = bounds.size.width.as_f32().min(bounds.size.height.as_f32());
+    if side <= 0. {
+        return;
+    }
+    let unread = live.motion == AvatarMotion::Unread;
+    let strength = if unread { 0.55 } else { 1.0 };
+    let center = bounds.center();
+    let radius = side * 0.45;
+    let speed = if unread { 0.35 } else { 0.95 };
+    for index in 0..6 {
+        let angle = live.t * speed + index as f32 * std::f32::consts::TAU / 6. + live.phase;
+        let pulse = 0.5 + 0.5 * (live.t * 3.2 + index as f32 * 1.3 + live.phase).sin();
+        let dot = (side * (0.032 + 0.014 * pulse)).max(1.2);
+        let x = center.x.as_f32() + radius * angle.cos() - dot / 2.;
+        let y = center.y.as_f32() + radius * angle.sin() - dot / 2.;
+        let alpha = (0.16 + 0.32 * pulse) * strength;
+        window.paint_quad(
+            gpui::fill(
+                Bounds::new(point(px(x), px(y)), size(px(dot), px(dot))),
+                color.opacity(alpha),
+            )
+            .corner_radii(Corners::all(px(dot / 2.))),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_flat(
     bounds: Bounds<Pixels>,
@@ -364,24 +748,13 @@ fn paint_flat(
     cx: &mut App,
     shape: ShapeId,
     color: u32,
-    status: &str,
-    still: bool,
     expression: &Expression,
+    live: &LiveCtx,
 ) {
-    let state = flat_state_for_status(status);
-    let rate = rate_for_flat(state);
-    let animate = !still && crate::pulse::request(rate, window, cx);
-    let t = if animate {
-        crate::pulse::elapsed(cx).as_secs_f32()
-    } else {
-        0.0
-    };
-    let phase = shape
-        .id()
-        .encode_utf16()
-        .fold(0u32, |h, c| h.wrapping_mul(131).wrapping_add(u32::from(c))) as f32
-        / u32::MAX as f32
-        * std::f32::consts::TAU;
+    let state = flat_state_for_motion(live.motion, live.transition_age);
+    let animate = live.animate;
+    let t = live.t;
+    let phase = live.phase;
     let side = bounds.size.width.as_f32();
 
     // Sample the state pose. States with `base_body` keep the selected shape;
@@ -397,8 +770,9 @@ fn paint_flat(
     }
 
     // Pose transform: idle liveliness for resting states, state-specific
-    // motion otherwise.
-    let (transform, lid) = match state {
+    // motion otherwise; the live layer adds working bounce, hover and state
+    // transition hops on top.
+    let (mut transform, lid) = match state {
         FlatState::Idle => idle_transform(t, phase, side),
         FlatState::Wink | FlatState::Wide => {
             let (mut tr, lid) = idle_transform(t, phase, side);
@@ -424,6 +798,8 @@ fn paint_flat(
         FlatState::Exclaim => (PoseTransform::resting(), 1.0),
         FlatState::Sleep => (PoseTransform::resting(), 1.0),
     };
+    apply_live_motion(&mut transform, side, live);
+    let lid = if animate { lid } else { 1.0 };
 
     let center = bounds.center();
     let scale_factor = window.scale_factor();
@@ -437,6 +813,7 @@ fn paint_flat(
     })
     .into();
     let ink: Hsla = rgb(INK).into();
+    paint_live_ring(bounds, window, live, body_color);
 
     // Body (skip when the state hides it behind dots, e.g. thinking's side
     // dots still show the middle dot as the body).
@@ -472,7 +849,8 @@ fn paint_flat(
         );
     }
 
-    // Eyes, blinking around the eye line.
+    // Eyes: the resting SVG layer stays cached; blink and cursor gaze act
+    // through its transformation matrix around the eye line.
     if pose.eye_alpha > 0.01 {
         let (svg, line_y) = eyes_svg(
             &pose,
@@ -481,7 +859,7 @@ fn paint_flat(
                 pitch: 0.0,
                 roll: 0.0,
             },
-            lid,
+            1.0,
         );
         if !svg.is_empty() {
             let key = SharedString::from(format!(
@@ -494,7 +872,7 @@ fn paint_flat(
                 bounds,
                 key,
                 Some(svg.as_bytes()),
-                transform.matrix_around_line(center, scale_factor, line_y, unit_px, 1.0),
+                transform.matrix_eyes(center, scale_factor, line_y, unit_px, live.gaze, lid),
                 ink.opacity(pose.eye_alpha),
                 cx,
             );
@@ -571,19 +949,13 @@ fn paint_plush(
     cx: &mut App,
     character: PlushCharacterId,
     color: u32,
-    status: &str,
-    still: bool,
     expression: &Expression,
+    live: &LiveCtx,
 ) {
     let cat = character.character();
-    let state = plush_state_for_status(status);
-    let rate = rate_for_plush(state);
-    let animate = !still && crate::pulse::request(rate, window, cx);
-    let t = if animate {
-        crate::pulse::elapsed(cx).as_secs_f32()
-    } else {
-        0.0
-    };
+    let state = plush_state_for_motion(live.motion, live.transition_age);
+    let animate = live.animate;
+    let t = live.t;
     let phase = cat
         .id
         .encode_utf16()
@@ -662,7 +1034,7 @@ fn paint_plush(
     };
 
     // Pose transform.
-    let (transform, lid) = match state {
+    let (mut transform, lid) = match state {
         PlushState::Failed => (
             PoseTransform {
                 rot: 0.04 * (t * 8.0 + phase).sin(),
@@ -687,11 +1059,14 @@ fn paint_plush(
         }
         _ => idle_transform(t, phase, side),
     };
+    apply_live_motion(&mut transform, side, live);
+    let lid = if animate { lid } else { 1.0 };
 
     let center = bounds.center();
     let scale_factor = window.scale_factor();
     let unit_px = side / (VIEWBOX_HALF * 2.0);
     let ink: Hsla = rgb(INK).into();
+    paint_live_ring(bounds, window, live, rgb(tint).into());
 
     // Body: the tinted WebP texture. paint_image has no transform matrix, so
     // the pose is applied through the image bounds (offset + breath scale).
@@ -753,14 +1128,23 @@ fn paint_plush(
         notif: None,
         dots_behind: false,
     };
-    let (svg, line_y) = eyes_svg(&pose, gaze_offset, lid);
+    let _ = gaze_offset;
+    let (svg, line_y) = eyes_svg(
+        &pose,
+        HeadGaze {
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+        },
+        1.0,
+    );
     if !svg.is_empty() {
         let key = SharedString::from(format!("bloub/plush/{}/{}/eyes", cat.id, state.id()));
         let _ = window.paint_svg(
             bounds,
             key,
             Some(svg.as_bytes()),
-            transform.matrix_around_line(center, scale_factor, line_y, unit_px, 1.0),
+            transform.matrix_eyes(center, scale_factor, line_y, unit_px, live.gaze, lid),
             ink,
             cx,
         );
@@ -863,6 +1247,34 @@ fn expression_from_pose(pose: &Pose, id: &'static str) -> Expression {
 /// [`native_code_core::project_appearance::split_mascot_expression`]) picks
 /// the resting face, and an unknown name gets a deterministic plush character
 /// from [`default_bloub_avatar`].
+#[allow(clippy::too_many_arguments)]
+fn paint_inner(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+    name: &str,
+    color: u32,
+    status: &str,
+    still: bool,
+    expression: &Expression,
+    hover: Option<&HoverTrack>,
+) {
+    let avatar = resolve_bloub_avatar(name).unwrap_or_else(|| default_bloub_avatar(name));
+    // Desynchronizes a row of mascots so they never bob in lockstep.
+    let phase = name
+        .encode_utf16()
+        .fold(0u32, |h, c| h.wrapping_mul(131).wrapping_add(u32::from(c))) as f32
+        / u32::MAX as f32
+        * std::f32::consts::TAU;
+    let live = live_context(bounds, window, cx, name, color, status, still, hover, phase);
+    match avatar {
+        BloubAvatar::Flat(shape) => paint_flat(bounds, window, cx, shape, color, expression, &live),
+        BloubAvatar::Plush(character) => {
+            paint_plush(bounds, window, cx, character, color, expression, &live)
+        }
+    }
+}
+
 pub(crate) fn paint(
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -874,64 +1286,85 @@ pub(crate) fn paint(
 ) {
     let (avatar_id, expression_id) =
         native_code_core::project_appearance::split_mascot_expression(name);
-    let avatar = resolve_bloub_avatar(avatar_id).unwrap_or_else(|| default_bloub_avatar(avatar_id));
     let expression = expression_id
         .and_then(native_code_core::bloub::ExpressionId::from_id)
         .unwrap_or(native_code_core::bloub::ExpressionId::Neutral)
         .expression();
-    match avatar {
-        BloubAvatar::Flat(shape) => {
-            paint_flat(bounds, window, cx, shape, color, status, still, &expression)
-        }
-        BloubAvatar::Plush(character) => paint_plush(
-            bounds,
-            window,
-            cx,
-            character,
-            color,
-            status,
-            still,
-            &expression,
-        ),
-    }
+    paint_inner(
+        bounds,
+        window,
+        cx,
+        avatar_id,
+        color,
+        status,
+        still,
+        &expression,
+        None,
+    );
 }
 
-/// Paints one avatar with a chosen resting `expression` (used by the
-/// appearance picker's preview).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn paint_with_expression(
-    bounds: Bounds<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-    name: &str,
+fn avatar_element(
+    name: String,
     color: u32,
-    status: &str,
+    status: String,
+    side: f32,
     still: bool,
-    expression: &Expression,
-) {
-    let avatar = resolve_bloub_avatar(name).unwrap_or_else(|| default_bloub_avatar(name));
-    match avatar {
-        BloubAvatar::Flat(shape) => {
-            paint_flat(bounds, window, cx, shape, color, status, still, expression)
-        }
-        BloubAvatar::Plush(character) => paint_plush(
-            bounds, window, cx, character, color, status, still, expression,
-        ),
-    }
+    expression: Option<Expression>,
+) -> AnyElement {
+    let hover = HoverTrack::default();
+    let paint_hover = hover.clone();
+    let listener_hover = hover.clone();
+    div()
+        .id(format!("mono-avatar-{name}-{color}-{}", side as u32))
+        .size(px(side))
+        .flex_shrink_0()
+        .on_hover(move |hovered, window, _| {
+            listener_hover.mark(*hovered);
+            window.refresh();
+        })
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| match expression {
+                    Some(expression) => paint_inner(
+                        bounds,
+                        window,
+                        cx,
+                        &name,
+                        color,
+                        &status,
+                        still,
+                        &expression,
+                        Some(&paint_hover),
+                    ),
+                    None => {
+                        let (avatar_id, expression_id) =
+                            native_code_core::project_appearance::split_mascot_expression(&name);
+                        let expression = expression_id
+                            .and_then(native_code_core::bloub::ExpressionId::from_id)
+                            .unwrap_or(native_code_core::bloub::ExpressionId::Neutral)
+                            .expression();
+                        paint_inner(
+                            bounds,
+                            window,
+                            cx,
+                            avatar_id,
+                            color,
+                            &status,
+                            still,
+                            &expression,
+                            Some(&paint_hover),
+                        );
+                    }
+                },
+            )
+            .size(px(side)),
+        )
+        .into_any_element()
 }
 
 pub(crate) fn avatar(name: &str, color: u32, status: &str, side: f32, still: bool) -> AnyElement {
-    let name = name.to_string();
-    let status = status.to_string();
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, cx| {
-            paint(bounds, window, cx, &name, color, &status, still);
-        },
-    )
-    .size(px(side))
-    .flex_shrink_0()
-    .into_any_element()
+    avatar_element(name.to_owned(), color, status.to_owned(), side, still, None)
 }
 
 /// An avatar element with a chosen resting expression, for the picker preview.
@@ -943,26 +1376,14 @@ pub(crate) fn avatar_with_expression(
     still: bool,
     expression: Expression,
 ) -> AnyElement {
-    let name = name.to_string();
-    let status = status.to_string();
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, cx| {
-            paint_with_expression(
-                bounds,
-                window,
-                cx,
-                &name,
-                color,
-                &status,
-                still,
-                &expression,
-            );
-        },
+    avatar_element(
+        name.to_owned(),
+        color,
+        status.to_owned(),
+        side,
+        still,
+        Some(expression),
     )
-    .size(px(side))
-    .flex_shrink_0()
-    .into_any_element()
 }
 
 // ---------------------------------------------------------------------------
@@ -1271,5 +1692,139 @@ mod tests {
         assert_eq!(plush_state_for_status("thinking"), PlushState::Thinking);
         assert_eq!(plush_state_for_status("blocked"), PlushState::Failed);
         assert_eq!(plush_state_for_status("done"), PlushState::Wink);
+    }
+
+    #[test]
+    fn live_motion_mapping_and_rates_follow_the_real_states() {
+        use crate::pulse::Rate;
+        for (status, motion, rate) in [
+            ("idle", AvatarMotion::Idle, Rate::Half),
+            ("thinking", AvatarMotion::Thinking, Rate::Smooth),
+            ("working", AvatarMotion::Working, Rate::Smooth),
+            ("responding", AvatarMotion::Working, Rate::Smooth),
+            ("waiting", AvatarMotion::Waiting, Rate::Smooth),
+            ("needs-you", AvatarMotion::Waiting, Rate::Smooth),
+            ("blocked", AvatarMotion::Blocked, Rate::Smooth),
+            ("error", AvatarMotion::Error, Rate::Smooth),
+            ("stopped", AvatarMotion::Error, Rate::Smooth),
+            ("done", AvatarMotion::Done, Rate::Smooth),
+            ("unread", AvatarMotion::Unread, Rate::Half),
+        ] {
+            let animation = animation_for(status, false);
+            assert_eq!(animation.motion, motion, "{status}");
+            assert_eq!(animation.rate, rate, "{status}");
+            assert!(
+                animation.animated,
+                "{status} animates without reduced motion"
+            );
+        }
+        // Reduced motion parks every state on its static pose.
+        for status in ["idle", "working", "error", "done"] {
+            let animation = animation_for(status, true);
+            assert!(!animation.animated, "reduced motion pauses {status}");
+            assert_eq!(animation.motion, motion_for_status(status));
+        }
+    }
+
+    #[test]
+    fn gaze_offset_follows_the_cursor_sign_and_stays_inside_the_face() {
+        let bounds = Bounds::new(point(px(100.), px(100.)), size(px(64.), px(64.)));
+        let center = bounds.center();
+        assert_eq!(gaze_offset(None, bounds), (0., 0.));
+        assert_eq!(gaze_offset(Some(center), bounds), (0., 0.));
+
+        let (right, _) = gaze_offset(Some(center + point(px(40.), px(0.))), bounds);
+        let (left, _) = gaze_offset(Some(center - point(px(40.), px(0.))), bounds);
+        let (_, down) = gaze_offset(Some(center + point(px(0.), px(40.))), bounds);
+        let (_, up) = gaze_offset(Some(center - point(px(0.), px(40.))), bounds);
+        assert!(right > 0. && left < 0. && right.abs() == left.abs());
+        assert!(down > 0. && up < 0. && down.abs() == up.abs());
+
+        let max = 64. * GAZE_MAX_FRACTION;
+        // Far outside the window still saturates, never leaving the body.
+        for cursor in [
+            center + point(px(4000.), px(4000.)),
+            center - point(px(4000.), px(0.)),
+            center + point(px(-3000.), px(2500.)),
+        ] {
+            let (dx, dy) = gaze_offset(Some(cursor), bounds);
+            assert!((dx * dx + dy * dy).sqrt() <= max + 1e-4);
+        }
+        // A small movement inside the face stays strictly under the clamp.
+        let (near, _) = gaze_offset(Some(center + point(px(4.), px(0.))), bounds);
+        assert!(near > 0. && near < right);
+    }
+
+    #[test]
+    fn gaze_smoothing_eases_without_overshooting() {
+        assert_eq!(smooth_gaze((0., 0.), (4., -2.), 0.), (0., 0.));
+        let step = smooth_gaze((0., 0.), (4., -2.), 0.033);
+        assert!(step.0 > 0. && step.0 < 4.);
+        assert!(step.1 < 0. && step.1 > -2.);
+        let settled = smooth_gaze((0., 0.), (4., -2.), 10.);
+        assert!(
+            (settled.0 - 4.).abs() < 0.3 && (settled.1 + 2.).abs() < 0.15,
+            "long frames ease most of the way: {settled:?}"
+        );
+    }
+
+    #[test]
+    fn state_transitions_bounce_and_settle_back_to_idle() {
+        // A done turn winks briefly, then settles on the neutral face.
+        assert_eq!(
+            flat_state_for_motion(AvatarMotion::Done, Some(0.1)),
+            FlatState::Wink
+        );
+        assert_eq!(
+            flat_state_for_motion(AvatarMotion::Done, Some(TRANSITION_SECS + 0.1)),
+            FlatState::Idle
+        );
+        // An error/stopped turn alerts briefly, then settles too.
+        assert_eq!(
+            flat_state_for_motion(AvatarMotion::Error, Some(0.1)),
+            FlatState::Alert
+        );
+        assert_eq!(
+            flat_state_for_motion(AvatarMotion::Error, Some(TRANSITION_SECS + 0.1)),
+            FlatState::Idle
+        );
+        // A usage-limit block stays visibly alert until it clears.
+        assert_eq!(
+            flat_state_for_motion(AvatarMotion::Blocked, None),
+            FlatState::Alert
+        );
+        assert_eq!(
+            plush_state_for_motion(AvatarMotion::Done, Some(0.1)),
+            PlushState::Wink
+        );
+        assert_eq!(
+            plush_state_for_motion(AvatarMotion::Error, Some(TRANSITION_SECS + 0.1)),
+            PlushState::Idle
+        );
+
+        // The hop starts and ends at rest with its peak in between.
+        assert_eq!(hop_envelope(0.), 0.);
+        assert_eq!(hop_envelope(HOP_SECS), 0.);
+        let peak = (0..=55)
+            .map(|step| hop_envelope(step as f32 * 0.01))
+            .fold(0.0f32, f32::max);
+        assert!(peak > 0.5, "the hop is visible: {peak}");
+        assert!(hop_envelope(HOP_SECS + 0.2) == 0.);
+    }
+
+    #[test]
+    fn working_state_uses_attentive_body_and_pulses_the_ring_while_idle_does_not() {
+        assert!(AvatarMotion::Working.in_ring());
+        assert!(AvatarMotion::Thinking.in_ring());
+        assert!(AvatarMotion::Unread.in_ring());
+        assert!(!AvatarMotion::Idle.in_ring());
+        assert!(!AvatarMotion::Done.in_ring());
+        // Working keeps the chosen body with the wide/attentive face instead
+        // of replacing the mascot with Bloub's thinking dots.
+        assert_eq!(
+            flat_state_for_motion(AvatarMotion::Working, None),
+            FlatState::Wide
+        );
+        assert!(FlatState::Wide.base_body());
     }
 }

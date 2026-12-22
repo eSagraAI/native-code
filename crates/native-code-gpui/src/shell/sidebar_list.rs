@@ -598,33 +598,32 @@ impl Shell {
         cx.notify();
     }
 
-    /// The unified column's header: the filter field, the New thread button
-    /// and Sidebar options on one row, the All / Unread tabs below. The
-    /// app's destinations themselves live in the icon rail.
+    /// The unified column's header: a rounded search pill with the filter
+    /// and New thread actions beside it, then the All / Unread underline
+    /// tabs with the sidebar options on their trailing edge. The app's
+    /// destinations themselves live in the icon rail.
     pub(super) fn unified_sidebar_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex_shrink_0()
-            // px_3 like the header this replaces: Sidebar options stays on
-            // the section rows' trailing axis (their buttons overhang by
-            // 3-5px), which the layout tests assert.
-            .px_3()
-            .pt(px(6.))
+            .px(px(10.))
+            .pt(px(8.))
             .pb(px(2.))
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(2.))
             .child(
                 div()
-                    .h(px(28.))
+                    .h(px(32.))
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_1p5()
                     .when(self.workspace.sidebar_search_visible, |d| {
                         d.child(self.unified_search_field(cx))
                     })
                     .when(!self.workspace.sidebar_search_visible, |d| {
                         d.child(div().flex_1())
                     })
+                    .child(self.sidebar_filter_button(cx))
                     .child(
                         div()
                             .id("sidebar-new-button")
@@ -632,26 +631,23 @@ impl Shell {
                             .role(Role::Button)
                             .aria_label("New thread")
                             .group("sidebar-new-button")
-                            .h(px(28.))
-                            .px_2()
+                            .size(px(28.))
                             .flex_shrink_0()
-                            .rounded_md()
+                            .rounded_full()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .justify_center()
                             .cursor_pointer()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
+                            .bg(content(0.05))
                             .text_color(content(0.7))
-                            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                            .hover(|s| s.bg(content(0.12)).text_color(content(1.)))
                             .child(
-                                icon("square-plus", 13.)
-                                    .text_color(content(0.5))
+                                icon("plus", 15.)
+                                    .text_color(content(0.6))
                                     .group_hover("sidebar-new-button", |s| {
                                         s.text_color(content(1.))
                                     }),
                             )
-                            .child("New")
                             .tooltip(move |_, cx| {
                                 cx.new(|_| {
                                     super::icon_rail::RailTooltip(format!("New thread ({MOD}T"))
@@ -659,25 +655,6 @@ impl Shell {
                                 .into()
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
-                    )
-                    .child(
-                        icon_button("sidebar-options", "Sidebar options", "more-horizontal")
-                            .debug_selector(|| "sidebar-options".into())
-                            .aria_expanded(self.menu_open(&MenuTarget::SidebarOptions))
-                            .relative()
-                            .child(self.sidebar_options_anchor.probe())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.menu_open(&MenuTarget::SidebarOptions) {
-                                    this.close_menu(cx);
-                                } else {
-                                    this.open_menu(
-                                        MenuTarget::SidebarOptions,
-                                        Anchor::Slot(this.sidebar_options_anchor.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })),
                     ),
             )
             .child(self.unified_sidebar_tabs(cx))
@@ -693,21 +670,22 @@ impl Shell {
             .id("sidebar-search-input")
             .debug_selector(|| "sidebar-search-input".into())
             .relative()
-            .h(px(28.))
+            .h(px(30.))
             .flex_1()
             .min_w_0()
-            .pl(px(26.))
+            .pl(px(28.))
             .pr_2()
             .flex()
             .items_center()
-            .rounded_md()
+            .rounded_full()
+            .bg(content(0.05))
             .border_1()
-            .border_color(content(0.08))
+            .border_color(content(0.06))
             .child(
-                icon("search", 12.)
+                icon("search", 13.)
                     .absolute()
-                    .left_2()
-                    .top_2()
+                    .left(px(9.))
+                    .top(px(8.))
                     .text_color(content(0.5)),
             )
             .child(self.classic_session_search.clone())
@@ -723,79 +701,107 @@ impl Shell {
             .into_any()
     }
 
-    /// The All / Unread tabs. Unread narrows the column to threads whose
-    /// last turn finished unseen and Bots with unseen replies; the badge
-    /// counts them across every visible project.
+    /// The All / Unread tabs: active snaps to a thin white underline instead
+    /// of a filled pill, with the sidebar options on the trailing edge.
+    /// Unread narrows the column to threads whose last turn finished unseen
+    /// and Bots with unseen replies; the badge counts them across every
+    /// visible project.
     fn unified_sidebar_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let unread_only = self.workspace.sidebar_unread_only;
         let count = self.sidebar_unread_count(cx);
+        let tab = |id: &'static str, label: &'static str, active: bool, badge: Option<usize>| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(active)
+                .cursor_pointer()
+                .relative()
+                .h(px(30.))
+                .px_1()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(13.))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(content(if active { 1. } else { 0.45 }))
+                .hover(|s| s.text_color(content(0.9)))
+                .child(label)
+                .when_some(badge, |d, count| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "sidebar-unread-count".into())
+                            .min_w(px(16.))
+                            .h(px(16.))
+                            .px(px(4.))
+                            .rounded_full()
+                            .bg(content(0.1))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.65))
+                            .child(count.to_string()),
+                    )
+                })
+                .when(active, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_1()
+                            .right_1()
+                            .bottom(px(2.))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(content(0.95)),
+                    )
+                })
+        };
         div()
-            .h(px(24.))
+            .h(px(30.))
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(14.))
+            .pl(px(4.))
             .child(
-                div()
-                    .id("sidebar-tab-all")
-                    .debug_selector(|| "sidebar-tab-all".into())
-                    .role(Role::Tab)
-                    .aria_label("All")
-                    .aria_selected(!unread_only)
-                    .cursor_pointer()
-                    .h(px(24.))
-                    .px_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(if unread_only { 0.5 } else { 1. }))
-                    .when(!unread_only, |d| d.bg(content(0.1)))
-                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                    .child("All")
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.set_sidebar_unread_only(false, cx)),
-                    ),
+                tab("sidebar-tab-all", "All", !unread_only, None).on_click(
+                    cx.listener(|this, _, _, cx| this.set_sidebar_unread_only(false, cx)),
+                ),
             )
             .child(
-                div()
-                    .id("sidebar-tab-unread")
-                    .debug_selector(|| "sidebar-tab-unread".into())
-                    .role(Role::Tab)
-                    .aria_label("Unread")
-                    .aria_selected(unread_only)
-                    .cursor_pointer()
-                    .h(px(24.))
-                    .px_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(if unread_only { 1. } else { 0.5 }))
-                    .when(unread_only, |d| d.bg(content(0.1)))
-                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                    .child("Unread")
-                    .when(count > 0, |d| {
-                        d.child(
-                            div()
-                                .debug_selector(|| "sidebar-unread-count".into())
-                                .min_w(px(16.))
-                                .h(px(16.))
-                                .px(px(4.))
-                                .rounded_full()
-                                .bg(content(0.12))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(content(0.7))
-                                .child(count.to_string()),
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.set_sidebar_unread_only(true, cx))),
+                tab(
+                    "sidebar-tab-unread",
+                    "Unread",
+                    unread_only,
+                    (count > 0).then_some(count),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.set_sidebar_unread_only(true, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                icon_button("sidebar-options", "Sidebar options", "sliders")
+                    .debug_selector(|| "sidebar-options".into())
+                    .aria_expanded(self.menu_open(&MenuTarget::SidebarOptions))
+                    .relative()
+                    .child(self.sidebar_options_anchor.probe())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.menu_open(&MenuTarget::SidebarOptions) {
+                            this.close_menu(cx);
+                        } else {
+                            this.open_menu(
+                                MenuTarget::SidebarOptions,
+                                Anchor::Slot(this.sidebar_options_anchor.clone()),
+                                window,
+                                cx,
+                            );
+                        }
+                    })),
             )
             .into_any_element()
     }
@@ -836,20 +842,36 @@ impl Shell {
                 .justify_center()
                 .hover(|s| s.bg(content(0.1)))
                 .child(
-                    icon("filter", 12.)
+                    icon("sliders", 14.)
                         .text_color(content(if active { 1. } else { 0.5 }))
                         .group_hover("classic-filter", |s| s.text_color(content(1.))),
                 )
         } else {
-            icon_button("filter-sessions", "Filter sessions", "filter")
+            div()
+                .id("filter-sessions")
+                .debug_selector(|| "sidebar-filter-button".into())
+                .role(Role::Button)
+                .aria_label("Filter sessions")
+                .aria_expanded(active)
+                .group("sidebar-filter-button")
+                .cursor_pointer()
+                .size(px(28.))
+                .flex_shrink_0()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(content(if active { 0.12 } else { 0.05 }))
+                .hover(|s| s.bg(content(0.12)))
+                .child(
+                    icon("sliders", 15.)
+                        .text_color(content(if active { 1. } else { 0.55 }))
+                        .group_hover("sidebar-filter-button", |s| s.text_color(content(1.))),
+                )
         };
         button
             .debug_selector(|| "sidebar-filter-button".into())
-            .mr(px(if self.workspace.classic_layout {
-                0.
-            } else {
-                -5.
-            }))
+            .mr(px(0.))
             .when(active, |d| d.bg(content(0.1)))
             .relative()
             .child(self.filter_anchor.probe())
@@ -869,9 +891,10 @@ impl Shell {
 }
 
 impl Shell {
-    /// The unified sidebar's Bots heading: collapse toggle, count and the
-    /// New bot action on the section rows' trailing axis. The roster itself
-    /// is global; project assignment stays internal Bot data.
+    /// The unified sidebar's Bots section header: a folder-marked heading
+    /// with the collapse toggle, count and New bot action. When expanded the
+    /// pinned Bot's hero card follows it, centred above the roster. The
+    /// roster itself is global; project assignment stays internal Bot data.
     fn sidebar_monos_heading(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let collapsed = self.workspace.sidebar_bots_collapsed;
         let count = self
@@ -887,66 +910,79 @@ impl Shell {
                     .count()
             })
             .unwrap_or(0);
-        div()
+        let header = div()
             .id("sidebar-bots-heading")
             .debug_selector(|| "sidebar-bots-heading".into())
+            .role(Role::Button)
+            .aria_label("Bots")
+            .aria_expanded(!collapsed)
+            .cursor_pointer()
+            .h(px(28.))
             .px_2()
-            .pb_px()
+            .mx_2()
+            .rounded_md()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(content(0.52))
+            .hover(|s| s.bg(content(0.04)).text_color(content(0.85)))
             .child(
-                div()
-                    .id("sidebar-bots-heading-row")
-                    .role(Role::Button)
-                    .aria_label("Bots")
-                    .aria_expanded(!collapsed)
-                    .cursor_pointer()
-                    .h(px(28.))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(0.5))
-                    .hover(|s| s.text_color(content(0.8)))
-                    .child(icon(
-                        if collapsed {
-                            "chevron-right"
-                        } else {
-                            "chevron-down"
-                        },
-                        14.,
-                    ))
-                    .child(div().flex_1().child("Bots"))
-                    .when(count > 0, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(content(0.35))
-                                .child(count.to_string()),
-                        )
-                        .child(
-                            icon_button("new-mono", "New bot", "plus")
-                                .debug_selector(|| "sidebar-mono-button".into())
-                                .size(px(20.))
-                                .mr(px(-3.))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(monos) = this.monos.clone() {
-                                        monos.update(cx, |monos, cx| monos.create(window, cx));
-                                    }
-                                })),
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.workspace.sidebar_bots_collapsed =
-                            !this.workspace.sidebar_bots_collapsed;
-                        this.persist(cx);
-                        cx.notify();
-                    })),
+                icon(
+                    if collapsed {
+                        "chevron-right"
+                    } else {
+                        "chevron-down"
+                    },
+                    12.,
+                )
+                .text_color(content(0.38)),
             )
-            .into_any()
+            .child(icon("folder-01", 13.).text_color(content(0.45)))
+            .child(div().flex_1().min_w_0().truncate().child("Bots"))
+            .when(count > 0, |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(content(0.35))
+                        .child(count.to_string()),
+                )
+            })
+            .when(count > 0, |d| {
+                d.child(
+                    icon_button("new-mono", "New bot", "plus")
+                        .debug_selector(|| "sidebar-mono-button".into())
+                        .group("sidebar-mono-add")
+                        .size(px(22.))
+                        .mr(px(-5.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(monos) = this.monos.clone() {
+                                monos.update(cx, |monos, cx| monos.create(window, cx));
+                            }
+                        })),
+                )
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.workspace.sidebar_bots_collapsed = !this.workspace.sidebar_bots_collapsed;
+                this.persist(cx);
+                cx.notify();
+            }));
+        let hero = if collapsed {
+            None
+        } else {
+            let query = self.query.trim().to_lowercase();
+            let unread_only = self.workspace.sidebar_unread_only;
+            self.monos.clone().and_then(|monos| {
+                monos.update(cx, |monos, cx| {
+                    monos.pinned_hero_for(&query, unread_only, cx)
+                })
+            })
+        };
+        div().pb_px().child(header).children(hero).into_any()
     }
 }
 
@@ -961,18 +997,22 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let search = visual.debug_bounds("sidebar-search-input").unwrap();
+        let filter = visual.debug_bounds("sidebar-filter-button").unwrap();
         let new = visual.debug_bounds("sidebar-new-button").unwrap();
         let options = visual.debug_bounds("sidebar-options").unwrap();
-        // One row: filter field, then New, then Sidebar options.
-        assert!(search.right() <= new.left());
-        assert!(new.right() <= options.left());
-        assert!((search.center().y - options.center().y).abs() <= px(1.));
-        assert!((new.center().y - options.center().y).abs() <= px(1.));
-        // The All / Unread tabs sit below the row.
+        // Top row: the search pill, the filter button, then New.
+        assert!(search.right() <= filter.left());
+        assert!(filter.right() <= new.left());
+        assert!((search.center().y - filter.center().y).abs() <= px(1.));
+        assert!((filter.center().y - new.center().y).abs() <= px(1.));
+        // Second row: All / Unread tabs, with Sidebar options on the trailing edge.
         let all = visual.debug_bounds("sidebar-tab-all").unwrap();
         let unread = visual.debug_bounds("sidebar-tab-unread").unwrap();
-        assert!(options.bottom() <= all.top());
+        assert!(filter.bottom() <= all.top());
+        assert!(new.bottom() <= all.top());
         assert!(all.right() <= unread.left());
+        assert!(unread.right() <= options.left());
+        assert!((all.center().y - options.center().y).abs() <= px(1.));
         assert!((all.center().y - unread.center().y).abs() <= px(1.));
     }
 

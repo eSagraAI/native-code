@@ -12,7 +12,7 @@ mod file_panes;
 mod github_star;
 #[cfg(test)]
 mod hub_tests;
-mod icon_rail;
+pub(crate) mod icon_rail;
 #[cfg(test)]
 mod icon_rail_tests;
 mod idle_agents;
@@ -661,6 +661,9 @@ pub(crate) struct Shell {
     /// The sidebar rails under orchestrators and /operator threads.
     rails: rails::Rails,
     usage_footer: Entity<UsageFooter>,
+    /// The icon rail's compact today/week usage rings, read from the local
+    /// usage ledger once at startup (clicking them opens the full dashboard).
+    rail_usage: Option<icon_rail::RailUsage>,
     /// The footer's high-usage chip and its running-work dialog.
     resources: Entity<ResourceMonitor>,
     sidebar_frame: Entity<Chrome>,
@@ -1154,6 +1157,7 @@ impl Shell {
             started_by: sidebar_metadata.started_by,
             rails: Default::default(),
             usage_footer: cx.new(|cx| UsageFooter::new(active_kind, cx)),
+            rail_usage: None,
             resources,
             sidebar_frame,
             projects_frame,
@@ -1365,6 +1369,27 @@ impl Shell {
         if !cfg!(test) {
             this.scan_external_editors(cx);
         }
+        let usage_store = this.store.clone();
+        cx.spawn(async move |this, cx| {
+            let work = cx.background_executor().spawn(async move {
+                let db = locked(&usage_store)?;
+                let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+                let today =
+                    db.usage_summary(native_code_core::usage_ledger::UsageRange::Today, now)?;
+                let week =
+                    db.usage_summary(native_code_core::usage_ledger::UsageRange::SevenDays, now)?;
+                let month =
+                    db.usage_summary(native_code_core::usage_ledger::UsageRange::ThirtyDays, now)?;
+                Ok::<_, String>(icon_rail::rail_usage_from(&today, &week, &month))
+            });
+            if let Ok(usage) = work.await {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.rail_usage = Some(usage);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         this.observe_accounts(cx);
         this.load_todo_count(cx);
         this.load_artifact_count(cx);
@@ -2011,7 +2036,7 @@ impl Shell {
             classic_sidebar::ClassicSidebarTab::Sessions => div().into_any_element(),
         }
     }
-    fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.workspace.right_panel_open
             && !self.workspace.classic_layout
             && !self.mono_active(cx)
@@ -5399,7 +5424,7 @@ impl Shell {
         })
         .detach();
     }
-    pub(super) fn new_chat(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.create_session(self.default_choice(), false, cx);
     }
     fn create(&mut self, kind: Kind, cx: &mut Context<Self>) {
@@ -11704,7 +11729,7 @@ mod tests {
         let tabs = visual.debug_bounds("classic-workspace-tabs").unwrap();
         let search = visual.debug_bounds("classic-conversation-search").unwrap();
         assert_eq!(projects.size.width, px(220.));
-        assert_eq!(sidebar.size.width, px(260.));
+        assert_eq!(sidebar.size.width, px(300.));
         assert_eq!(projects.top(), px(0.));
         assert_eq!(sidebar.top(), px(0.));
         assert_eq!(sidebar.left(), projects.right());
@@ -11814,7 +11839,7 @@ mod tests {
         let header = visual.debug_bounds("classic-workspace-header").unwrap();
         assert_eq!(projects.size.width, px(48.));
         assert_eq!(sidebar.left(), projects.right());
-        assert_eq!(sidebar.size.width, px(260.));
+        assert_eq!(sidebar.size.width, px(300.));
         assert!(visual.debug_bounds("classic-workspace-tabs").is_none());
         assert!(visual.debug_bounds("rail-workspace-sessions").is_some());
         assert!(visual.debug_bounds("rail-workspace-files").is_some());
@@ -12132,7 +12157,7 @@ mod tests {
                     session.summary.has_messages = true;
                 });
                 // An active Bot card is the selected row in the Focused
-                // column; its 60px card background follows the sidebar fade.
+                // column; its 56px card background follows the sidebar fade.
                 shell
                     .mono_manager()
                     .update(cx, |m, cx| m.create(window, cx));
@@ -12152,7 +12177,7 @@ mod tests {
                     .into_iter()
                     .find(|q| {
                         q.background == content(0.1).into()
-                            && q.bounds.size.height.0 == 60. * w.scale_factor()
+                            && q.bounds.size.height.0 == 56. * w.scale_factor()
                             && q.bounds.size.width.0
                                 > shell.workspace.sidebar_width / 2. * w.scale_factor()
                             && q.bounds.right().0
@@ -13050,6 +13075,9 @@ mod tests {
             })
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // Wide enough that splitting panes and dragging the sash keeps the
+        // sidebar expanded at its 300px default instead of auto-collapsing it.
+        cx.simulate_resize(gpui::size(px(1700.), px(900.)));
         cx.run_until_parked();
         let count_selector: &'static str =
             Box::leak(format!("title-tab-pane-count-{b}").into_boxed_str());

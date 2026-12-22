@@ -978,9 +978,13 @@ impl Conversation {
                     Ok((history, edits)) => {
                         this.remember_session_edits(edits);
                         let pager = this.history_pager();
+                        let unread_from = this.mono_ui.unread_from.take();
                         this.transcript.update(cx, |v, cx| {
                             v.install_prepared_history(history, cx);
                             v.set_history_pager(before.ok().flatten(), Some(pager));
+                            if let Some(rows) = unread_from {
+                                v.set_unread_from(Some(rows), cx);
+                            }
                         });
                         this.status = "Ready".into();
                         this.loaded = true;
@@ -3383,7 +3387,7 @@ impl Conversation {
         self.input
             .update(cx, |input, cx| input.selected_command(command, cx));
         // The classic composer keeps its generic prompt; a Mono chat signs
-        // its own `Message <Bot>` placeholder in render_mono.
+        // its own `Send a message to <Bot>` placeholder in render_mono.
         self.input.update(cx, |field, cx| {
             field.set_placeholder(crate::input::SESSION_PLACEHOLDER, cx)
         });
@@ -3910,7 +3914,27 @@ impl Conversation {
     }
 
     // ComposerAction: a solid submit, dimmed while empty; Stop while busy.
+    /// The composer's send/stop control. A Mono's pill keeps it a compact
+    /// circular white arrow; the session composer may grow it into a labelled
+    /// pill while there is something to send.
+    fn action_circle(
+        &self,
+        has_value: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        self.action_shape(has_value, window, cx, false)
+    }
     fn action(&self, has_value: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.action_shape(has_value, window, cx, true)
+    }
+    fn action_shape(
+        &self,
+        has_value: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+        expand: bool,
+    ) -> impl IntoElement {
         let busy = self.responding() && !has_value;
         let draft = self.draft_active(cx);
         let modifiers = window.modifiers();
@@ -3936,9 +3960,13 @@ impl Conversation {
             } else {
                 follow_up.map_or("Send", |(label, _)| label)
             },
-            glyph: follow_up.map_or("send", |(_, glyph)| glyph),
+            glyph: if expand {
+                follow_up.map_or("send", |(_, glyph)| glyph)
+            } else {
+                follow_up.map_or("arrow-up", |(_, glyph)| glyph)
+            },
             stop: busy,
-            expanded: !busy && has_value,
+            expanded: expand && !busy && has_value,
         };
         let frame = self.send_morph.borrow_mut().frame(
             face,

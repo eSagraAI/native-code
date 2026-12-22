@@ -1233,60 +1233,270 @@ impl Monos {
             .map(|f| f.read(cx).content.to_string())
             .unwrap_or_default()
     }
-    /// The Bot's single entry in the chat: its profile, which carries the
-    /// Settings button (General, Soul, Memory) and every Bot action. No
-    /// second gear beside it: the same modal was one click away twice.
-    pub(super) fn topbar(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+    /// The Mono chat's minimal topbar: on the left the Bot's live avatar and
+    /// name (opening its profile) plus a New thread action; on the right the
+    /// model pill, the effort selector, the pin toggle and the tools panel
+    /// button. Sits flat on the chat surface without a heavy border.
+    pub(super) fn topbar(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let profile = mono.id.clone();
-        let state = self
-            .chats
-            .get(&mono.id)
+        let chat = self.chats.get(&mono.id).cloned();
+        let state = chat
+            .as_ref()
             .map(|view| view.read(cx).bot_state())
             .unwrap_or("idle");
-        div()
-            .absolute()
-            .top_0()
-            .right(px(10.))
-            .h(px(40.))
+        let avatar_state = if state == "idle" { "idle" } else { state };
+        let model: SharedString = chat
+            .as_ref()
+            .map(|view| view.read(cx).mono_model_label())
+            .unwrap_or_else(|| "Model".into());
+        let effort = chat
+            .as_ref()
+            .and_then(|view| view.read(cx).mono_effort_label());
+        let pinned = mono.pinned;
+        let working = matches!(state, "thinking" | "working" | "waiting" | "blocked");
+        let owner = self.owner.clone();
+        let new_owner = owner.clone();
+        let pin_id = mono.id.clone();
+        let dot_color = super::floating::status_fill(state, mono.color);
+        let profile_button = div()
+            .id("mono-profile-button")
+            .debug_selector(|| "mono-profile-button".into())
+            .role(Role::Button)
+            .aria_label("Bot profile and settings")
+            .cursor_pointer()
+            .group("mono-topbar-profile")
+            .h(px(32.))
+            .pl(px(2.))
+            .pr(px(6.))
+            .rounded_full()
             .flex()
             .items_center()
-            .gap_1()
+            .gap(px(8.))
+            .hover(|s| s.bg(content(0.06)))
+            .child(
+                div()
+                    .size(px(26.))
+                    .relative()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(content(0.06))
+                    .child(super::avatar::avatar(
+                        &mono.mascot,
+                        mono.color,
+                        avatar_state,
+                        22.,
+                        false,
+                    ))
+                    .when(working, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(-1.))
+                                .bottom(px(-1.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(chat_surface())
+                                .bg(dot_color),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .max_w(px(140.))
+                    .truncate()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(content(0.95))
+                    .child(mono.label()),
+            )
             .when(!matches!(state, "idle" | "done"), |d| {
                 d.child(
                     div()
                         .debug_selector(|| "mono-chat-status".into())
-                        .mr_1()
-                        .h(px(22.))
-                        .px(px(8.))
+                        .h(px(20.))
+                        .px(px(7.))
                         .rounded_full()
-                        .border_1()
-                        .border_color(content(0.1))
                         .bg(content(0.05))
                         .flex()
                         .items_center()
                         .gap(px(5.))
-                        .text_size(px(11.))
+                        .text_size(px(10.5))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(content(0.6))
-                        .child(
-                            div()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(super::floating::status_fill(state, mono.color)),
-                        )
+                        .text_color(content(0.55))
+                        .child(div().size(px(5.)).rounded_full().bg(dot_color))
                         .child(crate::shell::bot_word(state)),
                 )
             })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_profile(&profile, window, cx);
+            }));
+        div()
+            .id("mono-topbar")
+            .debug_selector(|| "mono-topbar".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(44.))
+            .px(px(14.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(chat_surface())
+            .child(profile_button)
             .child(
-                icon_button(
-                    "mono-profile-button",
-                    "Bot profile and settings",
-                    "account-user",
+                div()
+                    .id("mono-topbar-new")
+                    .debug_selector(|| "mono-topbar-new".into())
+                    .role(Role::Button)
+                    .aria_label("New thread")
+                    .cursor_pointer()
+                    .size(px(26.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(content(0.05))
+                    .hover(|s| s.bg(content(0.12)))
+                    .child(icon("plus", 14.).text_color(content(0.55)))
+                    .tooltip(move |_, cx| {
+                        let label = if cfg!(target_os = "macos") {
+                            "New thread (⌘T)"
+                        } else {
+                            "New thread (Ctrl+T)"
+                        };
+                        cx.new(move |_| crate::shell::icon_rail::RailTooltip(label.to_owned()))
+                            .into()
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Some(owner) = new_owner.upgrade() {
+                            owner.update(cx, |shell, cx| shell.new_chat(cx));
+                        }
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("mono-topbar-model")
+                    .debug_selector(|| "mono-topbar-model".into())
+                    .role(Role::Button)
+                    .aria_label(format!("Model, {model}"))
+                    .cursor_pointer()
+                    .group("mono-topbar-model")
+                    .h(px(28.))
+                    .max_w(px(190.))
+                    .min_w_0()
+                    .px(px(9.))
+                    .rounded_full()
+                    .bg(content(0.05))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(content(0.72))
+                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                    .child(self.topbar_model_anchor.probe())
+                    .child(provider_icon(
+                        &chat
+                            .as_ref()
+                            .map(|v| v.read(cx).summary.provider.clone())
+                            .unwrap_or_default(),
+                        14.,
+                    ))
+                    .child(div().min_w_0().truncate().child(model))
+                    .child(
+                        icon("chevron-down", 11.)
+                            .text_color(content(0.4))
+                            .group_hover("mono-topbar-model", |s| s.text_color(content(0.9))),
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.open_topbar_model_picker(window, cx)
+                        }),
+                    ),
+            )
+            .when_some(effort, |d, effort| {
+                d.child(
+                    div()
+                        .id("mono-topbar-effort")
+                        .debug_selector(|| "mono-topbar-effort".into())
+                        .role(Role::Button)
+                        .aria_label(format!("Effort, {effort}"))
+                        .cursor_pointer()
+                        .group("mono-topbar-effort")
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .text_color(content(0.62))
+                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                        .child(self.topbar_effort_anchor.probe())
+                        .child(effort)
+                        .child(
+                            icon("chevron-down", 11.)
+                                .text_color(content(0.4))
+                                .group_hover("mono-topbar-effort", |s| s.text_color(content(0.9))),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_topbar_effort_picker(window, cx)
+                        })),
                 )
-                .debug_selector(|| "mono-profile-button".into())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_profile(&profile, window, cx);
-                })),
+            })
+            .child(
+                div()
+                    .id("mono-topbar-pin")
+                    .debug_selector(|| "mono-topbar-pin".into())
+                    .role(Role::Button)
+                    .aria_label(if pinned { "Unpin bot" } else { "Pin bot" })
+                    .cursor_pointer()
+                    .size(px(28.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(pinned, |d| d.bg(content(0.08)))
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(
+                        icon(if pinned { "pin-off" } else { "pin" }, 15.)
+                            .text_color(content(if pinned { 0.9 } else { 0.55 })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_pin(&pin_id, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("mono-topbar-panel")
+                    .debug_selector(|| "mono-topbar-panel".into())
+                    .role(Role::Button)
+                    .aria_label("Toggle tools panel")
+                    .cursor_pointer()
+                    .size(px(28.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(icon("panel-right", 17.).text_color(content(0.55)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        let owner = owner.clone();
+                        cx.spawn(async move |_, cx| {
+                            let _ = owner.update_in(cx, |shell, window, cx| {
+                                shell.toggle_right_panel(window, cx)
+                            });
+                        })
+                        .detach();
+                    })),
             )
             .into_any_element()
     }
@@ -2692,6 +2902,83 @@ impl Monos {
             width: 400.,
             align: crate::popover::Align::Start,
             _events: vec![picked, closed],
+        });
+        cx.notify();
+    }
+    /// The chat topbar's model pill: the same model picker anchored to the
+    /// topbar instead of the composer's settings anchor.
+    fn open_topbar_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat() else {
+            return;
+        };
+        let view = chat.read(cx);
+        let provider = Kind::from_id(&view.summary.provider);
+        let model = view.mono_model();
+        let project = view.summary.cwd.clone();
+        let account = view.settings.account.clone();
+        let list = cx.new(|cx| ModelList::new_for(provider, model, &project, account, cx));
+        let focus = list.read(cx).search_focus(cx);
+        let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
+            if let Some(view) = this.chat()
+                && let Err(e) = view.update(cx, |v, cx| {
+                    v.mono_config(picked.0, picked.1.clone(), HashMap::new(), cx)
+                })
+            {
+                this.error = Some(e);
+            }
+            this.picker = None;
+            this.changed(cx);
+        });
+        let menu = cx.new(|cx| {
+            Menu::new(
+                "Model",
+                vec![MenuItem::Custom(list.into(), focus)],
+                window,
+                cx,
+            )
+            .width(400.)
+        });
+        let closed = cx.subscribe(&menu, |this, _, _: &MenuEvent, cx| {
+            this.picker = None;
+            cx.notify();
+        });
+        self.picker = Some(OpenPicker {
+            menu,
+            anchor: Anchor::Slot(self.topbar_model_anchor.clone()),
+            width: 400.,
+            align: crate::popover::Align::End,
+            _events: vec![picked, closed],
+        });
+        cx.notify();
+    }
+    /// The chat topbar's effort selector: the composer's own effort/fast/tier
+    /// menu anchored under the pill.
+    fn open_topbar_effort_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = self
+            .chat()
+            .map(|chat| chat.read(cx).mono_effort_options())
+            .unwrap_or_default();
+        if options.is_empty() {
+            self.open_topbar_model_picker(window, cx);
+            return;
+        }
+        let menu = cx.new(|cx| Menu::new("Effort", options, window, cx).width(220.));
+        let picked = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
+            if let MenuEvent::Picked(id, _) = event
+                && let Some(chat) = this.chat()
+                && let Err(e) = chat.update(cx, |v, cx| v.mono_pick_model_option(id, cx))
+            {
+                this.error = Some(e);
+            }
+            this.picker = None;
+            this.changed(cx);
+        });
+        self.picker = Some(OpenPicker {
+            menu,
+            anchor: Anchor::Slot(self.topbar_effort_anchor.clone()),
+            width: 220.,
+            align: crate::popover::Align::End,
+            _events: vec![picked],
         });
         cx.notify();
     }

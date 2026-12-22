@@ -5,8 +5,7 @@
 //! The empty session adds [`constellation`]: a quiet field of points that fades
 //! out from the hero, giving the landing surface depth without moving.
 use crate::theme::{
-    brand_azure, brand_cyan, chat_canvas_base_bottom, chat_canvas_base_top, chat_canvas_depth,
-    chat_canvas_dot, chat_canvas_glow, edge_sheen, is_light,
+    brand_cyan, chat_canvas_depth, chat_canvas_dot, chat_canvas_glow, chat_surface, is_light,
 };
 use gpui::{
     Bounds, Corners, Pixels, Window, canvas, fill, linear_color_stop, linear_gradient, point,
@@ -23,66 +22,14 @@ pub(crate) fn panel(radius: f32) -> impl IntoElement {
     .inset_0()
 }
 
-/// Paints the washes over `bounds` with `radius` corners.
+/// Paints the flat chat surface over `bounds` with `radius` corners. The
+/// reference is a quiet graphite canvas — bubbles and cards are the only
+/// raised surfaces behind the conversation, not a gradient backdrop.
 pub(crate) fn paint_panel(bounds: Bounds<Pixels>, radius: f32, window: &mut Window) {
     let r = radius
         .min(f32::from(bounds.size.width) / 2.)
         .min(f32::from(bounds.size.height) / 2.);
-    let corners = Corners::all(px(r));
-    let light = is_light();
-    // Cyan light enters from the top-left; azure settles in the lower right.
-    window.paint_quad(
-        fill(
-            bounds,
-            linear_gradient(
-                135.,
-                linear_color_stop(brand_cyan(if light { 0.075 } else { 0.1 }), 0.),
-                linear_color_stop(brand_cyan(0.), 1.),
-            ),
-        )
-        .corner_radii(corners),
-    );
-    window.paint_quad(
-        fill(
-            bounds,
-            linear_gradient(
-                315.,
-                linear_color_stop(brand_azure(if light { 0.055 } else { 0.075 }), 0.),
-                linear_color_stop(brand_azure(0.), 1.),
-            ),
-        )
-        .corner_radii(corners),
-    );
-    // A vertical ink wash gives the card depth: a touch lighter up top and
-    // grounded toward the bottom edge.
-    window.paint_quad(
-        fill(
-            bounds,
-            linear_gradient(
-                180.,
-                linear_color_stop(brand_cyan(if light { 0.02 } else { 0.04 }), 0.),
-                linear_color_stop(gpui::transparent_black(), 0.55),
-            ),
-        )
-        .corner_radii(corners),
-    );
-    // A hairline catch along the top edge, fading toward the right.
-    let inset = r.min(f32::from(bounds.size.width) / 4.);
-    let width = (f32::from(bounds.size.width) - inset * 2.).max(0.);
-    if width > 0. {
-        let top = Bounds::new(
-            bounds.origin + point(px(inset), px(1.)),
-            size(px(width), px(1.)),
-        );
-        window.paint_quad(fill(
-            top,
-            linear_gradient(
-                90.,
-                linear_color_stop(edge_sheen(), 0.),
-                linear_color_stop(brand_cyan(0.), 1.),
-            ),
-        ));
-    }
+    window.paint_quad(fill(bounds, chat_surface()).corner_radii(Corners::all(px(r))));
 }
 
 /// A radial-faded dot lattice for the empty session. Points sit on a 26 px
@@ -139,12 +86,10 @@ fn paint_constellation(bounds: Bounds<Pixels>, window: &mut Window) {
     }
 }
 
-/// The chat canvas: a warm olive-green atmosphere behind the whole
-/// conversation. A soft vertical gradient carries the base tone, sage light
-/// enters from the top-left, forest depth settles in the lower right and a
-/// very discrete dot lattice adds texture. With `full` false — a custom
-/// project background is leading — only the air (glows and lattice) is
-/// painted, so the artwork still reads through.
+/// The chat canvas: flat graphite behind the whole conversation in the
+/// default look. With `full` false — a custom project background is leading
+/// — only the air (glows and lattice) is painted, so the artwork still reads
+/// through.
 pub(crate) fn chat_canvas(full: bool) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -161,14 +106,10 @@ fn paint_chat_canvas(bounds: Bounds<Pixels>, full: bool, window: &mut Window) {
         return;
     }
     if full {
-        window.paint_quad(fill(
-            bounds,
-            linear_gradient(
-                180.,
-                linear_color_stop(chat_canvas_base_top(), 0.),
-                linear_color_stop(chat_canvas_base_bottom(), 1.),
-            ),
-        ));
+        // The Focused chat is a flat, very dark canvas. With a custom image
+        // behind it (`full` false) the air lights and lattice stay.
+        window.paint_quad(fill(bounds, chat_surface()));
+        return;
     }
     window.paint_quad(fill(
         bounds,

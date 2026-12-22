@@ -1867,20 +1867,23 @@ fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestA
             "a click at {point:?} focuses the composer"
         );
     }
-    // One line: the session composer's 84px box; send sits 10px above the border.
-    assert_eq!(field.size.height, px(84.));
-    assert_eq!(field.bottom() - send.bottom(), px(11.));
-    // The session composer's box: the model picker and send inside it,
-    // attach underneath on the left.
+    // One line: the Dot-style 78px composer pill with the main row above the
+    // quiet toolbar inside the same rounded box.
+    assert_eq!(field.size.height, px(78.));
+    assert!(
+        toolbar.top() >= send.bottom(),
+        "the toolbar sits below the send row: {toolbar:?} vs {send:?}"
+    );
+    assert!(field.contains(&toolbar.center()));
     assert!(field.contains(&send.center()));
     assert!(field.contains(&model.center()));
+    assert!(field.contains(&attach.center()));
     assert!(model.right() < send.left());
-    assert!(attach.top() >= field.bottom());
-    assert_eq!(attach.size, gpui::size(px(26.), px(26.)));
+    assert_eq!(attach.size, gpui::size(px(30.), px(30.)));
     let meter = visual.debug_bounds("mono-context-meter").unwrap();
     assert!(
-        (f32::from(meter.center().x) - f32::from(send.center().x)).abs() < 0.5,
-        "the context meter sits under send: {meter:?} vs {send:?}"
+        (f32::from(meter.center().x) - f32::from(send.center().x)).abs() < 1.5,
+        "the context meter shares send's trailing axis: {meter:?} vs {send:?}"
     );
     let chat = visual.update(|_, cx| s.manager.read(cx).chat().unwrap());
     for draft in [
@@ -1898,7 +1901,7 @@ fn chat_composer_matches_the_session_box_and_opens_the_model_list(cx: &mut TestA
         let send = visual.debug_bounds("mono-send").unwrap();
         let attach = visual.debug_bounds("mono-attach").unwrap();
         assert!(field.contains(&send.center()));
-        assert!(attach.top() >= field.bottom());
+        assert!(field.contains(&attach.center()));
     }
     handle
         .update(visual, |_, w, cx| {
@@ -2696,10 +2699,23 @@ fn sidebar_mono_only_marks_unread_replies_and_swaps_the_mark_for_options_on_hove
 fn sidebar_bot_card_paints_a_large_avatar_with_name_context_and_time(cx: &mut TestAppContext) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
-    // Leave the Mono, as when a session is open: only the rail remains.
+    // Give the Bot a truncated role chip and a latest-message preview.
     s.window
         .update(cx, |_, _, cx| {
             s.manager.update(cx, |m, cx| {
+                if let Some(mono) = m.roster.get_mut(&s.id) {
+                    mono.role = "Especialista en datos".into();
+                }
+                if let Some(chat) = m.chats.get(&s.id).cloned() {
+                    chat.update(cx, |view, cx| {
+                        view.mono_post(
+                            "assistant",
+                            "Revisé el informe y quedó listo para revisar.".into(),
+                            cx,
+                        )
+                    })
+                    .unwrap();
+                }
                 m.settings = None;
                 m.close(cx);
             });
@@ -2714,19 +2730,153 @@ fn sidebar_bot_card_paints_a_large_avatar_with_name_context_and_time(cx: &mut Te
     let card = visual
         .debug_bounds(Box::leak(format!("mono-rail-{}", s.id).into_boxed_str()))
         .expect("the sidebar lists the Bot");
-    // OpenBot-grade presence: a 60px card, not the old 32px row.
-    assert_eq!(card.size.height, px(60.));
+    // Dense Dot-style row: a 56px card with a 38px avatar.
+    assert_eq!(card.size.height, px(56.));
     let avatar = visual
         .debug_bounds(selector("avatar"))
         .expect("the card leads with a large Bloub avatar");
     assert_eq!(avatar.size, gpui::size(px(38.), px(38.)));
     assert!(avatar.left() >= card.left());
     assert!(visual.debug_bounds(selector("name")).is_some());
+    let role = visual
+        .debug_bounds(selector("role"))
+        .expect("the row carries the Bot's role chip");
+    assert_eq!(role.size.height, px(16.));
+    assert!(role.size.width <= px(88.));
     assert!(visual.debug_bounds(selector("subtitle")).is_some());
-    // A loaded chat carries its relative time at the trailing edge.
+    let preview = s
+        .manager
+        .read_with(visual, |m, cx| {
+            m.rail_preview(m.roster.get(&s.id).unwrap(), cx)
+        })
+        .expect("the latest assistant message feeds the preview");
+    assert!(preview.contains("informe"));
+    // A loaded chat carries its short date at the trailing edge.
     assert!(visual.debug_bounds(selector("time")).is_some());
     // An idle Bot paints no status dot on the avatar.
     assert!(visual.debug_bounds(selector("status")).is_none());
+}
+
+#[gpui::test]
+fn pinned_bot_hero_card_paints_the_centered_tile_and_reopens_the_chat(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    s.window
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = None;
+                if let Some(mono) = m.roster.get_mut(&s.id) {
+                    mono.pinned = true;
+                    mono.role = "Especialista".into();
+                }
+                m.save(cx);
+                m.close(cx);
+            });
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-pinned-hero").is_some());
+    let tile = visual
+        .debug_bounds("mono-hero-tile")
+        .expect("the pinned Bot paints its 112px hero tile");
+    assert_eq!(tile.size, gpui::size(px(112.), px(112.)));
+    let name = visual
+        .debug_bounds(Box::leak(
+            format!("mono-hero-name-{}", s.id).into_boxed_str(),
+        ))
+        .expect("the hero names the Bot under its tile");
+    assert!(tile.bottom() <= name.top());
+    let role = visual
+        .debug_bounds(Box::leak(
+            format!("mono-hero-role-{}", s.id).into_boxed_str(),
+        ))
+        .expect("the hero carries the Bot's role chip");
+    assert!(name.bottom() <= role.top() + px(1.));
+    let pin = visual
+        .debug_bounds(Box::leak(
+            format!("mono-rail-pin-{}", s.id).into_boxed_str(),
+        ))
+        .expect("the pinned hero shows its pin badge");
+    assert!(tile.contains(&pin.center()));
+    // Clicking the hero opens the Bot chat like a regular row.
+    let hero = visual
+        .debug_bounds(Box::leak(format!("mono-rail-{}", s.id).into_boxed_str()))
+        .expect("the hero is the pinned Bot's rail row");
+    visual.simulate_click(hero.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(m.active.as_deref(), Some(s.id.as_str()));
+    });
+}
+
+#[gpui::test]
+fn mono_topbar_shows_bot_identity_model_effort_pin_and_panel_controls(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    s.window
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| m.dismiss_settings(window, cx));
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let topbar = visual.debug_bounds("mono-topbar").unwrap();
+    let profile = visual.debug_bounds("mono-profile-button").unwrap();
+    let new = visual.debug_bounds("mono-topbar-new").unwrap();
+    let model = visual.debug_bounds("mono-topbar-model").unwrap();
+    let effort = visual
+        .debug_bounds("mono-topbar-effort")
+        .expect("the topbar has the effort selector");
+    let pin = visual.debug_bounds("mono-topbar-pin").unwrap();
+    let panel = visual.debug_bounds("mono-topbar-panel").unwrap();
+    assert!(profile.left() >= topbar.left());
+    assert!(profile.right() <= new.left());
+    assert!(new.right() <= model.left());
+    assert!(model.right() <= effort.left());
+    assert!(effort.right() <= pin.left());
+    assert!(pin.right() <= panel.left());
+    assert!(panel.right() <= topbar.right());
+    for control in [profile, new, model, effort, pin, panel] {
+        assert!(
+            (control.center().y - topbar.center().y).abs() <= px(1.),
+            "topbar control is vertically centered: {control:?} vs {topbar:?}"
+        );
+    }
+    // Pin toggles the Bot's pinned state from the topbar.
+    let before_pin = s
+        .manager
+        .read_with(visual, |m, _| m.roster.get(&s.id).unwrap().pinned);
+    visual.simulate_click(pin.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        s.manager
+            .read_with(visual, |m, _| m.roster.get(&s.id).unwrap().pinned),
+        !before_pin
+    );
+    // The panel button toggles the tools side panel.
+    let before_panel = s
+        .window
+        .read_with(visual, |shell, _| shell.workspace.right_panel_open)
+        .unwrap();
+    visual.simulate_click(panel.center(), Default::default());
+    visual.run_until_parked();
+    assert_eq!(
+        s.window
+            .read_with(visual, |shell, _| shell.workspace.right_panel_open)
+            .unwrap(),
+        !before_panel
+    );
+    // The panel toggle resized the chat; re-read the pill before clicking it.
+    visual.refresh().unwrap();
+    let model = visual
+        .debug_bounds("mono-topbar-model")
+        .expect("the model pill stays in the topbar");
+    visual.simulate_click(model.center(), Default::default());
+    visual.run_until_parked();
+    assert!(s.manager.read_with(visual, |m, _| m.picker.is_some()));
 }
 
 #[gpui::test]
