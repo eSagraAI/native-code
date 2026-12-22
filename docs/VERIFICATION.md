@@ -16,6 +16,93 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-22**.
 
+## Projects & threads: pulido visual y acciones por hilo (2026-12-22)
+
+Rama `nc/native-6004937258540135-1797934327019` sobre `dev` (`554d1de`,
+v0.4.0 + #77/#78), worktree
+`NativeCode-worktrees/nc-native-6004937258540135-1797934327019`, Windows 11
+x64. Los tests usan SQLite en memoria y ventanas/entornos temporales; la
+verificación visual usó `NATIVE_CODE_DATA_DIR` aislado en
+`%TEMP%\opencode\nc-projects-verify`.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`:
+  OK.
+- Tests Rust dirigidos:
+  - core: `store::session_metadata` (3 pasan; `effort` en esquema compartido y
+    de escritorio, fallback desde `model_settings`, JSON inválido ignorado) y
+    suite completa con `--test-threads=1` (1069 pasan, 2 ignorados; en una
+    pasada paralela falló una vez
+    `browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn`
+    por interferencia entre tests, que pasa aislado y en serie).
+  - GPUI: `projects_` (28 pasan: 4 unitarios de `projects_threads` y 10 de
+    `shell::projects_view_tests`, más los demás tests que mencionan projects),
+    `shell::session_groups::` (11), `shell::sidebar_list::` (12),
+    `shell::unified_nav_tests::` (4), `shell::icon_rail_tests::` (8),
+    `shell::thread_popup::` (3), `shell::session_shortcuts::` (3),
+    `shell::notifications::` (3), `shell::classic_surface_tests::` (17).
+  - Suite GPUI completa: PENDING_FULL_SUITE.
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones).
+- `npm run check:fast`: OK (23 pasan, 2 omitidos macOS).
+
+**Cobertura específica.**
+- Vista: skeleton antes del primer snapshot, estado sin proyectos con CTA
+  `Open project`, proyecto vacío con `New thread`, proyecto solo con
+  archivados que enlaza a Archived, filtros/búsqueda/contadores, estados
+  vacíos por filtro, rejilla 2→1, colapso persistente y prefijo verbatim
+  oculto.
+- Acciones por hilo: menú con Abrir/Abrir en ventana/Renombrar/Parar/Copiar
+  ID/carpeta/enlace/Archivar-Restaurar/Borrar; apertura del popup sin salir de
+  Projects; rename inline con Enter y cancelación con Escape; stop actualiza
+  estado y contadores; borrado con confirmación (Cancelar conserva, Borrar
+  elimina de store y listas); archivar hilo corriendo o con worktree pide
+  confirmación; Archived permite restaurar y borrar definitivamente; undo toast
+  restaura y refresca; clic derecho y teclado (`F10`, `F2`, `Supr`, `Enter`);
+  menú de proyecto con acciones reales y `Collapse/Expand project`; navegación
+  desde rail Focused y rail clásico.
+
+**Verificación visual interactiva (ventana aislada + fixture).**
+- Binario `native-dev` del worktree con
+  `NATIVE_CODE_DATA_DIR=%TEMP%\opencode\nc-projects-verify\data`,
+  `--dev-data --cwd ...\atlas-app` y SQLite sembrado con 3 proyectos
+  (`atlas-app`, `native-code`, `nova-legends`), 5 hilos con PR #78, rama,
+  effort, worktree/cambios, pinned y archivado.
+- Comprobado en la UI real: cabecera/buscador/chips con contadores
+  (`All 5`, `Running 0`, `With changes 1`, `Archived 1`), tarjetas con chips
+  de resumen, rejilla de 2 columnas al maximizar y 1 columna en 1182 px,
+  chip-enlace PR #78, chips `Changed`/`Archived`, rama/worktree/effort/hora;
+  menú `…` con todos los ítems; Archivar desde el menú actualizó contadores
+  (`All 4`, `Archived 2`), tarjeta y mostró el toast `Archived “…” [Undo]`; la
+  pestaña Archived lista solo los archivados con chip `Archived`.
+- La prueba visual detectó y se corrigió un anillo de foco blanco sobre chips
+  translúcidos (el shadow exterior se transparentaba con `bg(content(0.11))`):
+  se sustituyó por `view_focus_ring` con shadow interior; también se añadió
+  `occlude` y margen superior al toast para no tapar ni dejar pasar clics a
+  los controles de ventana. Capturas locales no versionadas (rutas del
+  equipo).
+
+**Rebase sobre `dev` (`554d1de`, con #77/#78) y re-verificación (2026-12-22).**
+- Tras rebasar sobre `#77` (que quitó los pills de modelo/effort de la topbar
+  y con ellos `Conversation::mono_effort_label`), se restauró ese helper en
+  `conversation/mono.rs` para que la meta del sidebar siga mostrando el effort
+  de sesiones vivas (y caiga al effort guardado en `session_metadata` cuando
+  no hay vista viva).
+- `cargo fmt --all -- --check`: OK.
+- `cargo check --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev`: OK.
+- `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`: OK.
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones; 84 obligatorios, versión
+  `0.4.0`, 538 enlaces, 721 archivos sin secretos).
+- Tests dirigidos re-ejecutados: core `store::session_metadata` 3/3; GPUI
+  `projects_view` 10/10, `notifications` 12/12, `session_groups` 11/11,
+  `icon_rail_tests` 8/8, `worktrees` 14/14, `monos::` 107/107.
+- Suite GPUI completa: no re-ejecutada tras el rebase en esta pasada; la del
+  turno previo sobre la rama quedó en 932/1110 sin fallos cuando se cortó.
+
+
 ## Ajustes visuales de Bots: sidebar, topbar y delegación (2026-12-22)
 
 Rama `nc/native-704641586604848-1797934632404` sobre `dev` (`f4e1b64`),

@@ -7,6 +7,59 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+
+### Añadido
+
+- **Projects & threads: pulido visual y acciones por hilo**
+  (`crates/native-code-gpui/src/projects_threads.rs`,
+  `shell/{app_views,session_groups,notifications}.rs`, `shell.rs`,
+  `shell/projects_view_tests.rs`,
+  `crates/native-code-core/src/store/session_metadata.rs`):
+  - Tarjetas de proyecto con superficie y elevación sutil, icono/logo en tile
+    de 28 px, nombre semibold, ruta mono truncada con tooltip (sin el prefijo
+    verbatim `\\?\` de Windows), contador, chips neutros de resumen
+    (`N running`, `N changed`, `N archived`), acciones de nuevo hilo y menú
+    visibles al hover/focus y colapso persistente.
+  - Filas de hilo con título 14,5 px semibold, chip de estado (`Running`
+    animado, `Needs input`, `Error`, `Idle`), chips `Changed`/`Archived`,
+    chip-enlace de PR/issue, rama con tooltip, meta compacta con
+    modelo/effort/hora relativa, snippet, separadores finos, barra activa y
+    acciones `…` al hover; anillo de foco interior visible y respeto de
+    `reduce_motion`.
+  - Menú contextual por hilo (botón `…`, clic derecho y `F10`/`ContextMenu`)
+    con Abrir, Abrir en ventana (popup de hilo), Renombrar… (`F2`, edición
+    inline con `Enter`/`Escape`), Parar (solo si está corriendo), Copiar ID de
+    sesión, Copiar carpeta de trabajo, Copiar enlace de PR/issue, Archivar o
+    Restaurar y Borrar… con confirmación nativa. Teclado en la fila:
+    `Enter`/`Espacio` abre, `F2` renombra, `F10` abre el menú y
+    `Supr`/`Retroceso` pide confirmación de borrado.
+  - Pestaña Archived con chip de estado, Restaurar y borrado definitivo
+    confirmado; archivar un hilo corriendo, esperando o con
+    worktree/cambios pide confirmación antes de pararlo y moverlo a Archived.
+  - Toast `Undo` tras archivar o restaurar (se descarta solo, no tapa los
+    controles de ventana y bloquea clics de fondo); contadores, filtros y
+    lista se refrescan al instante y el snapshot limpia snippets, slots y
+    focos de hilos eliminados.
+  - Cabecera con búsqueda en píldora, chips de filtro con contador y estado
+    activo, `Open project` fantasma y `New thread` primario, padding compacto
+    y rejilla 2→1 columnas; estados vacíos con icono y CTA para sin proyectos,
+    sin hilos, proyecto solo con archivados, sin resultados, sin archivados,
+    nada corriendo y sin cambios; skeleton mientras no llega el primer
+    snapshot.
+  - Menú de proyecto con `Collapse project` / `Expand project` además de las
+    acciones reales existentes (nuevo hilo, abrir proyecto, worktree/ramas,
+    tema, fondo, revelar, editor externo, notificaciones, archivar y borrar).
+  - `MobileSessionMetadata.effort` (esquema de escritorio y compartido) lee
+    `effort`/`model_settings` para mostrar el effort también en hilos sin
+    vista viva.
+  - Tests GPUI nuevos/actualizados: menú de hilo (abrir en ventana, copiar,
+    archivar/restaurar, undo, borrar en Archived), rename inline y cancelación,
+    stop, borrado con confirmación, confirmación al archivar trabajo activo,
+    clic derecho, teclado (`F10`/`F2`/`Supr`/`Enter`), menú de proyecto y
+    colapso, navegación por rail clásico, skeleton, estados vacíos,
+    contadores/filtros/búsqueda y ocultado del prefijo verbatim; core:
+    extracción de `effort` en ambos esquemas.
+
 ### Cambiado
 
 - **Bots y chat sin chrome duplicado** (`crates/native-code-gpui/src/shell.rs`,
