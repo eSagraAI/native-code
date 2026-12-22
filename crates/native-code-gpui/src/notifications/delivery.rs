@@ -93,7 +93,16 @@ impl Target {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Stable identity for deduplication, independent of the delivery sequence.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+    pub fn key(self) -> String {
+        match self {
+            Self::Session(id) => format!("session:{id}"),
+            Self::Reminder { session_id, due_at } => format!("reminder:{session_id}:{due_at}"),
+        }
+    }
+
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
     pub fn from_tag(tag: &str) -> Option<Self> {
         if let Some(rest) = tag.strip_prefix("native-code-session:") {
             let (id, sequence) = rest.split_once(':')?;
@@ -146,4 +155,92 @@ pub fn dock_badge_count(sessions: impl IntoIterator<Item = (i64, bool)>) -> usiz
         .filter_map(|(id, needs_input)| needs_input.then_some(id))
         .collect::<HashSet<_>>()
         .len()
+}
+
+/// Deduplicates and rate-limits OS notification dispatch. The clock is passed
+/// in so the policy is deterministic and testable without a real platform.
+#[derive(Debug, Default)]
+pub struct NotificationGate {
+    entries: Vec<(String, u64)>,
+}
+
+impl NotificationGate {
+    /// An identical target + body is suppressed for this long.
+    pub const DEDUPE_MS: u64 = 15_000;
+    /// Minimum spacing between distinct notifications.
+    pub const MIN_INTERVAL_MS: u64 = 1_500;
+    /// Burst window and cap per window.
+    pub const WINDOW_MS: u64 = 60_000;
+    pub const MAX_PER_WINDOW: usize = 5;
+
+    /// Returns true when the notification may be shown right now.
+    pub fn allow(&mut self, key: &str, now: u64) -> bool {
+        self.entries
+            .retain(|(_, at)| *at <= now && now.saturating_sub(*at) < Self::WINDOW_MS);
+        if self
+            .entries
+            .iter()
+            .any(|(previous, at)| previous == key && now.saturating_sub(*at) < Self::DEDUPE_MS)
+        {
+            return false;
+        }
+        if self
+            .entries
+            .last()
+            .is_some_and(|(_, at)| now.saturating_sub(*at) < Self::MIN_INTERVAL_MS)
+        {
+            return false;
+        }
+        if self.entries.len() >= Self::MAX_PER_WINDOW {
+            return false;
+        }
+        self.entries.push((key.to_owned(), now));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_round_trip_tags_and_keys() {
+        let session = Target::Session(42);
+        assert_eq!(Target::from_tag(&session.tag(7)), Some(session));
+        let reminder = Target::Reminder {
+            session_id: 4,
+            due_at: 99,
+        };
+        assert_eq!(Target::from_tag(&reminder.tag(0)), Some(reminder));
+        assert!(Target::from_tag("something-else").is_none());
+        assert_eq!(session.key(), "session:42");
+        assert_eq!(reminder.key(), "reminder:4:99");
+        assert_ne!(session.key(), reminder.key());
+    }
+
+    #[test]
+    fn gate_dedupes_identical_notifications_and_rate_limits_bursts() {
+        let mut gate = NotificationGate::default();
+        assert!(gate.allow("session:1|Done", 10_000));
+        // Same target and body is suppressed even after the rate interval.
+        assert!(!gate.allow("session:1|Done", 12_000));
+        // Another notification inside the minimum interval is suppressed.
+        assert!(!gate.allow("session:2|Done", 11_000));
+        // After the interval a different notification passes.
+        assert!(gate.allow("session:2|Done", 13_000));
+        // Once the dedupe window expires the same content may notify again.
+        assert!(gate.allow("session:1|Done", 28_000));
+    }
+
+    #[test]
+    fn gate_caps_bursts_per_minute() {
+        let mut gate = NotificationGate::default();
+        for index in 0..NotificationGate::MAX_PER_WINDOW {
+            let at = 1_000 + index as u64 * 2_000;
+            assert!(gate.allow(&format!("session:{index}|Done"), at));
+        }
+        assert!(!gate.allow("session:6|Done", 11_000));
+        // Once the oldest entry falls outside the window a slot opens.
+        assert!(gate.allow("session:6|Done", 61_001));
+    }
 }

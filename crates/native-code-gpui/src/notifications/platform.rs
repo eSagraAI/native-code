@@ -5,11 +5,12 @@ use std::sync::mpsc::{self, Receiver};
 
 use super::delivery::{Permission, Target};
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 pub struct Notification {
     pub tag: String,
     pub subtitle: String,
     pub body: String,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub sound: bool,
 }
 
@@ -17,36 +18,40 @@ pub struct Notification {
 #[path = "platform_macos.rs"]
 mod implementation;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_os = "windows")]
+#[path = "platform_windows.rs"]
+mod implementation;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use implementation::*;
 
-#[cfg(not(target_os = "macos"))]
-pub fn initialize() -> bool {
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn initialize(_: &gpui::App) -> bool {
     false
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn permission() -> Receiver<Permission> {
     resolved(Permission::Unsupported)
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn request_permission() -> Receiver<Permission> {
     permission()
 }
-#[cfg(not(target_os = "macos"))]
-pub fn show(_: Notification) -> Receiver<Result<(), String>> {
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn show(_: &gpui::App, _: Notification) -> Receiver<Result<(), String>> {
     resolved(Err(
         "Native notifications are unavailable on this platform".into()
     ))
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn drain_clicks() -> Vec<Target> {
     Vec::new()
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn set_dock_badge(_: usize) {}
-#[cfg(not(target_os = "macos"))]
-pub fn dismiss(_: &str) {}
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn dismiss(_: &gpui::App, _: &str) {}
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn open_settings() -> Result<(), String> {
     Err("Notification settings are unavailable on this platform".into())
 }

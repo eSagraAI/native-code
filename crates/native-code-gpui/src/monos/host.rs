@@ -3,7 +3,9 @@ use super::*;
 use native_code_core::mono::template as bot_template;
 use native_code_core::mono::{Document, Launch, bridge::Call, diary, files, memory};
 use native_code_core::skills::library;
-use native_code_core::{app_access as app, session_groups::Groups, time::now_ms};
+use native_code_core::{
+    app_access as app, automations::DueAutomationRun, session_groups::Groups, time::now_ms,
+};
 use serde_json::{Value, json};
 use std::path::Path;
 pub(super) enum Effect {
@@ -23,6 +25,10 @@ pub(super) enum Effect {
     ),
     Groups(String, Groups),
     Todos,
+    Automation {
+        card: Option<Value>,
+        launch: Option<Box<DueAutomationRun>>,
+    },
 }
 pub(super) fn bounded(v: &Value, key: &str, default: usize, min: usize, max: usize) -> usize {
     v.get(key)
@@ -398,13 +404,42 @@ impl Monos {
         if mono.archived {
             return Err("This Bot is archived; restore it before using app actions".into());
         }
-        if call.action.starts_with("habits.")
-            && call.action != "habits.list"
-            && self.running.contains_key(&call.session)
-        {
-            return Err("A habit run cannot schedule more runs".into());
+        if self.running.contains_key(&call.session) {
+            if call.action.starts_with("habits.") && call.action != "habits.list" {
+                return Err("A habit run cannot schedule more runs".into());
+            }
+            if call.action.starts_with("automations.")
+                && !matches!(
+                    call.action.as_str(),
+                    "automations.list" | "automations.read"
+                )
+            {
+                return Err("A scheduled run cannot change automations".into());
+            }
         }
         Ok(mono)
+    }
+    /// The Bot's effective run permission: its loaded chat settings, or the
+    /// persisted conversation settings when the chat is not open yet.
+    fn effective_access(
+        &self,
+        mono: &Mono,
+        source: Option<&Entity<Conversation>>,
+        cx: &App,
+    ) -> AccessMode {
+        if let Some(view) = source {
+            return view.read(cx).settings.access;
+        }
+        mono.session_id
+            .and_then(|session| {
+                locked(&self.store)
+                    .ok()?
+                    .agent_settings(session)
+                    .ok()
+                    .flatten()
+                    .map(|settings| settings.access)
+            })
+            .unwrap_or_default()
     }
     pub(super) fn finish_call(
         &mut self,
@@ -479,6 +514,18 @@ impl Monos {
                             let _ = this.owner.update(cx, |owner, cx| {
                                 owner.todos_changed(cx);
                             });
+                        }
+                        Effect::Automation { card, launch } => {
+                            if let Some(card) = card {
+                                this.upsert_automation_card(Some(call.session), &mono_id, card, cx);
+                            }
+                            if let Some(due) = launch
+                                && let Some(owner) = this.owner.upgrade()
+                            {
+                                owner.update(cx, |owner, cx| {
+                                    owner.launch_automation_from_bot(*due, cx)
+                                });
+                            }
                         }
                         Effect::Start(summary, settings, _prompt, draft, placement) => {
                             let id = summary.id;
@@ -681,6 +728,70 @@ impl Monos {
                     call,
                     target,
                     move |_| Ok((app::models_catalog(profiles)?, Effect::None)),
+                    cx,
+                );
+                return;
+            }
+            "automations.list" | "automations.read" | "automations.create"
+            | "automations.update" | "automations.pause" | "automations.resume"
+            | "automations.run" | "automations.delete" | "automations.undo" => {
+                let (default_harness, default_model) = match source.as_ref() {
+                    Some(view) => {
+                        let chat = view.read(cx);
+                        (chat.summary.provider.clone(), chat.mono_model())
+                    }
+                    None => (
+                        self.prefs
+                            .default_provider
+                            .clone()
+                            .filter(|provider| Kind::parse(provider).is_some())
+                            .unwrap_or_else(|| "codex".into()),
+                        None,
+                    ),
+                };
+                let access = self.effective_access(&mono, source.as_ref(), cx);
+                let new_id = format!(
+                    "app-{}-{}",
+                    call.session,
+                    &files::content_hash(&format!(
+                        "automation:{}:{}",
+                        call.session, call.request_id
+                    ))[..16]
+                );
+                let mono = mono.clone();
+                let automation_root = root.clone();
+                let automation_action = action.clone();
+                let automation_input = input.clone();
+                self.call_work(
+                    call,
+                    target,
+                    move |store| {
+                        let path = {
+                            let db = locked(&store)?;
+                            db.database_path().to_path_buf()
+                        };
+                        let mut service = native_code_core::automations::Service::open(&path)?;
+                        let context = native_code_core::mono::automations::BotContext {
+                            mono: &mono,
+                            root: &automation_root,
+                            access,
+                            default_harness: &default_harness,
+                            default_model: default_model.as_deref(),
+                            new_id: &new_id,
+                            now: now_ms() as i64,
+                        };
+                        let result = native_code_core::mono::automations::action(
+                            &mut service,
+                            &context,
+                            &automation_action,
+                            &automation_input,
+                        )?;
+                        let effect = Effect::Automation {
+                            card: result.card,
+                            launch: result.launch.map(Box::new),
+                        };
+                        Ok((result.value, effect))
+                    },
                     cx,
                 );
                 return;
@@ -1806,6 +1917,153 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             _ => Err("Unknown action. Run app help to see supported actions".into()),
         };
         self.finish_call(call, result, cx);
+    }
+    /// Keeps one live card per automation in a Bot's chat (or in the report
+    /// list of the hidden run that produced it).
+    pub(super) fn upsert_automation_card(
+        &mut self,
+        source: Option<i64>,
+        mono_id: &str,
+        card: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(card_id) = card["id"].as_str().map(str::to_owned) else {
+            return;
+        };
+        if let Some(run) = source.and_then(|session| self.running.get_mut(&session)) {
+            if let Some(existing) = run
+                .cards
+                .iter_mut()
+                .find(|existing| existing["id"].as_str() == Some(card_id.as_str()))
+            {
+                *existing = card;
+            } else {
+                run.cards.push(card);
+            }
+            return;
+        }
+        if let Some(chat) = self.chats.get(mono_id).cloned() {
+            let existing = {
+                let rows = chat.read(cx).mono_rows(cx);
+                rows.iter().enumerate().find_map(|(index, row)| {
+                    if row.role != "mono-card" {
+                        return None;
+                    }
+                    let value: Value = serde_json::from_str(&row.text).ok()?;
+                    (value["id"].as_str() == Some(card_id.as_str())).then_some(index)
+                })
+            };
+            if let Some(index) = existing {
+                let patched = chat.update(cx, |view, cx| {
+                    view.mono_patch_card(index, &card_id, card.clone(), cx)
+                });
+                if patched.is_ok() {
+                    self.save(cx);
+                    return;
+                }
+            }
+        }
+        let report = format!("mono-card:{card}");
+        if let Some(mono) = self.roster.get_mut(mono_id) {
+            let previous = mono.pending_reports.iter_mut().find(|report| {
+                report
+                    .strip_prefix("mono-card:")
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .is_some_and(|value| value["id"].as_str() == Some(card_id.as_str()))
+            });
+            if let Some(previous) = previous {
+                *previous = report;
+            } else {
+                mono.pending_reports.push(report);
+            }
+        }
+        self.save(cx);
+        self.dispatch(mono_id, cx);
+    }
+
+    fn open_automation_card(&mut self, id: String, cx: &mut Context<Self>) {
+        if let Some(owner) = self.owner.upgrade() {
+            owner.update(cx, |shell, cx| shell.open_automation_view(id, cx));
+        }
+    }
+
+    /// Runs a real control from a live automation card in a Bot's chat.
+    pub(super) fn automation_card_action(
+        &mut self,
+        mono_id: &str,
+        value: &Value,
+        cx: &mut Context<Self>,
+    ) {
+        let action = value["action"].as_str().unwrap_or_default().to_string();
+        let automation_id = value["automationId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if automation_id.trim().is_empty() {
+            return;
+        }
+        if action == "edit" {
+            self.open_automation_card(automation_id, cx);
+            return;
+        }
+        let Some(mono) = self.roster.get(mono_id).cloned() else {
+            return;
+        };
+        if mono.archived {
+            return;
+        }
+        let source = self.chats.get(mono_id).cloned();
+        let source_session = source.as_ref().map(|view| view.read(cx).summary.id);
+        let default_harness = source
+            .as_ref()
+            .map(|view| view.read(cx).summary.provider.clone())
+            .unwrap_or_else(|| "codex".into());
+        let access = self.effective_access(&mono, source.as_ref(), cx);
+        let root = self.root.clone();
+        let store = self.store.clone();
+        let target = mono_id.to_string();
+        let work = cx.background_executor().spawn(async move {
+            let path = {
+                let db = locked(&store)?;
+                db.database_path().to_path_buf()
+            };
+            let mut service = native_code_core::automations::Service::open(&path)?;
+            let context = native_code_core::mono::automations::BotContext {
+                mono: &mono,
+                root: &root,
+                access,
+                default_harness: &default_harness,
+                default_model: None,
+                new_id: "",
+                now: now_ms() as i64,
+            };
+            native_code_core::mono::automations::card_action(
+                &mut service,
+                &context,
+                &action,
+                &automation_id,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(result) => {
+                        if let Some(card) = result.card {
+                            this.upsert_automation_card(source_session, &target, card, cx);
+                        }
+                        if let Some(due) = result.launch
+                            && let Some(owner) = this.owner.upgrade()
+                        {
+                            owner.update(cx, |owner, cx| owner.launch_automation_from_bot(due, cx));
+                        }
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                this.changed(cx);
+            });
+        })
+        .detach();
     }
     pub(super) fn group_launch(&mut self, id: &str, session: i64, cx: &mut Context<Self>) {
         let Some(mono) = self

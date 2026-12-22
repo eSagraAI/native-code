@@ -8130,6 +8130,124 @@ mod scroll_tests {
     }
 
     #[gpui::test]
+    fn automation_card_renders_live_state_and_emits_real_controls(cx: &mut TestAppContext) {
+        use crate::monos::cards::CardAction;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(900.), px(640.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = TranscriptView::new();
+                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view.patch(
+                            0,
+                            vec![
+                                row("user", "Schedule the morning digest"),
+                                row("assistant", "Scheduled it for every day at 09:00."),
+                                row(
+                                    "mono-card",
+                                    r#"{"id":"automation-a1","type":"automation","automationId":"a1","title":"Morning digest","trigger":"Daily at 09:00","triggerKind":"time","enabled":true,"cwd":"/work/native-code","runtimeMode":"auto","nextRunAt":4102444800000,"lastRunAt":null,"lastRunStatus":null,"deleted":false,"undoable":false}"#,
+                                ),
+                            ],
+                            cx,
+                        );
+                        view
+                    })
+                },
+            )
+            .unwrap()
+        });
+        let root = window.root(cx).unwrap();
+        let actions = Rc::new(RefCell::new(Vec::<serde_json::Value>::new()));
+        let captured = actions.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&root, move |_, event: &CardAction, _| {
+                captured.borrow_mut().push(event.0.clone());
+            })
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let card = visual
+            .debug_bounds("mono-automation-card-a1")
+            .expect("automation card renders");
+        assert!(card.size.width <= px(460.));
+        assert!(visual.debug_bounds("mono-automation-title-a1").is_some());
+        assert!(visual.debug_bounds("mono-automation-state-a1").is_some());
+        assert!(visual.debug_bounds("mono-automation-runs-a1").is_some());
+        assert!(visual.debug_bounds("mono-automation-toggle-a1").is_some());
+        assert!(visual.debug_bounds("mono-automation-pause-a1").is_some());
+        assert!(visual.debug_bounds("mono-automation-edit-a1").is_some());
+        assert!(visual.debug_bounds("mono-automation-undo-a1").is_none());
+
+        for (selector, action) in [
+            ("mono-automation-toggle-a1", "toggle"),
+            ("mono-automation-run-a1", "run"),
+            ("mono-automation-pause-a1", "pause"),
+            ("mono-automation-edit-a1", "edit"),
+        ] {
+            let bounds = visual.debug_bounds(selector).unwrap();
+            visual.simulate_click(bounds.center(), Default::default());
+            visual.run_until_parked();
+            let actions = actions.borrow();
+            let last = actions.last().expect("click emitted a card action");
+            assert_eq!(last["type"], "automation");
+            assert_eq!(last["action"], action);
+            assert_eq!(last["automationId"], "a1");
+        }
+        let emitted = actions.borrow().len();
+
+        // A paused automation offers Resume, while a deleted card offers only
+        // the real Undo action (or a plain unavailable notice without one).
+        window
+            .update(visual, |view, _, cx| {
+                view.patch(
+                    2,
+                    vec![
+                        row(
+                            "mono-card",
+                            r#"{"id":"automation-a2","type":"automation","automationId":"a2","title":"Nightly review","trigger":"Weekdays at 02:00","triggerKind":"time","enabled":false,"cwd":"/work/native-code","runtimeMode":"supervised","nextRunAt":4102444800000,"lastRunAt":4102444700000,"lastRunStatus":"failed","lastRunError":"Provider unavailable","deleted":false,"undoable":false}"#,
+                        ),
+                        row(
+                            "mono-card",
+                            r#"{"id":"automation-a3","type":"automation","automationId":"a3","title":"Deleted review","trigger":"Daily at 09:00","enabled":true,"deleted":true,"undoable":true}"#,
+                        ),
+                        row(
+                            "mono-card",
+                            r#"{"id":"automation-a4","type":"automation","automationId":"a4","title":"Gone review","trigger":"Daily at 09:00","enabled":true,"deleted":true,"undoable":false}"#,
+                        ),
+                    ],
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("mono-automation-resume-a2").is_some());
+        assert!(visual.debug_bounds("mono-automation-run-a2").is_some());
+        assert!(visual.debug_bounds("mono-automation-pause-a2").is_none());
+        assert!(visual.debug_bounds("mono-automation-undo-a3").is_some());
+        assert!(visual.debug_bounds("mono-automation-run-a3").is_none());
+        assert!(visual.debug_bounds("mono-automation-undo-a4").is_none());
+        let undo = visual.debug_bounds("mono-automation-undo-a3").unwrap();
+        visual.simulate_click(undo.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(actions.borrow().len(), emitted + 1);
+        let last = actions.borrow().last().cloned().unwrap();
+        assert_eq!(last["action"], "undo");
+        assert_eq!(last["automationId"], "a3");
+    }
+
+    #[gpui::test]
     fn launch_card_tracks_live_states_dedupes_updates_and_opens_the_thread(
         cx: &mut TestAppContext,
     ) {
