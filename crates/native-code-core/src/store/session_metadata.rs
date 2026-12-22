@@ -90,9 +90,17 @@ impl Store {
     /// Reads no transcript bodies or full agent settings. Call this on a loader
     /// thread, before handing the snapshot to the interactive shell.
     pub fn session_sidebar_metadata(&self, projects: &[String]) -> SessionSidebarMetadata {
+        // `mobile_session_metadata` already reads `worktree_cwd` for every
+        // session, so derive the worktree map from it instead of scanning the
+        // sessions and settings tables twice.
+        let details = self.mobile_session_metadata().unwrap_or_default();
+        let worktrees = details
+            .iter()
+            .map(|(&id, metadata)| (id, metadata.worktree_cwd.clone()))
+            .collect();
         SessionSidebarMetadata {
-            worktrees: self.session_worktrees().unwrap_or_default(),
-            details: self.mobile_session_metadata().unwrap_or_default(),
+            worktrees,
+            details,
             drafts: self.draft_sessions().unwrap_or_default(),
             sidebar_hidden: if self.shared.is_some() {
                 self.shared_sidebar_hidden().unwrap_or_default()

@@ -154,6 +154,32 @@ mod tests {
         );
     }
     #[test]
+    fn perf_probe_streaming_append() {
+        let chunk = "Streaming delta with words and café 🙂. ";
+        let mut transcript = Transcript::default();
+        transcript.begin("assistant");
+        let started = std::time::Instant::now();
+        for _ in 0..2000 {
+            transcript.append(chunk);
+        }
+        let elapsed = started.elapsed();
+        println!(
+            "PROBE transcript::append(2000 deltas): {:.2} ms total, {:.2} us/delta ({} filas, {} bytes)",
+            elapsed.as_secs_f64() * 1e3,
+            elapsed.as_secs_f64() * 1e6 / 2000.,
+            transcript.rows.len(),
+            transcript.rows.iter().map(|row| row.text.len()).sum::<usize>()
+        );
+        assert_eq!(
+            transcript
+                .rows
+                .iter()
+                .map(|row| row.text.as_str())
+                .collect::<String>(),
+            chunk.repeat(2000)
+        );
+    }
+    #[test]
     fn append_changes_only_tail_and_preserves_blank_lines() {
         let mut t = Transcript::default();
         t.begin("assistant");

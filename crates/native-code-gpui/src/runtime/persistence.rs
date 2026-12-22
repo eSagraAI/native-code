@@ -67,10 +67,7 @@ impl PendingSave {
                 store
                     .agent_settings(session)?
                     .is_some_and(|settings| settings.account.id == *account)
-                    && store
-                        .sessions()?
-                        .iter()
-                        .any(|current| current.id == session && current.provider == *provider)
+                    && store.session_provider_matches(session, provider)?
             } else {
                 true
             };

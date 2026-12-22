@@ -16,6 +16,7 @@ mod backdrops;
 mod browser;
 mod browser_pip;
 mod changes;
+mod cli;
 mod composer_completion;
 mod composer_motion;
 mod composer_runner;
@@ -224,294 +225,45 @@ fn main() {
         println!("Native Code {}", notifications::updater::version());
         return;
     }
-    if cli_args.first().is_some_and(|a| a == "visual-mcp") {
-        if let Err(error) = native_code_core::visual_bridge::mcp_stdio() {
-            eprintln!("{error}");
-            std::process::exit(1);
+    if let Some(code) = cli::run_bridge(&cli_args, sandbox_data_root) {
+        if code != 0 {
+            std::process::exit(code);
         }
         return;
     }
-    if cli_args.first().is_some_and(|a| a == "app-mcp") {
-        if let Err(error) = native_code_core::mono::bridge::mcp_stdio() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "mcp") {
-        if let Err(error) = native_code_core::external_bridge::mcp_main(&cli_args[1..]) {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "browser-mcp") {
-        if let Err(error) = native_code_core::browser_bridge::mcp_stdio() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "sandbox-mcp") {
-        if let Err(error) = native_code_core::sandbox_bridge::mcp_stdio() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "computer-mcp") {
-        if let Err(error) = native_code_core::computer_bridge::mcp_stdio() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "vault-mcp") {
-        if let Err(error) = native_code_core::vault_bridge::mcp_stdio() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "email-mcp") {
-        if let Err(error) = native_code_core::email_bridge::mcp_stdio() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "connectors-mcp") {
-        if let Err(error) = native_code_core::connectors_bridge::mcp_stdio() {
-            eprintln!("{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "connectors") {
-        match native_code_core::connectors_bridge::client(&cli_args[1..]) {
-            Ok(value) => {
-                if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                    println!("{text}");
-                } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
-                    println!("{help}");
-                } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
-                    println!("{guide}");
-                } else {
-                    println!("{value}");
-                }
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "sandbox") {
-        match native_code_core::sandbox_bridge::client_auto(&cli_args[1..], &sandbox_data_root()) {
-            Ok(value) => {
-                if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                    println!("{text}");
-                } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
-                    println!("{help}");
-                } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
-                    println!("{guide}");
-                } else {
-                    println!("{value}");
-                }
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "computer") {
-        match native_code_core::computer_bridge::client(&cli_args[1..]) {
-            Ok(value) => {
-                if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                    println!("{text}");
-                } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
-                    println!("{help}");
-                } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
-                    println!("{guide}");
-                } else {
-                    println!("{value}");
-                }
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "vault") {
-        match native_code_core::vault_bridge::client(&cli_args[1..]) {
-            Ok(value) => {
-                if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                    println!("{text}");
-                } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
-                    println!("{help}");
-                } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
-                    println!("{guide}");
-                } else {
-                    println!("{value}");
-                }
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "email") {
-        match native_code_core::email_bridge::client(&cli_args[1..]) {
-            Ok(value) => {
-                if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                    println!("{text}");
-                } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
-                    println!("{help}");
-                } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
-                    println!("{guide}");
-                } else {
-                    println!("{value}");
-                }
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "browser") {
-        match native_code_core::browser_bridge::client(&cli_args[1..]) {
-            Ok(value) => {
-                if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                    println!("{text}");
-                } else if let Some(help) = value.get("help").and_then(serde_json::Value::as_str) {
-                    println!("{help}");
-                } else if let Some(guide) = value.get("guide").and_then(serde_json::Value::as_str) {
-                    println!("{guide}");
-                } else {
-                    println!("{value}");
-                }
-            }
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "visual") {
-        match native_code_core::visual_bridge::client(&cli_args[1..]) {
-            Ok(value) => {
-                println!("{value}");
-                if value.get("ok") == Some(&serde_json::Value::Bool(false)) {
-                    std::process::exit(1);
-                }
-            }
-            Err(error) => {
-                println!("{}", serde_json::json!({"ok":false,"error":error}));
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "artifact") {
-        match native_code_core::visual_bridge::artifact_client(&cli_args[1..]) {
-            Ok(value) => {
-                println!("{value}");
-                if value.get("ok") == Some(&serde_json::Value::Bool(false)) {
-                    std::process::exit(1);
-                }
-            }
-            Err(error) => {
-                println!("{}", serde_json::json!({"ok":false,"error":error}));
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if cli_args.first().is_some_and(|a| a == "app") {
-        match native_code_core::mono::bridge::client(&cli_args[1..]) {
-            Ok(value) => {
-                println!("{value}");
-                if value.get("ok") == Some(&serde_json::Value::Bool(false)) {
-                    std::process::exit(1);
-                }
-            }
-            Err(error) => {
-                println!("{}", serde_json::json!({"ok":false,"error":error}));
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    let mut args = std::env::args().skip(1);
-    let mut fixture = false;
-    let mut chat_fixture = false;
-    let mut visual_fixture = false;
-    let mut artifact_fixture = false;
-    let mut todo_fixture = false;
-    #[cfg(debug_assertions)]
-    let mut dock_fixture = false;
     // Development stays separate; release builds use the installed app's data.
-    let mut use_desktop = bundle_uses_desktop_data().unwrap_or(!cfg!(debug_assertions));
-    let mut desktop_db = native_code_core::store::desktop_database();
-    let mut check_data = false;
-    let mut explicit_cwd = false;
-    let mut cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--fixture" => fixture = true,
-            "--chat-fixture" => chat_fixture = true,
-            "--visual-fixture" => visual_fixture = true,
-            "--artifact-fixture" => artifact_fixture = true,
-            "--todo-fixture" => todo_fixture = true,
-            #[cfg(debug_assertions)]
-            "--dock-fixture" => dock_fixture = true,
-            "--dev-data" => use_desktop = false,
-            "--native-code-data" => {
-                use_desktop = true;
-                desktop_db = native_code_core::store::desktop_database();
-            }
-            "--native-code-db" => {
-                use_desktop = true;
-                desktop_db = PathBuf::from(args.next().expect("--native-code-db needs a path"));
-            }
-            "--legacy-data" => {
-                use_desktop = true;
-                desktop_db = native_code_core::store::legacy_desktop_database();
-            }
-            "--legacy-db" => {
-                use_desktop = true;
-                desktop_db = PathBuf::from(args.next().expect("--legacy-db needs a path"));
-            }
-            "--check-data" => check_data = true,
-            "--cwd" => {
-                explicit_cwd = true;
-                cwd = PathBuf::from(args.next().expect("--cwd needs a path"));
-            }
-            "--help" | "-h" => {
-                println!(
-                    "native-code [--cwd PATH] [--dev-data | --native-code-data | --native-code-db PATH | --legacy-data | --legacy-db PATH]\nDevelopment builds use a separate database; release builds use the installed Native Code database.\n--dev-data opens an isolated development database under Native Code Development.\n--native-code-data opens the installed desktop database (ai.esagra.nativecode/native-code.db).\n--native-code-db PATH opens a specific desktop database.\n--legacy-data opens the legacy desktop database from the original app.\n--legacy-db PATH opens a specific legacy-schema database.\n--fixture, --chat-fixture, --visual-fixture, --artifact-fixture and --todo-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nartifact docs prints the artifact guide; artifact publish/update publish into a live session.\nvisual-mcp runs the session visual and artifact tool server over standard input/output.\nmcp serve runs the external MCP server (threads and Bots) over standard input/output; see docs/MCP.md.\n--check-data validates and lists the selected store read-only, then exits."
-                );
-                return;
-            }
-            _ => {
-                eprintln!("Unknown option: {arg}");
-                std::process::exit(2);
-            }
+    let defaults = cli::LaunchOptions::new(
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        bundle_uses_desktop_data().unwrap_or(!cfg!(debug_assertions)),
+        native_code_core::store::desktop_database(),
+    );
+    let options = match cli::parse_launch_args(cli_args.iter().cloned(), defaults) {
+        Ok(cli::LaunchAction::Help) => {
+            println!("{}", cli::HELP);
+            return;
         }
-    }
-    let any_fixture = fixture || chat_fixture || visual_fixture || artifact_fixture || todo_fixture;
+        Ok(cli::LaunchAction::Run(options)) => options,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    };
+    let any_fixture = options.any_fixture();
     #[cfg(debug_assertions)]
-    let any_fixture = any_fixture || dock_fixture;
+    let dock_fixture = options.dock_fixture;
+    let cli::LaunchOptions {
+        fixture,
+        chat_fixture,
+        visual_fixture,
+        artifact_fixture,
+        todo_fixture,
+        use_desktop,
+        desktop_db,
+        check_data,
+        explicit_cwd,
+        cwd,
+        ..
+    } = options;
     if use_desktop && any_fixture {
         eprintln!(
             "Fixtures require --dev-data; they cannot be written into your Native Code database."
@@ -577,6 +329,12 @@ fn main() {
         eprintln!("Cannot read workspace settings: {e}");
         None
     });
+    // One session listing serves project recovery, cwd fallback and the shell;
+    // fixture launches refresh it below after seeding sample rows.
+    let mut sessions = db.sessions().unwrap_or_else(|error| {
+        eprintln!("Cannot read saved sessions: {error}");
+        std::process::exit(1);
+    });
     let existing_project = if use_desktop {
         saved
             .as_deref()
@@ -587,11 +345,7 @@ fn main() {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
             })
-            .or_else(|| {
-                db.sessions()
-                    .ok()
-                    .and_then(|sessions| sessions.into_iter().find(|s| !s.archived).map(|s| s.cwd))
-            })
+            .or_else(|| sessions.iter().find(|s| !s.archived).map(|s| s.cwd.clone()))
     } else {
         None
     };
@@ -602,9 +356,10 @@ fn main() {
     } else if explicit_cwd || std::path::Path::new(&cwd).parent().is_some() {
         cwd
     } else {
-        db.sessions()
-            .ok()
-            .and_then(|sessions| sessions.into_iter().map(|s| s.cwd).find(|c| c != &cwd))
+        sessions
+            .iter()
+            .map(|s| s.cwd.clone())
+            .find(|c| c != &cwd)
             .unwrap_or_else(|| std::env::var("HOME").unwrap_or(cwd))
     };
     if fixture {
@@ -639,12 +394,7 @@ fn main() {
         fixtures::todos(&db, &s);
     }
     #[cfg(debug_assertions)]
-    if dock_fixture
-        && !db
-            .sessions()
-            .ok()
-            .is_some_and(|sessions| sessions.iter().any(|s| s.title.starts_with("Dock ")))
-    {
+    if dock_fixture && !sessions.iter().any(|s| s.title.starts_with("Dock ")) {
         let now = native_code_core::time::now_ms();
         for (index, (provider, title, prompt, reply)) in [
             (
@@ -689,7 +439,12 @@ fn main() {
         db.write_rows(s.id, 0, &fixtures::visual_story().rows)
             .unwrap();
     }
-    let mut sessions = db.sessions().expect("read native sessions");
+    if any_fixture {
+        sessions = db.sessions().unwrap_or_else(|error| {
+            eprintln!("Cannot read saved sessions: {error}");
+            std::process::exit(1);
+        });
+    }
     if sessions.is_empty() {
         sessions.push(db.create("codex", &cwd).expect("create initial session"));
     }

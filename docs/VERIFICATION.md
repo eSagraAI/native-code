@@ -14,7 +14,112 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
- Última actualización: **2026-12-21**.
+ Última actualización: **2026-12-22**.
+
+## Refactor y rendimiento de deuda interna (2026-12-22)
+
+Rama `refactor/perf-debt-0.3` sobre `dev` (`fc2b981`), worktree
+`NativeCode-refactor`, Windows 11 x64, Rust 1.100.1, Cargo 1.100.1, Node
+24.22.3. Todo el trabajo y las pruebas se ejecutaron en el worktree; el árbol
+principal (`NativeCode`) no se modificó. Los probes y tests usan SQLite en
+memoria, ventanas y directorios temporales, y no tocan el perfil real del
+usuario. La caché de compilación (`CARGO_TARGET_DIR`) se compartió desde el
+árbol principal para no recompilar dependencias; los artefactos no se
+versionan.
+
+**Auditoría priorizada.**
+- **Hilo de UI / almacén**: `runtime.rs` y `runtime/persistence.rs` llamaban a
+  `Store::sessions()` (carga de todas las sesiones, remotas y ordenación) solo
+  para comprobar el proveedor de una sesión; `Shell::settings_context` (en cada
+  frame con Settings abierto) hacía hasta 50 × (dos lecturas de ajustes +
+  `Roster::load`) y `sync_settings` clonaba los mapas de `Preferences` por
+  frame.
+- **Transcript / streaming**: `patch_view` re-escaneaba todo `source` con
+  `visuals::latest_publications` en cada delta; `rebuild_rows` reconstruía
+  `index_messages` sobre todas las filas/mensajes, escaneaba todas las filas
+  para paneles de actividad (solo existen en chats de Bot) y para tools
+  `Agent`; `mend_stream`/`mend_prose` asignaban y recorrían todo el bloque en
+  cada delta; `split_runs` hacía dos pasadas sobre el texto y `word_count`
+  decodificaba Unicode incluso en texto ASCII.
+- **Arranque / almacén**: `main.rs` duplicaba ~250 líneas de despacho CLI por
+  bridge y repetía `db.sessions()` para recuperar proyecto/cwd;
+  `session_sidebar_metadata` recorría sesiones+ajustes dos veces
+  (`session_worktrees` + `mobile_session_metadata`); `blocks::merge`
+  proyectaba todos los bloques dos veces y clonaba el historial completo en
+  cada guardado de escritorio.
+- **Panics evitables**: faltar el argumento de `--cwd`, `--native-code-db` o
+  `--legacy-db` entraba en pánico por `expect` en `main.rs`.
+- **Medido y descartado**: `Transcript::append` (core) tarda 0,43 ms por 2000
+  deltas (0,22 µs/delta), así que no se cambió. Los archivos gigantes
+  (`shell.rs` 14k, `transcript.rs` 8,4k, `conversation.rs` 6k) se revisaron sin
+  rewrite: el refactor se concentró en módulos/helpers extraíbles y puntos
+  calientes medibles.
+
+**Cambios.**
+- `crates/native-code-gpui/src/cli.rs` + `main.rs`: despacho de bridges/MCP en
+  `run_bridge` con tabla única y helpers `text_client`/`json_client`;
+  `parse_launch_args` testeable devuelve error (código 2) si faltan rutas;
+  `Store::sessions()` se lee una vez al arranque (se refresca tras fixtures).
+- `crates/native-code-core`: `session_provider_matches`;
+  `session_sidebar_metadata` deriva `worktrees` de `mobile_session_metadata`;
+  `session_capabilities_many` + uso en `Shell::capability_threads` y en el
+  bucle de Bots de `settings_context`; `blocks::merge` consume los bloques
+  propios, los proyecta una vez y solo reconstruye los grupos cambiados;
+  probes en `store/perf_probes.rs` y `transcript.rs`.
+- `crates/native-code-gpui`: `latest_visuals` cacheado en `TranscriptView` e
+  invalidado en `patch_view`/historial/`refresh_activity`;
+  `index_messages_from` incremental; escaneos de actividad omitidos fuera de
+  chats de Bot; búsqueda de `Agent` acotada al turno; `mend_stream`/`mend_prose`
+  con `Cow` y escaneo ASCII rápido; `split_runs` en una pasada y `word_count`
+  ASCII; `sync_settings` sin clonar `Preferences`; probes en
+  `transcript/perf_probes.rs`.
+- Bug corregido con test: `cli::tests::launch_flags_parse_and_missing_paths_are_errors`
+  cubre el error limpio (antes `expect`) para `--cwd`/`--native-code-db`.
+
+**Micro-benchmarks** (`--profile native-dev`, `--nocapture`, mismos fixtures y
+máquina; `store::perf_probes`, `transcript::perf_probes`,
+`capabilities::tests`/probe y `transcript::tests::perf_probe_streaming_append`):
+
+| Probe | Antes | Después |
+| --- | --- | --- |
+| `native::sessions(600)` | 1189,9 µs | 1245,5 µs (sin cambio; 1 sola llamada al arrancar) |
+| `native::session_sidebar_metadata(600)` | 2360,7 µs | 1619,1 µs (−31 %) |
+| `shared::session_sidebar_metadata(400)` | 1666,2 µs | 1213,8 µs (−27 %) |
+| `shared::write_rows_streaming(120 bloques)` | 1,19 ms/guardado | 0,90 ms/guardado (−24 %) |
+| `shared::load(120 bloques)` | 0,47 ms | 0,53 ms (sin cambio) |
+| `capabilities::settings_context_loop(50)` → `batch_refresh(50)` | 380,5 µs | 57,8 µs (≈6,6×) |
+| `session_provider_matches(600)` vs `sessions()+any(600)` | 1209,9–1292,7 µs | 4,2 µs (≈290×) |
+| `markdown::rows+word_count` (párrafo 13 148 B) | 243,1 µs | 76,9 µs (−68 %) |
+| `markdown_stream(paragraphs, 2 335 B, 145 deltas)` | 30,3 µs/delta | 17,9 µs/delta (−41 %) |
+| `markdown_stream(paragraphs+fence, 2 385 B)` | 31,3 µs/delta | 19,6 µs/delta (−37 %) |
+| `markdown_stream(single-paragraph, 13 148 B, 821 deltas)` | 245,7 µs/delta | 208,4 µs/delta (−15 %) |
+| `markdown_stream(large-fenced, 6 802 B, 425 deltas)` | — (probe nuevo) | 49,3 µs/delta |
+| `transcript::patch` (200 deltas, 3000 filas + 4 visuals) | 1,17–1,28 ms/actualización | 0,86 ms/actualización (−30 %) |
+| `visuals::latest_publications` (4004 filas, 4 visuals) | 4,7 µs | 4,2 µs (solo si el parche toca filas `visual`) |
+| `transcript::append(2000 deltas)` (core) | 0,43 ms total | 0,43 ms (medido, sin cambios) |
+
+Nota: el probe de `transcript::patch` incluye ~0,33 ms de `cx.notify()` del
+`TestAppContext` (`DIAG notify_only`); `rebuild_rows` sin texto nuevo tarda
+0,02 ms y el antiguo `index_messages` completo 126 µs sobre 3000 filas.
+
+**Comprobaciones ejecutadas (worktree `NativeCode-refactor`, tras el último
+cambio de código):**
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** (sin diferencias). |
+| Compilación | `cargo check --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (45,81 s; re-ejecutado tras el último cambio: 1m 00s). |
+| Clippy estricto | `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (exit 0, sin avisos; 43,11 s). |
+| Core dirigido | `store::` (139 passed), `capabilities::tests` (incl. `session_capabilities_many_matches_per_session_reads`), `transcript::tests` (incl. `perf_probe_streaming_append`) | **OK** |
+| GPUI dirigido | `cli::tests` (3), `markdown::` (21, incl. `split_tests`), `markdown_model::` (3, fuzz byte a byte), `transcript::follow_tests` (47), `transcript::history::tests` (9), `runtime::persistence` (8), `shell::settings::tests` (11), `transcript::perf_probes` (5) | **OK** |
+| Suite core completa | `cargo test --locked -p native-code-core --profile native-dev -- --skip browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn` | **OK** — 1068 passed, 0 failed, 2 ignored, 1 filtered (77,70 s; mismo skip documentado en P6b). |
+| Suite GPUI completa | `cargo test --locked -p native-code-gpui --profile native-dev -- --test-threads=4` | **OK** — 1084 passed, 0 failed (317,37 s) + `tests/review_wheel_tmp.rs` 3 passed (0,57 s). |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** — 6 comprobaciones (84 archivos obligatorios, versión 0.3.0, sin workflows, 241 includes en 611 `.rs`, 538 enlaces en 45 Markdown, sin secretos en 721 archivos). |
+
+**No ejecutado:** inspección visual manual con capturas de la ventana real; los
+cambios de transcript/Markdown se verificaron con `VisualTestContext`, tests de
+streaming byte a byte/fuzz y probes acotados. No se probaron proveedores en
+vivo ni red real.
 
 ## P6 — Onboarding, estados vacíos y foco de modales (2026-12-21)
 
