@@ -202,6 +202,10 @@ impl Shell {
         SettingsContext {
             remote: Some(self.remote.clone()),
             data_dir,
+            webhooks: self
+                .webhook_service
+                .clone()
+                .or_else(native_code_core::webhooks::global),
             mobile: self.mobile_status(),
             mobile_invite: self.mobile.invite.clone(),
             threads,
@@ -267,6 +271,7 @@ impl Shell {
             window,
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
+                SettingsEvent::WebhooksChanged => this.sync_webhook_server(false, cx),
                 SettingsEvent::OpenMarketplace => this.open_marketplace(window, cx),
                 SettingsEvent::ManageInboxProvider(provider) => {
                     this.open_inbox(window, cx);

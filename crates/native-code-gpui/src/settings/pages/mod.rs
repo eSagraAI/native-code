@@ -16,6 +16,7 @@ mod sandbox;
 mod skills;
 pub(super) use skills::SkillsLibraryState;
 mod vault;
+mod webhooks;
 mod worktrees;
 
 pub(super) use appearance::parse_hex;
@@ -26,6 +27,7 @@ pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
 pub(crate) use sandbox::SandboxState;
 pub(crate) use vault::VaultState;
+pub(crate) use webhooks::WebhooksState;
 
 use super::{Section, SettingsView};
 use gpui::{AnyElement, Context, Window};
@@ -53,6 +55,7 @@ impl SettingsView {
             Section::Monos => self.monos_page(cx),
             Section::Inbox => self.inbox_page(cx),
             Section::Email => self.email_page(cx),
+            Section::Webhooks => self.webhooks_page(window, cx),
             Section::Archive => self.archive_page(cx),
             Section::Worktrees => self.worktrees_page(cx),
         }

@@ -14,7 +14,91 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
- Última actualización: **2026-12-22**.
+ Última actualización: **2026-12-23**.
+
+## Webhooks entrantes (2026-12-22/23)
+
+Rama `nc/native-7394668189818545-1797976557509` sobre `dev` (`a94bd95`),
+worktree `NativeCode-worktrees/nc-native-7394668189818545-1797976557509`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all -- --check`: OK.
+- `cargo check --locked --all-targets --profile native-dev`: OK.
+- `cargo clippy --locked --all-targets --profile native-dev -- -D warnings`:
+  OK, sin avisos.
+- Tests dirigidos de core (`cargo test -p native-code-core --profile native-dev --locked`):
+  - `webhooks`: **OK — 34/34** (HMAC vector RFC 4231 y cabeceras
+    GitHub/genérica/token, comparación en tiempo constante, validación,
+    persistencia y cifrado del secreto en Vault real con passphrase (ni el
+    SQLite ni `vault.ncv` contienen el secreto en claro), preview redactado,
+    plantilla, envoltorio no confiable, rate limit, dedupe, receptor real en
+    loopback: 202/200 duplicado/400/401 uniforme/413/429/fallback de puerto,
+    self-test firmado, `curl` real firmado contra el receptor, evento a Bot con
+    envoltorio y a automation con `claim_webhook_automations` sin dobles
+    ejecuciones, trigger `webhook` en `automations`, validación de
+    `mono::api` y creación del trigger por un Bot vía `mono::automations`).
+  - `automations`: **OK — 11/11** (incluye los tests existentes).
+  - `app_access`: **OK — 16/16**.
+  - `mono::api`: **OK — 4/4**.
+- Tests dirigidos de GPUI (`cargo test -p native-code-gpui --profile native-dev --locked --bin native-code`):
+  - filtro `webhook`: **OK — 3/3**:
+    `automations::webhook_trigger_tests::webhook_trigger_editor_renders_event_field_and_collects_its_value`
+    (fila `automation-trigger-webhook`, campo de evento, `collected` con
+    `event: "release"` y persistencia del trigger), `settings::layout_tests::webhooks_page_lists_registry_masks_secrets_and_creates_from_the_dialog`
+    (receiver, lista, toggles/acciones, modal, crear webhook de automation,
+    Escape y recuento final) y
+    `monos::tests::incoming_webhook_wakes_the_bot_chat_with_an_untrusted_card`
+    (mensaje interno con envoltorio, tarjeta `webhook` en el chat, errores de
+    Bot ausente/archivado).
+  - `settings::model`: **OK — 3/3** (incluye `Section::ALL`/navegación con la
+    nueva sección Webhooks).
+  - `settings::layout_tests`: **OK — 12/12**.
+  - `shell::app_commands::tests` con `--test-threads=1`: **OK — 12/12**. Una
+    primera ejecución en paralelo con el resto de tests de GPUI tuvo 8 fallos
+    por contención/timeouts del entorno (261 s); repetida en serie pasó
+    completa (386 s), igual que el resto de la suite GPUI en Windows.
+  - `monos::tests::bot_automations_actions_respect_permissions_scope_cards_and_idempotency`:
+    **OK — 1/1**.
+- `node scripts/check-repo.mjs`: **OK — 6 comprobaciones** (incluye
+  `docs/WEBHOOKS.md` en archivos obligatorios y 545 enlaces Markdown válidos).
+- `npm run check:fast`: **OK** (higiene, fork GPUI y 25 tests de scripts: 23
+  pasan, 2 omitidos por plataforma).
+- CLI real: `target/native-dev/native-code.exe webhooks docs` imprime la guía
+  con ejemplos `curl` y verificación HMAC en Python/Node.
+- **Prueba real aislada (`--dev-data` + `NATIVE_CODE_DATA_DIR`)**:
+  1. Se sembró un directorio temporal con el esquema completo
+     (`Store::open_desktop`), una automation `e2e-webhook-automation` con
+     trigger `{kind:"webhook",event:"deploy"}` y un webhook
+     `destination:"automation"` usando el test manual ignorado
+     `manual_isolated_webhook_e2e_seed_and_verify` (`NC_WEBHOOKS_SEED_DIR`),
+     con Vault DPAPI real.
+  2. Se arrancó `native-code.exe --dev-data --cwd <temp>/project`: el receptor
+     escuchó en `127.0.0.1:38471` (~1 s tras abrir).
+  3. `curl` firmado con HMAC-SHA256 (`X-Hub-Signature-256`, `X-GitHub-Delivery:
+     e2e-1`, `X-GitHub-Event: push`) → **HTTP 202**
+     `{"ok":true,"accepted":true,"deliveryId":"9902c6c181d03fdcbbbb2debce0c6380"}`.
+  4. Reenvío del mismo `e2e-1` → **HTTP 200**
+     `{"ok":true,"duplicate":true,...}`. Firma inválida → **HTTP 401**.
+  5. Se detuvo la app y el test de verificación (`NC_WEBHOOKS_VERIFY_DIR`)
+     comprobó en disco: entrega `delivered` (`durationMs: 5`), entrega
+     `duplicate`, `lastDeliveryStatus = "delivered"`, y un run reclamado con
+     `eventKind: "webhook"`, `event: "deploy"`,
+     `eventKey: "webhook:cc584ef…:9902c6c…"`. El run lanzó una sesión real y
+     terminó en `failed` solo porque `Codex CLI not found` en esta máquina
+     (limitación del entorno, no del webhook); el claim y el despacho se
+     completaron.
+
+**No ejecutado / límites.**
+- No se capturó una captura local de Settings → Webhooks en la ventana
+  aislada: este modelo no tiene visión y el rail de navegación de Settings no
+  se expone en el árbol de accesibilidad de la ventana; la página, estados,
+  modal, foco y creación se verifican con los tests GPUI listados.
+- No se ejecutó la suite completa de `native-code-core` ni de
+  `native-code-gpui` (tests lentos de checkpoint/superficie en Windows); la
+  cobertura es la dirigida listada arriba.
+- El run de automation de la prueba real no llegó a responder con un agente
+  porque el CLI de Codex no está instalado en la máquina de verificación.
 
 ## Bots: permisos de hábitos, automatizaciones conversacionales y notificaciones Windows (2026-12-22)
 

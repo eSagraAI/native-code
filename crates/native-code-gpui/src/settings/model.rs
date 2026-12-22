@@ -20,6 +20,7 @@ pub(crate) enum Section {
     Monos,
     Inbox,
     Email,
+    Webhooks,
     Archive,
     Worktrees,
 }
@@ -52,6 +53,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         &[
             Section::Inbox,
             Section::Email,
+            Section::Webhooks,
             Section::Archive,
             Section::Worktrees,
         ],
@@ -59,7 +61,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 16] = [
+    pub(crate) const ALL: [Section; 17] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -74,6 +76,7 @@ impl Section {
         Section::Monos,
         Section::Inbox,
         Section::Email,
+        Section::Webhooks,
         Section::Archive,
         Section::Worktrees,
     ];
@@ -93,6 +96,7 @@ impl Section {
             Section::Monos => "monos",
             Section::Inbox => "inbox",
             Section::Email => "email",
+            Section::Webhooks => "webhooks",
             Section::Archive => "archive",
             Section::Worktrees => "worktrees",
         }
@@ -113,6 +117,7 @@ impl Section {
             Section::Monos => "Bots",
             Section::Inbox => "Inbox",
             Section::Email => "Email",
+            Section::Webhooks => "Webhooks",
             Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
         }
@@ -133,6 +138,7 @@ impl Section {
             Section::Monos => "Bots beside your tabs.",
             Section::Inbox => "Inbox services and notifications.",
             Section::Email => "Accounts, servers and filtering rules.",
+            Section::Webhooks => "Incoming URLs that wake Bots and automations.",
             Section::Archive => "Archived projects and conversations.",
             Section::Worktrees => "Extra worktrees for each project.",
         }
@@ -171,6 +177,9 @@ impl Section {
             Section::Email => {
                 "email mail imap smtp account inbox server password rule filter folder"
             }
+            Section::Webhooks => {
+                "webhook webhooks incoming url hmac secret github stripe ifttt zapier ci receiver port lan bot automation trigger"
+            }
             Section::Archive => "archived restore delete hidden",
             Section::Worktrees => "git branch worktree working copy project create delete",
         }
@@ -192,6 +201,7 @@ impl Section {
             Section::Monos => "bot",
             Section::Inbox => "inbox-hi",
             Section::Email => "mail",
+            Section::Webhooks => "zap",
             Section::Archive => "archive",
             Section::Worktrees => "folder-tree",
         }
@@ -626,6 +636,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Archive,
         "Show archived in the sidebar",
         "hidden conversations list",
+    ),
+    (
+        "webhooks",
+        Section::Webhooks,
+        "Incoming webhooks",
+        "webhook webhooks url hmac secret github stripe ifttt zapier ci receiver port lan bot automation wake",
     ),
 ];
 

@@ -28,6 +28,9 @@ fn options(values: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 pub(super) fn events(kind: &str) -> Vec<(String, String)> {
+    if kind == "webhook" {
+        return vec![("custom".into(), "On webhook event".into())];
+    }
     options(match kind {
         "time" => &[
             ("hourly", "Hourly"),
@@ -182,6 +185,9 @@ impl Automations {
                 if let Some((kind, event)) = value.split_once(':') {
                     let triggers = editor.draft.triggers.get_or_insert_with(Vec::new);
                     if triggers.len() < 20 {
+                        // A webhook trigger's event name is typed inline; the
+                        // menu value only selects the trigger kind.
+                        let event = if kind == "webhook" { "" } else { event };
                         triggers.push(AutomationTrigger::new(kind, event));
                     }
                 }
@@ -401,6 +407,24 @@ impl Automations {
                             preview_trigger.next_at(native_code_core::time::now_ms() as i64),
                         )),
                 );
+        } else if trigger.kind == "webhook" {
+            sentence = sentence.child("on webhook event");
+            if let Some(fields) = fields {
+                sentence = sentence.child(
+                    div()
+                        .debug_selector(|| "automation-webhook-event".into())
+                        .w(px(180.))
+                        .h(px(22.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(content(0.12))
+                        .bg(content(0.06))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .child(fields.event.clone()),
+                );
+            }
         } else {
             sentence = sentence
                 .child(self.select_control(
@@ -426,6 +450,10 @@ impl Automations {
             }
         }
         let row = div()
+            .debug_selector({
+                let kind = trigger.kind.clone();
+                move || format!("automation-trigger-{kind}")
+            })
             .group("automation-trigger")
             .min_h(px(40.))
             .py(px(4.))
@@ -465,6 +493,7 @@ impl Automations {
             );
         let mut result = div().child(row);
         if trigger.kind != "time"
+            && trigger.kind != "webhook"
             && let Some(fields) = fields
         {
             result = result.child(

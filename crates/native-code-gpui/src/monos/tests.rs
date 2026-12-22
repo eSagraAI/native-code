@@ -4965,6 +4965,101 @@ fn a_dock_send_lands_in_the_bots_conversation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn incoming_webhook_wakes_the_bot_chat_with_an_untrusted_card(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let webhook = native_code_core::webhooks::Webhook {
+        id: "webhook-test-1".into(),
+        public_id: "whk_test".into(),
+        name: "CI deploys".into(),
+        description: String::new(),
+        enabled: true,
+        destination: native_code_core::webhooks::Destination::Bot,
+        target: s.id.clone(),
+        template: "Ref {{ref}}".into(),
+        secret_entry_id: "vault-entry-1".into(),
+        created_at: 1_000,
+        updated_at: 1_000,
+        last_delivery_at: None,
+        last_delivery_status: None,
+        last_delivery_error: None,
+    };
+    cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            // Block a provider turn so the queued internal message stays visible.
+            m.chats[&s.id].update(cx, |chat, _| {
+                chat.settings.usage_limit = Some(Default::default());
+            });
+            let payload = json!({"ref": "main"});
+            let message = native_code_core::webhooks::compose_bot_message(
+                &webhook,
+                &payload,
+                None,
+                "push",
+                "delivery-1",
+            );
+            let card = json!({
+                "id": "webhook-delivery-1",
+                "type": "webhook",
+                "webhookId": webhook.id,
+                "deliveryId": "delivery-1",
+                "name": webhook.name,
+                "event": "push",
+                "receivedAt": 1_000,
+                "preview": "{\"ref\":\"main\"}",
+            });
+            m.deliver_webhook(&webhook, "delivery-1", message, card, cx)
+                .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        let mono = m.roster.get(&s.id).unwrap();
+        let queued = mono
+            .outbox
+            .iter()
+            .find(|message| message.text.contains("untrusted external data"))
+            .expect("the webhook queues an internal message");
+        assert!(
+            queued.internal,
+            "webhook turns are internal, never user bubbles"
+        );
+        assert!(queued.text.contains("BEGIN UNTRUSTED WEBHOOK DATA"));
+        assert!(queued.text.contains("Ref main"));
+        assert!(queued.text.contains("webhook message"));
+        let rows = m.chats[&s.id].read(cx).mono_rows(cx);
+        let card = rows
+            .iter()
+            .filter(|row| row.role == "mono-card")
+            .filter_map(|row| serde_json::from_str::<Value>(&row.text).ok())
+            .find(|value| value["type"] == "webhook")
+            .expect("the delivery card is posted in the Bot chat");
+        assert_eq!(card["deliveryId"], "delivery-1");
+        assert_eq!(card["name"], "CI deploys");
+        assert_eq!(card["preview"], "{\"ref\":\"main\"}");
+    });
+    // A missing Bot is an explicit error the caller records as a failed delivery.
+    let missing = cx.update(|cx| {
+        let mut wrong = webhook.clone();
+        wrong.target = "missing-bot".into();
+        s.manager.update(cx, |m, cx| {
+            m.deliver_webhook(&wrong, "delivery-2", "x".into(), json!({}), cx)
+        })
+    });
+    assert!(missing.unwrap_err().contains("no longer exists"));
+    // An archived Bot does not silently answer a webhook.
+    let archived = cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            if let Some(mono) = m.roster.get_mut(&s.id) {
+                mono.archived = true;
+            }
+            m.deliver_webhook(&webhook, "delivery-3", "x".into(), json!({}), cx)
+        })
+    });
+    assert!(archived.unwrap_err().contains("archived"));
+}
+
+#[gpui::test]
 fn a_bots_work_never_counts_as_a_plain_working_thread(cx: &mut TestAppContext) {
     let s = setup(cx);
     // A session the Bot launched, installed in the shell as sessions.start does.

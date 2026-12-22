@@ -301,12 +301,18 @@ fn validate_upsert(input: &AutomationUpsert, now: i64) -> Result<(), String> {
     }
     if !matches!(
         input.trigger_kind.as_str(),
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops"
+        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
     ) {
         return Err("Invalid automation trigger.".into());
     }
     if input.trigger_event.len() > 200 {
         return Err("Invalid automation trigger event.".into());
+    }
+    if input.trigger_kind == "webhook"
+        && input.triggers.is_none()
+        && input.trigger_event.trim().is_empty()
+    {
+        return Err("Webhook triggers need an event name.".into());
     }
     if !matches!(
         input.schedule_kind.as_str(),
@@ -340,9 +346,12 @@ fn validate_upsert(input: &AutomationUpsert, now: i64) -> Result<(), String> {
 fn validate_trigger(trigger: &AutomationTrigger) -> Result<(), String> {
     if !matches!(
         trigger.kind.as_str(),
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops"
+        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
     ) {
         return Err("Invalid automation trigger.".into());
+    }
+    if trigger.kind == "webhook" && trigger.event.trim().is_empty() {
+        return Err("Webhook triggers need an event name.".into());
     }
     if trigger.event.len() > 200
         || trigger.repo.len() > 400
@@ -982,7 +991,7 @@ impl Service {
         validate_event_key(&claim.event_key)?;
         if !matches!(
             claim.event_kind.as_str(),
-            "github" | "linear" | "jira" | "gitlab" | "azuredevops"
+            "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
         ) {
             return Err("Invalid automation trigger.".into());
         }
@@ -1190,6 +1199,9 @@ impl AutomationTrigger {
 }
 
 pub fn event_label(kind: &str, event: &str) -> String {
+    if kind == "webhook" {
+        return format!("Webhook: {event}");
+    }
     match (kind, event) {
         ("jira", "issue_created") => "Issue appeared",
         (_, "draft_opened") => "Draft opened",
