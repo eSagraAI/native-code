@@ -9,6 +9,7 @@ mod app_log;
 mod app_menu;
 mod arcade;
 mod artifacts;
+mod ask_screen;
 mod assets;
 mod atmosphere;
 mod automations;
@@ -42,6 +43,7 @@ mod git_cache;
 mod git_graph;
 mod git_picker;
 mod git_status;
+mod global_hotkey;
 mod gpu_trim;
 #[cfg(target_os = "macos")]
 mod hang_watchdog;

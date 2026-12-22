@@ -499,3 +499,92 @@ fn keybindings_page_lists_the_live_shortcut_table(cx: &mut TestAppContext) {
         "stale shortcut rows must not be listed"
     );
 }
+
+#[gpui::test]
+fn skills_library_shows_installed_metadata_install_preview_and_cancel(cx: &mut TestAppContext) {
+    let window = window(Section::Skills, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.ctx.data_dir = Some(std::env::temp_dir().join("nc-skills-ui-test-data"));
+            let installed = native_code_core::skills::library::InstalledSkill {
+                definition: native_code_core::skills::library::SkillDefinition {
+                    name: "review-pr".into(),
+                    description: "Review pull requests carefully".into(),
+                    version: "1.2.3".into(),
+                    tags: vec!["review".into(), "git".into()],
+                    author: Some("Team".into()),
+                    source: Some("catalog".into()),
+                    entry: "SKILL.md".into(),
+                    instructions: "Read the diff before commenting.".into(),
+                    resources: vec![native_code_core::skills::library::SkillResource {
+                        path: "references/checklist.md".into(),
+                        content: "- Check tests".into(),
+                    }],
+                },
+                installed_at: 1,
+                updated_at: 2,
+            };
+            let mut candidate = installed.definition.clone();
+            candidate.name = "security-audit".into();
+            candidate.version = "2.0.0".into();
+            candidate.description = "Audit a change for security issues".into();
+            candidate.instructions = "Check inputs, secrets and authorization.".into();
+            view.skill_library.loaded = true;
+            view.skill_library.items = vec![installed];
+            view.skill_library.preview = Some(native_code_core::skills::library::ImportPreview {
+                source: std::path::PathBuf::from("security-audit/SKILL.md"),
+                candidates: vec![native_code_core::skills::library::CandidatePreview {
+                    definition: candidate,
+                    action: native_code_core::skills::library::InstallAction::Install,
+                    warnings: vec!["Skipped binary file assets/logo.png".into()],
+                }],
+                warnings: Vec::new(),
+            });
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("skills-library").is_some());
+    assert!(visual.debug_bounds("settings-installed-skill-0").is_some());
+    assert!(visual.debug_bounds("settings-install-skill-file").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-install-skill-folder")
+            .is_some()
+    );
+    let preview = visual.debug_bounds("skill-import-preview").unwrap();
+    assert!(preview.size.height > px(100.));
+    assert!(
+        visual
+            .debug_bounds("skill-import-instructions")
+            .unwrap()
+            .size
+            .width
+            > px(100.)
+    );
+    assert!(visual.debug_bounds("skill-uninstall").is_some());
+    let cancel = visual.debug_bounds("skill-import-cancel").unwrap();
+    visual.simulate_click(cancel.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            assert!(view.skill_library.preview.is_none())
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("skill-import-preview").is_none());
+    // The installed skill's uninstall asks for inline confirmation first.
+    let uninstall = visual.debug_bounds("skill-uninstall").unwrap();
+    visual.simulate_click(uninstall.center(), Default::default());
+    visual.run_until_parked();
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(
+                view.skill_library.confirm_uninstall.as_deref(),
+                Some("review-pr")
+            )
+        })
+        .unwrap();
+    assert!(visual.debug_bounds("skill-uninstall-confirm").is_some());
+    assert!(visual.debug_bounds("skill-uninstall-warning").is_some());
+}

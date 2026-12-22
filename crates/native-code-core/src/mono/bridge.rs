@@ -46,6 +46,9 @@ monos.categories.list {}
 monos.categories.create {name}; monos.categories.rename {id|name, newName}; monos.categories.delete {id|name}; monos.categories.reorder {order:[id|name,...]}
 monos.archive {id}; monos.restore {id}
 monos.send {id|name, text, threadId?}   (send a message to another Bot as a visible delegation)
+monos.export_template {id?|ids?, name?, description?, markdown?} -> validated portable Bot/team template (no projects, chats, keys or tokens; seeds redacted)
+monos.import_template {template, preview?, overwrite?, importSkills?} -> detailed preview by default; preview:false applies (renames conflicts unless overwrite:true, habits imported paused)
+skills.list {}; skills.preview {definition}; skills.install {definition}; skills.remove {name}; skills.assign {bot, skill, enabled?}
 monos.list/read include pinned and category/categoryId. pinned is true/false; category is a category id or name, or null to move a Bot to Uncategorized. monos.categories.list returns ordered categories with their Bot counts; deleting a category never deletes Bots (they become uncategorized).
 Ordinary Operator sessions are visible in project history. Bot launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
 sessions.start workspaceMode is current or worktree; continue an existing session with sessions.send instead of starting duplicates.

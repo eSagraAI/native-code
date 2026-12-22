@@ -197,13 +197,16 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
+        let data_dir = store.and_then(|store| store.data_dir().map(std::path::Path::to_path_buf));
         drop(store_guard);
         SettingsContext {
             remote: Some(self.remote.clone()),
+            data_dir,
             mobile: self.mobile_status(),
             mobile_invite: self.mobile.invite.clone(),
             threads,
             quick_error: self.quick.error.clone(),
+            ask_screen_error: self.ask.error.clone(),
             inbox_connections: self
                 .inbox
                 .as_ref()
@@ -366,6 +369,22 @@ impl Shell {
                         m.update(cx, |m, cx| m.archive_mono(id, *archived, cx));
                     }
                     this.sync_settings(cx);
+                }
+                SettingsEvent::RetryAskScreen => this.retry_ask_screen_hotkey(cx),
+                SettingsEvent::ExportMonoTemplate(id) => {
+                    if let Some(m) = this.monos.clone() {
+                        m.update(cx, |m, cx| m.export_template_dialog(Some(id.clone()), cx));
+                    }
+                }
+                SettingsEvent::ExportTeamTemplate => {
+                    if let Some(m) = this.monos.clone() {
+                        m.update(cx, |m, cx| m.export_template_dialog(None, cx));
+                    }
+                }
+                SettingsEvent::ImportMonoTemplate => {
+                    if let Some(m) = this.monos.clone() {
+                        m.update(cx, |m, cx| m.choose_template_import(cx));
+                    }
                 }
                 SettingsEvent::MobileRefresh => this.sync_settings(cx),
                 SettingsEvent::MobileConfigure {
@@ -531,6 +550,7 @@ impl Shell {
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
         self.refresh_notification_permission();
         self.configure_quick_composer(cx);
+        self.configure_ask_screen(cx);
         // "Close to tray" owns the notification-area icon.
         self.init_tray(cx);
         // Switching search styles closes an open search of the other style.

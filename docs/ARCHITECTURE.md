@@ -232,6 +232,22 @@
   activa lleva superficie monocroma. Un punto de estado sobre el avatar solo
   aparece cuando el Bot piensa, trabaja o espera. Los estados vacíos son «No
   bots yet» / «No bots match».
+- **Plantillas portables y biblioteca de skills** (`crates/native-code-core/src/mono/template.rs`,
+  `crates/native-code-core/src/skills/library.rs`, `monos/template.rs`,
+  `monos/skills.rs`, `settings/pages/skills.rs`): `mono::template` define un
+  esquema JSON versionado (`native-code-bot-template` v1) con validación
+  estricta y sin secretos, exporta Bot/equipo (SOUL, seeds curados, skills
+  embebidas/referenciadas, hábitos pausados, settings de modelo/capacidades) y
+  lo importa con preview detallado, dedupe/renombrado de conflictos y reemplazo
+  solo con confirmación explícita. `skills::library` persiste definiciones
+  versionadas en `<datos>/skills-library/index.json`, las materializa como
+  `SKILL.md` para el descubrimiento existente (precedencia más baja, source
+  `library`), importa con preview desde archivo/carpeta/catálogo, actualiza
+  solo al cambiar la versión, desinstala y permite desactivar por Bot
+  (`Mono.disabledSkills`), que filtra el picker y la expansión de `/name` en
+  prompts. La UI vive en Settings → Skills, el perfil/Ajustes del Bot y el
+  modal de importación de plantillas; acciones `monos.export_template`,
+  `monos.import_template` y `skills.*` reutilizan el mismo servicio.
 - **Chat de Bot estilo Dot** (`conversation/mono.rs`, `monos/panels.rs`,
   `transcript.rs`, `transcript/activity_panel.rs`, `monos/avatar.rs`,
   `theme.rs`): fondo plano `chat_surface` sin tarjetas de fondo y columna
@@ -1036,6 +1052,31 @@ que el proveedor entrante no llegó a aceptar).
   ventana con `close_to_tray` la oculta (`ShowWindowAsync(SW_HIDE)`) sin
   terminar procesos; `tray::set_shown` sincroniza el estado del menú aunque no
   haya render del Shell. Ver [`DOCK_TRAY.md`](DOCK_TRAY.md).
+
+## Ask the screen (Windows)
+
+- **Atajo global y overlay** (`crates/native-code-gpui/src/global_hotkey.rs`,
+  `ask_screen/{mod,geometry,chooser,capture}.rs`, `shell/ask_screen.rs`):
+  `Alt+Q` por defecto se registra con `RegisterHotKey`/`WM_HOTKEY` sobre una
+  ventana oculta del hilo de UI (sin polling; `MOD_NOREPEAT`), configurable en
+  `Preferences::keybindings["App: Ask the Screen"]` y con preferencia
+  `ask_screen`. Un conflicto de registro muestra aviso no bloqueante y nota en
+  Settings → General con `Retry` y acceso a Keybindings. Al dispararse captura
+  el escritorio virtual completo en memoria (GDI `BitBlt`, Per-Monitor-V2) y
+  abre una ventana `PopUp` topmost por monitor; la de control recibe foco y las
+  demás son `WS_EX_NOACTIVATE`. La geometría vive en píxeles físicos y se
+  convierte por monitor con su escala DPI para seleccionar, mover,
+  redimensionar y rehacer la región; solo la región recortada se codifica como
+  PNG temporal al confirmar con `Enter` (`Esc` cancela sin enviar).
+- **Envío reutilizando adjuntos** (`conversation.rs`,
+  `monos/mod.rs`): `Conversation::ask_screen_submit` y `Monos::ask_screen_send`
+  adoptan el PNG temporal con `Store::adopt_attachments` (o el directorio de
+  adjuntos del Bot) y lo entregan al pipeline de imágenes existente. El
+  chooser ofrece el Bot/hilo activo o los recientes (máx. 6+6, excluyendo
+  archivados, chats de Bot, ocultos y remotos); `dock_open_thread` /
+  `dock_land_bot` abren y enfocan el destino. El staging temporal se limpia al
+  enviar, cancelar o cerrar y se poda a las 24 h. Detalle y verificación manual
+  en [`ASK_SCREEN.md`](ASK_SCREEN.md).
 
 ## Deuda técnica conocida (ver ROADMAP)
 

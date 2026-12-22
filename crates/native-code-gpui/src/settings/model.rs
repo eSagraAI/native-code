@@ -279,6 +279,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "spotlight global shortcut hotkey floating prompt anywhere",
     ),
     (
+        "ask-screen",
+        Section::General,
+        "Ask the screen",
+        "capture screenshot region global shortcut hotkey alt q overlay screen ask",
+    ),
+    (
         "working-agents",
         Section::General,
         "Working agents",

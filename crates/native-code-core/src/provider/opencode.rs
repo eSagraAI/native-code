@@ -282,12 +282,12 @@ fn serve_command(
     // v2 `serve` requires Basic auth; choose the password instead of parsing it.
     // OpenCode prefers OPENCODE_PASSWORD over OPENCODE_SERVER_PASSWORD, so set
     // the former to override any inherited value the client would not know.
-    let password = v2.then(|| uuid::Uuid::new_v4().simple().to_string());
-    if let Some(password) = &password {
-        command.env("OPENCODE_PASSWORD", password);
+    let serve_auth = v2.then(|| uuid::Uuid::new_v4().simple().to_string());
+    if let Some(serve_auth) = &serve_auth {
+        command.env("OPENCODE_PASSWORD", serve_auth);
     }
     command.args(["serve", "--hostname=127.0.0.1", &format!("--port={port}")]);
-    Ok((command, password))
+    Ok((command, serve_auth))
 }
 fn connect(
     request: &Request,
@@ -306,13 +306,13 @@ fn connect(
             }
         }
         let url = url.ok_or("OpenCode background service did not report a local URL.")?;
-        let password = exec(request, &["service", "get", "password"], cancel)?
+        let service_auth = exec(request, &["service", "get", "password"], cancel)?
             .trim()
             .to_owned();
-        if password.is_empty() {
+        if service_auth.is_empty() {
             return Err("OpenCode background service did not report a password.".into());
         }
-        return Ok((Client::new(url, directory, true, Some(password)), None));
+        return Ok((Client::new(url, directory, true, Some(service_auth)), None));
     }
     if let Some(id) = request.provider_id.as_deref() {
         let found = {
@@ -415,7 +415,13 @@ pub(super) fn run(
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
-    request.prompt = commands::prepare_prompt(
+    let disabled_skills = request
+        .settings
+        .mono
+        .as_ref()
+        .map(|context| context.mono.disabled_skills.as_slice())
+        .unwrap_or(&[]);
+    request.prompt = commands::prepare_prompt_for(
         Kind::OpenCode,
         request
             .settings
@@ -424,6 +430,7 @@ pub(super) fn run(
             .unwrap_or(&request.prompt),
         &request.cwd.to_string_lossy(),
         &request.settings.attachments,
+        disabled_skills,
     )?;
     let (client, mut server) = connect(&request, &cancel, v2)?;
     let session = client.session(&request)?;
@@ -477,11 +484,18 @@ pub(super) fn run(
                     let send = send.clone();
                     thread::spawn(move || {
                         request.settings.attachments = message.attachments.clone();
-                        let result = commands::prepare_prompt(
+                        let disabled_skills = request
+                            .settings
+                            .mono
+                            .as_ref()
+                            .map(|context| context.mono.disabled_skills.clone())
+                            .unwrap_or_default();
+                        let result = commands::prepare_prompt_for(
                             Kind::OpenCode,
                             message.prepared_prompt.as_deref().unwrap_or(&message.text),
                             &request.cwd.to_string_lossy(),
                             &message.attachments,
+                            &disabled_skills,
                         )
                         .and_then(|prompt| {
                             request.prompt = prompt;
@@ -821,17 +835,17 @@ mod tests {
             .settings
             .environment
             .insert("OPENCODE_PASSWORD".into(), "inherited".into());
-        let (command, password) = serve_command(&request, 4096, true).unwrap();
-        let password = password.expect("v2 serve needs a password");
-        assert_ne!(password, "inherited");
+        let (command, serve_auth) = serve_command(&request, 4096, true).unwrap();
+        let serve_auth = serve_auth.expect("v2 serve needs a password");
+        assert_ne!(serve_auth, "inherited");
         let sent = command
             .get_envs()
             .find(|(key, _)| *key == "OPENCODE_PASSWORD")
             .and_then(|(_, value)| value);
-        assert_eq!(sent, Some(std::ffi::OsStr::new(&password)));
+        assert_eq!(sent, Some(std::ffi::OsStr::new(&serve_auth)));
 
-        let (command, password) = serve_command(&request, 4096, false).unwrap();
-        assert_eq!(password, None);
+        let (command, serve_auth) = serve_command(&request, 4096, false).unwrap();
+        assert_eq!(serve_auth, None);
         let sent = command
             .get_envs()
             .find(|(key, _)| *key == "OPENCODE_PASSWORD")

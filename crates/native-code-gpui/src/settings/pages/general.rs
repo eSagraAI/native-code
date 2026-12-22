@@ -116,6 +116,55 @@ impl SettingsView {
                 )],
             ),
         ];
+        if cfg!(target_os = "windows") {
+            let shortcut = super::keybindings::command_shortcut(&p, "App: Ask the Screen")
+                .unwrap_or_else(|| "Disabled".into());
+            workspace.push(self.row(
+                Some("ask-screen"),
+                false,
+                "Ask the screen",
+                Some(
+                    format!(
+                        "{shortcut} from any app: capture a region and send it to a thread or Bot."
+                    )
+                    .into(),
+                ),
+                {
+                    let mut controls = Vec::new();
+                    if let Some(error) = &self.ctx.ask_screen_error {
+                        controls.push(super::super::widgets::note(error.clone()));
+                        controls.push(
+                            secondary_button("ask-screen-retry", "Retry", false, false)
+                                .child("Retry")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(crate::settings::SettingsEvent::RetryAskScreen)
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    controls.push(
+                        secondary_button("ask-screen-shortcut", "Change shortcut", false, false)
+                            .child("Shortcut")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.select_section(
+                                    crate::settings::Section::Keybindings,
+                                    cx,
+                                )
+                            }))
+                            .into_any_element(),
+                    );
+                    controls.push(self.toggle(
+                        "ask-screen",
+                        "Ask the screen",
+                        p.ask_screen,
+                        false,
+                        cx,
+                        |this, on, cx| this.update(cx, |p| p.ask_screen = on),
+                    ));
+                    controls
+                },
+            ));
+        }
         if cfg!(target_os = "macos") {
             workspace.push(
                 self.row(

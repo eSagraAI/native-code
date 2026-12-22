@@ -350,6 +350,55 @@ fn quick_submit_with_adopted_attachments_launches_immediately(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn ask_screen_submit_sends_the_crop_and_refuses_to_overwrite_a_draft(cx: &mut TestAppContext) {
+    let window = conversation(cx);
+    let dir = std::env::temp_dir().join(format!(
+        "native-code-submission-ask-screen-{}-{}",
+        std::process::id(),
+        native_code_core::time::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let crop = dir.join("selection.png");
+    std::fs::write(&crop, [137, 80, 78, 71, 13, 10, 26, 10]).unwrap();
+    window
+        .update(cx, |view, _, cx| {
+            view.ask_screen_submit("What is in this region?".into(), crop.clone(), cx)
+                .unwrap();
+            assert!(view.busy, "Ask the screen submits its crop immediately");
+            assert!(view.attachments.is_empty());
+            assert!(view.input.read(cx).content.is_empty());
+            let rows = view.transcript.read(cx).source_rows();
+            let manifest = rows
+                .iter()
+                .find(|row| row.role == attachments::ROLE)
+                .unwrap();
+            assert_eq!(attachments::paths(manifest).unwrap(), vec![crop.clone()]);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let draft_window = conversation(cx);
+    let draft_crop = dir.join("draft-selection.png");
+    std::fs::write(&draft_crop, [137, 80, 78, 71]).unwrap();
+    draft_window
+        .update(cx, |view, _, cx| {
+            view.input.update(cx, |input, cx| {
+                input.set_text("keep this draft".into(), cx);
+            });
+            let error = view
+                .ask_screen_submit("replace?".into(), draft_crop.clone(), cx)
+                .unwrap_err();
+            assert!(error.contains("unsent draft"));
+            assert!(!view.busy);
+            assert!(view.attachments.is_empty());
+            assert_eq!(view.input.read(cx).content.as_ref(), "keep this draft");
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
 fn bot_turns_keep_their_own_images_and_leave_composer_attachments_alone(cx: &mut TestAppContext) {
     let window = conversation(cx);
     let dir = std::env::temp_dir().join(format!(

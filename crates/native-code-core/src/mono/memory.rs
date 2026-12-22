@@ -53,6 +53,11 @@ pub fn redact(text: &str) -> String {
         .into_owned()
     })
 }
+/// Whether text carries something shaped like a credential or private key.
+/// Export redacts it; template/service validation refuses it.
+pub fn contains_secret(text: &str) -> bool {
+    SECRETS.iter().any(|re| re.is_match(text))
+}
 pub fn date() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }

@@ -16,6 +16,175 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-22**.
 
+## Plantillas portables de Bots y biblioteca de skills versionadas (2026-12-22)
+
+Rama `nc/native-4971239890366526-1797947624114` sobre `dev` (`83c2593`),
+worktree `NativeCode-worktrees/nc-native-4971239890366526-1797947624114`,
+Windows 11 x64. Los tests usan SQLite/archivos temporales o en memoria; los
+tests GPUI renderizan las superficies reales y simulan clics sobre los
+controles nuevos. No se tocaron datos del perfil real ni se ejecutaron
+diálogos nativos de archivo en una ventana interactiva (la UI se verificó con
+tests GPUI de layout/interacción; los selectores usan
+`prompt_for_paths`/`prompt_for_new_path` ya usados por la app).
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`:
+  OK.
+- Tests Rust dirigidos (`--profile native-dev`):
+  - core `skills::` (descubrimiento existente + biblioteca): 32 pasan.
+  - core `mono::template::tests`: 7 pasan.
+  - core `composer::tests::skills_and_text_attachments_reach_the_prompt`: 1 pasa.
+  - core `mono::api::tests`: 3 pasan.
+  - GPUI `settings::layout_tests`: 11 pasan (incluye
+    `skills_library_shows_installed_metadata_install_preview_and_cancel` y el
+    test previo de layout del visor de skills).
+  - GPUI `template_` (monos): 2 pasan
+    (`template_and_skill_actions_round_trip_and_assign_per_bot`,
+    `template_import_modal_previews_conflict_toggles_overwrite_and_cancels`).
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones; 84 archivos
+  obligatorios, versión `0.4.0`, 241 includes literales en 657 `.rs`, 540
+  enlaces en 46 Markdown y 726 archivos escaneados sin patrones de secretos).
+
+**Cobertura específica.**
+- Plantillas: roundtrip Bot y equipo (JSON + Markdown), SOUL, seeds curados con
+  redacción y omisión de secretos, ausencia de proyectos/chats/sesiones/outbox/
+  claves, hábitos importados pausados, conflicto por nombre con renombrado
+  (`Nombre 2`, `Nombre 3`) y reemplazo solo con `overwrite` explícito
+  conservando `id`, proyectos, sesión y documentos; dedupe de nombres repetidos
+  dentro de la plantilla; rechazo de esquema inválido, versión futura, campos
+  desconocidos (`apiKey`, `projects`, `sessionId`, `outbox`, tokens de
+  conector), rangos inválidos y secretos en texto importado.
+- Skills: validación de nombre/versión/entry/tags/rutas, frontera de tamaño y
+  binarios/NUL/symlinks; parseo de `SKILL.md` (frontmatter mínimo y folded);
+  preview sin escritura; instalación, actualización por versión, no
+  sobrescritura con misma versión y desinstalación; importación desde `.md`,
+  bundle JSON, carpeta con recursos y catálogo local; índice portable y
+  recarga; descubrimiento con `source: "library"` sin pisar skills de
+  proyecto/personal/harness; ruta deshabilitada oculta la entrada; asignación
+  por Bot normalizada y persistida en el roster (compatibilidad con rosters
+  sin `disabledSkills`); prompt `/skill` expandido y filtrado por Bot;
+  validación de acciones `monos.export_template`, `monos.import_template` y
+  `skills.*`; roundtrip de acciones app/CLI y asignación por Bot en GPUI.
+- UI GPUI: Settings → Skills muestra biblioteca instalada (nombre, versión,
+  estado, fuente/etiquetas), preview de instalación con instrucciones y avisos,
+  cancelación del preview, confirmación inline de desinstalación y estados
+  vacío/error; modal de importación de plantillas con preview por Bot, switch
+  de overwrite que recalcula acciones y cancelación sin aplicar; perfil/Ajustes
+  del Bot y acciones de menú/Settings cableadas al mismo servicio.
+
+**Limitaciones conocidas.**
+- No hay catálogo remoto ni descarga automática; la instalación es desde
+  archivo/carpeta/catálogo local elegido por el usuario.
+- Los recursos binarios se omiten con aviso y solo se admiten recursos de
+  texto; las skills no se editan desde la UI (se importan desde archivo o se
+  editan en el editor de archivos).
+- La verificación visual fue por tests GPUI de render/clic; no se abrieron los
+  diálogos nativos Windows de archivo/guardado de forma interactiva en esta
+  pasada.
+- No se ejecutó la suite completa de core/GPUI, solo los filtros dirigidos
+  anteriores más `--all-targets` y clippy estricto.
+
+## Ask the screen: atajo global de Windows + overlay (2026-12-22)
+
+Rama `nc/native-5344671376097875-1797947624112` sobre `dev` (`83c2593`),
+worktree `NativeCode-worktrees/nc-native-5344671376097875-1797947624112`,
+Windows 11 x64, Rust/Cargo 1.100.1, Node 24.22.3. Datos de prueba aislados en
+`%TEMP%\nc-ask-screen-verify` (eliminado al terminar); el perfil y la app reales
+del usuario no se tocaron.
+
+**Comprobaciones ejecutadas (worktree de la rama, tras el último cambio de
+código).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
+  OK (sin diferencias).
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`:
+  OK.
+- Tests Rust dirigidos (`cargo test --locked … -p native-code-gpui --profile native-dev --bin native-code -- --test-threads=1 ask_screen global_hotkey keybindings_page_lists_the_live_shortcut_table bot_chat_turns_send_their_images_as_native_blocks`):
+  **25 pasan, 0 fallan**. Incluyen:
+  - `ask_screen::geometry`: normalización/clamp, DPI mixto (1920×1080 a 1.0,
+    2560×1440 a 1.5, 1920×1080 a 1.25), drag/move/resize/redo, selección mínima
+    de 4×4 y tiradores.
+  - `ask_screen::capture`: recorte exacto con contenido de píxeles y
+    dimensiones, rechazo fuera de límites, PNG solo de la región (firma PNG,
+    tamaño y píxeles), validación con `composer::validate_attachments`,
+    `image_payload` `image/png` y adopción con `Store::adopt_attachments` en
+    `<db>.threads/<id>/attachments/ask-screen-<id>.png`; limpieza de staging en
+    cancelación y poda.
+  - `ask_screen::chooser`: default hilo activo → Bot activo → hilo más reciente
+    → primer Bot, filtros de archivados/ocultos/chats de Bot/remotos/duplicados,
+    límites 6+6, selección/resaltado con wrap y cierre al elegir.
+  - `ask_screen::tests`: `shortcut_from_prefs` (`alt-q` por defecto, `None`
+    desactiva, override persiste), reconfiguración solo al cambiar y limpieza
+    de error; cancelación GPUI (solo emite `Cancel`, nunca `Confirm`, borra
+    staging); mapeo de monitores por `DisplayId`.
+  - `conversation::submission_tests::ask_screen_submit_sends_the_crop_and_refuses_to_overwrite_a_draft`:
+    el hilo lanza el turno con el adjunto en el manifiesto y rechaza un
+    borrador sin sobrescribirlo.
+  - `global_hotkey`: parser de atajos (`alt-q`, modificadores, rechazo de
+    entradas inválidas), mensajes de conflicto con `Retry`/Settings y prueba
+    real de Windows: segundo `RegisterHotKey` del mismo atajo devuelve
+    `HotkeyError::Conflict` y al soltar el primero se puede registrar de nuevo.
+  - `runtime::attachment_tests::bot_chat_turns_send_their_images_as_native_blocks`:
+    OK (el pipeline de imágenes de Bots sigue enviando bloques nativos).
+  - `settings::layout_tests::keybindings_page_lists_the_live_shortcut_table`:
+    OK.
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones; 84 obligatorios,
+  versión `0.4.0`, 539 enlaces locales válidos en 46 archivos Markdown, 728
+  archivos sin secretos).
+
+**Verificación manual interactiva (Windows real, dos monitores).**
+- Entorno: monitores LG Ultrawide 2560×1080 en `(-2560, 0)` y ASUS 1920×1080
+  primario en `(0, 0)`, ambos escala 100 %; app `native-dev` del worktree con
+  `NATIVE_CODE_DATA_DIR=%TEMP%\nc-ask-screen-verify\data`,
+  `--dev-data --dock-fixture --cwd …\project`.
+- **Registro y conflicto:** con la app abierta, `RegisterHotKey(Alt+Q)` desde
+  otro proceso devolvió `false`/error 1409 (el atajo pertenecía a Native Code);
+  tras cerrar la instancia de prueba volvió a devolver `true` (registro
+  liberado). El conflicto de UI se cubre con el test real de `global_hotkey` +
+  el aviso/Retry de Settings; no se forzó manualmente el conflicto en la
+  sesión gráfica.
+- **Disparo en segundo plano:** con el juego `ROB RUN` en primer plano, un
+  `SendInput` de `Alt+Q` entregó `WM_HOTKEY` a la ventana oculta
+  `NativeCode::Hotkeys`; la captura devolvió `bounds=(-2560,0,4480,1080)` y dos
+  monitores; se abrieron dos ventanas overlay visibles, una en
+  `0,0..1920,1080` y otra en `-2560,0..0,1080`, y el foco pasó a la ventana de
+  control.
+- **Overlay congelado:** la captura de pantalla mostró el escritorio congelado
+  y oscurecido, la píldora superior «Drag to select a region · Enter sends ·
+  Esc cancels» y el panel inferior con vista previa vacía, chip de destino
+  (`Dock composer · Bots y estado`, Thread), campo de nota con foco, `Cancel` y
+  `Send`.
+- **Selección:** arrastre real por `SendInput` de `(400,250)` a `(900,600)`
+  (monitor primario, ventana overlay no activante): la captura posterior mostró
+  la región de 500×350 sin oscurecer, recortada exactamente al rectángulo, con
+  borde azul y 8 tiradores; el resto del escritorio permaneció oscurecido y la
+  imagen congelada no cambió. El panel se renderizó en la ventana de control
+  (monitor donde estaba el puntero al disparar).
+- **Envío a hilo:** se escribió `What is this?` con `SendInput` Unicode y se
+  pulsó `Enter`: el overlay se cerró con `restore_focus=false`, la ventana
+  principal salió a primer plano y abrió/enfocó el hilo
+  `Dock composer · Bots y estado`; el transcript mostró la burbuja del usuario
+  `What is this?` con miniatura/adjunto y acción `Steer` (el hilo estaba
+  trabajando). El PNG quedó adoptado en
+  `data\native-code.db.threads\<uuid>\attachments\ask-screen-<id>.png`
+  (252 886 bytes, copia también en `composer-messages` del turno) y
+  `%TEMP%\native-code-ask-screen\` quedó vacío; no se creó ningún PNG de
+  pantalla completa.
+- **Cancelación:** se observó el cierre con `Esc` real: `OverlayView::key_down`
+  emitió `Cancel`, `close_ask_screen(restore_focus=true)` eliminó ambas
+  ventanas y el foreground volvió a la app anterior (el juego).
+- **No ejecutado manualmente:** resize/redo con ratón real (cubierto por tests
+  de geometría), envío real a un Bot desde el overlay (cubierto por chooser +
+  `Monos::ask_screen_send` + test de imágenes de Bot; el `--dock-fixture`
+  ofreció Bots en el chooser), DPI mixto en monitores físicos (cubierto por
+  tests de geometría) y el diálogo de conflicto en Settings (cubierto por
+  parser/mensajes/tests de `RegisterHotKey` y por compilación de la página).
+
 ## Projects & threads: pulido visual y acciones por hilo (2026-12-22)
 
 Rama `nc/native-6004937258540135-1797934327019` sobre `dev` (`554d1de`,

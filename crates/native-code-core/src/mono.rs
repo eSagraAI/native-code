@@ -10,6 +10,7 @@ pub mod files;
 pub mod habits;
 pub mod heartbeat;
 pub mod memory;
+pub mod template;
 pub mod work;
 pub(crate) use desktop::codex_home;
 #[cfg(test)]
@@ -126,6 +127,9 @@ pub struct Mono {
         skip_serializing_if = "crate::capabilities::CapabilityOverrides::is_inherit"
     )]
     pub capabilities: crate::capabilities::CapabilityOverrides,
+    /// Skills hidden from this Bot's picker and prompt expansion, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_skills: Vec<String>,
 }
 
 /// What a Mono's sessions start with when it names no provider, model or
@@ -202,6 +206,7 @@ impl Default for Mono {
             heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
             subsessions: None,
             capabilities: Default::default(),
+            disabled_skills: Vec::new(),
         }
     }
 }
@@ -299,6 +304,22 @@ impl Mono {
         let mut seen = HashSet::new();
         self.projects
             .retain(|p| !p.trim().is_empty() && seen.insert(crate::files::path_key(p)));
+        let mut skills_seen = HashSet::new();
+        self.disabled_skills.retain_mut(|name| {
+            let cleaned = name.trim().to_lowercase();
+            if cleaned.is_empty()
+                || cleaned.len() > 96
+                || !cleaned
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_:.".contains(c))
+                || !skills_seen.insert(cleaned.clone())
+            {
+                return false;
+            }
+            *name = cleaned;
+            true
+        });
+        self.disabled_skills.truncate(200);
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -199,6 +199,10 @@ impl Conversation {
             .delivered
             .retain(|id| mono.outbox.iter().any(|m| &m.id == id));
         self.sync_mono_pending(cx);
+        let disabled_skills = mono.disabled_skills.clone();
+        self.completion.update(cx, |completion, cx| {
+            completion.set_mono_disabled_skills(disabled_skills, cx)
+        });
         self.settings.mono = Some(native_code_core::agent::MonoContext {
             mono,
             root,

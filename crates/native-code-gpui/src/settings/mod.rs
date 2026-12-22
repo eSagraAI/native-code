@@ -49,6 +49,8 @@ pub(crate) struct ArchivedSession {
 pub(crate) struct SettingsContext {
     /// The desktop's shared remote connection and SSH setup service.
     pub remote: Option<std::sync::Arc<native_code_core::remote::Connections>>,
+    /// App data folder holding the installed skills library and other data.
+    pub data_dir: Option<std::path::PathBuf>,
     pub monos: Vec<MonoSetting>,
     pub classic: bool,
     pub new_layout_boxy: bool,
@@ -62,6 +64,7 @@ pub(crate) struct SettingsContext {
     pub projects: Vec<(String, String)>,
     pub sessions: Vec<(i64, String, bool)>,
     pub quick_error: Option<String>,
+    pub ask_screen_error: Option<String>,
     pub catalogs: HashMap<String, Vec<(String, String)>>,
     pub inbox_connections: HashMap<String, (bool, String)>,
     /// Mobile access, or `None` when this desktop cannot offer it.
@@ -88,7 +91,8 @@ impl PartialEq for SettingsContext {
             (None, Some(_)) | (Some(_), None) => return false,
             _ => {}
         }
-        self.monos == other.monos
+        self.data_dir == other.data_dir
+            && self.monos == other.monos
             && self.classic == other.classic
             && self.new_layout_boxy == other.new_layout_boxy
             && self.cwd == other.cwd
@@ -98,6 +102,7 @@ impl PartialEq for SettingsContext {
             && self.projects == other.projects
             && self.sessions == other.sessions
             && self.quick_error == other.quick_error
+            && self.ask_screen_error == other.ask_screen_error
             && self.catalogs == other.catalogs
             && self.inbox_connections == other.inbox_connections
             && self.mobile == other.mobile
@@ -151,6 +156,11 @@ pub(crate) enum SettingsEvent {
     ResetMono(String),
     MonoSidebar(String, bool, bool),
     MonoArchive(String, bool),
+    /// Portable Bot/team templates: save one Bot or the whole roster, or open
+    /// the native picker to preview and import a template.
+    ExportMonoTemplate(String),
+    ExportTeamTemplate,
+    ImportMonoTemplate,
     /// Read mobile access again: the router and pairing change on their own.
     MobileRefresh,
     MobileConfigure {
@@ -158,6 +168,8 @@ pub(crate) enum SettingsEvent {
         open_router: bool,
         remote_address: String,
     },
+    /// Retry registering the Ask the screen global shortcut.
+    RetryAskScreen,
     /// Start listening when needed, then make a new pairing code.
     MobilePair,
     MobileCancelInvite,
@@ -306,6 +318,7 @@ pub(crate) struct SettingsView {
     skill_surface: AnchorSlot,
     skill_filter: Entity<Input>,
     skill_query: String,
+    pub(super) skill_library: pages::SkillsLibraryState,
     accent_custom: Entity<Input>,
     accent_custom_open: bool,
     accent_anchor: AnchorSlot,
@@ -461,6 +474,7 @@ impl SettingsView {
             skill_surface: AnchorSlot::default(),
             skill_filter,
             skill_query: String::new(),
+            skill_library: pages::SkillsLibraryState::default(),
             accent_custom,
             accent_custom_open: false,
             accent_anchor: AnchorSlot::default(),
@@ -494,10 +508,11 @@ impl SettingsView {
             });
         }
         let cwd = self.selected_project.clone();
+        let library_root = self.skill_library_root();
         self.discovery_loading = true;
         let work = cx
             .background_executor()
-            .spawn(async move { data::discover(&cwd) });
+            .spawn(async move { data::discover(&cwd, library_root) });
         self.discovery_task = Some(cx.spawn(async move |this, cx| {
             let data = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -510,6 +525,7 @@ impl SettingsView {
                 cx.notify();
             });
         }));
+        self.refresh_library(cx);
         cx.notify();
     }
     pub(crate) fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
@@ -555,6 +571,9 @@ impl SettingsView {
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
             }
+            if section == Section::Skills {
+                self.refresh(cx);
+            }
             self.select_open = None;
             self.recording = None;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -597,6 +616,13 @@ impl SettingsView {
         }
         if self.management.is_some() {
             self.close_management(window, cx);
+            return true;
+        }
+        if self.skill_library.preview.take().is_some()
+            || self.skill_library.preview_error.take().is_some()
+        {
+            window.focus(&self.skill_filter.read(cx).focus_handle(cx), cx);
+            cx.notify();
             return true;
         }
         if self.skill_preview.take().is_some() {
