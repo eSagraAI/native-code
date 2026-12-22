@@ -85,6 +85,23 @@ verificación visual usó `NATIVE_CODE_DATA_DIR` aislado en
   los controles de ventana. Capturas locales no versionadas (rutas del
   equipo).
 
+**Rebase sobre `dev` (`554d1de`, con #77/#78) y re-verificación (2026-12-22).**
+- Tras rebasar sobre `#77` (que quitó los pills de modelo/effort de la topbar
+  y con ellos `Conversation::mono_effort_label`), se restauró ese helper en
+  `conversation/mono.rs` para que la meta del sidebar siga mostrando el effort
+  de sesiones vivas (y caiga al effort guardado en `session_metadata` cuando
+  no hay vista viva).
+- `cargo fmt --all -- --check`: OK.
+- `cargo check --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev`: OK.
+- `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`: OK.
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones; 84 obligatorios, versión
+  `0.4.0`, 538 enlaces, 721 archivos sin secretos).
+- Tests dirigidos re-ejecutados: core `store::session_metadata` 3/3; GPUI
+  `projects_view` 10/10, `notifications` 12/12, `session_groups` 11/11,
+  `icon_rail_tests` 8/8, `worktrees` 14/14, `monos::` 107/107.
+- Suite GPUI completa: no re-ejecutada tras el rebase en esta pasada; la del
+  turno previo sobre la rama quedó en 932/1110 sin fallos cuando se cortó.
+
 
 ## Ajustes visuales de Bots: sidebar, topbar y delegación (2026-12-22)
 

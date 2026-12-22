@@ -402,6 +402,10 @@ impl Conversation {
     pub(crate) fn mono_model_label(&self) -> SharedString {
         self.model_label()
     }
+    /// The current effort/reasoning label (e.g. "High") for sidebar metadata.
+    pub(crate) fn mono_effort_label(&self) -> Option<SharedString> {
+        self.trigger_effort_label()
+    }
     /// Plain one-line preview of the last assistant reply, for Bot cards.
     pub(crate) fn mono_snippet(&self, cx: &App) -> Option<String> {
         crate::preview_text::last_assistant_text(self.transcript.read(cx).source_rows(), 160)
