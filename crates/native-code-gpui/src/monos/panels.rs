@@ -1235,8 +1235,9 @@ impl Monos {
     }
     /// The Mono chat's minimal topbar: on the left the Bot's live avatar and
     /// name (opening its profile) plus a New thread action; on the right the
-    /// model pill, the effort selector, the pin toggle and the tools panel
-    /// button. Sits flat on the chat surface without a heavy border.
+    /// pin toggle and tools panel button. Model and effort stay in the
+    /// composer, where the message is written. Sits flat on the chat surface
+    /// without a heavy border.
     pub(super) fn topbar(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let profile = mono.id.clone();
         let chat = self.chats.get(&mono.id).cloned();
@@ -1245,13 +1246,6 @@ impl Monos {
             .map(|view| view.read(cx).bot_state())
             .unwrap_or("idle");
         let avatar_state = if state == "idle" { "idle" } else { state };
-        let model: SharedString = chat
-            .as_ref()
-            .map(|view| view.read(cx).mono_model_label())
-            .unwrap_or_else(|| "Model".into());
-        let effort = chat
-            .as_ref()
-            .and_then(|view| view.read(cx).mono_effort_label());
         let pinned = mono.pinned;
         let working = matches!(state, "thinking" | "working" | "waiting" | "blocked");
         let owner = self.owner.clone();
@@ -1380,78 +1374,6 @@ impl Monos {
                     })),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .id("mono-topbar-model")
-                    .debug_selector(|| "mono-topbar-model".into())
-                    .role(Role::Button)
-                    .aria_label(format!("Model, {model}"))
-                    .cursor_pointer()
-                    .group("mono-topbar-model")
-                    .h(px(28.))
-                    .max_w(px(190.))
-                    .min_w_0()
-                    .px(px(9.))
-                    .rounded_full()
-                    .bg(content(0.05))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(content(0.72))
-                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                    .child(self.topbar_model_anchor.probe())
-                    .child(provider_icon(
-                        &chat
-                            .as_ref()
-                            .map(|v| v.read(cx).summary.provider.clone())
-                            .unwrap_or_default(),
-                        14.,
-                    ))
-                    .child(div().min_w_0().truncate().child(model))
-                    .child(
-                        icon("chevron-down", 11.)
-                            .text_color(content(0.4))
-                            .group_hover("mono-topbar-model", |s| s.text_color(content(0.9))),
-                    )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.open_topbar_model_picker(window, cx)
-                        }),
-                    ),
-            )
-            .when_some(effort, |d, effort| {
-                d.child(
-                    div()
-                        .id("mono-topbar-effort")
-                        .debug_selector(|| "mono-topbar-effort".into())
-                        .role(Role::Button)
-                        .aria_label(format!("Effort, {effort}"))
-                        .cursor_pointer()
-                        .group("mono-topbar-effort")
-                        .h(px(28.))
-                        .px(px(8.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(content(0.62))
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(self.topbar_effort_anchor.probe())
-                        .child(effort)
-                        .child(
-                            icon("chevron-down", 11.)
-                                .text_color(content(0.4))
-                                .group_hover("mono-topbar-effort", |s| s.text_color(content(0.9))),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_topbar_effort_picker(window, cx)
-                        })),
-                )
-            })
             .child(
                 div()
                     .id("mono-topbar-pin")
@@ -2902,83 +2824,6 @@ impl Monos {
             width: 400.,
             align: crate::popover::Align::Start,
             _events: vec![picked, closed],
-        });
-        cx.notify();
-    }
-    /// The chat topbar's model pill: the same model picker anchored to the
-    /// topbar instead of the composer's settings anchor.
-    fn open_topbar_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = self.chat() else {
-            return;
-        };
-        let view = chat.read(cx);
-        let provider = Kind::from_id(&view.summary.provider);
-        let model = view.mono_model();
-        let project = view.summary.cwd.clone();
-        let account = view.settings.account.clone();
-        let list = cx.new(|cx| ModelList::new_for(provider, model, &project, account, cx));
-        let focus = list.read(cx).search_focus(cx);
-        let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
-            if let Some(view) = this.chat()
-                && let Err(e) = view.update(cx, |v, cx| {
-                    v.mono_config(picked.0, picked.1.clone(), HashMap::new(), cx)
-                })
-            {
-                this.error = Some(e);
-            }
-            this.picker = None;
-            this.changed(cx);
-        });
-        let menu = cx.new(|cx| {
-            Menu::new(
-                "Model",
-                vec![MenuItem::Custom(list.into(), focus)],
-                window,
-                cx,
-            )
-            .width(400.)
-        });
-        let closed = cx.subscribe(&menu, |this, _, _: &MenuEvent, cx| {
-            this.picker = None;
-            cx.notify();
-        });
-        self.picker = Some(OpenPicker {
-            menu,
-            anchor: Anchor::Slot(self.topbar_model_anchor.clone()),
-            width: 400.,
-            align: crate::popover::Align::End,
-            _events: vec![picked, closed],
-        });
-        cx.notify();
-    }
-    /// The chat topbar's effort selector: the composer's own effort/fast/tier
-    /// menu anchored under the pill.
-    fn open_topbar_effort_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let options = self
-            .chat()
-            .map(|chat| chat.read(cx).mono_effort_options())
-            .unwrap_or_default();
-        if options.is_empty() {
-            self.open_topbar_model_picker(window, cx);
-            return;
-        }
-        let menu = cx.new(|cx| Menu::new("Effort", options, window, cx).width(220.));
-        let picked = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
-            if let MenuEvent::Picked(id, _) = event
-                && let Some(chat) = this.chat()
-                && let Err(e) = chat.update(cx, |v, cx| v.mono_pick_model_option(id, cx))
-            {
-                this.error = Some(e);
-            }
-            this.picker = None;
-            this.changed(cx);
-        });
-        self.picker = Some(OpenPicker {
-            menu,
-            anchor: Anchor::Slot(self.topbar_effort_anchor.clone()),
-            width: 220.,
-            align: crate::popover::Align::End,
-            _events: vec![picked],
         });
         cx.notify();
     }

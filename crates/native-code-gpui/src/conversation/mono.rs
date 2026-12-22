@@ -402,19 +402,6 @@ impl Conversation {
     pub(crate) fn mono_model_label(&self) -> SharedString {
         self.model_label()
     }
-    /// The current effort/reasoning label (e.g. "High") for the chat topbar.
-    pub(crate) fn mono_effort_label(&self) -> Option<SharedString> {
-        self.trigger_effort_label()
-    }
-    /// Effort, fast mode and service-tier choices, for the Meta topbar
-    /// selector. Reuses the composer's own menu items so both paths agree.
-    pub(crate) fn mono_effort_options(&self) -> Vec<MenuItem> {
-        if self.model_info().is_some() {
-            self.mono_setting_menu(0).1
-        } else {
-            Vec::new()
-        }
-    }
     /// Plain one-line preview of the last assistant reply, for Bot cards.
     pub(crate) fn mono_snippet(&self, cx: &App) -> Option<String> {
         crate::preview_text::last_assistant_text(self.transcript.read(cx).source_rows(), 160)
@@ -1426,6 +1413,7 @@ impl Conversation {
                                     .when_some(trigger_effort, |d, effort| {
                                         d.child(
                                             div()
+                                                .debug_selector(|| "mono-model-effort".into())
                                                 .flex_shrink_0()
                                                 .text_size(px(11.))
                                                 .text_color(content(0.5))

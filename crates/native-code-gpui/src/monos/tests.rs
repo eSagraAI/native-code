@@ -2812,9 +2812,20 @@ fn pinned_bot_hero_card_paints_the_centered_tile_and_reopens_the_chat(cx: &mut T
 }
 
 #[gpui::test]
-fn mono_topbar_shows_bot_identity_model_effort_pin_and_panel_controls(cx: &mut TestAppContext) {
+fn mono_topbar_shows_bot_identity_new_thread_pin_and_panel_without_model_or_effort_pills(
+    cx: &mut TestAppContext,
+) {
     let s = setup(cx);
     cx.update(|cx| cx.set_reduce_motion(true));
+    s.manager.update(cx, |m, cx| {
+        if let Some(chat) = m.chat() {
+            chat.update(cx, |chat, cx| {
+                chat.settings.effort = Some("high".into());
+                cx.notify();
+            });
+        }
+        cx.notify();
+    });
     s.window
         .update(cx, |_, window, cx| {
             s.manager.update(cx, |m, cx| m.dismiss_settings(window, cx));
@@ -2826,25 +2837,39 @@ fn mono_topbar_shows_bot_identity_model_effort_pin_and_panel_controls(cx: &mut T
     let topbar = visual.debug_bounds("mono-topbar").unwrap();
     let profile = visual.debug_bounds("mono-profile-button").unwrap();
     let new = visual.debug_bounds("mono-topbar-new").unwrap();
-    let model = visual.debug_bounds("mono-topbar-model").unwrap();
-    let effort = visual
-        .debug_bounds("mono-topbar-effort")
-        .expect("the topbar has the effort selector");
     let pin = visual.debug_bounds("mono-topbar-pin").unwrap();
     let panel = visual.debug_bounds("mono-topbar-panel").unwrap();
+    assert!(
+        visual.debug_bounds("mono-topbar-model").is_none(),
+        "the topbar does not repeat the composer's model pill"
+    );
+    assert!(
+        visual.debug_bounds("mono-topbar-effort").is_none(),
+        "the topbar does not repeat the composer's effort choice"
+    );
     assert!(profile.left() >= topbar.left());
     assert!(profile.right() <= new.left());
-    assert!(new.right() <= model.left());
-    assert!(model.right() <= effort.left());
-    assert!(effort.right() <= pin.left());
+    assert!(new.right() < topbar.center().x);
+    assert!(pin.left() > topbar.center().x);
     assert!(pin.right() <= panel.left());
     assert!(panel.right() <= topbar.right());
-    for control in [profile, new, model, effort, pin, panel] {
+    for control in [profile, new, pin, panel] {
         assert!(
             (control.center().y - topbar.center().y).abs() <= px(1.),
             "topbar control is vertically centered: {control:?} vs {topbar:?}"
         );
     }
+    // The composer keeps both selectors the topbar no longer duplicates.
+    let composer = visual.debug_bounds("mono-composer").unwrap();
+    let model = visual
+        .debug_bounds("mono-model")
+        .expect("the composer keeps the model selector");
+    let effort = visual
+        .debug_bounds("mono-model-effort")
+        .expect("the composer keeps the effort selector inside its model trigger");
+    assert!(composer.contains(&model.center()));
+    assert!(model.contains(&effort.center()));
+    assert!(s.manager.read_with(visual, |m, _| m.picker.is_none()));
     // Pin toggles the Bot's pinned state from the topbar.
     let before_pin = s
         .manager
@@ -2869,14 +2894,18 @@ fn mono_topbar_shows_bot_identity_model_effort_pin_and_panel_controls(cx: &mut T
             .unwrap(),
         !before_panel
     );
-    // The panel toggle resized the chat; re-read the pill before clicking it.
+    // The panel toggle resized the chat; the controls stay gap-free and the
+    // composer still owns model and effort.
     visual.refresh().unwrap();
-    let model = visual
-        .debug_bounds("mono-topbar-model")
-        .expect("the model pill stays in the topbar");
-    visual.simulate_click(model.center(), Default::default());
-    visual.run_until_parked();
-    assert!(s.manager.read_with(visual, |m, _| m.picker.is_some()));
+    assert!(visual.debug_bounds("mono-topbar-model").is_none());
+    assert!(visual.debug_bounds("mono-topbar-effort").is_none());
+    let panel = visual.debug_bounds("mono-topbar-panel").unwrap();
+    let pin = visual.debug_bounds("mono-topbar-pin").unwrap();
+    assert!(pin.right() <= panel.left());
+    let composer = visual.debug_bounds("mono-composer").unwrap();
+    assert!(composer.contains(&visual.debug_bounds("mono-model").unwrap().center()));
+    assert!(composer.contains(&visual.debug_bounds("mono-model-effort").unwrap().center()));
+    assert!(s.manager.read_with(visual, |m, _| m.picker.is_none()));
 }
 
 #[gpui::test]
@@ -5049,7 +5078,11 @@ fn bots_send_delegations_with_visible_attribution_cards_and_idempotence(cx: &mut
     visual.run_until_parked();
     visual.refresh().unwrap();
     assert!(
-        visual.debug_bounds("mono-delegation-card").is_some()
+        visual
+            .debug_bounds(Box::leak(
+                format!("mono-delegation-card-{thread}:1:out").into_boxed_str()
+            ))
+            .is_some()
             && visual.debug_bounds(outgoing_selector).is_some(),
         "the sender renders its outgoing delegation card"
     );
@@ -5238,6 +5271,33 @@ fn delegation_replies_route_back_once_and_never_auto_loop(cx: &mut TestAppContex
             "there is still exactly one outgoing record for the thread"
         );
     });
+    // The initiator's rendered chat reflects the Replied state on both the
+    // original card and the reply-arrival card.
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.dismiss_settings(window, cx);
+                m.open(&s.id, window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    for selector in [
+        format!("mono-delegation-card-{thread}:1:out"),
+        format!("mono-delegation-state-{thread}:1:out-replied"),
+        format!("mono-delegation-card-{thread}:1:reply"),
+        format!("mono-delegation-state-{thread}:1:reply-replied"),
+    ] {
+        let selector: &'static str = Box::leak(selector.into_boxed_str());
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "the replied delegation UI shows {selector}"
+        );
+    }
 }
 
 #[gpui::test]

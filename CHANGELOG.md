@@ -7,6 +7,24 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Cambiado
+
+- **Bots y chat sin chrome duplicado** (`crates/native-code-gpui/src/shell.rs`,
+  `shell/{icon_rail_tests,worktrees}.rs`, `monos/{mod,panels,tests}.rs`,
+  `conversation/mono.rs`): se elimina el pie `Settings` de la sidebar Focused
+  de Bots (queda el icono `icon-rail-settings` del rail, el atajo `Ctrl+,`/
+  `Cmd+,`, Settings dentro del perfil del Bot y el pie `rail-settings` del
+  layout clásico); la topbar del chat de Bot quita los pills de modelo y effort
+  (siguen en el composer) y con ellos los anchors/pickers obsoletos.
+- **Tarjetas de delegación Bot→Bot** (`monos/cards.rs`, `transcript.rs`,
+  `monos/tests.rs`): separación vertical consistente antes y después de
+  mensajes y entre tarjetas contiguas (sin dobles márgenes), rediseño con
+  avatares Bloub, chip de estado (`✓ Replied`), cuerpo citado con
+  `Show more`/`Show less`, tiempo relativo y acción `Open <Bot> ›`, tonos AA en
+  claro/oscuro; entrada con fade/slide/elevación y transición de estado que
+  respetan `reduce_motion`, conservan su reloj por id de tarjeta y no se
+  re-animan en repintados ni parches de streaming.
+
 ## [0.4.0] - 2026-12-22
 
 ### Añadido

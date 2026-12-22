@@ -98,6 +98,30 @@ struct TakenMessage {
     removed_at: Instant,
     entrance: Option<Instant>,
 }
+/// Entrance and status-change clocks for one delegation card. Keyed by the
+/// persisted card id so repaints and streaming patches never restart it.
+struct DelegationCardState {
+    born: Instant,
+    status: String,
+    status_born: Option<Instant>,
+}
+impl DelegationCardState {
+    fn entered_at(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.born).as_secs_f32()
+            / crate::monos::cards::DELEGATION_ENTER_SECS)
+            .clamp(0., 1.)
+    }
+    fn status_at(&self, now: Instant) -> Option<f32> {
+        self.status_born.map(|born| {
+            (now.saturating_duration_since(born).as_secs_f32()
+                / crate::monos::cards::DELEGATION_STATUS_SECS)
+                .clamp(0., 1.)
+        })
+    }
+    fn animating_at(&self, now: Instant) -> bool {
+        self.entered_at(now) < 1. || self.status_at(now).is_some_and(|t| t < 1.)
+    }
+}
 pub(crate) enum MonoResponseAction {
     Quote {
         text: String,
@@ -736,6 +760,10 @@ pub(crate) struct TranscriptView {
     /// Pending messages just taken, including any entrance still in flight.
     taken: Vec<TakenMessage>,
     pending_entrances: HashMap<String, Instant>,
+    /// Delegation cards that were expanded past their four-line quote limit.
+    expanded_delegations: HashSet<String>,
+    /// Entrance and status-transition clocks for delegation cards, by card id.
+    delegation_motions: HashMap<String, DelegationCardState>,
     launches: HashMap<i64, LaunchView>,
     /// Whether a one-second timer is keeping live launch elapsed labels fresh.
     launch_ticker: bool,
@@ -2013,6 +2041,8 @@ impl TranscriptView {
         if self.source.is_empty() {
             self.rows.clear();
             self.messages.clear();
+            self.expanded_delegations.clear();
+            self.delegation_motions.clear();
             self.push_pending(0);
             self.list.reset(self.rows.len() + 1);
             if self.list.is_following_tail() || self.rows.len() <= self.pending.len() {
@@ -2258,11 +2288,12 @@ impl TranscriptView {
         } else {
             4.
         };
-        // Prose already supplies its own 12px top gap. Do not add another
-        // 12px below the card when a completion continues the conversation.
+        // The chat layout's reply bubble pads its text inside its own surface,
+        // so a card must leave the full gap before it; only plain prose
+        // carries its own leading gap. Adjacent cards keep one 12px gap (the
+        // next card's top is zero) and never double margins.
         let bottom = match self.rows.get(ix + 1) {
-            Some(row) if is_card(row) => 8.,
-            Some(row) if matches!(row.body, Body::Markdown(_)) => 0.,
+            Some(row) if matches!(row.body, Body::Markdown(_)) && !self.chat_layout => 0.,
             _ => 12.,
         };
         (top, bottom)
@@ -2931,6 +2962,8 @@ impl TranscriptView {
             saved_draft: None,
             taken: Vec::new(),
             pending_entrances: HashMap::new(),
+            expanded_delegations: HashSet::new(),
+            delegation_motions: HashMap::new(),
             launches: HashMap::new(),
             launch_ticker: false,
             started_at: Instant::now(),
@@ -3254,6 +3287,12 @@ impl TranscriptView {
             reveal.settle(now);
         }
         self.visible = false;
+        for state in self.delegation_motions.values_mut() {
+            state.born = now
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap_or(now);
+            state.status_born = None;
+        }
         for scroll in self.phase_scrolls.values_mut() {
             scroll.enable(false);
         }
@@ -4698,6 +4737,29 @@ impl TranscriptView {
                 }
             }
         }
+        // Start delegation-card clocks as soon as the transcript patch lands,
+        // before the list/row layout asks for animation frames, so the first
+        // painted frame already schedules the entrance instead of settling it.
+        let cards: Vec<serde_json::Value> = self
+            .rows
+            .iter()
+            .filter_map(|row| match &row.body {
+                Body::MonoCard(value)
+                    if matches!(
+                        value["type"].as_str(),
+                        Some("delegation" | "delegation-reply")
+                    ) =>
+                {
+                    Some(value.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let reduce_motion = cx.reduce_motion();
+        let card_now = Instant::now();
+        for value in &cards {
+            let _ = self.delegation_card_animation(value, card_now, reduce_motion);
+        }
         self.prune_reveals(now);
     }
     fn prune_reveals(&mut self, now: Instant) {
@@ -4963,6 +5025,12 @@ impl TranscriptView {
         }
         merged
     }
+    /// Delegation cards whose entrance or status transition is still running.
+    fn motions_have_delegation(&self, now: Instant) -> bool {
+        self.delegation_motions
+            .values()
+            .any(|state| state.animating_at(now))
+    }
     fn schedule_frame(&mut self, resized: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.visible || cx.reduce_motion() || self.frame_scheduled {
             return;
@@ -4975,6 +5043,7 @@ impl TranscriptView {
                 .prompt_rise
                 .is_some_and(|(_, born)| born.elapsed().as_secs_f32() < 0.88)
             || self.burst.is_some_and(|burst| burst.active(now))
+            || self.motions_have_delegation(now)
             || self.chat_animating();
         if smooth {
             self.frame_scheduled = true;
@@ -5522,7 +5591,19 @@ impl TranscriptView {
             Body::Interjection(note) => self.notice_card(&note, message_start, cx),
             Body::MonoCard(ref value) => {
                 let chosen = self.reply_after(row.message);
-                crate::monos::cards::render(value, chosen.as_deref(), cx)
+                let delegation = matches!(
+                    value["type"].as_str(),
+                    Some("delegation" | "delegation-reply")
+                );
+                let motion = if delegation {
+                    self.delegation_card_animation(value, self.frame_now, cx.reduce_motion())
+                } else {
+                    Default::default()
+                };
+                let expanded = value["id"]
+                    .as_str()
+                    .is_some_and(|id| self.expanded_delegations.contains(id));
+                crate::monos::cards::render(value, chosen.as_deref(), motion, expanded, cx)
             }
             Body::MonoDivider => mono_divider::render(),
             Body::Pending(_) | Body::Launch(_) | Body::SavedDraft => div().into_any_element(),
@@ -6555,6 +6636,65 @@ impl TranscriptView {
         }
         self.list.pause_following_tail();
         self.rebuild(start, cx);
+    }
+    /// Fades/slides a delegation card in once and gives a status change its
+    /// own short transition. The card id keys both clocks so repainting or
+    /// patching the same card never restarts its entrance.
+    fn delegation_card_animation(
+        &mut self,
+        value: &serde_json::Value,
+        now: Instant,
+        reduce_motion: bool,
+    ) -> crate::monos::cards::DelegationMotion {
+        let id = value["id"].as_str().unwrap_or_default().to_owned();
+        let status = format!(
+            "{}:{}:{}",
+            value["type"].as_str().unwrap_or("delegation"),
+            value["status"].as_str().unwrap_or("sent"),
+            value["isReply"].as_bool().unwrap_or(false),
+        );
+        let settled_at = now
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or(now);
+        let state = self
+            .delegation_motions
+            .entry(id)
+            .or_insert_with(|| DelegationCardState {
+                born: if reduce_motion { settled_at } else { now },
+                status: status.clone(),
+                status_born: None,
+            });
+        if state.status != status {
+            state.status = status;
+            state.status_born = (!reduce_motion).then_some(now);
+        }
+        if reduce_motion {
+            state.born = settled_at;
+            state.status_born = None;
+            return crate::monos::cards::DelegationMotion::default();
+        }
+        let entered = state.entered_at(now);
+        let status_t = state.status_at(now);
+        crate::monos::cards::DelegationMotion {
+            entered: crate::reveal::bezier(entered, 0.22, 1., 0.36, 1.),
+            status: status_t.map(|t| crate::reveal::bezier(t, 0.2, 0.8, 0.2, 1.)),
+            animating: state.animating_at(now),
+        }
+    }
+    /// Expands or re-clamps a long delegated message without re-animating or
+    /// opening the other Bot's chat.
+    pub(crate) fn toggle_delegation_text(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.expanded_delegations.remove(id) {
+            self.expanded_delegations.insert(id.to_string());
+        }
+        if let Some(ix) = self.rows.iter().position(|row| {
+            matches!(&row.body, Body::MonoCard(value)
+                if value["id"].as_str() == Some(id)
+                    && matches!(value["type"].as_str(), Some("delegation" | "delegation-reply")))
+        }) {
+            self.list.remeasure_items(ix..ix + 1);
+        }
+        cx.notify();
     }
     /// "Show more" opens a message in place, without a transition.
     fn toggle_prompt(&mut self, start: usize, cx: &mut Context<Self>) {
@@ -8656,5 +8796,251 @@ mod scroll_tests {
                 assert!(!view.show_jump && view.list.is_following_tail());
             })
             .unwrap();
+    }
+
+    fn delegation_row(
+        id: &str,
+        kind: &str,
+        status: &str,
+        text: &str,
+        from: &str,
+        to: &str,
+        sent_at: u64,
+    ) -> Row {
+        let value = serde_json::json!({
+            "id": id,
+            "type": kind,
+            "direction": if kind == "delegation-reply" { "incoming" } else { "outgoing" },
+            "from": {"id": format!("{from}-id"), "name": from, "mascot": "cat", "color": 0xe25a9e},
+            "to": {"id": format!("{to}-id"), "name": to, "mascot": "ghost", "color": 0x8b63e9},
+            "text": text,
+            "status": status,
+            "sentAt": sent_at,
+        });
+        Row {
+            role: "mono-card".into(),
+            text: value.to_string(),
+            first: true,
+            sent_at: None,
+        }
+    }
+
+    #[gpui::test]
+    fn delegation_card_animation_is_keyed_by_card_and_respects_reduced_motion(
+        cx: &mut TestAppContext,
+    ) {
+        let view = cx.new(|_| TranscriptView::new());
+        let start = Instant::now();
+        let card = serde_json::json!({
+            "id": "card-a",
+            "type": "delegation",
+            "direction": "outgoing",
+            "status": "sent",
+            "from": {"id": "jefe", "name": "Jefe", "mascot": "cat", "color": 0xe25a9e},
+            "to": {"id": "memoria", "name": "Memoria", "mascot": "ghost", "color": 0x8b63e9},
+            "text": "Revisa el PR",
+            "sentAt": 1,
+        });
+        view.update(cx, |view, _| {
+            use std::time::Duration;
+            let first = view.delegation_card_animation(&card, start, false);
+            assert_eq!(first.entered, 0.);
+            assert_eq!(first.status, None);
+            assert!(first.animating, "a new card enters over its own clock");
+            let mid =
+                view.delegation_card_animation(&card, start + Duration::from_millis(160), false);
+            assert!(mid.entered > 0. && mid.entered < 1.);
+            assert_eq!(mid.status, None);
+            assert!(mid.animating);
+            let settled =
+                view.delegation_card_animation(&card, start + Duration::from_millis(400), false);
+            assert_eq!(settled.entered, 1.);
+            assert!(!settled.animating);
+            // Repainting the same value keeps the entrance clock unchanged.
+            let repaint =
+                view.delegation_card_animation(&card, start + Duration::from_millis(420), false);
+            assert_eq!(repaint, settled);
+            let born = view.delegation_motions["card-a"].born;
+            assert_eq!(born, start);
+            // A status change transitions the chip/state without restarting
+            // the card's entrance.
+            let mut replied = card.clone();
+            replied["status"] = "replied".into();
+            let changed_at = start + Duration::from_millis(500);
+            let changed = view.delegation_card_animation(&replied, changed_at, false);
+            assert_eq!(changed.entered, 1.);
+            assert_eq!(changed.status, Some(0.));
+            assert!(changed.animating);
+            assert_eq!(view.delegation_motions["card-a"].born, born);
+            let status_mid = view.delegation_card_animation(
+                &replied,
+                changed_at + Duration::from_millis(140),
+                false,
+            );
+            let t = status_mid.status.expect("status transition progress");
+            assert!(t > 0. && t < 1.);
+            assert_eq!(status_mid.entered, 1.);
+            let done = view.delegation_card_animation(
+                &replied,
+                changed_at + Duration::from_millis(400),
+                false,
+            );
+            assert_eq!(done.status, Some(1.));
+            assert!(!done.animating);
+            let settled_repaint = view.delegation_card_animation(
+                &replied,
+                changed_at + Duration::from_millis(600),
+                false,
+            );
+            assert_eq!(settled_repaint, done);
+            // Reduced motion settles fresh and changed cards immediately.
+            let mut other = card.clone();
+            other["id"] = "card-b".into();
+            let reduced_new = view.delegation_card_animation(&other, changed_at, true);
+            assert_eq!(
+                reduced_new,
+                crate::monos::cards::DelegationMotion::default()
+            );
+            assert!(!reduced_new.animating);
+            assert!(view.delegation_motions["card-b"].status_born.is_none());
+            let mut other_replied = other.clone();
+            other_replied["status"] = "replied".into();
+            let reduced_changed = view.delegation_card_animation(
+                &other_replied,
+                changed_at + Duration::from_millis(30),
+                true,
+            );
+            assert_eq!(
+                reduced_changed,
+                crate::monos::cards::DelegationMotion::default()
+            );
+            assert!(!reduced_changed.animating);
+            assert!(
+                view.delegation_motions["card-b"].status_born.is_none(),
+                "reduced motion records the state without scheduling a transition"
+            );
+            // Reduced motion also settles an in-flight card.
+            let reduced_existing = view.delegation_card_animation(&card, changed_at, true);
+            assert_eq!(
+                reduced_existing,
+                crate::monos::cards::DelegationMotion::default()
+            );
+            assert!(!reduced_existing.animating);
+        });
+    }
+
+    #[gpui::test]
+    fn delegation_cards_leave_air_before_messages_and_between_cards(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(900.), px(1000.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|_| {
+                        let mut view = TranscriptView::new();
+                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view
+                    })
+                },
+            )
+            .unwrap()
+        });
+        let now = native_code_core::time::now_ms();
+        let long =
+            "Revisa el PR 42, resume los hallazgos y dime si hay riesgos antes de integrar. "
+                .repeat(6);
+        window
+            .update(cx, |view, _, cx| {
+                view.patch(
+                    0,
+                    vec![
+                        row("user", "Start"),
+                        delegation_row("c1", "delegation", "sent", &long, "Jefe", "Memoria", now),
+                        delegation_row(
+                            "c2",
+                            "delegation-reply",
+                            "replied",
+                            "PR 42 revisado: sin bloqueos.",
+                            "Memoria",
+                            "Jefe",
+                            now,
+                        ),
+                        row("assistant", "The answer after the delegation."),
+                    ],
+                    cx,
+                );
+                settle(view, cx);
+            })
+            .unwrap();
+        for _ in 0..2 {
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            cx.refresh().unwrap();
+            cx.run_until_parked();
+        }
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let c1 = visual
+            .debug_bounds("mono-delegation-card-c1")
+            .expect("first delegation card");
+        let c2 = visual
+            .debug_bounds("mono-delegation-card-c2")
+            .expect("second delegation card");
+        assert_eq!(
+            c2.top() - c1.bottom(),
+            px(12.),
+            "adjacent delegation cards share one 12px gap, never a double margin"
+        );
+        assert!(
+            visual
+                .debug_bounds("mono-delegation-state-c2-replied")
+                .is_some(),
+            "the reply card reports its Replied state"
+        );
+        let card_bottom = c2.bottom().as_f32();
+        window
+            .update(visual, |_, window, _| {
+                let scale = window.scale_factor();
+                let mut bubbles: Vec<_> = window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|quad| quad.background == assistant_card_fill().into())
+                    .map(|quad| quad.bounds / scale)
+                    .filter(|bounds| bounds.top().0 >= card_bottom)
+                    .collect();
+                bubbles.sort_by(|a, b| a.top().0.total_cmp(&b.top().0));
+                let bubble = bubbles.first().expect("assistant reply bubble");
+                assert_eq!(
+                    bubble.top().0 - card_bottom,
+                    12.,
+                    "a delegation card keeps a full 12px gap before the next message"
+                );
+            })
+            .unwrap();
+        // Long quoted text expands and re-clamps in place.
+        let collapsed = c1;
+        let toggle = visual
+            .debug_bounds("mono-delegation-toggle-c1")
+            .expect("a long delegation body offers Show more");
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let expanded = visual.debug_bounds("mono-delegation-card-c1").unwrap();
+        assert!(
+            expanded.size.height > collapsed.size.height,
+            "Show more reveals the full quoted message: {expanded:?} vs {collapsed:?}"
+        );
+        let toggle = visual
+            .debug_bounds("mono-delegation-toggle-c1")
+            .expect("expanded body offers Show less");
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let collapsed_again = visual.debug_bounds("mono-delegation-card-c1").unwrap();
+        assert_eq!(collapsed_again.size.height, collapsed.size.height);
     }
 }

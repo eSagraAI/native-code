@@ -235,7 +235,7 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn project_menu_drops_settings_and_the_sidebar_footer_opens_it(cx: &mut TestAppContext) {
+    fn project_menu_drops_settings_and_the_rail_entry_opens_it(cx: &mut TestAppContext) {
         cx.update(|cx| {
             input::bind(cx);
             crate::popover::bind(cx);
@@ -255,11 +255,15 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        // Settings left the project menu; it lives at the sidebar's foot now.
+        // Settings left the project menu; in the Focused layout the rail owns
+        // it and the Bots sidebar must not duplicate it.
         assert!(visual.debug_bounds("menu-action-settings").is_none());
+        assert!(visual.debug_bounds("sidebar-settings").is_none());
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
-        let settings = visual.debug_bounds("sidebar-settings").unwrap();
+        let settings = visual
+            .debug_bounds("icon-rail-settings")
+            .expect("the icon rail keeps the Settings entry");
         visual.simulate_click(settings.center(), Default::default());
         visual.run_until_parked();
         window
@@ -273,8 +277,26 @@ mod tests {
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
         window
+            .update(visual, |shell, _, _| assert!(shell.settings.is_none()))
+            .unwrap();
+        // The keyboard shortcut still opens Settings with no sidebar footer.
+        visual.simulate_keystrokes("secondary-,");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(
+                    shell.settings.is_some(),
+                    "Ctrl+, / Cmd+, opens Settings from the rail layout"
+                );
+            })
+            .unwrap();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| assert!(shell.settings.is_none()))
+            .unwrap();
+        window
             .update(visual, |shell, w, cx| {
-                assert!(shell.settings.is_none());
                 let path = shell.workspace.project.clone();
                 shell.open_menu(
                     MenuTarget::Project { path, rail: false },
