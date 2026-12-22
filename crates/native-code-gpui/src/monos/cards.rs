@@ -450,40 +450,129 @@ pub(crate) fn launch(
         })
         .into_any_element()
 }
-fn status_chip(status: &str, card_id: &str) -> AnyElement {
-    let (label, ink, bg, border) = match status {
-        "working" => ("Working", content(0.85), content(0.1), content(0.16)),
-        "replied" => ("Replied", content(0.65), content(0.07), content(0.12)),
-        "failed" => {
-            let fail: gpui::Hsla = rgb(0xf87171).into();
-            ("Failed", fail, fail.opacity(0.1), fail.opacity(0.24))
+/// Smooth entrance and status-transition progress for a delegation card.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DelegationMotion {
+    pub entered: f32,
+    pub status: Option<f32>,
+    pub animating: bool,
+}
+impl Default for DelegationMotion {
+    fn default() -> Self {
+        Self {
+            entered: 1.,
+            status: None,
+            animating: false,
         }
-        _ => ("Sent", content(0.55), content(0.05), content(0.1)),
-    };
+    }
+}
+/// Seconds for a delegation card to settle in and for its status chip to
+/// answer a state change.
+pub(crate) const DELEGATION_ENTER_SECS: f32 = 0.32;
+pub(crate) const DELEGATION_STATUS_SECS: f32 = 0.28;
+
+fn delegation_status_label(status: &str) -> &'static str {
+    match status {
+        "working" => "Working",
+        "replied" => "Replied",
+        "failed" => "Failed",
+        _ => "Sent",
+    }
+}
+
+/// Failed-state ink that clears WCAG AA on the card surface in both themes.
+fn delegation_fail_ink() -> gpui::Hsla {
+    if crate::theme::is_light() {
+        rgb(0xb91c1c).into()
+    } else {
+        status_fail()
+    }
+}
+
+fn peer_avatar(mascot: &str, color: u32) -> AnyElement {
     div()
-        .debug_selector({
-            let card_id = card_id.to_string();
-            move || format!("mono-delegation-status-{card_id}")
-        })
-        .flex()
+        .size(px(24.))
         .flex_shrink_0()
-        .items_center()
-        .gap(px(4.))
-        .h(px(20.))
-        .px(px(7.))
         .rounded_full()
+        .bg(content(0.055))
         .border_1()
-        .border_color(border)
-        .bg(bg)
-        .text_size(px(10.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(ink)
-        .when(status == "replied", |d| d.child(icon("check", 10.)))
-        .when(status == "working", |d| {
-            d.child(div().size(px(5.)).rounded_full().bg(content(0.85)))
-        })
-        .child(label)
+        .border_color(content(0.1))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(avatar::avatar(mascot, color, "idle", 18., true))
         .into_any_element()
+}
+
+fn status_chip(status: &str, card_id: &str, transition: Option<f32>) -> AnyElement {
+    let label = delegation_status_label(status);
+    let t = transition.unwrap_or(1.).clamp(0., 1.);
+    let flash = if transition.is_some() { 1. - t } else { 0. };
+    let pulse = if status == "replied" { flash } else { 0. };
+    let failed = status == "failed";
+    let fail = delegation_fail_ink();
+    let (ink, bg_alpha, border_alpha) = match status {
+        "working" => (content(0.88), 0.1, 0.18),
+        "replied" => (content(0.92), 0.1, 0.2),
+        "failed" => (fail, 0., 0.),
+        _ => (content(0.74), 0.055, 0.13),
+    };
+    let (bg, border) = if failed {
+        (
+            fail.opacity(0.1 + 0.08 * flash),
+            fail.opacity(0.24 + 0.16 * flash),
+        )
+    } else {
+        (
+            content(bg_alpha + 0.08 * pulse),
+            content(border_alpha + 0.14 * pulse),
+        )
+    };
+    let state_id = card_id.to_string();
+    let state_slug = status.to_string();
+    let wrapper_id = card_id.to_string();
+    div()
+        .debug_selector(move || format!("mono-delegation-status-{wrapper_id}"))
+        .flex_shrink_0()
+        .relative()
+        .left(px(3. * flash))
+        .opacity(if transition.is_some() {
+            0.55 + 0.45 * t
+        } else {
+            1.
+        })
+        .child(
+            div()
+                .debug_selector(move || format!("mono-delegation-state-{state_id}-{state_slug}"))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .h(px(22.))
+                .px(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .text_size(px(10.5))
+                .line_height(px(14.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(ink)
+                .when(status == "replied", |d| {
+                    d.child(icon("check", 11.).text_color(ink))
+                })
+                .when(status == "working", |d| {
+                    d.child(div().size(px(5.)).rounded_full().bg(ink))
+                })
+                .child(label),
+        )
+        .into_any_element()
+}
+
+fn delegation_text_overflows(text: &str) -> bool {
+    text.lines()
+        .map(|line| line.chars().count().max(1).div_ceil(66))
+        .sum::<usize>()
+        > 4
 }
 fn delegation_peer(value: &Value) -> (String, String, u32) {
     (
@@ -493,11 +582,15 @@ fn delegation_peer(value: &Value) -> (String, String, u32) {
     )
 }
 /// Bot-to-Bot delegation cards: outgoing/incoming requests and reply
-/// arrivals. A compact bordered row with both Bloub avatars, a status chip,
-/// the quoted message and an affordance to open the other Bot's chat.
+/// arrivals. Both Bloub avatars head the card, a status chip reports the
+/// hand-off, the quoted message clamps with an explicit expand control, and
+/// the footer carries its relative time and the affordance to open the other
+/// Bot's chat. The whole card is the click target.
 fn delegation_card(
     value: &Value,
     reply: bool,
+    motion: DelegationMotion,
+    expanded: bool,
     cx: &mut Context<crate::transcript::TranscriptView>,
 ) -> AnyElement {
     let (from_name, from_mascot, from_color) = delegation_peer(&value["from"]);
@@ -511,10 +604,8 @@ fn delegation_card(
     let card_id = value["id"].as_str().unwrap_or_default().to_string();
     let header = if reply {
         format!("{from_name} replied to {to_name}")
-    } else if outgoing {
-        format!("{from_name} sent to {to_name}")
     } else {
-        format!("{from_name} → {to_name}")
+        format!("{from_name} sent to {to_name}")
     };
     let tag = if reply {
         "Delegation reply"
@@ -536,59 +627,139 @@ fn delegation_card(
     };
     let open = json!({"type": "open-bot", "botId": open_id});
     let text = value["text"].as_str().unwrap_or_default().to_string();
+    let long = delegation_text_overflows(&text);
+    let expanded = expanded && long;
     let error = value["error"]
         .as_str()
         .filter(|error| !error.trim().is_empty());
     let sent_at = value["sentAt"].as_u64().filter(|at| *at > 0);
+    let entered = motion.entered.clamp(0., 1.);
+    let flash = motion.status.map_or(0., |t| (1. - t).clamp(0., 1.));
+    let shadow = vec![
+        gpui::BoxShadow::new(
+            px(0.),
+            px(1. + 2. * entered),
+            black((if crate::theme::is_light() { 0.07 } else { 0.22 }) * entered),
+        )
+        .blur_radius(px(3. + 7. * entered)),
+    ];
+    let state_label = if reply {
+        "Replied"
+    } else {
+        delegation_status_label(status)
+    };
+    let toggle_id = card_id.clone();
+    let time_label = sent_at.map(|at| {
+        let relative = crate::artifacts::relative_time(at);
+        if relative == "now" {
+            "Just now".to_owned()
+        } else {
+            format!("Sent {relative}")
+        }
+    });
+    let header_id = card_id.clone();
+    let toggle_selector_id = card_id.clone();
+    let open_selector_id = card_id.clone();
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .pl(px(11.))
+        .pr(px(2.))
+        .py(px(2.))
+        .border_l_2()
+        .border_color(content(0.18))
+        .child(
+            div()
+                .when(!expanded && long, |d| d.line_clamp(4).text_ellipsis())
+                .text_size(px(12.5))
+                .line_height(px(19.))
+                .text_color(content(0.84))
+                .child(text),
+        )
+        .when(long, |d| {
+            d.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "mono-delegation-toggle-{toggle_id}"
+                    )))
+                    .debug_selector(move || format!("mono-delegation-toggle-{toggle_selector_id}"))
+                    .role(Role::Button)
+                    .aria_label(if expanded {
+                        "Show less of the delegated message"
+                    } else {
+                        "Show the full delegated message"
+                    })
+                    .aria_expanded(expanded)
+                    .cursor_pointer()
+                    .self_start()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .h(px(20.))
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(content(0.68))
+                    .hover(|s| s.text_color(content(1.)))
+                    .child(if expanded { "Show less" } else { "Show more" })
+                    .child(icon(
+                        if expanded {
+                            "chevron-up"
+                        } else {
+                            "chevron-down"
+                        },
+                        11.,
+                    ))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_delegation_text(&toggle_id, cx)
+                    })),
+            )
+        });
+    let root_selector_id = card_id.clone();
     div()
         .id(SharedString::from(format!(
             "mono-delegation-card-{card_id}"
         )))
         .role(Role::Button)
-        .aria_label(format!(
-            "{header}. {}. Open {open_name}",
-            if reply {
-                "Replied"
-            } else {
-                match status {
-                    "working" => "Working",
-                    "replied" => "Replied",
-                    "failed" => "Failed",
-                    _ => "Sent",
-                }
-            }
-        ))
-        .debug_selector(|| "mono-delegation-card".into())
+        .aria_label(format!("{header}. {state_label}. Open {open_name}"))
+        .debug_selector(move || format!("mono-delegation-card-{root_selector_id}"))
+        .group("mono-delegation")
+        .relative()
+        .top(px((1. - entered) * 8.))
+        .opacity(entered)
         .min_w_0()
         .max_w(px(480.))
         .flex()
         .flex_col()
-        .gap(px(7.))
-        .rounded_xl()
+        .gap(px(9.))
+        .rounded(px(16.))
         .border_1()
-        .border_color(content(0.1))
-        .bg(content(0.03))
+        .border_color(content(0.12 + 0.1 * flash))
+        .bg(content(0.035))
+        .shadow(shadow)
         .px_3()
-        .pt(px(9.))
-        .pb(px(8.))
+        .pt(px(11.))
+        .pb(px(10.))
         .cursor_pointer()
-        .hover(|s| s.border_color(content(0.22)).bg(content(0.055)))
+        .hover(|s| s.border_color(content(0.24)).bg(content(0.055)))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(open.clone()))))
         .child(
             div()
                 .flex()
                 .min_w_0()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(9.))
                 .child(
                     div()
                         .flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(5.))
-                        .child(avatar::avatar(&from_mascot, from_color, "idle", 18., true))
-                        .child(icon("chevron-right", 11.).text_color(content(0.3)))
-                        .child(avatar::avatar(&to_mascot, to_color, "idle", 18., true)),
+                        .gap(px(3.))
+                        .child(peer_avatar(&from_mascot, from_color))
+                        .child(icon("chevron-right", 11.).text_color(content(0.45)))
+                        .child(peer_avatar(&to_mascot, to_color)),
                 )
                 .child(
                     div()
@@ -599,15 +770,14 @@ fn delegation_card(
                         .gap(px(1.))
                         .child(
                             div()
-                                .debug_selector({
-                                    let card_id = card_id.clone();
-                                    move || format!("mono-delegation-header-{card_id}")
+                                .debug_selector(move || {
+                                    format!("mono-delegation-header-{header_id}")
                                 })
                                 .truncate()
-                                .text_size(px(12.5))
+                                .text_size(px(13.))
                                 .line_height(px(18.))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(content(0.88))
+                                .text_color(content(0.96))
                                 .child(header),
                         )
                         .child(
@@ -615,33 +785,35 @@ fn delegation_card(
                                 .truncate()
                                 .text_size(px(10.5))
                                 .line_height(px(14.))
-                                .text_color(content(0.4))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(content(0.68))
                                 .child(tag),
                         ),
                 )
-                .child(status_chip(status, &card_id)),
+                .child(status_chip(status, &card_id, motion.status)),
         )
-        .child(
-            div()
-                .pl_2p5()
-                .border_l_2()
-                .border_color(content(0.12))
-                .text_size(px(12.5))
-                .line_height(px(18.))
-                .text_color(content(0.78))
-                .line_clamp(4)
-                .text_ellipsis()
-                .child(text),
-        )
+        .child(body)
         .when_some(error, |d, error| {
             d.child(
                 div()
-                    .text_size(px(11.))
-                    .line_height(px(15.))
-                    .text_color(rgb(0xf87171))
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .child(error.to_string()),
+                    .flex()
+                    .items_start()
+                    .gap(px(5.))
+                    .child(
+                        icon("alert-circle", 12.)
+                            .text_color(delegation_fail_ink())
+                            .mt(px(1.)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(delegation_fail_ink())
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(error.to_string()),
+                    ),
             )
         })
         .child(
@@ -649,27 +821,42 @@ fn delegation_card(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
-                .when_some(sent_at, |d, at| {
-                    d.child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(content(0.35))
-                            .child(crate::artifacts::relative_time(at)),
-                    )
-                })
-                .when(sent_at.is_none(), |d| d.child(div()))
+                .gap(px(10.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(content(0.66))
+                        .when_some(time_label, |d, label| {
+                            d.child(icon("clock", 11.).text_color(content(0.62)))
+                                .child(label)
+                        }),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("mono-delegation-open-{open_selector_id}"))
                         .flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap(px(2.))
-                        .text_size(px(11.))
+                        .gap(px(3.))
+                        .h(px(24.))
+                        .px(px(9.))
+                        .rounded_full()
+                        .bg(content(0.06))
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(content(0.5))
+                        .text_color(content(0.82))
+                        .group_hover("mono-delegation", |s| {
+                            s.bg(content(0.12)).text_color(content(1.))
+                        })
                         .child(format!("Open {open_name}"))
-                        .child(icon("chevron-right", 11.)),
+                        .child(icon("chevron-right", 12.)),
                 ),
         )
         .into_any_element()
@@ -678,14 +865,16 @@ fn delegation_card(
 pub(crate) fn render(
     value: &Value,
     chosen: Option<&str>,
+    motion: DelegationMotion,
+    expanded: bool,
     cx: &mut Context<crate::transcript::TranscriptView>,
 ) -> AnyElement {
     let kind = value["type"].as_str().unwrap_or_default();
     match kind {
         "document" => return artifact(value, cx),
         "choices" => return choices(value, chosen, cx),
-        "delegation" => return delegation_card(value, false, cx),
-        "delegation-reply" => return delegation_card(value, true, cx),
+        "delegation" => return delegation_card(value, false, motion, expanded, cx),
+        "delegation-reply" => return delegation_card(value, true, motion, expanded, cx),
         "session" => {
             let id = value["sessionId"].as_i64().unwrap_or_default();
             let view = value["state"]
@@ -1301,5 +1490,82 @@ impl Monos {
             _ => (),
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn composite(fg: gpui::Hsla, bg: gpui::Hsla) -> gpui::Hsla {
+        let (f, b) = (fg.to_rgb(), bg.to_rgb());
+        let a = fg.a + bg.a * (1. - fg.a);
+        gpui::Rgba {
+            r: (f.r * fg.a + b.r * bg.a * (1. - fg.a)) / a,
+            g: (f.g * fg.a + b.g * bg.a * (1. - fg.a)) / a,
+            b: (f.b * fg.a + b.b * bg.a * (1. - fg.a)) / a,
+            a,
+        }
+        .into()
+    }
+
+    fn luminance(color: gpui::Hsla) -> f32 {
+        let rgb = color.to_rgb();
+        let channel = |value: f32| {
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
+    }
+
+    fn contrast(a: gpui::Hsla, b: gpui::Hsla) -> f32 {
+        let (la, lb) = (luminance(a), luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn delegation_card_tones_clear_wcag_aa_in_dark_and_light_themes() {
+        let _restore = crate::theme::configure_for_test();
+        let mut preferences = crate::settings::Preferences::default();
+        for theme in ["dark", "light"] {
+            preferences.theme = theme.into();
+            crate::theme::configure(&preferences, false);
+            let surface = crate::theme::chat_surface();
+            let surface = gpui::Hsla { a: 1., ..surface };
+            let card = composite(content(0.035), surface);
+            for (alpha, what) in [
+                (0.96, "header"),
+                (0.84, "quoted body"),
+                (0.82, "open action"),
+                (0.74, "sent chip"),
+                (0.68, "tag and toggle"),
+                (0.66, "relative time"),
+            ] {
+                let ratio = contrast(composite(content(alpha), card), card);
+                assert!(
+                    ratio >= 4.5,
+                    "{theme} delegation {what} contrast {ratio:.2} is below AA"
+                );
+            }
+            let fail = composite(delegation_fail_ink(), card);
+            assert!(
+                contrast(fail, card) >= 4.5,
+                "{theme} delegation error text is below AA"
+            );
+            let fail_chip = composite(delegation_fail_ink().opacity(0.1), card);
+            assert!(
+                contrast(delegation_fail_ink(), fail_chip) >= 4.5,
+                "{theme} delegation Failed chip is below AA"
+            );
+            let replied_chip = composite(content(0.1), card);
+            assert!(
+                contrast(composite(content(0.92), replied_chip), replied_chip) >= 4.5,
+                "{theme} delegation Replied chip is below AA"
+            );
+        }
     }
 }

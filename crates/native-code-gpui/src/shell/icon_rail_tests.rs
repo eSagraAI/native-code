@@ -78,7 +78,7 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
     }
     let column = visual.debug_bounds("sidebar-frame").unwrap();
     assert!(rail.right() <= column.left());
-    // The classic layout keeps its original project rail instead.
+    // Classic layout keeps its project rail (and Settings at its foot) instead.
     window
         .update(visual, |shell, _, cx| {
             shell.workspace.classic_layout = true;
@@ -89,6 +89,11 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
     visual.run_until_parked();
     assert!(visual.debug_bounds("icon-rail").is_none());
     assert!(visual.debug_bounds("project-rail").is_some());
+    assert!(
+        visual.debug_bounds("rail-settings").is_some(),
+        "the classic project rail keeps its own Settings footer"
+    );
+    assert!(visual.debug_bounds("sidebar-settings").is_none());
     // The boxy Focused frame keeps the rail too.
     window
         .update(visual, |shell, _, cx| {
@@ -100,9 +105,13 @@ fn icon_rail_shows_real_destinations_only_in_the_focused_layout(cx: &mut TestApp
         .unwrap();
     visual.run_until_parked();
     assert!(visual.debug_bounds("icon-rail").is_some());
-    // Settings lives at the rail's foot; the secondary column keeps its footer entry.
+    // Settings lives once at the rail's foot in the Focused layout; the Bots
+    // column does not duplicate it in a footer row.
     assert!(visual.debug_bounds("icon-rail-settings").is_some());
-    assert!(visual.debug_bounds("sidebar-settings").is_some());
+    assert!(
+        visual.debug_bounds("sidebar-settings").is_none(),
+        "the Focused Bots sidebar does not repeat the rail's Settings entry"
+    );
 }
 
 #[gpui::test]

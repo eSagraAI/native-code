@@ -7658,8 +7658,7 @@ impl Shell {
                                 self.github_star_prompt(cx)
                                     .map(|prompt| div().mx_2().my_2().child(prompt)),
                             )
-                        })
-                        .child(self.sidebar_settings_footer(cx)),
+                        }),
                 ),
             )
             .when_some(self.session_preview.as_ref(), |d, preview| {
@@ -7707,53 +7706,6 @@ impl Shell {
                         ),
                 )
             })
-            .into_any()
-    }
-
-    /// Settings at the foot of the sessions sidebar: the project header menu
-    /// no longer carries it, so the sidebar keeps a permanent rounded button
-    /// with icon, label and shortcut hint, shaped like the project rail's
-    /// footer button. Ctrl/, (Cmd/, on macOS) and every other entry point
-    /// (rail footer, quick open, app menu) keep working unchanged.
-    fn sidebar_settings_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .px_2()
-            .pb_2()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .id("sidebar-settings")
-                    .debug_selector(|| "sidebar-settings".into())
-                    .role(Role::Button)
-                    .aria_label("Settings")
-                    .cursor_pointer()
-                    .h(px(32.))
-                    .px_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(0.5))
-                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                    .child(icon("settings", 16.).text_color(content(0.35)))
-                    .child(div().flex_1().child("Settings"))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::NORMAL)
-                            .text_size(px(11.))
-                            .text_color(content(0.4))
-                            .child(if cfg!(target_os = "macos") {
-                                "⌘,"
-                            } else {
-                                "Ctrl ,"
-                            }),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(crate::settings::Section::General, window, cx)
-                    })),
-            )
             .into_any()
     }
 
@@ -11625,11 +11577,11 @@ mod tests {
         assert_eq!(panel.top(), px(TITLE_BAR_HEIGHT));
         assert_eq!(panel.size.width, px(width));
         // Crossing onto the panel keeps it out; leaving it puts it away after
-        // a grace period. Land on the footer's Settings button: it is panel
-        // chrome, while a Bot or thread card would open a session preview,
-        // which deliberately holds the peek open.
-        let footer = cx.debug_bounds("sidebar-settings").unwrap();
-        cx.simulate_mouse_move(footer.center(), None, Default::default());
+        // a grace period. Land on header chrome rather than a Bot or thread
+        // card, which would open a session preview that deliberately holds
+        // the peek open.
+        let chrome = cx.debug_bounds("sidebar-new-button").unwrap();
+        cx.simulate_mouse_move(chrome.center(), None, Default::default());
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(500));
         cx.run_until_parked();
