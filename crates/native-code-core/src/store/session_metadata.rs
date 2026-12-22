@@ -20,6 +20,7 @@ pub struct SessionSidebarMetadata {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MobileSessionMetadata {
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub branch: Option<String>,
     pub worktree_cwd: Option<String>,
     pub worktree_removed: bool,
@@ -33,7 +34,15 @@ impl Store {
         let shared = self.shared.is_some();
         let query = if shared {
             format!(
-                "SELECT id,harness,substr(model,1,512),substr({},1,512),substr({},1,4096),coalesce({},0),coalesce({},'supervised') FROM sessions",
+                "SELECT id,harness,substr(model,1,512),substr({},1,512),substr({},1,4096),coalesce({},0),coalesce({},'supervised'),
+                 CASE WHEN json_valid(model_settings) THEN coalesce(
+                   nullif(json_extract(model_settings,'$.effort'),''),
+                   nullif(json_extract(model_settings,'$.reasoning'),''),
+                   nullif(json_extract(model_settings,'$.reasoningEffort'),''),
+                   nullif(json_extract(model_settings,'$.reasoning_effort'),''),
+                   nullif(json_extract(model_settings,'$.variant'),'')
+                 ) END
+                 FROM sessions",
                 self.shared_field("branch", "NULL"),
                 self.shared_field("worktree_cwd", "NULL"),
                 self.shared_field("worktree_removed", "0"),
@@ -45,7 +54,15 @@ impl Store {
              NULL,
              CASE WHEN json_valid(s.value) THEN substr(json_extract(s.value,'$.worktree_cwd'),1,4096) END,
              CASE WHEN json_valid(s.value) THEN coalesce(json_extract(s.value,'$.worktree_removed'),0) ELSE 0 END,
-             CASE WHEN json_valid(s.value) THEN coalesce(json_extract(s.value,'$.access'),'supervised') ELSE 'supervised' END
+             CASE WHEN json_valid(s.value) THEN coalesce(json_extract(s.value,'$.access'),'supervised') ELSE 'supervised' END,
+             CASE WHEN json_valid(s.value) THEN coalesce(
+               nullif(json_extract(s.value,'$.effort'),''),
+               nullif(json_extract(s.value,'$.model_settings.effort'),''),
+               nullif(json_extract(s.value,'$.model_settings.reasoning'),''),
+               nullif(json_extract(s.value,'$.model_settings.reasoningEffort'),''),
+               nullif(json_extract(s.value,'$.model_settings.reasoning_effort'),''),
+               nullif(json_extract(s.value,'$.model_settings.variant'),'')
+             ) END
              FROM native_sessions n LEFT JOIN native_settings s ON s.key='agent:'||n.id".into()
         };
         let mut statement = self.conn.prepare(&query).map_err(|e| e.to_string())?;
@@ -59,12 +76,13 @@ impl Store {
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, bool>(5)?,
                     row.get::<_, String>(6)?,
+                    row.get::<_, Option<String>>(7)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
         let mut result = HashMap::new();
         for row in rows {
-            let (id, provider, model, branch, worktree_cwd, worktree_removed, access) =
+            let (id, provider, model, branch, worktree_cwd, worktree_removed, access, effort) =
                 row.map_err(|e| e.to_string())?;
             let id = if shared {
                 self.shared_register(&id)?
@@ -77,6 +95,7 @@ impl Store {
                     model: model
                         .as_deref()
                         .and_then(|model| super::native_model(model, &provider)),
+                    effort: effort.filter(|value| !value.trim().is_empty()),
                     branch,
                     worktree_cwd,
                     worktree_removed,
@@ -139,6 +158,10 @@ mod tests {
             .remove(&session.id)
             .unwrap();
         assert_eq!(metadata.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(
+            metadata.effort, None,
+            "invalid model_settings JSON is ignored"
+        );
         assert_eq!(metadata.branch.as_deref(), Some("feature/mobile"));
         assert_eq!(
             metadata.worktree_cwd.as_deref(),
@@ -146,14 +169,28 @@ mod tests {
         );
         assert_eq!(metadata.access, AccessMode::FullAccess);
         assert!(!metadata.worktree_removed);
+        store
+            .conn
+            .execute(
+                "UPDATE sessions SET model_settings=?2 WHERE id=?1",
+                rusqlite::params![id, r#"{"effort":"high"}"#],
+            )
+            .unwrap();
+        let with_effort = store
+            .mobile_session_metadata()
+            .unwrap()
+            .remove(&session.id)
+            .unwrap();
+        assert_eq!(with_effort.effort.as_deref(), Some("high"));
         // Scalar updates need not change updated_at to appear on the phone.
-        store.conn.execute("UPDATE sessions SET model='claude:sonnet',branch='main',worktree_removed=1,runtime_mode='read-only' WHERE id=?1", [&id]).unwrap();
+        store.conn.execute("UPDATE sessions SET model='claude:sonnet',branch='main',worktree_removed=1,runtime_mode='read-only',model_settings=?2 WHERE id=?1", rusqlite::params![id, r#"{"reasoningEffort":"xhigh"}"#]).unwrap();
         let next = store
             .mobile_session_metadata()
             .unwrap()
             .remove(&session.id)
             .unwrap();
         assert_eq!(next.model.as_deref(), Some("sonnet"));
+        assert_eq!(next.effort.as_deref(), Some("xhigh"));
         assert_eq!(next.branch.as_deref(), Some("main"));
         assert!(next.worktree_removed);
         assert_eq!(next.access, AccessMode::ReadOnly);
@@ -164,7 +201,7 @@ mod tests {
         let store = Store::open(Path::new(":memory:")).unwrap();
         let first = store.create("codex", "/project").unwrap();
         let second = store.create("claude", "/other").unwrap();
-        store.conn.execute("INSERT INTO native_settings(key,value) VALUES('agent:'||?1,?2)", rusqlite::params![first.id, serde_json::json!({"model":"codex:gpt-6.1-sol", "worktree_cwd":"/linked", "access":"auto", "worktree_removed":true}).to_string()]).unwrap();
+        store.conn.execute("INSERT INTO native_settings(key,value) VALUES('agent:'||?1,?2)", rusqlite::params![first.id, serde_json::json!({"model":"codex:gpt-6.1-sol", "worktree_cwd":"/linked", "access":"auto", "worktree_removed":true, "effort":"medium"}).to_string()]).unwrap();
         store
             .conn
             .execute(
@@ -175,10 +212,24 @@ mod tests {
         store.conn.execute_batch("DROP TABLE native_rows").unwrap();
         let metadata = store.mobile_session_metadata().unwrap();
         assert_eq!(metadata[&first.id].model.as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(metadata[&first.id].effort.as_deref(), Some("medium"));
         assert_eq!(metadata[&first.id].worktree_cwd.as_deref(), Some("/linked"));
         assert_eq!(metadata[&first.id].access, AccessMode::Auto);
         assert!(metadata[&first.id].worktree_removed);
         assert_eq!(metadata[&second.id], MobileSessionMetadata::default());
+        // Saved model controls fill in the effort when the top-level field is absent.
+        store
+            .conn
+            .execute(
+                "UPDATE native_settings SET value=?2 WHERE key='agent:'||?1",
+                rusqlite::params![
+                    first.id,
+                    serde_json::json!({"model":"codex:gpt-6.1-sol", "model_settings":{"reasoningEffort":"high"}}).to_string()
+                ],
+            )
+            .unwrap();
+        let fallback = store.mobile_session_metadata().unwrap();
+        assert_eq!(fallback[&first.id].effort.as_deref(), Some("high"));
     }
 
     #[test]

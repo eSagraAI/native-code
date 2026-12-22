@@ -252,21 +252,48 @@
   `reduce_motion` y reloj compartido solo con ventana activa y avatar visible.
 - **Destino Projects & threads** (`crates/native-code-gpui/src/projects_threads.rs`,
   `shell/app_views.rs::open_projects`, `shell/icon_rail.rs`,
-  `shell/projects_view_tests.rs`): `AppView::Projects` es una página completa
-  con búsqueda local y filtros **All / Running / With changes / Archived**,
-  tarjetas por proyecto (`unified_project_order`) con contador de hilos,
-  apariencia del proyecto y rejilla responsive (dos columnas en ancho,
-  apilada en estrecho). Cada hilo muestra título, estado (working/waiting/
-  error/idle), modelo/harness, rama/worktree, actividad relativa y snippet
-  derivado del historial, con acciones para abrir el hilo, crear un hilo en
-  el proyecto y abrir el menú del proyecto; las cabeceras de proyecto se
-  colapsan y persisten en `Workspace::sidebar_collapsed_projects`. Shell
-  empuja el snapshot (`Shell::refresh_projects_view`/`projects_snapshot`) con
-  cada invalidación y `ProjectsThreads` emite eventos `OpenThread`,
-  `NewThread`, `ProjectMenu`, `ProjectCollapsed` y `OpenProject`. La vista es
-  accesible por teclado (filas `tab_stop`, `Enter`/`Space`, `aria_label`,
-  estados vacíos con acción para limpiar filtros/crear hilo) y respeta
-  reduced-motion y los dos temas monocromos.
+  `shell/project_rail.rs`, `shell/projects_view_tests.rs`):
+  `AppView::Projects` es una página completa con búsqueda local en píldora y
+  filtros **All / Running / With changes / Archived** con contadores, botones
+  `Open project` (fantasma) y `New thread` (primario), tarjetas por proyecto
+  (`unified_project_order`) con tile de icono/logo de 28 px, ruta mono truncada
+  con tooltip (sin prefijo verbatim de Windows), contador, chips de resumen
+  (`running`/`changed`/`archived`) y rejilla responsive (dos columnas con
+  reparto equilibrado en ancho, apilada en estrecho). Cada hilo muestra mark de
+  estado (spinner en running salvo `reduce_motion`), título 14,5 px semibold,
+  chips de estado (`Running`, `Needs input`, `Error`, `Idle`),
+  `Changed`/`Archived`, chip-enlace de PR/issue, rama con tooltip, snippet,
+  meta compacta con modelo/effort/hora relativa, separadores finos, acciones
+  `…` al hover y anillo de foco interior (`view_focus_ring`, para no teñir
+  superficies translúcidas). Los estados vacíos tienen icono y CTA real (sin
+  proyectos, sin hilos, proyecto solo con archivados, sin resultados, sin
+  archivados, nada corriendo, sin cambios) y el primer frame sin snapshot
+  muestra un skeleton.
+  Shell empuja el snapshot (`Shell::refresh_projects_view`/`projects_snapshot`,
+  ahora con `effort`, `location`, `work_item` y `loaded`) con cada invalidación
+  y `ProjectsThreads` emite eventos `OpenThread`, `NewThread`, `ProjectMenu`,
+  `ThreadMenu`, `ProjectCollapsed`, `OpenProject`, `RenameThread` y
+  `DeleteThread`. El menú contextual de hilo (`MenuTarget::ProjectThread`,
+  `project_thread_menu_items`/`run_project_thread_menu`) ofrece Abrir, Abrir
+  en ventana (`open_thread_popup`), Renombrar… (edición inline en la vista con
+  `begin_rename`/`finish_rename` y `Shell::rename_session`), Parar
+  (`stop_app_session`), Copiar ID/carpeta/enlace, Archivar o Restaurar y
+  Borrar… con confirmación nativa (`confirm_delete_session`); archivar un hilo
+  con trabajo activo (running/waiting, worktree o cambios sin confirmar) pasa
+  por `confirm_archive_session`. `Shell::set_archived` centraliza el cambio de
+  estado, refresca listas/contadores y muestra un toast `Undo`
+  (`shell/notifications.rs::ArchiveUndo`, 6 s, con `occlude`). Las filas usan
+  el contexto de teclado `ProjectsThreadRow` (`projects_threads::bind`:
+  `F2` renombrar, `F10`/`ContextMenu` menú, `Supr`/`Retroceso` borrar
+  confirmado; `Enter`/`Espacio` abren vía click de teclado de GPUI) y
+  `MobileSessionMetadata.effort` (core, esquemas desktop y compartido) aporta
+  el effort de hilos sin vista viva. El menú de proyecto añade
+  `Collapse project` / `Expand project` (`toggle-collapsed`) y conserva nuevo
+  hilo, abrir proyecto, worktree/ramas, tema, fondo, revelar, editor externo,
+  notificaciones, archivar y borrar. La vista sigue siendo accesible por
+  teclado (`tab_stop`, `aria_label`, `aria_selected`/`aria_expanded`),
+  respeta reduced-motion y los dos temas monocromos, y se navega igual desde
+  el rail Focused, el rail clásico y el menú de la app.
 - **Tarjetas vivas de hilos lanzados** (`crates/native-code-gpui/src/transcript.rs`,
   `monos/cards.rs`, `shell/monos.rs`, `crates/native-code-core/src/mono/work.rs`):
   `sessions.start` (CLI `native-code app`, shell o herramienta MCP

@@ -914,7 +914,12 @@ impl Shell {
         self.persist(cx);
     }
 
-    fn start_rename(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_rename(
+        &mut self,
+        target: RenameTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_preview(cx);
         let text = match &target {
             RenameTarget::Session(id) => self.session_metadata(*id, cx).display_title(),
@@ -963,6 +968,28 @@ impl Shell {
         self.invalidate_chrome(cx);
         cx.notify();
     }
+    /// Renames a session in memory (history index + live chat) and persists
+    /// the title, then refreshes every surface that lists it.
+    pub(super) fn rename_session(&mut self, id: i64, name: String, cx: &mut Context<Self>) {
+        let name = name.trim().to_string();
+        if name.is_empty() || !self.session_summaries.contains_key(&id) {
+            return;
+        }
+        if self.session_metadata(id, cx).summary.title == name {
+            return;
+        }
+        if let Some(summary) = self.session_summaries.get_mut(&id) {
+            summary.title = name.clone();
+        }
+        if let Some(session) = self.sessions.get(&id) {
+            session.update(cx, |s, cx| {
+                s.rename(name.clone(), cx);
+            });
+        }
+        self.store_write("rename the session", cx, move |s| s.title(id, &name));
+        self.invalidate_chrome(cx);
+        cx.notify();
+    }
     fn finish_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = self.renaming.take() else {
             return;
@@ -970,21 +997,7 @@ impl Shell {
         let name = renaming.input.read(cx).content.trim().to_string();
         if commit && !name.is_empty() {
             match renaming.target {
-                RenameTarget::Session(id) => {
-                    if self.session_summaries.contains_key(&id)
-                        && self.session_metadata(id, cx).summary.title != name
-                    {
-                        if let Some(summary) = self.session_summaries.get_mut(&id) {
-                            summary.title = name.clone();
-                        }
-                        if let Some(session) = self.sessions.get(&id) {
-                            session.update(cx, |s, cx| {
-                                s.rename(name.clone(), cx);
-                            });
-                        }
-                        self.store_write("rename the session", cx, move |s| s.title(id, &name));
-                    }
-                }
+                RenameTarget::Session(id) => self.rename_session(id, name, cx),
                 RenameTarget::Folder(folder) => {
                     self.update_groups(cx, |groups| groups.rename_folder(&folder, &name))
                 }

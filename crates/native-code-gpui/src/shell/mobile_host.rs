@@ -418,6 +418,7 @@ impl Shell {
                         loaded: view.history_loaded(),
                         metadata: native_code_core::store::MobileSessionMetadata {
                             model: view.mobile_model().map(str::to_owned),
+                            effort: view.settings.effort.clone(),
                             branch: view.branch_name().map(str::to_owned),
                             worktree_cwd: view.settings.worktree_cwd.clone(),
                             worktree_removed: view.settings.worktree_removed,
