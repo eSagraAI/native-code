@@ -105,6 +105,7 @@ use gpui::{
     rgb, rgba,
 };
 use native_code_core::{provider::Kind, store::Session};
+pub(crate) use session_groups::CancelRename;
 use session_groups::local_reminder_label;
 use std::{
     collections::{HashMap, HashSet},
@@ -224,6 +225,7 @@ pub(crate) struct ActivateTab(pub isize);
 pub(crate) fn bind_keys(cx: &mut App) {
     session_groups::bind(cx);
     session_folders::bind(cx);
+    crate::projects_threads::bind(cx);
     crate::browser::bind(cx);
     let modifier = if cfg!(target_os = "macos") {
         "cmd"
@@ -397,6 +399,8 @@ pub(crate) enum MenuTarget {
     SearchTab,
     AppTab(app_views::AppView),
     Session(i64),
+    /// A thread row's context menu in Projects & threads.
+    ProjectThread(i64),
     Folder(String),
     /// The original project rail's local or remote folder menu.
     ProjectRailAdd,
@@ -1752,11 +1756,23 @@ impl Shell {
         self.tab_marks[&id].update(cx, |mark, cx| mark.set(&provider, tab_state, cx));
     }
     fn toggle_archive(&mut self, id: i64, cx: &mut Context<Self>) {
-        if !self.archiving.insert(id) {
+        if !self.session_summaries.contains_key(&id) {
+            return;
+        }
+        let archived = !self.session_metadata(id, cx).summary.archived;
+        self.set_archived(id, archived, cx);
+    }
+    /// Persists a session's archived flag, updates its live state and every
+    /// list, and offers a short Undo toast.
+    pub(super) fn set_archived(&mut self, id: i64, archived: bool, cx: &mut Context<Self>) {
+        if !self.session_summaries.contains_key(&id)
+            || self.session_metadata(id, cx).summary.archived == archived
+            || !self.archiving.insert(id)
+        {
             return;
         }
         self.close_preview(cx);
-        let archived = !self.session_metadata(id, cx).summary.archived;
+        let title = self.session_metadata(id, cx).display_title();
         let store = self.store.clone();
         let work = cx
             .background_executor()
@@ -1783,8 +1799,8 @@ impl Shell {
                             this.close_pane(id, window, cx);
                         } else {
                             this.invalidate_chrome(cx);
-                            cx.notify();
                         }
+                        this.show_archive_undo(id, title, archived, cx);
                     }
                     Err(error) => {
                         this.error = Some(format!("Could not update archive: {error}"));
@@ -6404,6 +6420,12 @@ impl Shell {
                 228.,
                 MenuStyle::Explorer,
             ),
+            MenuTarget::ProjectThread(id) => (
+                format!("Thread actions for {}", title(id)).into(),
+                self.project_thread_menu_items(*id, cx),
+                236.,
+                MenuStyle::Explorer,
+            ),
             MenuTarget::Folder(folder) => (
                 "Folder actions".into(),
                 self.folder_menu_items(folder, events, cx),
@@ -6567,6 +6589,23 @@ impl Shell {
                         }
                         .into(),
                     );
+                    let collapsed = self.workspace.sidebar_collapsed_projects.contains(path);
+                    items.push(
+                        MenuAction::new(
+                            "toggle-collapsed",
+                            if collapsed {
+                                "Expand project"
+                            } else {
+                                "Collapse project"
+                            },
+                        )
+                        .icon(if collapsed {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        })
+                        .into(),
+                    );
                     items.push(MenuItem::Separator);
                 }
                 items.extend([
@@ -6708,6 +6747,7 @@ impl Shell {
                 self.run_title_tab_menu(TitleTab::App(view), action, window, cx)
             }
             MenuTarget::Session(id) => self.run_session_menu(id, action, window, cx),
+            MenuTarget::ProjectThread(id) => self.run_project_thread_menu(id, action, window, cx),
             MenuTarget::Folder(folder) => self.run_folder_menu(folder, action, window, cx),
             MenuTarget::ProjectRailAdd => match action {
                 "open-project" => self.open_project(cx),
@@ -6735,6 +6775,19 @@ impl Shell {
                     self.new_chat(cx);
                 } else if action == "select-project" {
                     self.select_project(path.clone(), window, cx);
+                } else if action == "toggle-collapsed" {
+                    if self.workspace.sidebar_collapsed_projects.contains(&path) {
+                        self.workspace.sidebar_collapsed_projects.remove(&path);
+                    } else {
+                        self.workspace
+                            .sidebar_collapsed_projects
+                            .insert(path.clone());
+                    }
+                    self.persist(cx);
+                    self.notify_sidebar(cx);
+                    self.tabs_frame.update(cx, |_, cx| cx.notify());
+                    self.refresh_projects_view(cx);
+                    cx.notify();
                 } else if action == "pin" {
                     self.toggle_project_rail_pin(&path, cx);
                 } else if action == "project-group:new" {

@@ -46,6 +46,17 @@ pub(super) struct State {
     poll: Option<gpui::Task<()>>,
     /// How many notification mute and resume times had passed at the last poll.
     rule_times_passed: usize,
+    /// Undo offer for the last archive/restore action.
+    pub(super) archive_undo: Option<ArchiveUndo>,
+}
+
+/// A short-lived Undo offer after a thread is archived or restored.
+#[derive(Clone)]
+pub(super) struct ArchiveUndo {
+    pub id: i64,
+    pub title: String,
+    pub archived: bool,
+    seq: u64,
 }
 
 impl State {
@@ -86,7 +97,12 @@ impl State {
             sounds_enabled_at: 0,
             poll: None,
             rule_times_passed: 0,
+            archive_undo: None,
         }
+    }
+    fn next_sequence(&mut self) -> u64 {
+        self.sequence = self.sequence.wrapping_add(1);
+        self.sequence
     }
 }
 
@@ -938,6 +954,7 @@ impl Shell {
 
     pub(super) fn notices_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.notification_state;
+        let archive_undo = state.archive_undo.clone();
         let mono_error = self.monos.as_ref().and_then(|monos| {
             monos
                 .read(cx)
@@ -1004,9 +1021,124 @@ impl Shell {
                         .max_w_full()
                         .child(state.approvals.clone()),
                 )
+            })
+            .when_some(archive_undo, |stack, undo| {
+                let message = if undo.archived {
+                    format!("Archived “{}”", undo.title)
+                } else {
+                    format!("Restored “{}”", undo.title)
+                };
+                let glyph = if undo.archived {
+                    "archive"
+                } else {
+                    "rotate-ccw"
+                };
+                let undo_id = undo.id;
+                let restore = !undo.archived;
+                stack.child(
+                    div()
+                        .id("archive-undo-toast")
+                        .debug_selector(|| "archive-undo-toast".into())
+                        .role(Role::Alert)
+                        .occlude()
+                        .mt(px(36.))
+                        .w(px(340.))
+                        .max_w_full()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(content(0.12))
+                        .bg(floating_fill())
+                        .shadow_lg()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon(glyph, 14.).text_color(content(0.6)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(content(0.88))
+                                .child(message),
+                        )
+                        .child(
+                            div()
+                                .id("archive-undo-action")
+                                .debug_selector(|| "archive-undo-action".into())
+                                .role(Role::Button)
+                                .aria_label("Undo archive")
+                                .focusable()
+                                .tab_stop(true)
+                                .focus(crate::primitives::focus_ring)
+                                .cursor_pointer()
+                                .h(px(26.))
+                                .px_2p5()
+                                .rounded_full()
+                                .bg(content(0.92))
+                                .flex()
+                                .items_center()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(background_base())
+                                .hover(|s| s.bg(content(1.)))
+                                .child("Undo")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.notification_state.archive_undo = None;
+                                    this.set_archived(undo_id, restore, cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            icon_button("archive-undo-dismiss", "Dismiss", "close")
+                                .debug_selector(|| "archive-undo-dismiss".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.notification_state.archive_undo = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
             });
         // Toasts remain actionable above dialogs, including Mono settings.
         gpui::deferred(stack).with_priority(110).into_any_element()
+    }
+
+    /// Offers a short Undo toast after a thread is archived or restored.
+    pub(super) fn show_archive_undo(
+        &mut self,
+        id: i64,
+        title: String,
+        archived: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let seq = self.notification_state.next_sequence();
+        self.notification_state.archive_undo = Some(ArchiveUndo {
+            id,
+            title,
+            archived,
+            seq,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(6_000))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .notification_state
+                    .archive_undo
+                    .as_ref()
+                    .is_some_and(|undo| undo.seq == seq)
+                {
+                    this.notification_state.archive_undo = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn notice_modals(

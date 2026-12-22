@@ -462,9 +462,27 @@ impl Shell {
                         this.persist(cx);
                         this.notify_sidebar(cx);
                         this.tabs_frame.update(cx, |_, cx| cx.notify());
+                        this.refresh_projects_view(cx);
                         cx.notify();
                     }
                     crate::projects_threads::Event::OpenProject => this.open_project(cx),
+                    crate::projects_threads::Event::ThreadMenu { id, anchor } => {
+                        let anchor = match anchor {
+                            crate::projects_threads::ThreadMenuAnchor::Point(at) => {
+                                Anchor::Point(*at)
+                            }
+                            crate::projects_threads::ThreadMenuAnchor::Slot(slot) => {
+                                Anchor::Slot(slot.clone())
+                            }
+                        };
+                        this.open_menu(MenuTarget::ProjectThread(*id), anchor, window, cx);
+                    }
+                    crate::projects_threads::Event::RenameThread { id, title } => {
+                        this.rename_session(*id, title.clone(), cx);
+                    }
+                    crate::projects_threads::Event::DeleteThread(id) => {
+                        this.confirm_delete_session(*id, window, cx);
+                    }
                 },
             ));
             self.projects_view = Some(view);
@@ -544,21 +562,34 @@ impl Shell {
                     });
                 let changed =
                     worktree || live.is_some_and(|session| session.has_uncommitted_changes());
+                let effort = live
+                    .and_then(|session| session.mono_effort_label())
+                    .map(|label| label.to_string())
+                    .or_else(|| {
+                        saved
+                            .and_then(|details| details.effort.as_deref())
+                            .map(|value| crate::conversation::effort_name(value).to_string())
+                    })
+                    .filter(|label| !label.is_empty() && label != "Default");
+                let location = worktree_path.clone().unwrap_or_else(|| summary.cwd.clone());
                 threads.push(ThreadRow {
                     id,
                     title: metadata.display_title(),
                     state,
                     detail,
                     model,
+                    effort,
                     harness: summary.provider.clone(),
                     branch,
                     worktree,
+                    location,
                     updated_at: summary.updated_at,
                     snippet: live.and_then(|session| session.mono_snippet(cx)),
                     archived: summary.archived,
                     pinned: summary.pinned,
                     changed,
                     active: self.workspace.active == Some(id),
+                    work_item: summary.work_item.clone(),
                 });
             }
             projects.push(ProjectGroup {
@@ -572,7 +603,202 @@ impl Shell {
             projects,
             current_project: self.workspace.project.clone(),
             collapsed: self.workspace.sidebar_collapsed_projects.clone(),
+            loaded: true,
         }
+    }
+
+    /// Context menu for a thread row in Projects & threads. Every entry maps
+    /// to a real session action; archived rows offer restore instead of archive.
+    pub(super) fn project_thread_menu_items(&self, id: i64, cx: &App) -> Vec<MenuItem> {
+        let Some(summary) = self.session_summaries.get(&id) else {
+            return Vec::new();
+        };
+        let metadata = self.session_metadata(id, cx);
+        let running = metadata.busy || metadata.needs_approval();
+        let archived = metadata.summary.archived;
+        let mut items: Vec<MenuItem> = vec![
+            MenuAction::new("open", "Open thread")
+                .icon("message-square")
+                .into(),
+            MenuAction::new("open-window", "Open in window")
+                .icon("app-window")
+                .disabled(!self.thread_popup_allowed(id, cx))
+                .into(),
+            MenuItem::Separator,
+            MenuAction::new("rename", "Rename…")
+                .icon("pencil-edit-02")
+                .shortcut("F2")
+                .into(),
+        ];
+        if running {
+            items.push(MenuAction::new("stop", "Stop").icon("square").into());
+        }
+        items.push(
+            MenuAction::new("copy-id", "Copy session ID")
+                .icon("response-copy")
+                .into(),
+        );
+        items.push(
+            MenuAction::new("copy-path", "Copy working folder")
+                .icon("folder-open")
+                .into(),
+        );
+        if let Some(item) = &summary.work_item {
+            items.push(
+                MenuAction::new(
+                    "copy-link",
+                    if item.kind == "pr" {
+                        "Copy PR link"
+                    } else {
+                        "Copy issue link"
+                    },
+                )
+                .icon("share")
+                .into(),
+            );
+        }
+        items.push(MenuItem::Separator);
+        if archived {
+            items.push(
+                MenuAction::new("restore", "Restore")
+                    .icon("rotate-ccw")
+                    .into(),
+            );
+        } else {
+            items.push(MenuAction::new("archive", "Archive").icon("archive").into());
+        }
+        items.push(
+            MenuAction::new("delete", "Delete…")
+                .icon("trash")
+                .danger()
+                .into(),
+        );
+        items
+    }
+
+    pub(super) fn run_project_thread_menu(
+        &mut self,
+        id: i64,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.session_summaries.contains_key(&id) {
+            return;
+        }
+        match action {
+            "open" => self.open(id, window, cx),
+            "open-window" => {
+                if !self.open_thread_popup(id, true, cx) {
+                    self.open(id, window, cx);
+                }
+            }
+            "rename" => {
+                if let Some(view) = self.projects_view.clone() {
+                    view.update(cx, |view, cx| view.begin_rename(id, window, cx));
+                } else {
+                    self.start_rename(session_groups::RenameTarget::Session(id), window, cx);
+                }
+            }
+            "stop" => {
+                if let Some(view) = self.ensure_session(id, cx) {
+                    view.update(cx, |view, cx| view.stop_app_session(cx));
+                    self.invalidate_chrome(cx);
+                    cx.notify();
+                }
+            }
+            "copy-id" => {
+                let text = locked(&self.store)
+                    .and_then(|store| store.persisted_session_id(id))
+                    .ok()
+                    .or_else(|| {
+                        self.session_summaries
+                            .get(&id)
+                            .and_then(|summary| summary.provider_id.clone())
+                    })
+                    .unwrap_or_else(|| id.to_string());
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            "copy-path" => {
+                let path = self.session_working_copy(id, cx).to_owned();
+                cx.write_to_clipboard(ClipboardItem::new_string(path));
+            }
+            "copy-link" => {
+                if let Some(url) = self
+                    .session_summaries
+                    .get(&id)
+                    .and_then(|summary| summary.work_item.as_ref())
+                    .map(|item| item.url.clone())
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                }
+            }
+            "restore" => self.set_archived(id, false, cx),
+            "archive" => {
+                if self.thread_has_active_work(id, cx) {
+                    self.confirm_archive_session(id, window, cx);
+                } else {
+                    self.set_archived(id, true, cx);
+                }
+            }
+            "delete" => self.confirm_delete_session(id, window, cx),
+            _ => {}
+        }
+    }
+
+    /// Whether archiving this thread would interrupt work or hide a worktree:
+    /// a running or waiting turn, an active worktree, or uncommitted changes.
+    fn thread_has_active_work(&self, id: i64, cx: &App) -> bool {
+        let Some(summary) = self.session_summaries.get(&id) else {
+            return false;
+        };
+        let metadata = self.session_metadata(id, cx);
+        if metadata.busy || metadata.needs_approval() {
+            return true;
+        }
+        if self
+            .session_details
+            .get(&id)
+            .is_some_and(|details| !details.worktree_removed && details.worktree_cwd.is_some())
+        {
+            return true;
+        }
+        if self
+            .session_worktrees
+            .get(&id)
+            .and_then(|path| path.as_deref())
+            .is_some_and(|path| path != summary.cwd)
+        {
+            return true;
+        }
+        self.sessions
+            .get(&id)
+            .is_some_and(|view| view.read(cx).has_uncommitted_changes())
+    }
+
+    pub(super) fn confirm_archive_session(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = self.session_metadata(id, cx).display_title();
+        let prompt = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("Archive “{title}”?"),
+            Some(
+                "This thread is still active, has a worktree or has uncommitted changes. Archiving stops it and moves it to Archived; you can restore it later.",
+            ),
+            &["Archive", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if prompt.await != Ok(0) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| this.set_archived(id, true, cx));
+        })
+        .detach();
     }
 
     /// Open the full-page Marketplace catalog (Apps), creating it on first use.
