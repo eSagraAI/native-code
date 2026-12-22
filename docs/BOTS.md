@@ -286,3 +286,93 @@ native-code app sessions.start --json '{"project":"/ruta/al/repo","title":"Revis
   abrirlo.
 - Archivar no borra el historial ni las sesiones que el Bot creó; solo detiene
   su actividad.
+
+
+## Plantillas portables de Bots y equipos
+
+Un Bot o un equipo (varios Bots) se puede exportar como plantilla portable y
+versionada en JSON, con un resumen Markdown opcional, para reutilizarlo o
+compartirlo sin arrastrar datos privados ni rutas de proyecto. Servicio:
+`native_code_core::mono::template` (`export_template`/`export_bot`,
+`parse`/`parse_value`, `preview_import`, `apply_import`, `to_markdown`).
+
+**Esquema** (`format: "native-code-bot-template"`, `version: 1`):
+
+- `name` / `description` de la plantilla (1–80 / ≤500 caracteres).
+- `bots` (1–20): `name` (1–40), `role`, `mascot`, `color` RGB, `settings`
+  (`heartbeatMinutes`, `maxActiveSessions`, `showStartedSessionsInSidebar`,
+  `useSidebarFolders`, `subsessions` con harness/model/effort y `capabilities`),
+  `soul`, `memorySeeds`, `skills` (referencias o definiciones embebidas),
+  `disabledSkills` y `habits` (`name`, `instructions`, `schedule`).
+- `#[serde(deny_unknown_fields)]` en todo el esquema: campos desconocidos
+  (incluidos `apiKey`, tokens de conector, `projects`, `sessionId`, `outbox`)
+  se rechazan como esquema inválido. La versión se comprueba antes de
+  deserializar: una versión futura devuelve un error preciso.
+
+**Qué nunca viaja**: proyectos/workspaces, historial de chats, sesiones,
+outbox, delegaciones, documentos, lanzamientos, categorías, fondo,
+credenciales de proveedores, cuentas ni tokens de conectores. Los secretos
+detectados en SOUL, seeds, hábitos o skills se **rechazan al importar** y se
+**redactan/omiten al exportar** (`memory::redact`/`contains_secret`). Las
+semillas de memoria son los hechos curados del Bot (o `seeds` explícitos por
+id en `ExportOptions`), nunca transcripciones; los hábitos se exportan sin
+historial y **al importar siempre nacen desactivados/pausados**
+(`enabled: false`, `run_requested: false`, `next_run_at: 0`).
+
+**Skills**: las skills instaladas en la biblioteca del Bot se exportan como
+definiciones embebidas (con su versión y estado habilitado/deshabilitado por
+Bot); las referencias deshabilitadas que no están en la biblioteca viajan como
+referencias por nombre. Al importar, las definiciones embebidas se instalan o
+actualizan en la biblioteca local solo si cambia la versión (ver
+[`SKILLS.md`](SKILLS.md)); las referencias no instaladas se reportan como no
+resueltas y el nombre queda en `disabledSkills` del Bot.
+
+**Vista previa e importación segura**:
+
+- `preview_import` no escribe nada: devuelve por Bot el nombre final, la
+  acción (`create`, `rename`, `replace`), rol/avatar/color, tamaño de SOUL,
+  semillas, hábitos, skills y referencias sin resolver; y por skill la acción
+  (`install`, `update`, `unchanged`).
+- Por defecto nunca se sobrescribe un Bot existente: si el nombre coincide
+  (sin distinguir mayúsculas), el importado se renombra con sufijo numérico
+  (`Alpha` → `Alpha 2`, `Alpha 3`, …) y se deduplican también nombres
+  repetidos dentro de la misma plantilla.
+- Solo con `overwrite: true` (en la UI, activar el switch explícito *Replace
+  existing Bots with the same name* y confirmar con el botón destructivo) se
+  reemplazan identidad, rol, avatar/color, settings, SOUL, seeds, hábitos y
+  skills del Bot existente, conservando su `id`, historial de conversación,
+  proyectos asignados, outbox y documentos. Los Bots nuevos reciben IDs
+  seguros generados (`new_id`) sin aceptar IDs del archivo.
+- Si falla la escritura de archivos de un Bot nuevo, se limpia su carpeta y el
+  roster queda intacto; el roster solo se sustituye al completar todo.
+- La UI de importación muestra un modal con el preview detallado (Bots,
+  acciones, SOUL/seeds/hábitos/skills, referencias sin resolver, avisos) y
+  exige confirmación; Cancelar/Escape no aplica nada.
+
+**UI**: acciones en el perfil del Bot y menú de opciones del Bot (*Export
+template…*, *Import template…*), menú de categoría (*Export team template…*,
+exporta los Bots no archivados de la categoría), y Settings → Bots → Templates
+(*Import template…*, *Export team…* y acción de exportar por Bot). El guardado
+usa el diálogo nativo y escribe el JSON versionado más un `.md` compañero; el
+error/success se muestra con un aviso nativo claro.
+
+**Acciones de app/CLI** (`monos.export_template`, `monos.import_template`):
+
+```bash
+# Exporta el Bot llamante (o id/ids) sin escribir archivos; markdown opcional.
+native-code app monos.export_template --json '{"id":"<bot-id>","name":"Reviewer","markdown":true}'
+# Preview por defecto (no aplica nada):
+native-code app monos.import_template --json '{"template":{...}}'
+# Aplicar solo con preview:false; overwrite es explícito:
+native-code app monos.import_template --json '{"template":{...},"preview":false,"overwrite":false,"importSkills":true}'
+```
+
+## Skills instalables y asignación por Bot
+
+Native Code añade una biblioteca de skills versionadas instalables desde
+archivo/carpeta/catálogo local, con vista previa antes de instalar,
+actualización cuando cambia la versión, desinstalación y enable/disable por Bot
+(`Mono.disabledSkills`). El descubrimiento de archivos existente se conserva y
+las skills instaladas se añaden con `source: "library"` sin pisar skills de
+proyecto/personales/harness. Detalle completo, límites de seguridad y acciones
+`skills.*` en [`SKILLS.md`](SKILLS.md).

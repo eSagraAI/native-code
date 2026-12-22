@@ -1,6 +1,8 @@
 //! Capability-checked app actions used by Mono provider subprocesses.
 use super::*;
+use native_code_core::mono::template as bot_template;
 use native_code_core::mono::{Document, Launch, bridge::Call, diary, files, memory};
+use native_code_core::skills::library;
 use native_code_core::{app_access as app, session_groups::Groups, time::now_ms};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -277,6 +279,110 @@ fn meta_patch(input: &Value) -> Result<memory::MetaPatch, String> {
 pub(super) fn fingerprint(call: &Call) -> String {
     files::content_hash(&format!("{}:{}", call.action, call.input))
 }
+fn install_action_json(action: &library::InstallAction) -> (&'static str, Option<&str>) {
+    match action {
+        library::InstallAction::Install => ("install", None),
+        library::InstallAction::Update { from } => ("update", Some(from.as_str())),
+        library::InstallAction::Unchanged => ("unchanged", None),
+    }
+}
+
+fn template_preview_json(preview: &bot_template::ImportPreview) -> Value {
+    let bots: Vec<Value> = preview
+        .bots
+        .iter()
+        .map(|bot| {
+            let (kind, target) = match &bot.action {
+                bot_template::BotImportAction::Create => ("create", None),
+                bot_template::BotImportAction::Rename { name, .. } => {
+                    ("rename", Some(name.as_str()))
+                }
+                bot_template::BotImportAction::Replace { existing_id, .. } => {
+                    ("replace", Some(existing_id.as_str()))
+                }
+            };
+            json!({
+                "index": bot.index,
+                "name": bot.final_name,
+                "templateName": bot.template_name,
+                "role": bot.role,
+                "mascot": bot.mascot,
+                "color": bot.color,
+                "action": kind,
+                "target": target,
+                "soulBytes": bot.soul_bytes,
+                "seedCount": bot.seed_count,
+                "habitCount": bot.habit_count,
+                "skillCount": bot.skill_count,
+                "disabledSkillCount": bot.disabled_skill_count,
+            })
+        })
+        .collect();
+    let skills: Vec<Value> = preview
+        .skills
+        .iter()
+        .map(|skill| {
+            let (action, from) = install_action_json(&skill.action);
+            json!({
+                "name": skill.name,
+                "version": skill.version,
+                "embedded": skill.embedded,
+                "action": action,
+                "from": from,
+            })
+        })
+        .collect();
+    json!({
+        "template": preview.template_name,
+        "description": preview.description,
+        "version": preview.version,
+        "bots": bots,
+        "skills": skills,
+        "unresolvedSkills": preview.unresolved_skills,
+        "habitsPaused": preview.habits_paused,
+        "replaceCount": preview.replace_count,
+        "requiresOverwriteConfirmation": preview.replace_count > 0,
+    })
+}
+
+fn import_outcome_json(outcome: &bot_template::ImportOutcome) -> Value {
+    let bots: Vec<Value> = outcome
+        .bots
+        .iter()
+        .map(|bot| {
+            json!({
+                "id": bot.id,
+                "name": bot.name,
+                "replaced": bot.replaced,
+                "renamedFrom": bot.renamed_from,
+            })
+        })
+        .collect();
+    json!({
+        "template": outcome.template_name,
+        "bots": bots,
+        "skills": outcome.skills,
+        "unresolvedSkills": outcome.unresolved_skills,
+        "habitsPaused": outcome.habits_paused,
+    })
+}
+
+fn skill_metadata_json(skill: &library::InstalledSkill) -> Value {
+    let def = &skill.definition;
+    json!({
+        "name": def.name,
+        "description": def.description,
+        "version": def.version,
+        "tags": def.tags,
+        "author": def.author,
+        "source": def.source,
+        "entry": def.entry,
+        "resources": def.resources.iter().map(|r| r.path.clone()).collect::<Vec<_>>(),
+        "installedAt": skill.installed_at,
+        "updatedAt": skill.updated_at,
+    })
+}
+
 impl Monos {
     fn app_caller(&self, call: &Call) -> Result<Mono, String> {
         let mono = self
@@ -1351,6 +1457,213 @@ impl Monos {
                 let request = call.request_id.clone();
                 let result = self.send_delegation(&caller_id, &input, &request, cx);
                 self.finish_call(call, result, cx);
+                return;
+            }
+            "monos.export_template" => {
+                let ids: Vec<String> = if let Some(ids) = input.get("ids").and_then(Value::as_array)
+                {
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                } else if let Some(id) = input.get("id").and_then(Value::as_str) {
+                    vec![id.to_owned()]
+                } else {
+                    vec![mono.id.clone()]
+                };
+                let options = bot_template::ExportOptions {
+                    name: input
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    description: input
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    seeds: Default::default(),
+                };
+                let result = (|| -> Result<Value, String> {
+                    let template =
+                        bot_template::export_template(&self.root, &self.roster, &ids, &options)?;
+                    let mut value = json!({"template": template});
+                    if flag(&input, "markdown", false) {
+                        value["markdown"] =
+                            json!(template.to_markdown().map_err(|error| error.to_string())?);
+                    }
+                    Ok(value)
+                })();
+                self.finish_call(call, result, cx);
+                return;
+            }
+            "monos.import_template" => {
+                let parsed = match input.get("template") {
+                    Some(Value::String(text)) => {
+                        bot_template::parse(text).map_err(|error| error.to_string())
+                    }
+                    Some(value) => {
+                        bot_template::parse_value(value.clone()).map_err(|error| error.to_string())
+                    }
+                    None => Err("template is required".into()),
+                };
+                let template = match parsed {
+                    Ok(template) => template,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
+                let options = bot_template::ImportOptions {
+                    overwrite: flag(&input, "overwrite", false),
+                    import_skills: flag(&input, "importSkills", true),
+                };
+                if flag(&input, "preview", true) {
+                    let result =
+                        bot_template::preview_import(&self.roster, &template, &options, &self.root)
+                            .map(|preview| template_preview_json(&preview));
+                    self.finish_call(call, result, cx);
+                    return;
+                }
+                let root = self.root.clone();
+                match bot_template::apply_import(&root, &mut self.roster, &template, &options) {
+                    Ok(outcome) => {
+                        self.save(cx);
+                        self.refresh_skill_library();
+                        if let Some(active) = self.active.clone() {
+                            self.reload_files(&active, cx);
+                            self.configure_chat(&active, cx);
+                        }
+                        self.changed(cx);
+                        self.finish_call(call, Ok(import_outcome_json(&outcome)), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
+            "skills.list" => {
+                let root = self.skills_library_root();
+                let result = library::list(&root).map(|items| {
+                    json!({"skills": items.iter().map(skill_metadata_json).collect::<Vec<_>>()})
+                });
+                self.finish_call(call, result, cx);
+                return;
+            }
+            "skills.preview" | "skills.install" => {
+                let parsed =
+                    serde_json::from_value::<library::SkillDefinition>(input["definition"].clone())
+                        .map_err(|error| format!("Invalid skill definition: {error}"))
+                        .and_then(library::normalize_definition);
+                let def = match parsed {
+                    Ok(def) => def,
+                    Err(error) => {
+                        self.finish_call(call, Err(error), cx);
+                        return;
+                    }
+                };
+                let root = self.skills_library_root();
+                let result = if action == "skills.preview" {
+                    library::list(&root).map(|installed| {
+                        let (install_action, warnings) = match installed
+                            .iter()
+                            .find(|item| item.definition.name == def.name)
+                        {
+                            None => (library::InstallAction::Install, Vec::new()),
+                            Some(existing) if existing.definition.version == def.version => (
+                                library::InstallAction::Unchanged,
+                                if existing.definition == def {
+                                    Vec::new()
+                                } else {
+                                    vec![format!(
+                                        "{} {} is already installed with different content; bump its version to update it",
+                                        def.name, def.version
+                                    )]
+                                },
+                            ),
+                            Some(existing) => (
+                                library::InstallAction::Update {
+                                    from: existing.definition.version.clone(),
+                                },
+                                Vec::new(),
+                            ),
+                        };
+                        let (kind, from) = install_action_json(&install_action);
+                        json!({
+                            "definition": def,
+                            "action": kind,
+                            "from": from,
+                            "warnings": warnings,
+                        })
+                    })
+                } else {
+                    library::install(&root, std::slice::from_ref(&def), now_ms())
+                        .map(|report| json!(report))
+                };
+                self.finish_call(call, result, cx);
+                return;
+            }
+            "skills.remove" => {
+                let name = input["name"].as_str().unwrap_or_default().to_owned();
+                let root = self.skills_library_root();
+                let result = library::uninstall(&root, &name)
+                    .map(|()| json!({"removed": true, "name": name}));
+                self.finish_call(call, result, cx);
+                return;
+            }
+            "skills.assign" => {
+                let bot_ref = input["bot"].as_str().unwrap_or_default().trim().to_owned();
+                let skill = input["skill"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                let enabled = flag(&input, "enabled", true);
+                let root = self.skills_library_root();
+                let result = (|| -> Result<Value, String> {
+                    let target_id = if let Some(found) = self.roster.get(&bot_ref) {
+                        found.id.clone()
+                    } else {
+                        let lower = bot_ref.to_lowercase();
+                        let found: Vec<_> = self
+                            .roster
+                            .monos
+                            .iter()
+                            .filter(|mono| mono.label().to_lowercase() == lower)
+                            .collect();
+                        match found.as_slice() {
+                            [one] => one.id.clone(),
+                            [] => return Err(format!("Bot not found: {bot_ref}")),
+                            _ => {
+                                return Err(format!(
+                                    "More than one Bot is named {bot_ref}; use its id"
+                                ));
+                            }
+                        }
+                    };
+                    if library::get(&root, &skill)?.is_none() {
+                        return Err(format!("Skill not installed: {skill}"));
+                    }
+                    let Some(target_mono) = self.roster.get_mut(&target_id) else {
+                        return Err("Bot not found".into());
+                    };
+                    target_mono.disabled_skills.retain(|name| name != &skill);
+                    if !enabled {
+                        target_mono.disabled_skills.push(skill.clone());
+                    }
+                    target_mono.normalize();
+                    Ok(json!({"bot": target_id, "skill": skill, "enabled": enabled}))
+                })();
+                match result {
+                    Ok(value) => {
+                        if let Some(id) = value["bot"].as_str() {
+                            self.configure_chat(id, cx);
+                        }
+                        self.save(cx);
+                        self.changed(cx);
+                        self.finish_call(call, Ok(value), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
                 return;
             }
             "cards.list" => {

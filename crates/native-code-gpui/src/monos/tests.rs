@@ -5380,3 +5380,282 @@ fn delegation_chain_hops_are_bounded(cx: &mut TestAppContext) {
     .unwrap();
     assert!(unknown.unwrap_err().contains("thread not found"));
 }
+
+#[gpui::test]
+fn template_and_skill_actions_round_trip_and_assign_per_bot(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let exported = call(
+        &s,
+        "export-template",
+        "monos.export_template",
+        json!({"name": "Reusable Bot", "description": "Portable", "markdown": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(exported["template"]["format"], "native-code-bot-template");
+    assert_eq!(exported["template"]["version"], 1);
+    assert_eq!(exported["template"]["name"], "Reusable Bot");
+    assert!(exported["template"].get("projects").is_none());
+    assert!(exported["template"]["bots"][0].get("projects").is_none());
+    assert!(
+        exported["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("# Reusable Bot")
+    );
+    let template = exported["template"].clone();
+    let original_name = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().label());
+
+    // Preview by default: shows the conflict rename and changes nothing.
+    let preview = call(
+        &s,
+        "import-template-preview",
+        "monos.import_template",
+        json!({"template": template}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(preview["replaceCount"], 0);
+    assert_eq!(preview["bots"][0]["action"], "rename");
+    assert_eq!(preview["bots"][0]["name"], format!("{original_name} 2"));
+    assert_eq!(
+        s.manager.read_with(cx, |m, _| m.roster.monos.len()),
+        1,
+        "preview never creates a Bot"
+    );
+
+    // Applying without explicit overwrite creates a renamed copy.
+    let applied = call(
+        &s,
+        "import-template-apply",
+        "monos.import_template",
+        json!({"template": template, "preview": false}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(applied["bots"][0]["name"], format!("{original_name} 2"));
+    assert_eq!(applied["bots"][0]["replaced"], false);
+    assert_eq!(s.manager.read_with(cx, |m, _| m.roster.monos.len()), 2);
+
+    // Explicit overwrite replaces the original id in place and adds nothing.
+    let replaced = call(
+        &s,
+        "import-template-replace",
+        "monos.import_template",
+        json!({"template": template, "preview": false, "overwrite": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        replaced["bots"][0]["id"].as_str().unwrap(),
+        s.id,
+        "replace reuses the existing Bot id"
+    );
+    assert_eq!(replaced["bots"][0]["replaced"], true);
+    assert_eq!(s.manager.read_with(cx, |m, _| m.roster.monos.len()), 2);
+    let expected_role = template["bots"][0]["role"].as_str().unwrap().to_string();
+    assert_eq!(
+        s.manager
+            .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().role.clone()),
+        expected_role
+    );
+
+    // Skills: preview, install, list, per-Bot assign, uninstall.
+    let definition = json!({
+        "name": "review-pr",
+        "description": "Review pull requests",
+        "version": "1.0.0",
+        "tags": ["review"],
+        "instructions": "Read the diff before commenting."
+    });
+    let skill_preview = call(
+        &s,
+        "skill-preview",
+        "skills.preview",
+        json!({"definition": definition.clone()}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(skill_preview["action"], "install");
+    assert!(
+        skill_preview["definition"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Read the diff")
+    );
+    let skill_install = call(
+        &s,
+        "skill-install",
+        "skills.install",
+        json!({"definition": definition.clone()}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(skill_install["installed"], json!(["review-pr"]));
+    let list = call(&s, "skill-list", "skills.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(list["skills"][0]["name"], "review-pr");
+    assert_eq!(list["skills"][0]["version"], "1.0.0");
+    assert_eq!(list["skills"][0]["tags"], json!(["review"]));
+    // Same version with different content is not overwritten.
+    let mut changed = definition.clone();
+    changed["instructions"] = json!("Changed without a version bump.");
+    let same = call(
+        &s,
+        "skill-install-same-version",
+        "skills.install",
+        json!({"definition": changed}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(same["unchanged"], json!(["review-pr"]));
+    assert!(same["installed"].as_array().unwrap().is_empty());
+    // Assignment persists in the roster and can be toggled off/on.
+    let assigned_off = call(
+        &s,
+        "skill-assign-off",
+        "skills.assign",
+        json!({"bot": s.id, "skill": "review-pr", "enabled": false}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(assigned_off["enabled"], false);
+    assert_eq!(
+        s.manager.read_with(cx, |m, _| m
+            .roster
+            .get(&s.id)
+            .unwrap()
+            .disabled_skills
+            .clone()),
+        vec!["review-pr".to_string()]
+    );
+    call(
+        &s,
+        "skill-assign-on",
+        "skills.assign",
+        json!({"bot": original_name.clone(), "skill": "review-pr", "enabled": true}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert!(
+        s.manager
+            .read_with(cx, |m, _| m
+                .roster
+                .get(&s.id)
+                .unwrap()
+                .disabled_skills
+                .clone())
+            .is_empty()
+    );
+    let removed = call(
+        &s,
+        "skill-remove",
+        "skills.remove",
+        json!({"name": "review-pr"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(removed["removed"], true);
+    let list = call(&s, "skill-list-empty", "skills.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert!(list["skills"].as_array().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn template_import_modal_previews_conflict_toggles_overwrite_and_cancels(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let template = {
+        let roster = s.manager.read_with(cx, |m, _| m.roster.clone());
+        native_code_core::mono::template::export_bot(
+            &s.root,
+            &roster,
+            &s.id,
+            &native_code_core::mono::template::ExportOptions::default(),
+        )
+        .unwrap()
+    };
+    let preview = {
+        let roster = s.manager.read_with(cx, |m, _| m.roster.clone());
+        native_code_core::mono::template::preview_import(
+            &roster,
+            &template,
+            &native_code_core::mono::template::ImportOptions::default(),
+            &s.root,
+        )
+        .unwrap()
+    };
+    assert_eq!(preview.replace_count, 0);
+    assert!(matches!(
+        preview.bots[0].action,
+        native_code_core::mono::template::BotImportAction::Rename { .. }
+    ));
+    s.manager.update(cx, |m, cx| {
+        m.template_import = Some(super::template::TemplateImport {
+            template,
+            preview,
+            source: "fixture.bot-template.json".into(),
+            overwrite: false,
+            import_skills: true,
+            busy: false,
+            error: None,
+        });
+        cx.notify();
+    });
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("template-import-dialog").is_some());
+    assert!(visual.debug_bounds("template-import-bot-0").is_some());
+    assert!(visual.debug_bounds("template-import-apply").is_some());
+    assert!(visual.debug_bounds("template-import-cancel").is_some());
+    // Toggling the explicit overwrite switch recomputes the preview replace action.
+    let switch = visual
+        .debug_bounds("template-switch-template-overwrite")
+        .unwrap();
+    visual.simulate_click(switch.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        let state = m.template_import.as_ref().unwrap();
+        assert!(state.overwrite);
+        assert_eq!(state.preview.replace_count, 1);
+        assert!(matches!(
+            state.preview.bots[0].action,
+            native_code_core::mono::template::BotImportAction::Replace { .. }
+        ));
+    });
+    let cancel = visual.debug_bounds("template-import-cancel").unwrap();
+    visual.simulate_click(cancel.center(), Default::default());
+    visual.run_until_parked();
+    s.manager.read_with(visual, |m, _| {
+        assert!(
+            m.template_import.is_none(),
+            "Cancel closes the preview without importing"
+        );
+        assert_eq!(m.roster.monos.len(), 1)
+    });
+}

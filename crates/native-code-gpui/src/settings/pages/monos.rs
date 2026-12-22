@@ -1,6 +1,10 @@
 use crate::settings::SettingsView;
 use crate::{
-    settings::{SettingsEvent, management::Target, widgets::icon_action},
+    settings::{
+        SettingsEvent,
+        management::Target,
+        widgets::{icon_action, secondary_button},
+    },
     theme::*,
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
@@ -185,6 +189,23 @@ impl SettingsView {
                         cx.emit(SettingsEvent::MonoArchive(archive_id.clone(), true))
                     }))
                     .into_any_element(),
+                    {
+                        let export_id = mono.id.clone();
+                        icon_action(
+                            "export-mono-template",
+                            format!("Export {} as a template", mono.name),
+                            "share",
+                            28.,
+                            14.,
+                            0.4,
+                            false,
+                        )
+                        .debug_selector(|| "settings-mono-export".into())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SettingsEvent::ExportMonoTemplate(export_id.clone()))
+                        }))
+                        .into_any_element()
+                    },
                     reset_control,
                 ];
                 active.push(
@@ -198,8 +219,40 @@ impl SettingsView {
         if active.is_empty() {
             active.push(super::super::widgets::note("No bots yet."));
         }
+        let template_controls = vec![
+            secondary_button("import-bot-template", "Import template…", false, false)
+                .debug_selector(|| "settings-import-template".into())
+                .child("Import template…")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportMonoTemplate)))
+                .into_any_element(),
+            secondary_button("export-team-template", "Export team…", false, false)
+                .debug_selector(|| "settings-export-team".into())
+                .child("Export team…")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportTeamTemplate)))
+                .into_any_element(),
+        ];
+        let templates = vec![
+            self.row(
+                Some("bot-templates"),
+                true,
+                "Portable Bot templates",
+                Some(
+                    "Export one Bot or your team as a versioned JSON + Markdown bundle. Import shows a detailed preview; existing Bots are only replaced after explicit confirmation."
+                        .into(),
+                ),
+                template_controls,
+            ),
+        ];
         let mut groups = vec![
             self.group(None, true, "Bots", None, None, rows),
+            self.group(
+                Some("mono-templates"),
+                false,
+                "Templates",
+                None,
+                None,
+                templates,
+            ),
             self.group(Some("mono-list"), false, "Your bots", None, None, active),
         ];
         if !archived.is_empty() {

@@ -50,6 +50,12 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "monos.categories.delete" => "id name",
         "monos.categories.reorder" => "order",
         "monos.send" => "id name text threadId",
+        "monos.export_template" => "id ids name description markdown",
+        "monos.import_template" => "template preview overwrite importSkills",
+        "skills.list" => "",
+        "skills.preview" | "skills.install" => "definition",
+        "skills.remove" => "name",
+        "skills.assign" => "bot skill enabled",
         _ => return Err("Unknown app action. Run app help".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
@@ -68,6 +74,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "useSidebarFolders",
             "pin",
             "pinned",
+            "markdown",
+            "preview",
+            "overwrite",
+            "importSkills",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -116,6 +126,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "useSidebarFolders",
             "pin",
             "pinned",
+            "markdown",
+            "preview",
+            "overwrite",
+            "importSkills",
             "category",
             "order",
             "before",
@@ -136,6 +150,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "options",
             "projects",
             "subsessions",
+            "ids",
+            "template",
+            "definition",
         ]
         .contains(&key.as_str())
             && !value.is_string()
@@ -189,8 +206,13 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         }
     }
     if let Some(name) = input.get("name") {
-        if name.as_str().is_none_or(|s| s.chars().count() > 40) {
-            return Err("name must be at most 40 characters".into());
+        let limit = if action == "monos.export_template" {
+            crate::mono::template::MAX_TEMPLATE_NAME_CHARS
+        } else {
+            40
+        };
+        if name.as_str().is_none_or(|s| s.chars().count() > limit) {
+            return Err(format!("name must be at most {limit} characters"));
         }
     }
     if let Some(new_name) = input.get("newName") {
@@ -393,6 +415,50 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }) {
         return Err("tags must be an array of up to 20 short strings".into());
     }
+    if let Some(ids) = input.get("ids") {
+        if ids.as_array().is_none_or(|ids| {
+            ids.len() > 20
+                || ids.iter().any(|id| {
+                    id.as_str()
+                        .is_none_or(|s| s.trim().is_empty() || s.len() > 128)
+                })
+        }) {
+            return Err("ids must be an array of up to 20 Bot IDs".into());
+        }
+    }
+    if let Some(template) = input.get("template") {
+        if template.as_object().is_none() && template.as_str().is_none() {
+            return Err("template must be a Bot template object or JSON string".into());
+        }
+    }
+    if matches!(action, "skills.preview" | "skills.install")
+        && input.get("definition").and_then(Value::as_object).is_none()
+    {
+        return Err(format!("{action} needs a definition object"));
+    }
+    if action == "skills.remove"
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty() || name.len() > 64)
+    {
+        return Err("skills.remove needs a skill name".into());
+    }
+    if action == "skills.assign"
+        && (input
+            .get("bot")
+            .and_then(Value::as_str)
+            .is_none_or(|bot| bot.trim().is_empty() || bot.len() > 256)
+            || input
+                .get("skill")
+                .and_then(Value::as_str)
+                .is_none_or(|skill| skill.trim().is_empty() || skill.len() > 96))
+    {
+        return Err("skills.assign needs bot and skill".into());
+    }
+    if action == "monos.import_template" && input.get("template").is_none() {
+        return Err("monos.import_template needs a template".into());
+    }
     if action.starts_with("todos.") {
         if input.get("status").is_some_and(|v| {
             v.as_str()
@@ -540,5 +606,60 @@ mod tests {
         assert!(validate("diary.add", &json!({"text": "Reviewed PR"})).is_ok());
         assert!(validate("diary.add", &json!({"text": "   "})).is_err());
         assert!(validate("diary.read", &json!({"limit": 10})).is_ok());
+    }
+    #[test]
+    fn validates_template_and_skill_actions() {
+        assert!(validate("monos.export_template", &json!({})).is_ok());
+        assert!(validate(
+            "monos.export_template",
+            &json!({"id": "m1", "name": "Reviewer", "description": "Reusable", "markdown": true})
+        )
+        .is_ok());
+        assert!(validate(
+            "monos.export_template",
+            &json!({"ids": ["m1", "m2"], "markdown": "yes"})
+        )
+        .is_err());
+        assert!(validate("monos.export_template", &json!({"ids": "m1"})).is_err());
+        assert!(validate("monos.export_template", &json!({"ids": [1]})).is_err());
+        assert!(validate("monos.export_template", &json!({"extra": true})).is_err());
+        assert!(validate(
+            "monos.import_template",
+            &json!({"template": {"format": "native-code-bot-template", "version": 1, "bots": []}})
+        )
+        .is_ok());
+        assert!(validate(
+            "monos.import_template",
+            &json!({"template": "{\"format\":\"native-code-bot-template\"}", "preview": true, "overwrite": false, "importSkills": true})
+        )
+        .is_ok());
+        assert!(validate("monos.import_template", &json!({})).is_err());
+        assert!(validate("monos.import_template", &json!({"template": 12})).is_err());
+        assert!(validate(
+            "monos.import_template",
+            &json!({"template": {}, "preview": "no"})
+        )
+        .is_err());
+        assert!(validate("skills.list", &json!({})).is_ok());
+        let def = json!({"name": "review-pr", "instructions": "Read the diff."});
+        assert!(validate("skills.preview", &json!({"definition": def})).is_ok());
+        assert!(validate("skills.install", &json!({"definition": def})).is_ok());
+        assert!(validate("skills.preview", &json!({})).is_err());
+        assert!(validate("skills.install", &json!({"definition": "text"})).is_err());
+        assert!(validate("skills.remove", &json!({"name": "review-pr"})).is_ok());
+        assert!(validate("skills.remove", &json!({"name": ""})).is_err());
+        assert!(validate("skills.remove", &json!({})).is_err());
+        assert!(validate(
+            "skills.assign",
+            &json!({"bot": "m1", "skill": "review-pr", "enabled": false})
+        )
+        .is_ok());
+        assert!(validate("skills.assign", &json!({"bot": "m1", "skill": "review-pr"})).is_ok());
+        assert!(validate("skills.assign", &json!({"bot": "m1"})).is_err());
+        assert!(validate(
+            "skills.assign",
+            &json!({"bot": "m1", "skill": "review-pr", "enabled": "no"})
+        )
+        .is_err());
     }
 }

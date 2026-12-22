@@ -549,7 +549,18 @@ fn run_turn_using(
             });
             checkpoint = Some((cwd.to_owned(), id));
         }
-        let mut prompt = provider::prepare_prompt(kind, &prompt, cwd, &settings.attachments)?;
+        let disabled_skills = settings
+            .mono
+            .as_ref()
+            .map(|context| context.mono.disabled_skills.as_slice())
+            .unwrap_or(&[]);
+        let mut prompt = provider::prepare_prompt_for(
+            kind,
+            &prompt,
+            cwd,
+            &settings.attachments,
+            disabled_skills,
+        )?;
         if !raw_native_command && prompt.contains("@note:") {
             let notes = locked(&store)?.notes()?;
             for note in notes {

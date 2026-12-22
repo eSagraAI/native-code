@@ -49,6 +49,17 @@ pub fn prepare_prompt(
     cwd: &str,
     attachments: &[PathBuf],
 ) -> Result<String, String> {
+    prepare_prompt_for(kind, text, cwd, attachments, &[])
+}
+
+/// Like [`prepare_prompt`], with skills disabled for a Bot never expanding.
+pub fn prepare_prompt_for(
+    kind: Kind,
+    text: &str,
+    cwd: &str,
+    attachments: &[PathBuf],
+    disabled_skills: &[String],
+) -> Result<String, String> {
     let text = native_prompt(kind, text);
     if matches!(kind, Kind::Omp | Kind::Devin | Kind::MistralVibe)
         && text.trim_start().starts_with('/')
@@ -56,7 +67,7 @@ pub fn prepare_prompt(
         crate::composer::validate_attachments(attachments)?;
         return Ok(text);
     }
-    crate::composer::prepare_prompt(&text, cwd, attachments)
+    crate::composer::prepare_prompt_for(&text, cwd, attachments, disabled_skills)
 }
 
 pub(super) fn parse_commands(kind: Kind, rows: &Value) -> Vec<NativeCommand> {

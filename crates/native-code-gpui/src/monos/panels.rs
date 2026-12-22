@@ -23,6 +23,7 @@ pub(super) enum SettingsSection {
     General,
     Soul,
     Memory,
+    Skills,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Route {
@@ -2078,6 +2079,7 @@ impl Monos {
             SettingsSection::General => self.general_settings(mono, window, cx),
             SettingsSection::Soul => self.soul_page(mono, cx),
             SettingsSection::Memory => self.memory_page(mono, window, cx),
+            SettingsSection::Skills => self.skills_settings_page(mono, cx),
         };
         self.bind_settings_blurs(window, cx);
         let weak = cx.weak_entity();
@@ -2162,6 +2164,7 @@ impl Monos {
                                             (SettingsSection::General, "General", "settings"),
                                             (SettingsSection::Soul, "Soul", "sparkles"),
                                             (SettingsSection::Memory, "Memory", "sticky-note"),
+                                            (SettingsSection::Skills, "Skills", "sparkles"),
                                         ]
                                         .into_iter()
                                         .map(
@@ -2233,6 +2236,9 @@ impl Monos {
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.save_open_file(cx);
+                                                            if tab == SettingsSection::Skills {
+                                                                this.refresh_skill_library();
+                                                            }
                                                             this.settings = Some(tab);
                                                             window.focus(&this.settings_focus, cx);
                                                             cx.notify();
@@ -2684,6 +2690,12 @@ impl Monos {
                 MenuAction::new("background", "Background image")
                     .icon("image-add")
                     .into(),
+                MenuAction::new("export-template", "Export template…")
+                    .icon("share")
+                    .into(),
+                MenuAction::new("import-template", "Import template…")
+                    .icon("arrow-down")
+                    .into(),
                 MenuItem::from(if archived {
                     MenuAction::new("restore", "Restore bot").icon("rotate-ccw")
                 } else {
@@ -2706,6 +2718,8 @@ impl Monos {
                     "pin" => this.toggle_pin(&target, cx),
                     "profile" => this.open_profile(&target, w, cx),
                     "background" => this.open_background(&target, w, cx),
+                    "export-template" => this.export_template_dialog(Some(target.clone()), cx),
+                    "import-template" => this.choose_template_import(cx),
                     "archive" => this.archive_mono(&target, true, cx),
                     "restore" => this.archive_mono(&target, false, cx),
                     "delete" => this.delete_mono(&target, w, cx),

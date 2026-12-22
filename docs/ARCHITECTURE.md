@@ -232,6 +232,22 @@
   activa lleva superficie monocroma. Un punto de estado sobre el avatar solo
   aparece cuando el Bot piensa, trabaja o espera. Los estados vacíos son «No
   bots yet» / «No bots match».
+- **Plantillas portables y biblioteca de skills** (`crates/native-code-core/src/mono/template.rs`,
+  `crates/native-code-core/src/skills/library.rs`, `monos/template.rs`,
+  `monos/skills.rs`, `settings/pages/skills.rs`): `mono::template` define un
+  esquema JSON versionado (`native-code-bot-template` v1) con validación
+  estricta y sin secretos, exporta Bot/equipo (SOUL, seeds curados, skills
+  embebidas/referenciadas, hábitos pausados, settings de modelo/capacidades) y
+  lo importa con preview detallado, dedupe/renombrado de conflictos y reemplazo
+  solo con confirmación explícita. `skills::library` persiste definiciones
+  versionadas en `<datos>/skills-library/index.json`, las materializa como
+  `SKILL.md` para el descubrimiento existente (precedencia más baja, source
+  `library`), importa con preview desde archivo/carpeta/catálogo, actualiza
+  solo al cambiar la versión, desinstala y permite desactivar por Bot
+  (`Mono.disabledSkills`), que filtra el picker y la expansión de `/name` en
+  prompts. La UI vive en Settings → Skills, el perfil/Ajustes del Bot y el
+  modal de importación de plantillas; acciones `monos.export_template`,
+  `monos.import_template` y `skills.*` reutilizan el mismo servicio.
 - **Chat de Bot estilo Dot** (`conversation/mono.rs`, `monos/panels.rs`,
   `transcript.rs`, `transcript/activity_panel.rs`, `monos/avatar.rs`,
   `theme.rs`): fondo plano `chat_surface` sin tarjetas de fondo y columna

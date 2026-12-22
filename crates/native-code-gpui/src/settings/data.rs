@@ -44,7 +44,7 @@ pub(super) struct ResultTrees {
     pub main: String,
     pub error: Option<String>,
 }
-pub(super) fn discover(cwd: &str) -> Discovery {
+pub(super) fn discover(cwd: &str, library_root: Option<std::path::PathBuf>) -> Discovery {
     let mut data = Discovery {
         binaries: Kind::ALL
             .into_iter()
@@ -52,7 +52,13 @@ pub(super) fn discover(cwd: &str) -> Discovery {
             .collect(),
         ..Default::default()
     };
-    data.skills = native_code_core::skills::list_skills(cwd.into(), None)
+    let discovered = match library_root.as_deref() {
+        Some(root) => {
+            native_code_core::skills::list_skills_with_library(cwd.into(), None, Some(root))
+        }
+        None => native_code_core::skills::list_skills(cwd.into(), None),
+    };
+    data.skills = discovered
         .unwrap_or_default()
         .into_iter()
         .map(|s| {

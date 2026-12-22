@@ -355,11 +355,25 @@ fn scaled_bgra(image: image::DynamicImage, scale: f64) -> image::RgbaImage {
 /// Resolve only exact, boundary-delimited known skill invocations. The original
 /// draft remains the visible user message; these instructions travel on the wire.
 pub fn prepare_prompt(text: &str, cwd: &str, attachments: &[PathBuf]) -> Result<String, String> {
+    prepare_prompt_for(text, cwd, attachments, &[])
+}
+
+/// Like [`prepare_prompt`], but skills a Bot has disabled (by name) never
+/// expand into instructions.
+pub fn prepare_prompt_for(
+    text: &str,
+    cwd: &str,
+    attachments: &[PathBuf],
+    disabled_skills: &[String],
+) -> Result<String, String> {
     validate_attachments(attachments)?;
     let mut blocks = Vec::new();
     let mut context_bytes = 0;
     if text.split_whitespace().any(|word| word.starts_with('/')) {
         for skill in crate::skills::list_skills(cwd.to_owned(), None)? {
+            if disabled_skills.iter().any(|name| name == &skill.name) {
+                continue;
+            }
             if invoked(text, &skill) {
                 let body = read_text(Path::new(&skill.path), 256 * 1024)?;
                 context_bytes += body.len();
@@ -559,6 +573,22 @@ mod tests {
         assert!(prompt.contains("Inspect before edits."));
         assert!(prompt.contains("useful context"));
         assert!(prompt.ends_with("/native-test-skill do it"));
+        let disabled = prepare_prompt_for(
+            "/native-test-skill do it",
+            root.to_str().unwrap(),
+            &[],
+            &["native-test-skill".to_string()],
+        )
+        .unwrap();
+        assert_eq!(disabled, "/native-test-skill do it");
+        let other = prepare_prompt_for(
+            "/native-test-skill do it",
+            root.to_str().unwrap(),
+            &[],
+            &["different-skill".to_string()],
+        )
+        .unwrap();
+        assert!(other.contains("Inspect before edits."));
     }
     #[test]
     fn image_mime_and_limits_keep_base64_plain_and_reject_oversized_files() {
