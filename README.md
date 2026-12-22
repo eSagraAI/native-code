@@ -103,6 +103,19 @@ procedencia y las obligaciones de licencia están documentadas en
 - **Uso y coste local**: ledger por turno de tokens y coste estimado,
   dashboard con rangos hoy/7d/30d y desglose por modelo, agente, día y
   harness, y popover de cuotas rediseñado. Todo local, sin telemetría.
+- **Nueva cara estilo Dot**: superficies planas, sidebar de Bots con
+  búsqueda, filtros, tarjeta hero del Bot fijado y filas densas, chat con
+  topbar minimalista, línea meta por turno, separador NEW y composer en
+  píldora. Los avatares Bloub están vivos: respiran, parpadean, siguen el
+  cursor y respetan `reduce-motion`.
+- **Bots organizados y proyectos a la vista**: Bots fijados y categorías
+  colapsables persistentes, destino de primer nivel **Projects & threads**
+  con búsqueda, filtros y tarjetas por proyecto, y tarjeta viva de hilo
+  lanzado con estado, duración y acceso directo al hilo.
+- **Pulido y rendimiento**: onboarding de primer arranque en tres pasos,
+  estados vacíos accionables en toda la app, foco y teclado consistentes
+  en modales y overlays, y refactor de rendimiento medido con probes
+  antes/después en sidebar, Markdown, transcript y consultas del almacén.
 - **Instalador y auto-update**: instalador NSIS por usuario, sin administrador,
   y actualización automática con feed firmado (Ed25519/Minisign) y verificación
   de hash y firma antes de instalar. Ver
