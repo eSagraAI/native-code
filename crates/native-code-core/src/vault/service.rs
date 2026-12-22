@@ -33,6 +33,13 @@ pub fn init_global(root: PathBuf) -> Result<Arc<VaultService>, String> {
         return Ok(service.clone());
     }
     let service = Arc::new(VaultService::start(root)?);
+    // The normal desktop experience has no manual unlock step: create a fresh
+    // DPAPI-protected vault when none exists and unlock an existing DPAPI vault
+    // in `start`. Legacy passphrase vaults stay untouched until the one-time
+    // migration to DPAPI, never silently rewritten.
+    if let Err(error) = service.ensure_ready() {
+        service.set_notice(Some(error));
+    }
     let _ = GLOBAL.set(service.clone());
     Ok(service)
 }
@@ -41,7 +48,9 @@ pub fn global() -> Option<Arc<VaultService>> {
     GLOBAL.get().cloned()
 }
 
-pub const DEFAULT_AUTO_LOCK_MINUTES: u64 = 5;
+/// Auto-lock is not part of the normal desktop vault. The value stays zero for
+/// status/tool compatibility; locking requires an explicit internal call.
+pub const DEFAULT_AUTO_LOCK_MINUTES: u64 = 0;
 pub const MIN_TTL_SECONDS: u64 = 60;
 pub const MAX_TTL_SECONDS: u64 = 8 * 3600;
 pub const DEFAULT_TTL_SECONDS: u64 = 600;
@@ -120,6 +129,13 @@ pub enum RequestDecision {
     Approve {
         value: String,
         save: bool,
+        ttl_seconds: u64,
+        env_name: String,
+    },
+    /// Use an existing vault entry without asking the user to type the value
+    /// again. The value still never leaves the process.
+    ApproveExisting {
+        entry_id: String,
         ttl_seconds: u64,
         env_name: String,
     },
@@ -242,6 +258,9 @@ pub struct VaultStatusView {
     pub auto_lock_minutes: u64,
     pub file: String,
     pub notice: Option<String>,
+    /// True for a legacy passphrase vault that must be migrated once to DPAPI.
+    /// Normal DPAPI vaults are already unlocked when the app starts.
+    pub migration_required: bool,
 }
 
 struct Handle {
@@ -282,14 +301,36 @@ impl VaultService {
         std::fs::create_dir_all(&root)
             .map_err(|error| format!("Cannot create {}: {error}", root.display()))?;
         let settings = load_settings(&root);
-        let (initialized, key_mode, notice) = match file::load(&root) {
-            Ok(Some(envelope)) => (true, Some(envelope.header.key_mode), None),
-            Ok(None) => (false, None, None),
-            Err(error) => (true, None, Some(error)),
+        // Existing DPAPI vaults unlock immediately at startup, protected by the
+        // signed-in Windows user's DPAPI key; there is no manual lock screen.
+        // Passphrase vaults remain locked for the one-time migration to DPAPI.
+        let (state, initialized, key_mode, notice) = match file::load(&root) {
+            Ok(Some(envelope)) => match envelope.header.key_mode {
+                KeyMode::Dpapi => match types::unwrap_master(&envelope, None).and_then(|master| {
+                    types::open_payload(&envelope, &master).map(|payload| (master, payload))
+                }) {
+                    Ok((master, payload)) => (
+                        State::Unlocked(Box::new(Unlocked {
+                            master,
+                            header: envelope.header.clone(),
+                            payload,
+                            handles: HashMap::new(),
+                            last_activity: Instant::now(),
+                        })),
+                        true,
+                        Some(KeyMode::Dpapi),
+                        None,
+                    ),
+                    Err(error) => (State::Locked, true, Some(KeyMode::Dpapi), Some(error)),
+                },
+                KeyMode::Passphrase => (State::Locked, true, Some(KeyMode::Passphrase), None),
+            },
+            Ok(None) => (State::Locked, false, None, None),
+            Err(error) => (State::Locked, true, None, Some(error)),
         };
         Ok(Self {
             root,
-            state: Mutex::new(State::Locked),
+            state: Mutex::new(state),
             initialized: Mutex::new(initialized),
             key_mode: RwLock::new(key_mode),
             pending: Mutex::new(Vec::new()),
@@ -298,6 +339,67 @@ impl VaultService {
             notice: RwLock::new(notice),
             default_cwd: RwLock::new(None),
         })
+    }
+
+    /// Makes the vault ready for a normal desktop launch. Creates a fresh
+    /// empty DPAPI vault on Windows when none exists; existing DPAPI vaults
+    /// were already unlocked in [`Self::start`]. Legacy passphrase vaults are
+    /// reported through `status().migration_required` instead of being
+    /// rewritten implicitly.
+    pub fn ensure_ready(&self) -> Result<(), String> {
+        if self.is_initialized() {
+            return Ok(());
+        }
+        if cfg!(windows) {
+            self.initialize(KeyMode::Dpapi, None)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the file on disk is a legacy passphrase vault that needs the
+    /// one-time migration to DPAPI.
+    pub fn migration_required(&self) -> bool {
+        self.status().migration_required
+    }
+
+    /// One-time, non-destructive migration of a legacy passphrase vault to
+    /// Windows DPAPI. Verifies the passphrase and payload first, writes an
+    /// encrypted backup of the original envelope, then atomically replaces the
+    /// vault with the same master key/data re-wrapped with DPAPI. A wrong
+    /// passphrase or failed write leaves the original file untouched.
+    pub fn migrate_passphrase_to_dpapi(&self, passphrase: &str) -> Result<(), String> {
+        let envelope = file::load(&self.root)?.ok_or("No vault exists yet.")?;
+        if envelope.header.key_mode != KeyMode::Passphrase {
+            return Err("This vault is already protected with Windows DPAPI.".into());
+        }
+        let master = types::unwrap_master(&envelope, Some(passphrase))?;
+        let payload = types::open_payload(&envelope, &master)?;
+        // Build and re-open the replacement envelope before touching disk.
+        let header = types::new_header(KeyMode::Dpapi, &master, None)?;
+        let migrated = types::seal_payload(&header, &master, &payload)?;
+        let verified = types::unwrap_master(&migrated, None)
+            .and_then(|key| types::open_payload(&migrated, &key))?;
+        drop(verified);
+        // Keep the original ciphertext as an encrypted backup; no plaintext
+        // secrets are copied, and the old file is replaced only after the
+        // backup and the verified new envelope are safely written.
+        file::save_backup(&self.root)?;
+        file::save(&self.root, &migrated)?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Vault state is unavailable")?;
+        *state = State::Unlocked(Box::new(Unlocked {
+            master,
+            header,
+            payload,
+            handles: HashMap::new(),
+            last_activity: Instant::now(),
+        }));
+        drop(state);
+        self.set_initialized(KeyMode::Dpapi);
+        self.set_notice(None);
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -343,27 +445,18 @@ impl VaultService {
     }
 
     pub fn auto_lock_minutes(&self) -> u64 {
-        self.settings
-            .read()
-            .map(|settings| settings.auto_lock_minutes)
-            .unwrap_or(DEFAULT_AUTO_LOCK_MINUTES)
+        // Normal desktop vaults never auto-lock; see DEFAULT_AUTO_LOCK_MINUTES.
+        let _ = &self.settings;
+        0
     }
 
-    pub fn set_auto_lock_minutes(&self, minutes: u64) -> Result<(), String> {
-        let minutes = minutes.min(24 * 60);
-        let settings = {
-            let mut slot = self
-                .settings
-                .write()
-                .map_err(|_| "Vault settings are unavailable")?;
-            slot.auto_lock_minutes = minutes;
-            slot.clone()
-        };
-        save_settings(&self.root, &settings)
+    pub fn set_auto_lock_minutes(&self, _minutes: u64) -> Result<(), String> {
+        // Kept as a compatibility no-op: auto-lock is no longer part of the
+        // normal vault experience. Legacy settings.json files are ignored.
+        Ok(())
     }
 
     pub fn status(&self) -> VaultStatusView {
-        self.tick();
         let (locked, entries, handles, key_mode) = {
             let state = self
                 .state
@@ -384,46 +477,25 @@ impl VaultService {
             .lock()
             .map(|pending| pending.len())
             .unwrap_or(0);
+        let key_mode = key_mode.or_else(|| self.key_mode.read().ok().and_then(|mode| *mode));
         VaultStatusView {
             initialized: self.is_initialized(),
             locked,
             key_mode,
+            migration_required: self.is_initialized() && key_mode == Some(KeyMode::Passphrase),
             entries,
             handles,
             pending_requests: pending,
-            auto_lock_minutes: self.auto_lock_minutes(),
+            auto_lock_minutes: 0,
             file: file::vault_path(&self.root).to_string_lossy().into_owned(),
             notice: self.notice(),
         }
     }
 
-    /// Auto-lock check. Called by the UI timer and lazily by every operation
-    /// that touches secrets. Returns true when this call locked the vault.
+    /// Auto-lock is disabled in the normal desktop vault. Kept for
+    /// compatibility with callers/tests; always returns false.
     pub fn tick(&self) -> bool {
-        let minutes = self.auto_lock_minutes();
-        if minutes == 0 {
-            return false;
-        }
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let should_lock = match &*state {
-            State::Unlocked(unlocked) => {
-                unlocked.last_activity.elapsed() > Duration::from_secs(minutes * 60)
-            }
-            State::Locked => false,
-        };
-        if should_lock {
-            *state = State::Locked;
-            drop(state);
-            self.fail_all_pending("The vault locked automatically after inactivity.");
-            self.set_notice(Some(
-                "Vault locked automatically after inactivity; secret values were wiped from memory."
-                    .into(),
-            ));
-        }
-        should_lock
+        false
     }
 
     fn touch(unlocked: &mut Unlocked) {
@@ -466,8 +538,7 @@ impl VaultService {
     /// Unlocks the vault. DPAPI mode needs no passphrase; passphrase mode
     /// requires the master passphrase.
     pub fn unlock(&self, passphrase: Option<&str>) -> Result<(), String> {
-        let envelope = file::load(&self.root)?
-            .ok_or("No vault exists yet. Create one in Settings -> Vault.")?;
+        let envelope = file::load(&self.root)?.ok_or("No vault exists yet.")?;
         let master = types::unwrap_master(&envelope, passphrase)?;
         let payload = types::open_payload(&envelope, &master)?;
         let mut state = self
@@ -537,7 +608,6 @@ impl VaultService {
         &self,
         operation: impl FnOnce(&mut Unlocked) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.tick();
         let mut state = self
             .state
             .lock()
@@ -551,7 +621,7 @@ impl VaultService {
                 result
             }
             State::Locked => Err(
-                "The vault is locked. Unlock it in Settings -> Vault (or ask the user to) and try again."
+                "The vault is not available. Restart Native Code; if this is a legacy passphrase vault, finish its one-time migration in Settings -> Vault."
                     .into(),
             ),
         }
@@ -1014,7 +1084,59 @@ impl VaultService {
                 ttl_seconds,
                 env_name,
             })) => self.grant_handle(session, &id, name, input.kind, value, save, ttl_seconds, env_name),
+            Ok(RequestReply::Decision(RequestDecision::ApproveExisting {
+                entry_id,
+                ttl_seconds,
+                env_name,
+            })) => self.grant_existing_handle(session, &entry_id, ttl_seconds, env_name),
         }
+    }
+
+    /// Grants a handle backed by an existing entry, selected by the user in
+    /// the native request card. No secret value is returned or duplicated.
+    fn grant_existing_handle(
+        &self,
+        session: i64,
+        entry_id: &str,
+        ttl_seconds: u64,
+        env_name: String,
+    ) -> Result<RequestOutcome, String> {
+        let ttl = ttl_seconds.clamp(MIN_TTL_SECONDS, MAX_TTL_SECONDS);
+        let env_name = sanitize_env_name(&env_name).ok_or_else(|| {
+            "Provide a valid environment variable name (letters, digits and underscore).".to_owned()
+        })?;
+        self.with_unlocked(|unlocked| {
+            let entry = unlocked
+                .payload
+                .entries
+                .iter()
+                .find(|entry| entry.id == entry_id)
+                .ok_or_else(|| "The selected vault entry no longer exists.".to_owned())?;
+            let name = entry.name.clone();
+            let kind = entry.kind;
+            let handle_id = format!("vh_{:032x}", rand::random::<u128>());
+            let expires_ms = now_ms() + (ttl * 1000) as i64;
+            unlocked.handles.insert(
+                handle_id.clone(),
+                Handle {
+                    session,
+                    entry_id: Some(entry_id.to_owned()),
+                    ephemeral: None,
+                    env_name: env_name.clone(),
+                    expires_ms,
+                },
+            );
+            Ok(RequestOutcome {
+                status: "approved",
+                handle: handle_id,
+                expires_ms,
+                entry_id: Some(entry_id.to_owned()),
+                name,
+                kind,
+                env_name,
+                saved: true,
+            })
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1415,12 +1537,15 @@ fn run_command(
 }
 
 fn load_settings(root: &Path) -> ServiceSettings {
-    std::fs::read_to_string(root.join(SETTINGS_FILE))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    // Older builds persisted an auto-lock TTL here. The normal vault no longer
+    // auto-locks, so the legacy value is intentionally ignored.
+    let _ = root;
+    ServiceSettings {
+        auto_lock_minutes: 0,
+    }
 }
 
+#[allow(dead_code)]
 fn save_settings(root: &Path, settings: &ServiceSettings) -> Result<(), String> {
     let text = serde_json::to_string_pretty(settings).map_err(|error| error.to_string())?;
     std::fs::write(root.join(SETTINGS_FILE), text)

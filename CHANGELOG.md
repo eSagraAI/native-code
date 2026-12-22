@@ -10,6 +10,90 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Vault simple sin fricción + interacción agente↔humano nativa (2026-12-22)**
+  (`crates/native-code-core/src/vault/`, `vault_bridge.rs`, `interact.rs`,
+  `session_plan.rs`, `store/{session_plan,todos}.rs`,
+  `crates/native-code-gpui/src/settings/pages/vault.rs`,
+  `conversation/interaction.rs`, `conversation/plan.rs`,
+  `shell/new_thread.rs`, `runtime.rs`, `provider.rs`, `provider/acp.rs`,
+  `mono.rs`, `visual_bridge.rs`, `docs/VAULT.md`, `docs/VISUALS.md`,
+  `docs/ARCHITECTURE.md`):
+  - **Vault listo al arrancar**: `vault::init_global` crea un vault DPAPI si no
+    existe y `VaultService::start` auto-desbloquea los vaults DPAPI existentes;
+    se mantiene AES-256-GCM con nonce fresco y cabecera como AAD, zeroización y
+    redacción. Se elimina el auto-lock de la UI normal (`DEFAULT_AUTO_LOCK_MINUTES
+    = 0`, `tick()` no-op, `settings.json` legacy ignorado) y el bloqueo/desbloqueo
+    manual.
+  - **Migración legacy passphrase→DPAPI no destructiva**: si el fichero es un
+    vault passphrase antiguo no se reescribe en silencio; Settings → Vault
+    muestra una tarjeta puntual que pide la passphrase una sola vez, verifica el
+    payload, escribe un backup cifrado (`vault.ncv.passphrase.bak`) y reemplaza
+    atómicamente el sobre con la misma clave maestra y los mismos datos envueltos
+    con DPAPI. Fallos o passphrase incorrecta dejan el original intacto; tras
+    migrar el siguiente arranque auto-desbloquea. Consumidores Email y
+    Connectors/Composio siguen usando el vault; Composio guarda/lee su API key
+    y tiene test Windows de auto-desbloqueo tras reinicio.
+  - **Settings → Vault esencial**: estado `Ready · DPAPI`, toggle de tools,
+    búsqueda, alta directa (nombre, tipo, valor enmascarado, notas/tags
+    opcionales), lista sin valores y borrado con confirmación inline. Fuera
+    bloqueo, passphrase, auto-lock, TTL/handles, revelar/copiar, generador,
+    cambio de passphrase y export/import de la UI.
+  - **Tarjeta inline de secreto (GenUI)**: `vault_request` (y `ask_user` con una
+    pregunta `type:"secret"`) abre una tarjeta nativa anclada sobre el composer
+    dentro del hilo/Bot solicitante, no un modal aislado. Permite pegar un valor
+    enmascarado que se guarda cifrado en el vault o seleccionar una entrada
+    existente sin reescribirlo; Denegar/Escape/timeout limpios, cola `1 of N`,
+    foco/teclado/aria/reduced-motion. El agente recibe solo handle/metadatos
+    (`RequestDecision::ApproveExisting` añade handles de entradas existentes sin
+    duplicar); nunca el valor. Se retira el antiguo `vault_requests.rs`.
+  - **Preguntas nativas para todos los harnesses y Bots**:
+    `interact.rs` + bridge efímero `native_code_interact` (MCP
+    `native-code interact-mcp`, CLI `native-code interact …`) con `ask_user`
+    (confirmación sí/no, opción única/múltiple, texto libre, formularios de
+    hasta 20 preguntas y «Otro»), `update_plan`, `get_plan` e `interact_docs`.
+    El tool call espera la respuesta sin bloquear la UI; el `AskService` resuelve
+    cola, cancelación, denegación y timeout. `runtime.rs` arranca el bridge en
+    todos los turnos foreground (hilos y Bots); Claude/Codex/ACP reciben MCP e
+    instrucciones y Pi/omp/OpenCode/Grok/fx reciben el CLI hint. Las guías de
+    agentes y Bots piden preguntar solo ante ambigüedad real o decisión del
+    usuario y no preguntar lo obvio.
+  - **Plan de sesión encima del composer**: `update_plan`/`get_plan` guardan los
+    pasos como **To-dos reales** vinculados al hilo y tag `session-plan` más una
+    tabla `session_plans` (título, explicación, secciones y orden). La tarjeta
+    colapsable muestra progreso, paso actual, secciones colapsables y checkboxes
+    que editan el mismo To-do; `todos::subscribe_changes()` sincroniza en vivo
+    con el tablero To-dos y con los agentes. Se oculta sin plan y no ensucia el
+    transcript; los planes nativos del proveedor siguen en el transcript.
+  - **GenUI por defecto**: la guía de sistema/MCP/CLI de visuales pasa de
+    «solo gráficos» a capa de explicación por defecto (arquitectura,
+    comparativas, pasos, datos, planes, decisiones, estado de tareas, diagramas,
+    tablas y widgets/formularios interactivos). El servidor MCP anuncia la guía
+    en `initialize`; Claude/Codex/ACP y Bots la reciben y Pi/omp/OpenCode/Grok/fx
+    reciben el descubrimiento CLI. Controles y `visual.send` devuelven la
+    respuesta confirmada al agente; `visual_show`/`visual_update` con `id`
+    actualizan en vivo; chat, Artifacts y Documents comparten `VisualView`.
+  - **Nuevo hilo: selector de proyecto y modo**: `NewThreadDialog` (`Role::Dialog`,
+    teclado ↑↓/←→/Enter/Esc, aria, reduced-motion) permite elegir proyecto
+    (incluida la opción explícita **Sin proyecto**, sesión real con `cwd = "~"`)
+    y modo **Thread** o **Bot** (elige un Bot y abre su chat/workspace real).
+    Precarga proyecto/Bot según el contexto (grupo de proyecto, topbar de Bot,
+    Bot activo) y recuerda la última elección en
+    `Preferences::{new_thread_project,new_thread_mode,new_thread_bot}`. Todos
+    los disparadores de New thread (sidebar unificado/clásico, `Ctrl/Cmd+N`,
+    `Ctrl/Cmd+T`, menú New Tab, `+` de titlebar, onboarding, estados vacíos,
+    Projects & threads) abren el selector; se conservan los flujos internos
+    (`ensure_project_session`) y el workspace de Bots. `runtime.rs` resuelve `~`
+    al home del usuario solo para el proceso del proveedor.
+  - **Tests y verificación**: tests core de Vault (auto-desbloqueo DPAPI,
+    migración no destructiva con backup, entrada existente, ausencia de
+    auto-lock, consumidor Composio), `interact::` (formas, cancelación/timeout,
+    secreto→Vault, plan, bridge loopback), `session_plan::` (persistencia,
+    secciones, sincronización To-dos, clear), GPUI de tarjetas de interacción
+    (formulario, confirmación, cancelación, secreto nuevo/existente), panel de
+    plan (checkboxes, sync bidireccional, ocultar al limpiar) y selector New
+    thread (teclado, Sin proyecto real, memoria de preferencia). Resultados
+    reales en `docs/VERIFICATION.md`.
+
 - **Ask the screen: atajo global de Windows + captura y envío a hilo/Bot**
   (`crates/native-code-gpui/src/global_hotkey.rs`,
   `ask_screen/{mod,geometry,chooser,capture}.rs`, `shell/ask_screen.rs`,

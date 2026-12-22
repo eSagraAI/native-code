@@ -225,12 +225,16 @@ fn projects_view_filters_search_empty_state_menu_and_new_thread(cx: &mut TestApp
         .unwrap();
     visual.run_until_parked();
 
-    // New thread in another project switches to it and opens a blank thread.
+    // New thread in another project opens the selector prefilled with that
+    // project; confirming switches to it and opens a blank thread.
     let new_thread = visual
         .debug_bounds("project-new-/work/another-project")
         .unwrap();
     visual.simulate_click(new_thread.center(), Default::default());
-    visual.run_until_parked();
+    settle(visual);
+    assert!(visual.debug_bounds("new-thread-dialog").is_some());
+    click_selector(visual, "new-thread-create");
+    settle(visual);
     window
         .update(visual, |shell, _, cx| {
             assert_eq!(shell.workspace.project, "/work/another-project");
@@ -923,9 +927,13 @@ fn projects_view_project_menu_has_real_actions_and_toggles_collapse(cx: &mut Tes
         })
         .unwrap();
 
-    // New thread from the project menu switches project and opens a blank thread.
+    // New thread from the project menu opens the selector prefilled with that
+    // project; confirming switches project and opens a blank thread.
     click_selector(visual, "project-menu-/work/another-project");
     click_selector(visual, "menu-action-new-thread");
+    settle(visual);
+    assert!(visual.debug_bounds("new-thread-dialog").is_some());
+    click_selector(visual, "new-thread-create");
     settle(visual);
     window
         .read_with(visual, |shell, cx| {

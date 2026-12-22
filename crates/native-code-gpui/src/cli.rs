@@ -14,6 +14,7 @@ pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Opti
     let rest = args.get(1..).unwrap_or(&[]);
     Some(match command {
         "visual-mcp" => mcp(native_code_core::visual_bridge::mcp_stdio),
+        "interact-mcp" => mcp(native_code_core::interact::mcp_stdio),
         "app-mcp" => mcp(native_code_core::mono::bridge::mcp_stdio),
         "mcp" => status(native_code_core::external_bridge::mcp_main(rest)),
         "browser-mcp" => mcp(native_code_core::browser_bridge::mcp_stdio),
@@ -32,6 +33,7 @@ pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Opti
         "email" => text_client(native_code_core::email_bridge::client(rest)),
         "browser" => text_client(native_code_core::browser_bridge::client(rest)),
         "visual" => json_client(native_code_core::visual_bridge::client(rest)),
+        "interact" => text_client(native_code_core::interact::client(rest)),
         "artifact" => json_client(native_code_core::visual_bridge::artifact_client(rest)),
         "app" => json_client(native_code_core::mono::bridge::client(rest)),
         _ => return None,

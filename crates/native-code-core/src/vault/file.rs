@@ -13,6 +13,44 @@ pub fn vault_path(root: &Path) -> PathBuf {
     root.join(super::types::FILE_NAME)
 }
 
+/// Encrypted copy kept before a legacy passphrase vault is migrated to DPAPI.
+/// It contains the original AES-256-GCM envelope only, never plaintext.
+pub fn backup_path(root: &Path) -> PathBuf {
+    root.join("vault.ncv.passphrase.bak")
+}
+
+/// Atomically writes the original encrypted envelope as a migration backup.
+pub fn save_backup(root: &Path) -> Result<(), String> {
+    let path = backup_path(root);
+    let bytes = std::fs::read(vault_path(root)).map_err(|error| {
+        format!(
+            "Cannot read {} for backup: {error}",
+            vault_path(root).display()
+        )
+    })?;
+    let temporary = path.with_extension("bak.tmp");
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| format!("Cannot write {}: {error}", temporary.display()))?;
+        use std::io::Write;
+        file.write_all(&bytes)
+            .map_err(|error| format!("Cannot write {}: {error}", temporary.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("Cannot sync {}: {error}", temporary.display()))?;
+    }
+    std::fs::rename(&temporary, &path)
+        .map_err(|error| format!("Cannot replace {}: {error}", path.display()))?;
+    Ok(())
+}
+
 /// Reads and parses the envelope. A missing file means "no vault yet"; any
 /// other problem is reported without touching the file.
 pub fn load(root: &Path) -> Result<Option<Envelope>, String> {

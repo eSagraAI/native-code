@@ -16,23 +16,26 @@ pub const TOOL_NAMES: &[&str] = &[
 pub const VAULT_GUIDE: &str = r#"# Native Code vault tools
 
 The vault stores the user's API keys, passwords, tokens and connection
-strings, encrypted at rest (AES-256-GCM; the master key is wrapped with
-Windows DPAPI or a master passphrase). **You never see a secret value.** These
-tools list metadata, ask the user for a secret through a native form, and run
-commands with an approved secret injected — the value is never returned to
-you and is redacted from command output.
+strings, encrypted at rest (AES-256-GCM; the master key is protected by the
+signed-in Windows user with DPAPI). **You never see a secret value.** The
+vault is ready and unlocked automatically when Native Code opens; there is no
+unlock step to ask the user for. These tools list metadata, ask the user for a
+secret through an inline native card in the conversation, and run commands
+with an approved secret injected — the value is never returned to you and is
+redacted from command output.
 
 ## Workflow
-1. `vault_status` once to see whether the vault exists and is unlocked. If it
-   is locked, tell the user to unlock it in Settings -> Vault and stop.
+1. `vault_status` once to confirm the vault is ready. If a legacy passphrase
+   vault needs a one-time migration, tell the user to finish it in
+   Settings -> Vault (never ask for their passphrase in chat).
 2. `vault_list {query?, kind?, project?}` to see which secrets exist (names,
    kinds, scopes, tags and last use — never values).
 3. When a task needs a secret, call `vault_request {name, kind, reason,
-   description?, scope?, ttl_seconds?, env_name?}`. A native form opens in
-   Native Code with your name, kind, description and reason prefilled; the
-   user types or picks the secret, chooses whether to save it and for how
-   long it may be used, and approves or denies. The call waits for the user
-   (default 300 s, `wait_seconds` up to 900).
+   description?, scope?, ttl_seconds?, env_name?}`. An inline card opens in
+   the conversation with your name, kind, description and reason prefilled.
+   The user can paste a masked value (saved directly to the vault) or pick an
+   existing vault entry without retyping it, then approves or denies. The call
+   waits for the user (default 300 s, `wait_seconds` up to 900).
 4. On approval you receive a `handle` (never the value), its `env_name` and
    `expires_ms`. Use `vault_exec {handle, command, mode?, env_name?, cwd?,
    timeout_seconds?}` to run a command with the secret injected:
@@ -61,13 +64,12 @@ you and is redacted from command output.
 
 ## Tools
 - vault_docs — this guide.
-- vault_status {} — initialized/locked state, key mode, entry and handle
-  counts, auto-lock minutes. No secrets.
+- vault_status {} — ready state, key mode, entry and handle counts. No secrets.
 - vault_list {query?, kind?, project?} — entry metadata without values.
   `kind` is one of api_key, password, token, connection_string, custom;
   `project` filters to global entries plus that project's entries.
 - vault_request {name, kind, reason, description?, scope?, ttl_seconds?,
-  env_name?, wait_seconds?} — opens the native approval form and waits.
+  env_name?, wait_seconds?} — opens the inline native credential card and waits.
   Returns `{status, handle, expires_ms, entry_id, name, kind, env_name,
   saved}` on approval; an error on denial or timeout.
 - vault_exec {handle, command, mode?, env_name?, cwd?, timeout_seconds?} —
@@ -116,7 +118,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "vault_status",
-            "Read the vault state: whether it exists, whether it is locked, the key protection mode, entry and handle counts and the auto-lock minutes. Never returns secret values.",
+            "Read the vault state: whether it exists and is ready, the key protection mode, entry and handle counts. Normal vaults are unlocked automatically at startup. Never returns secret values.",
             empty_schema(),
             true,
             false,
@@ -138,7 +140,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "vault_request",
-            "Ask the user for a secret through a native Native Code form (name, kind, description and reason prefilled; masked input; explicit approve or deny). Waits for the user and returns a handle with expiry — never the value. Use vault_exec with the handle to use the secret.",
+            "Ask the user for a secret through an inline native card in the conversation (name, kind, description and reason prefilled; masked input or choose an existing vault entry; explicit approve or deny). Saves new values directly to the vault, waits for the user, and returns a handle with expiry — never the value. Use vault_exec with the handle to use the secret.",
             json!({
                 "type": "object",
                 "properties": {
@@ -146,8 +148,8 @@ pub fn definitions() -> Vec<Value> {
                     "kind": kind_property(),
                     "reason": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "Why the task needs this secret; shown to the user"},
                     "description": {"type": "string", "maxLength": 2000, "description": "What the secret is for; shown to the user"},
-                    "scope": {"type": "string", "enum": ["global", "project"], "description": "Saved entry scope when the user chooses to save it; default global"},
-                    "ttl_seconds": {"type": "integer", "minimum": 60, "maximum": 28800, "description": "Suggested handle lifetime; the user confirms it in the form. Default 600"},
+                    "scope": {"type": "string", "enum": ["global", "project"], "description": "Saved entry scope; default global"},
+                    "ttl_seconds": {"type": "integer", "minimum": 60, "maximum": 28800, "description": "Handle lifetime for the approved secret; default 600"},
                     "env_name": {"type": "string", "maxLength": 64, "description": "Suggested environment variable name for vault_exec, for example OPENAI_API_KEY"},
                     "wait_seconds": {"type": "integer", "minimum": 10, "maximum": 900, "description": "How long to wait for the user; default 300"}
                 },
@@ -220,5 +222,7 @@ mod tests {
         }
         assert!(guide.contains("never see a secret value") || guide.contains("never the value"));
         assert!(guide.contains("Settings -> Vault"));
+        assert!(guide.contains("inline native card"));
+        assert!(guide.contains("existing vault entry"));
     }
 }

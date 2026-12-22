@@ -67,7 +67,6 @@ pub(super) fn disclosure_for(setting: &str) -> Option<&'static str> {
         "hue" | "saturation" | "dark-lightness" | "theme-file" => Some("appearance-advanced"),
         "rail-monos-pinned" | "mono-menu-bar-icon" | "mono-archived-list" => Some("monos-advanced"),
         "claude-hooks" | "claude-entrypoint" | "idle-agents" => Some("providers-advanced"),
-        "vault-generator" | "vault-backup" | "vault-passphrase" => Some("vault-advanced"),
         "computer-engine" | "computer-requirements" => Some("computer-advanced"),
         _ => None,
     }

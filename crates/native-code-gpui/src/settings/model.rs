@@ -123,7 +123,7 @@ impl Section {
             Section::Connections => "Remote machines and phones.",
             Section::Appearance => "Theme, tint, layout and backgrounds.",
             Section::Keybindings => "Shortcuts for every action.",
-            Section::Vault => "Encrypted secrets, auto-lock and exports.",
+            Section::Vault => "Secrets ready at startup, encrypted with Windows DPAPI.",
             Section::Chat => "Transcript, composer, editor and review.",
             Section::ComputerUse => "Computer Use, browser and agent capabilities.",
             Section::Providers => "Accounts, CLIs and default models.",
@@ -146,7 +146,7 @@ impl Section {
             }
             Section::Keybindings => "shortcut hotkey keyboard binding",
             Section::Vault => {
-                "vault secrets password api key token connection string store lock unlock dpapi passphrase export import generator"
+                "vault secrets password api key token connection string store add delete search dpapi protected"
             }
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
@@ -535,7 +535,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "vault-entries",
         Section::Vault,
         "Vault entries",
-        "secrets passwords api keys tokens store manage reveal generate export import",
+        "secrets passwords api keys tokens add delete search protect dpapi",
     ),
     (
         "agent-clis",

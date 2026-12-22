@@ -470,11 +470,12 @@
   notas, etiquetas, ámbito global/proyecto, timestamps y último uso; sobre JSON
   versionado `native-code-vault` v1 con migration hooks), `file.rs` (escritura
   atómica tmp+sync+rename, `0600` en Unix, detección de manipulación sin
-  sobrescribir el fichero), `service.rs` (máquina de estados
-  bloqueado/desbloqueado, auto-bloqueo por inactividad, CRUD, búsqueda,
-  generador de contraseñas, import/export cifrado opcional, handles de agente
-  con TTL ligados a la sesión, y solicitudes de secreto bloqueantes que espera
-  el worker del bridge hasta que el usuario responde en el formulario nativo),
+  sobrescribir el fichero, y backup cifrado antes de migrar), `service.rs`
+  (arranque listo: creación DPAPI si no hay vault y auto-desbloqueo de vaults
+  DPAPI; migración legacy passphrase→DPAPI no destructiva; CRUD, búsqueda,
+  generador, import/export de compatibilidad, handles de agente con TTL ligados
+  a la sesión, y solicitudes de secreto bloqueantes que espera el worker del
+  bridge hasta que el usuario responde en la tarjeta inline; sin auto-lock),
   `tools.rs`/`tool_spec.rs` (las tools `vault_*` y su guía).
 - `crates/native-code-core/src/vault_bridge.rs` expone por turno el servidor
   MCP stdio `vault-mcp` y el CLI `native-code vault …` con el mismo patrón de
@@ -490,14 +491,18 @@
   bridge solo si la capacidad efectiva está activa, inyecta el entorno y el
   `cli_hint` para los transportes sin MCP por turno; `provider.rs`/`acp.rs`
   inyectan el MCP y las instrucciones como con los demás bridges.
-- `crates/native-code-gpui/src/settings/pages/vault.rs` (Settings → Vault)
-  concentra bloqueo/desbloqueo, estado de seguridad, búsqueda, lista sin
-  valores, revelar/copiar con confirmación, alta/edición/borrado, generador,
-  auto-bloqueo, cambio de passphrase e import/export.
-  `crates/native-code-gpui/src/vault_requests.rs` dibuja el formulario nativo
-  de solicitud de secreto que ven los hilos y Bots (origen, motivo, campo
-  enmascarado con medidor de fuerza, Denegar / Guardar y permitir uso con TTL),
-  sondeando `pending_requests()` y resolviendo con `resolve_request`.
+- `crates/native-code-gpui/src/settings/pages/vault.rs` (Settings → Vault) se
+  limita a estado compacto (Ready · DPAPI), búsqueda, alta directa
+  nombre/tipo/valor enmascarado, lista sin valores, borrado con confirmación
+  inline, toggle de tools y una tarjeta puntual de migración legacy. Ya no
+  expone bloqueo, passphrase, auto-lock, TTL, handles, export/import ni
+  generador.
+  `crates/native-code-gpui/src/conversation/interaction.rs` dibuja la tarjeta
+  nativa inline de `vault_request` (y de las preguntas secretas de
+  `ask_user`) anclada sobre el composer del hilo/Bot que la pidió: valor
+  enmascarado guardado en el Vault o selección de una entrada existente,
+  Denegar/Escape/timeout limpios, cola `1 of N` y handle de vuelta al agente
+  sin valor. El detalle está en [`VAULT.md`](VAULT.md).
 - El servicio global se inicializa en `shell.rs` bajo `<data dir>/vault`
   (`vault::init_global`), junto a sandbox/browser/computer. El modelo de
   amenaza, el formato de fichero, los permisos y los límites están en
@@ -639,13 +644,15 @@
   abrir Settings → MCP; búsquedas sin resultados (global, rápida, sidebar,
   proyecto, email, artifacts y connectors) ofrecen limpiar la consulta.
 - **Foco y teclado en modales** (`primitives::focus_ring`, `modal.rs`,
-  `settings/*`, `vault_requests.rs`, `monos/profile.rs`, `theme.rs`): anillo de
+  `settings/*`, `conversation/interaction.rs`, `shell/new_thread.rs`,
+  `monos/profile.rs`, `theme.rs`): anillo de
   foco visible en tema oscuro y claro (`focus_ring`). Settings guarda el foco
   previo en `settings_restore` y lo devuelve al cerrar; nav, botones, toggles,
   segmentados y selects son tab stops. Las confirmaciones (`Prompt`) tienen un
   tab stop por botón, Tab/Shift+Tab recorren los botones, Enter/Espacio activa
   el enfocado, Escape cancela y `PromptHandle` restaura el foco anterior. Vault
-  request conserva su foco inicial/restauración y añade checkbox/TTL enfocables;
+  request conserva su foco inicial/restauración; el selector New thread y las tarjetas de interacción
+  declaran roles/aria, navegación por teclado y respetan `reduce-motion`;
   el perfil de Bot declara `Role::Dialog`, cierra con Escape o clic fuera y
   devuelve el foco al control que lo abrió (`profile_restore`). Los botones de
   `modal::*` son focusables y los menús mantienen su restauración en
@@ -838,6 +845,96 @@ que el proveedor entrante no llegó a aceptar).
   desde el riel clásico, con pestaña en el strip y botón `Back` para volver al
   hilo; el sidebar derecho de herramientas no incluye Artifacts. Ver
   [`ARTIFACTS.md`](ARTIFACTS.md).
+
+## Interacción nativa agente↔humano (preguntas, secretos, plan y GenUI)
+
+- **Preguntas nativas para todos los harnesses y Bots**
+  (`crates/native-code-core/src/interact.rs`): `AskService` es un broker en
+  proceso de solicitudes pendientes (cola ordenada, wait con timeout,
+  cancelación/denegación limpias, respuesta que despierta al worker del tool).
+  El bridge efímero por turno `native_code_interact` (MCP stdio
+  `native-code interact-mcp` + CLI `native-code interact …`, mismo patrón
+  loopback/token que Vault) expone `interact_docs`, `ask_user`, `update_plan`
+  y `get_plan`. `ask_user` acepta confirmación sí/no, opción única/múltiple,
+  texto libre y formularios de hasta 20 preguntas, con `allowOther` para
+  «Otro»; una pregunta `type: "secret"` se enruta al Vault (`vault_request`)
+  para que el secreto nunca viaje como texto de chat.
+- **Cableado universal**: `runtime.rs` arranca el bridge de interacción y el
+  visual en todos los turnos foreground (hilos normales y chats de Bot, no
+  `text_only`/comandos nativos crudos). Claude y Codex reciben MCP + instrucciones
+  de sistema/desarrollador; ACP recibe el servidor MCP (con `instructions` en
+  `initialize`); Pi, omp, OpenCode, Grok y fx reciben `cli_hint` para el CLI.
+  La guía indica preguntar solo ante ambigüedad real o decisión del usuario y
+  no preguntar lo obvio; `mono::instructions` aplica la misma regla a Bots.
+- **Tarjetas nativas**
+  (`crates/native-code-gpui/src/conversation/interaction.rs`): `Conversation`
+  sondea en background las solicitudes `pending_requests()` de `AskService` y
+  del Vault filtrando por su `summary.id`, ordena por llegada y muestra una
+  `InteractionCard` inline sobre el composer (cola `1 of N`). La tarjeta de
+  pregunta soporta Confirm/Select/MultiSelect/Text, «Otro», foco inicial,
+  teclado (flechas/Enter/Espacio/1-2/Esc/Ctrl+Enter), roles/aria y
+  `reduce-motion`; la de Vault permite guardar un valor nuevo enmascarado o
+  elegir una entrada existente y resuelve con `RequestDecision::{Approve,
+  ApproveExisting,Deny}`. Al resolver, el worker bloqueado recibe la respuesta
+  y la siguiente solicitud de la cola aparece sin bloquear la UI thread. Las
+  preguntas nativas de proveedor (`questions.rs`) se mantienen para harnesses
+  que las emiten; ambos caminos convergen en el mismo composer.
+- **Plan de sesión encima del composer**
+  (`crates/native-code-core/src/session_plan.rs`, `store/session_plan.rs`,
+  `todos.rs`, `crates/native-code-gpui/src/conversation/plan.rs`): los pasos
+  del plan son **To-dos reales** con `session_id` del hilo y tag
+  `session-plan`; una tabla ligera `session_plans` guarda título, explicación,
+  secciones y orden. `update_plan` reemplaza el snapshot (reutilizando ids,
+  títulos o creando nuevos), `get_plan` lo lee y `clear`/lista vacía lo oculta.
+  `Conversation` se suscribe a `todos::subscribe_changes()` (ping no bloqueante
+  emitido por las mutaciones de `Store`), recarga el plan y lo dibuja en una
+  tarjeta colapsable con progreso, paso actual, secciones colapsables y
+  checkboxes que actualizan el mismo To-do. Así cualquier edición desde el
+  tablero To-dos o desde un agente se refleja en vivo en el hilo y viceversa.
+  El transcript no recibe filas de plan; la tarjeta desaparece cuando no hay
+  plan. Los planes nativos del proveedor (Codex `turn/plan/updated`) siguen
+  renderizándose en el transcript como hasta ahora.
+- **GenUI por defecto**: el bridge visual (`visual_bridge.rs`) sigue activo en
+  todos los turnos foreground; su guía de sistema/MCP y la introducción CLI
+  declaran los visuales nativos como capa de explicación por defecto
+  (arquitectura, comparativas, pasos, datos, planes, decisiones, estado de
+  tareas, diagramas, tablas y widgets/formularios interactivos), no solo
+  gráficos. `visual.send` y los controles devuelven la respuesta confirmada al
+  agente como mensaje de seguimiento; `visual_update`/`visual_show` con `id`
+  actualizan en vivo. Chat, Artifacts y Documents de Bot comparten
+  `VisualView`/QuickJS. Detalle en [`VISUALS.md`](VISUALS.md) y
+  [`ARTIFACTS.md`](ARTIFACTS.md).
+
+## Nuevo hilo: selector de proyecto y modo
+
+- `crates/native-code-gpui/src/shell/new_thread.rs` implementa el diálogo modal
+  `NewThreadDialog` (popover centrado, `Role::Dialog`, foco inicial,
+  `↑/↓` selección, `←/→` modo, `Enter` crear, `Esc` cancelar, roles/aria y
+  `reduce-motion`) y `NewThreadContext::{Default,Project(path),Bot(id)}`.
+- El selector ofrece modo **Thread** (hilo de coding normal) o **Bot** (con
+  lista de Bots no archivados), y para Thread la lista de proyectos de
+  Native Code más la opción explícita **Sin proyecto**. Un Bot elegido abre su
+  chat real con su workspace/modelo/proyectos asignados mediante `Monos::open`;
+  no se crea un hilo de coding.
+- **Sin proyecto** crea una sesión real con `cwd = "~"` y la agrupa bajo la
+  etiqueta `Sin proyecto` (`Shell::project_label`); `runtime.rs` traduce `~` al
+  directorio home del usuario solo para lanzar el proceso del proveedor, y los
+  chequeos/explorador/Git ya tratan `~` como «sin carpeta de proyecto». El
+  vault y el bridge de interacción usan el home para `vault_exec` y omiten
+  proyecto en el plan.
+- Entradas que abren el selector: botón New thread del sidebar unificado,
+  sidebar clásico, `Ctrl/Cmd+N`/`Ctrl/Cmd+T` (`NewCodex`), menú New Tab, botón
+  `+` de la titlebar, estado vacío del sidebar, onboarding, «New thread» del
+  grupo de un proyecto (precarga `Project(path)`), «New thread» en el topbar de
+  un Bot (precarga `Bot(id)`) y el botón de Projects & threads. Si hay un Bot
+  activo o se abrió desde su grupo, el diálogo precarga modo Bot y ese Bot;
+  desde un proyecto precarga ese proyecto; ambos quedan cambiables.
+- `Preferences::{new_thread_project,new_thread_mode,new_thread_bot}` recuerda
+  la última elección (`"~"` para Sin proyecto) y la siguiente apertura la
+  precarga si sigue siendo válida. `ensure_project_session` y los tests usan
+  `create_session` directamente; `Shell::new_chat` queda solo para tests.
+  No se rompen los flujos de crear hilo dentro de un proyecto ni el workspace
+  de los Bots.
 
 ## To-dos, Notes y Artifacts
 

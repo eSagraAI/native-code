@@ -183,17 +183,22 @@ impl ConnectorsService {
 
     fn vault(&self) -> Result<&Arc<VaultService>, String> {
         let vault = self.vault.as_ref().ok_or_else(|| {
-            "The Vault is not available. Initialize and unlock it in Settings → Vault.".to_owned()
+            "The Vault is not available. Restart Native Code to initialize it.".to_owned()
         })?;
         let status = vault.status();
         if !status.initialized {
             return Err(
-                "Initialize the Vault in Settings → Vault before saving the Composio API key."
+                "The Vault is not ready yet. Restart Native Code to create it before saving the Composio API key."
                     .into(),
             );
         }
         if status.locked {
-            return Err("Unlock the Vault in Settings → Vault to use the Composio API key.".into());
+            return Err(if status.migration_required {
+                "The legacy passphrase Vault needs its one-time migration in Settings → Vault before using the Composio API key.".into()
+            } else {
+                "The Vault is not available. Restart Native Code to unlock it with Windows DPAPI."
+                    .into()
+            });
         }
         Ok(vault)
     }
@@ -1017,17 +1022,54 @@ mod tests {
         )
         .unwrap();
         let error = service.save_composio_key("key").unwrap_err();
-        assert!(error.contains("Initialize the Vault"));
+        assert!(error.contains("not ready"));
         vault
             .initialize(KeyMode::Passphrase, Some("fixture-passphrase"))
             .unwrap();
         vault.lock();
         let error = service.save_composio_key("key").unwrap_err();
-        assert!(error.contains("Unlock the Vault"));
+        assert!(error.contains("legacy passphrase Vault"));
         let error = service.composio_key().unwrap_err();
-        assert!(error.contains("Unlock the Vault"));
+        assert!(error.contains("legacy passphrase Vault"));
         let error = service.forget_composio_key().unwrap_err();
-        assert!(error.contains("Unlock the Vault"));
+        assert!(error.contains("legacy passphrase Vault"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_vault_auto_unlocks_for_the_composio_key_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        let vault = Arc::new(VaultService::start(root.clone()).unwrap());
+        vault.ensure_ready().unwrap();
+        let service = ConnectorsService::start_with(
+            dir.path().join("connectors"),
+            Arc::new(MockTransport::new(vec![])),
+            Some(vault.clone()),
+            detection(&[], false),
+            None,
+        )
+        .unwrap();
+        service.save_composio_key("comp-dpapi-fixture-1").unwrap();
+        drop(service);
+        drop(vault);
+
+        // A fresh process (fresh service) auto-unlocks the DPAPI vault and the
+        // Connectors consumer keeps working with the saved key.
+        let reopened = Arc::new(VaultService::start(root).unwrap());
+        assert!(!reopened.status().locked);
+        let service = ConnectorsService::start_with(
+            dir.path().join("connectors"),
+            Arc::new(MockTransport::new(vec![])),
+            Some(reopened),
+            detection(&[], false),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            service.composio_key().unwrap().as_str(),
+            "comp-dpapi-fixture-1"
+        );
     }
 
     #[test]

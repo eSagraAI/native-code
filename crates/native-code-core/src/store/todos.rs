@@ -32,6 +32,14 @@ CREATE TABLE IF NOT EXISTS todo_migrations (
   name TEXT PRIMARY KEY,
   applied_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS session_plans (
+  session_id INTEGER PRIMARY KEY,
+  title TEXT NOT NULL,
+  explanation TEXT NOT NULL DEFAULT '',
+  sections_json TEXT NOT NULL DEFAULT '{}',
+  order_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL
+);
 ";
 
 const NOTES_MIGRATION: &str = "notes-to-todos-v1";
@@ -139,6 +147,10 @@ impl Store {
     /// Copied once on writable open: legacy Notes become Backlog To-dos with
     /// their title, body, tags, project and original timestamps. The `notes`
     /// table is left untouched for @note references and legacy `notes.*`.
+    pub(super) fn todos_writable_for_plan(&self) -> Result<(), String> {
+        self.todos_writable()
+    }
+
     pub fn migrate_notes_to_todos(&self) -> Result<usize, String> {
         if self
             .shared
@@ -318,8 +330,11 @@ impl Store {
                 ],
             )
             .map_err(|e| e.to_string())?;
-        self.get_todo(&id)?
-            .ok_or_else(|| "To-do disappeared after creation".into())
+        let todo = self
+            .get_todo(&id)?
+            .ok_or_else(|| "To-do disappeared after creation".to_owned())?;
+        crate::todos::notify_changed();
+        Ok(todo)
     }
 
     pub fn update_todo(&self, id: &str, patch: &TodoPatch) -> Result<Todo, String> {
@@ -415,8 +430,13 @@ impl Store {
                 ],
             )
             .map_err(|e| e.to_string())?;
-        self.get_todo(id)?
-            .ok_or_else(|| "To-do disappeared after update".into())
+        let todo = self
+            .get_todo(id)?
+            .ok_or_else(|| "To-do disappeared after update".to_owned())?;
+        if changed {
+            crate::todos::notify_changed();
+        }
+        Ok(todo)
     }
 
     pub fn complete_todo(&self, id: &str, done: bool) -> Result<Todo, String> {
@@ -450,6 +470,7 @@ impl Store {
         self.conn
             .execute("DELETE FROM todos WHERE id=?1", params![id])
             .map_err(|e| e.to_string())?;
+        crate::todos::notify_changed();
         Ok(existing)
     }
 
@@ -518,8 +539,11 @@ impl Store {
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
-        self.get_todo(id)?
-            .ok_or_else(|| "To-do disappeared after move".into())
+        let todo = self
+            .get_todo(id)?
+            .ok_or_else(|| "To-do disappeared after move".to_owned())?;
+        crate::todos::notify_changed();
+        Ok(todo)
     }
 
     /// Links a session to a To-do; when `start` is true, Backlog/To do items

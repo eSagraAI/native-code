@@ -92,7 +92,7 @@ impl Shell {
             }
             Event::NewThread => {
                 self.finish_onboarding(window, cx, true);
-                self.new_chat(cx);
+                self.request_new_thread(new_thread::NewThreadContext::Default, window, cx);
             }
             Event::NewBot => {
                 self.finish_onboarding(window, cx, true);

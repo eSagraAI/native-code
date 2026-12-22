@@ -435,10 +435,12 @@ impl Shell {
                 |this, _, event: &crate::projects_threads::Event, window, cx| match event {
                     crate::projects_threads::Event::OpenThread(id) => this.open(*id, window, cx),
                     crate::projects_threads::Event::NewThread(path) => {
-                        if !path.is_empty() && path != &this.workspace.project {
-                            this.select_project(path.clone(), window, cx);
-                        }
-                        this.new_chat(cx);
+                        let context = if path.is_empty() {
+                            new_thread::NewThreadContext::Default
+                        } else {
+                            new_thread::NewThreadContext::Project(path.clone())
+                        };
+                        this.request_new_thread(context, window, cx);
                     }
                     crate::projects_threads::Event::ProjectMenu { path, at } => {
                         this.open_menu(

@@ -2770,6 +2770,45 @@ ni `npm run check` completo, ni clic automatizado en la página GPUI de Settings
 `refresh_status` y `run_doctor`, la misma ruta que usa el botón). No se tocaron
 archivos de UI del sidebar/Settings.
 
+## Resultados de Vault simple e interacción nativa (2026-12-22)
+
+Entorno: Windows 10.0.26300 x64, rama
+`nc/native-7868510361684024-1797965345704` (desde `3d4ca18`), perfil
+`native-dev`, worktree
+`NativeCode-worktrees/nc-native-7868510361684024-1797965345704`.
+
+| Comprobación | Resultado observado |
+|---|---|
+| `cargo fmt --all -- --check` | **OK** — sin diferencias tras formatear. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores (solo el aviso no bloqueante de `imap-proto` como dependencia futura). |
+| `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev --lib interact::` | **OK — 6/6**: formas de `ask_user`, secreto enrutado al Vault sin devolver valores, plan, cancelación/timeout y round-trip loopback con rechazo de tokens. |
+| `cargo test ... -p native-code-core --lib session_plan::` | **OK — 2/2**: validación, aislamiento entre hilos, orden/secciones/progreso y persistencia; sincronización con To-dos. |
+| `cargo test ... -p native-code-core --lib vault::` | **OK — 28/28**: auto-desbloqueo DPAPI, migración passphrase→DPAPI no destructiva con backup, handle a entrada existente, ausencia de auto-lock, cifrado en reposo, manipulación detectada. |
+| `cargo test ... -p native-code-core --lib connectors::` | **OK — 32/32**, incluido `dpapi_vault_auto_unlocks_for_the_composio_key_across_restarts`. |
+| `cargo test ... -p native-code-core --lib visual_bridge::` | **OK — 14/14** (guía GenUI nueva, publicación, actualización por id, validación de HTML/artifacts). |
+| `cargo test ... -p native-code-core --lib mono::tests` | **OK — 21/21** (instrucciones de Bots actualizadas sin romper memoria/identidad). |
+| `cargo test ... -p native-code-core --lib provider::` | **OK — 89/89** (Codex, Claude, ACP, OpenCode, attachments y compactación). |
+| `cargo test ... -p native-code-gpui --bin native-code conversation::interaction::tests` | **OK — 3/3**: formulario ask con respuestas al tool en espera; confirmación de un clic y cancelación; tarjeta Vault con secreto nuevo enmascarado y entrada existente. |
+| `cargo test ... -p native-code-gpui --bin native-code conversation::plan::tests` | **OK — 1/1**: panel del plan sobre el composer sincronizado con To-dos, checkboxes, clear y ocultación. |
+| `cargo test ... -p native-code-gpui --bin native-code shell::new_thread::tests` | **OK — 2/2**: teclado del selector y creación de hilo real `cwd = "~"` + memoria de preferencia. |
+| `cargo test ... -p native-code-gpui --bin native-code shell::new_chat_choice_tests` | **OK — 8/8**. |
+| `cargo test ... -p native-code-gpui --bin native-code settings::pages::vault` | **OK — 2/2**. |
+| `cargo test ... -p native-code-gpui --bin native-code runtime::visual_discovery::tests` | **OK — 3/3** (descubrimiento GenUI/CLI actualizado y sin envío duplicado). |
+| `cargo test ... -p native-code-gpui --bin native-code projects_view_tests` | **8/10 OK en la primera pasada**; los 2 tests que fijaban el flujo antiguo de New thread se actualizaron para abrir el selector y confirmar con `new-thread-create`; ambos pasaron después (30.43 s y 39.63 s). |
+| `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code --profile native-dev` | **OK** (2m38s) — binario de desarrollo compilado. |
+| Arranque aislado `NATIVE_CODE_DATA_DIR=C:\tmp\nc-verify-78685 native-code.exe --dev-data --todo-fixture --chat-fixture --visual-fixture` | **OK** — ventana `Native Code` abierta con fixtures aislados; se abrió Settings y se verificó su árbol AX (la captura de pantalla se tomó, pero este modelo no tiene visión para juicio visual píxel a píxel). El Vault DPAPI se creó en `C:\tmp\nc-verify-78685\vault`. |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (archivos obligatorios, versión 0.4.0, includes, 544 enlaces Markdown y sin patrones de secretos). |
+| `npm run check:fast` | **OK** (ver resumen de esta pasada; higiene + deriva + tests de scripts). |
+
+No se ejecutó la suite completa de `native-code-core` (se intentó y se canceló
+a los 5 min porque los tests de `checkpoint::` se quedaron en >60 s en Windows)
+ni la suite completa de `native-code-gpui` (los tests de superficie usan
+ventanas/tiempos reales y superan varios minutos). La cobertura de esta pasada
+es la dirigida listada arriba. La verificación visual píxel a píxel de las
+capturas de la ventana aislada queda pendiente para alguien con capacidad de
+visión; los tests GPUI cubren la semántica y los estados de las superficies
+nuevas.
+
 ## Qué no se ha ejecutado
 
 - Sidebar unificado (2026-12-19): tests de `native-code-core` (sin cambios en
