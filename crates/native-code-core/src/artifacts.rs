@@ -55,7 +55,7 @@ Keep titles short and concrete, and give a one-line summary for the library.
 "#;
 
 /// Compact system-prompt hint. Detailed guidance stays behind artifact docs.
-pub const USAGE: &str = "### Native artifacts\n\nFor a substantial deliverable the user will revisit (report, guide, code file, Mermaid diagram, interactive visual or image), publish it as a native artifact with `artifact_publish` (or `artifact_update`), not as a passing prose dump. Read `artifact docs` or call `artifact_docs` for kinds and fields. Artifacts render as cards in the chat and in the Artifacts viewer with version history; streaming:true supports live updates.";
+pub const USAGE: &str = "### Native artifacts\n\nUse native artifacts by default for substantial deliverables the user will revisit or open in Artifacts (report, guide, spec, plan, code file, Mermaid diagram, interactive GenUI visual or image), instead of a passing prose dump. Chat cards and the Artifacts viewer render the same content (including interactive visuals) with version history; streaming:true supports live updates. Read `artifact docs` or call `artifact_docs` for kinds and fields.";
 
 /// Prompt used by the composer's `/artifact` command to make publication
 /// explicit even when the ordinary trigger would leave the answer in prose.

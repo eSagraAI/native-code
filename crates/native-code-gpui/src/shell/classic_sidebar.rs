@@ -346,7 +346,15 @@ impl Shell {
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
                                         })
-                                        .on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.request_new_thread(
+                                                    new_thread::NewThreadContext::Default,
+                                                    window,
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
                                     ),
                             ),
                     ),

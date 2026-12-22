@@ -12,9 +12,11 @@ mod edit_last_turn;
 mod follow_up;
 pub(crate) mod git_actions;
 mod history;
+mod interaction;
 mod mobile;
 mod mono;
 mod notifications;
+mod plan;
 mod remote;
 pub(crate) mod remote_plans;
 mod response_menu;
@@ -59,7 +61,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 // Keep empty and docked composers aligned with the transcript column. Below
 // this width the empty session drops its title.
@@ -218,6 +220,17 @@ pub(crate) struct Conversation {
     questions:
         std::collections::VecDeque<(Entity<crate::questions::QuestionCard>, Vec<Subscription>)>,
     question_overlay: crate::questions::Overlay,
+    /// Pending native ask/vault card anchored above the composer; only one is
+    /// shown at a time and the queue is ordered by arrival.
+    interaction_card: Option<(Entity<interaction::InteractionCard>, Vec<Subscription>)>,
+    _interaction_poll: gpui::Task<()>,
+    /// The per-thread plan shown above the composer, mirrored from To-dos.
+    session_plan: Option<native_code_core::session_plan::SessionPlanView>,
+    plan_revision: u64,
+    plan_collapsed: bool,
+    plan_closed_sections: std::collections::HashSet<String>,
+    plan_error: Option<String>,
+    _plan_watch: gpui::Task<()>,
     controls: Option<std::sync::mpsc::Sender<Control>>,
     branch: Option<String>,
     git: Option<native_code_core::git::Snapshot>,
@@ -430,7 +443,7 @@ impl Conversation {
             || self.input.read(cx).is_composing()
     }
     pub(crate) fn needs_approval(&self) -> bool {
-        !self.approvals.is_empty() || !self.questions.is_empty()
+        !self.approvals.is_empty() || !self.questions.is_empty() || self.interaction_card.is_some()
     }
     pub(crate) fn responding(&self) -> bool {
         self.busy && !self.stopping
@@ -706,6 +719,52 @@ impl Conversation {
             })
         });
         perf_prompt(cx);
+        let interaction_session = summary.id;
+        let interaction_poll = cx.spawn(async move |this, cx| {
+            loop {
+                let snapshot = cx
+                    .background_executor()
+                    .spawn(async move { interaction::pending_snapshot(interaction_session) })
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        this.sync_interaction(snapshot, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+            }
+        });
+        let plan_store = store.clone();
+        let plan_session = summary.id;
+        let plan_watch = cx.spawn(async move |this, cx| {
+            let changes = native_code_core::todos::subscribe_changes();
+            loop {
+                let store = plan_store.clone();
+                let plan = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let guard = locked(&store)?;
+                        native_code_core::session_plan::load(&guard, plan_session)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                if this
+                    .update(cx, |this, cx| this.apply_session_plan(plan, cx))
+                    .is_err()
+                {
+                    break;
+                }
+                if changes.recv().await.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             editing_last_turn: Default::default(),
             btw: None,
@@ -780,6 +839,14 @@ impl Conversation {
             approval_ui: Default::default(),
             questions: Default::default(),
             question_overlay: Default::default(),
+            interaction_card: None,
+            _interaction_poll: interaction_poll,
+            session_plan: None,
+            plan_revision: 0,
+            plan_collapsed: false,
+            plan_closed_sections: std::collections::HashSet::new(),
+            plan_error: None,
+            _plan_watch: plan_watch,
             controls: None,
             branch: git.as_ref().and_then(|s| s.current.clone()),
             git,
@@ -3477,6 +3544,7 @@ impl Conversation {
             .child(self.composer_anchor.probe())
             .children(menu)
             .children(self.model_list_popover(cx))
+            .children(self.session_plan_card(cx))
             .children(self.orchestration_card(cx))
             .children(if self.is_remote() { None } else { self.usage_notice(false, cx) })
             .child(self.changes_shelf(window, cx))
@@ -4780,6 +4848,7 @@ impl Render for Conversation {
                             .flex_col()
                             .px(px(10.))
                             .pb(px(6.))
+                            .when_some(self.interaction_overlay(), |d, card| d.child(card))
                             .child({
                                 let composer = self
                                     .composer_motion

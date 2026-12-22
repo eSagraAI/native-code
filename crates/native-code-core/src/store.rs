@@ -12,11 +12,13 @@ pub use remote::{RemoteProject, RemoteSession, RemoteUpload};
 pub(crate) use shared::handle as desktop_session_handle;
 mod session_metadata;
 pub use session_metadata::{MobileSessionMetadata, SessionSidebarMetadata};
+pub use session_plan::SessionPlanMeta;
 mod session_preview;
 pub use session_preview::SessionPreviewData;
 mod edit;
 #[cfg(test)]
 mod perf_probes;
+mod session_plan;
 mod shared;
 mod side_threads;
 mod thread_files;

@@ -4,6 +4,7 @@ use native_code_core::{
     store::{Session, Store},
     transcript::{Row, Transcript},
 };
+use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -24,6 +25,21 @@ mod visual_discovery;
 mod visual_tests;
 use persistence::PendingSave;
 pub(crate) type Database = Arc<Mutex<Store>>;
+
+/// A project-less session stores `~` as its cwd so every surface recognizes
+/// "Sin proyecto"; provider processes still need a real directory (the user's
+/// home) to spawn in.
+fn execution_cwd(cwd: &str) -> PathBuf {
+    if cwd == "~" {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(std::env::temp_dir)
+    } else {
+        PathBuf::from(cwd)
+    }
+}
 struct TurnInput {
     summary: Session,
     prompt: String,
@@ -636,6 +652,38 @@ fn run_turn_using(
         };
         let fallback_hint = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
             || (provider_id.is_some() && matches!(kind, Kind::Grok | Kind::Fx));
+        // Native questions and the per-thread plan are core agent<->human
+        // interaction, available to every foreground thread and Bot chat. The
+        // bridge is ephemeral and transport-only, like the visual capability.
+        let interact_bridge = if !settings.text_only && !raw_native_command {
+            let interact_cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
+            let interact_cwd = (interact_cwd != "~").then(|| execution_cwd(interact_cwd));
+            match native_code_core::interact::Server::start(
+                store.clone(),
+                summary.id,
+                Some(summary.provider.clone()),
+                interact_cwd,
+            ) {
+                Ok(mut bridge) => {
+                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                    settings.environment.extend(bridge.environment(&executable));
+                    if fallback_hint {
+                        prompt = format!(
+                            "{}\n\n{prompt}",
+                            native_code_core::interact::cli_hint(&executable)
+                        );
+                    }
+                    Some(bridge)
+                }
+                Err(error) => {
+                    log::warn!("Native interaction tools are unavailable for this turn: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let _interact_bridge = &interact_bridge;
         // Integrated browser capability: MCP for Claude/Codex/ACP and a CLI
         // hint for transports that cannot refresh MCP servers per turn (OMP is
         // the primary one). The listener lives for this turn only.
@@ -703,12 +751,7 @@ fn run_turn_using(
         // turn's capability. Agents never receive secret values; handles die
         // with the turn when the bridge drops.
         let vault_bridge = if !settings.text_only && !raw_native_command && capabilities.vault {
-            let vault_cwd = std::path::PathBuf::from(
-                settings
-                    .worktree_cwd
-                    .clone()
-                    .unwrap_or_else(|| summary.cwd.clone()),
-            );
+            let vault_cwd = execution_cwd(settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd));
             match native_code_core::vault_bridge::Server::start_with_cwd(
                 summary.id,
                 Some(vault_cwd),
@@ -788,11 +831,7 @@ fn run_turn_using(
         let request = Request {
             kind,
             binary,
-            cwd: settings
-                .worktree_cwd
-                .as_deref()
-                .unwrap_or(&summary.cwd)
-                .into(),
+            cwd: execution_cwd(settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd)),
             prompt,
             provider_id: provider_id.clone(),
             model: settings.model.clone(),

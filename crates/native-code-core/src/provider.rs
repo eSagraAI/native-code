@@ -550,6 +550,15 @@ impl Protocol {
                             )
                             .into();
                         }
+                        if let Some(instructions) =
+                            crate::interact::instructions(&self.request.settings.environment, false)
+                        {
+                            params["developerInstructions"] = format!(
+                                "{}\n\n{instructions}",
+                                params["developerInstructions"].as_str().unwrap_or_default()
+                            )
+                            .into();
+                        }
                         if let Some(instructions) = crate::browser_bridge::instructions(
                             &self.request.settings.environment,
                             false,
@@ -1483,6 +1492,7 @@ fn launch_command(
         Kind::Codex => {
             command.arg("app-server");
             crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
+            crate::interact::configure_codex(&mut command, &request.settings.environment);
             crate::browser_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::computer_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::sandbox_bridge::configure_codex(&mut command, &request.settings.environment);
@@ -1567,6 +1577,15 @@ fn launch_command(
                 allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                 if let Some(instructions) =
                     crate::visual_bridge::instructions(&settings.environment, true)
+                {
+                    system.push(instructions);
+                }
+            }
+            if let Some(server) = crate::interact::mcp_server(&settings.environment) {
+                servers.insert(crate::interact::MCP_SERVER.into(), server);
+                allowed.push(crate::interact::CLAUDE_ALLOWED_TOOLS.to_owned());
+                if let Some(instructions) =
+                    crate::interact::instructions(&settings.environment, true)
                 {
                     system.push(instructions);
                 }
