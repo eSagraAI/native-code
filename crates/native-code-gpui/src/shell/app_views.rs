@@ -938,6 +938,7 @@ impl Shell {
             ));
             self.automations = Some(view);
         }
+        let selected = self.automation_state.open_selected.take();
         if let Some(view) = &self.automations {
             let cwd = self.workspace.project.clone();
             let projects = self.workspace.projects.clone();
@@ -954,9 +955,32 @@ impl Shell {
                 view.set_trigger_connections(connections, cx);
                 view.set_context(cwd, projects, cx);
                 view.refresh(cx);
+                if let Some(id) = selected {
+                    view.open_automation(id, cx);
+                }
             });
         }
         self.show_app_view(AppView::Automations, window, cx);
+    }
+
+    /// Opens the Automations view on one automation, from a Bot chat card.
+    pub(crate) fn open_automation_view(&mut self, id: String, cx: &mut Context<Self>) {
+        if id.trim().is_empty() {
+            return;
+        }
+        self.automation_state.open_selected = Some(id);
+        let Some(handle) = self.window_handle else {
+            self.automation_state.open_requested = Some(self.navigation_revision);
+            self.initialize_automations(cx);
+            return;
+        };
+        let entity = cx.entity();
+        let app: &mut App = cx;
+        app.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                entity.update(cx, |shell, cx| shell.open_automations(window, cx));
+            });
+        });
     }
 
     /// Opens a new conversation for a To-do in its project: title derived from

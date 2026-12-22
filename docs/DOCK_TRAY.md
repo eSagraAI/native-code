@@ -212,6 +212,35 @@ Settings → General:
 | Colapsar / expandir el dock | Botón `chevron-up` de la cabecera; clic en la píldora para expandir. |
 | Revelar el dock oculto | Pasar el puntero por la zona superior central (12 px de alto). |
 
+## Notificaciones nativas en Windows
+
+- `crates/native-code-gpui/src/notifications/platform_windows.rs` entrega
+  toasts WinRT reales mediante el puente de plataforma de GPUI
+  (`ToastNotificationManager`, identidad `NativeCode.NativeCode` registrada en
+  HKCU y `SetCurrentProcessExplicitAppUserModelID` al iniciar). Se disparan
+  cuando la ventana no está enfocada o está oculta en la bandeja, con el toggle
+  ya existente **Settings → General → Notifications** y los silencios por
+  proyecto; los hilos y los Bots usan el mismo circuito que las notificaciones
+  de escritorio (incluido `NotificationFinished` de los Bots).
+- Respeta los ajustes de Windows: comprueba el interruptor global
+  (`PushNotifications\ToastEnabled`) y el de la app
+  (`Notifications\Settings\NativeCode.NativeCode\Enabled`); Focus Assist / No
+  molestar y el centro de notificaciones los aplica Windows. Si están
+  desactivadas, `permission()` devuelve `Denied`, Settings muestra **Open System
+  Settings** (`ms-settings:notifications`) y `show` falla con un error limpio
+  sin romper el turno.
+- Dedupe y rate-limit en `delivery::NotificationGate`: mismo destino y cuerpo
+  dentro de 15 s se suprime, mínimo 1,5 s entre avisos distintos y máximo 5 por
+  minuto. Con notificaciones nativas activas, el globo heredado de la bandeja
+  (`tray_finish_notifications`) no se duplica.
+- Clic en el toast: restaura la ventana si estaba oculta en la bandeja, la trae
+  al frente y abre el hilo o el chat del Bot destino (`Target::Session`); en
+  recordatorios conserva `due_at` para no limpiar una ocurrencia más nueva.
+- Pruebas: `notifications::delivery` (gate puro), `notifications::platform_windows`
+  (identidad, dedupe/rate-limit, permisos y ruteo de clic sobre el mock de
+  GPUI) y `shell::notifications` (toast con ventana desenfocada/oculta y clic
+  que abre Bot o hilo).
+
 ## Archivos
 
 - `crates/native-code-gpui/src/shell/top_dock.rs` — `TopDockView`, ventana

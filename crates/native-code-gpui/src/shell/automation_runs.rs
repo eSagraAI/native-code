@@ -13,6 +13,8 @@ pub(super) struct Running {
 pub(super) struct State {
     pub service: Option<ServiceHandle>,
     pub open_requested: Option<u64>,
+    /// Automation to select in the Automations view opened from a Bot card.
+    pub open_selected: Option<String>,
     opening: bool,
     polling: bool,
     recovered: bool,
@@ -32,6 +34,7 @@ impl Default for State {
         Self {
             service: None,
             open_requested: None,
+            open_selected: None,
             opening: false,
             polling: false,
             recovered: false,
@@ -283,6 +286,15 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Launches a manual run requested by a Bot app action or chat card.
+    pub(crate) fn launch_automation_from_bot(
+        &mut self,
+        due: DueAutomationRun,
+        cx: &mut Context<Self>,
+    ) {
+        self.launch_automation(due, false, cx);
     }
 
     pub(super) fn launch_automation(
@@ -599,6 +611,14 @@ impl Shell {
                 }
                 if let Some(view) = &this.automations {
                     view.update(cx, |view, cx| view.refresh(cx));
+                }
+                if let Some(monos) = &this.monos {
+                    let monos = monos.clone();
+                    // refresh_cards reads the Shell, which is leased while
+                    // this update runs; defer until the lease is released.
+                    cx.defer(move |cx| {
+                        monos.update(cx, |monos, cx| monos.refresh_automation_cards_now(cx));
+                    });
                 }
                 cx.notify();
             });

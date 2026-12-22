@@ -662,6 +662,86 @@ fn creating_a_bot_from_the_ui_leaves_projects_empty_and_uses_its_workspace(
 }
 
 #[gpui::test]
+fn habit_runs_keep_the_monos_selected_permissions(cx: &mut TestAppContext) {
+    for mode in [
+        AccessMode::ReadOnly,
+        AccessMode::Supervised,
+        AccessMode::AutoAcceptEdits,
+        AccessMode::Auto,
+        AccessMode::FullAccess,
+    ] {
+        let s = setup(cx);
+        s.manager.update(cx, |m, cx| {
+            m.chats[&s.id].update(cx, |chat, _| {
+                // Avoid catalog probes or provider requests: exercise the actual
+                // background runner, stopping before it dispatches a prompt.
+                chat.settings.access = mode;
+                chat.settings.usage_limit = Some(Default::default());
+            });
+            let habit = Habit::new(
+                "Digest".into(),
+                "Summarize recent changes".into(),
+                habits::Schedule::default(),
+                native_code_core::time::now_ms(),
+            )
+            .unwrap();
+            m.start_habit(&s.id, habit, cx);
+        });
+        cx.run_until_parked();
+        s.manager.read_with(cx, |m, cx| {
+            assert!(m.error.is_none(), "habit failed: {:?}", m.error);
+            let run = &m.running[&m.active_run.expect("habit session was created")];
+            assert_eq!(
+                run.view.read(cx).settings.access,
+                mode,
+                "habits must not silently elevate to FullAccess"
+            );
+            assert!(
+                !run.view.read(cx).busy,
+                "the fixture must not start a provider"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn a_closed_bots_habit_reads_its_saved_restricted_permissions(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    {
+        let store = locked(&s.store).unwrap();
+        let mut settings = store.agent_settings(s.session).unwrap().unwrap_or_default();
+        settings.access = AccessMode::ReadOnly;
+        settings.usage_limit = Some(Default::default());
+        store
+            .configure_agent(s.session, "codex", &settings)
+            .unwrap();
+    }
+    s.manager.update(cx, |m, cx| {
+        // Simulate a restart where the Bot's chat has not been opened yet.
+        m.chats.remove(&s.id);
+        let habit = Habit::new(
+            "Digest".into(),
+            "Summarize recent changes".into(),
+            habits::Schedule::default(),
+            native_code_core::time::now_ms(),
+        )
+        .unwrap();
+        m.start_habit(&s.id, habit, cx);
+    });
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, cx| {
+        assert!(m.error.is_none(), "habit failed: {:?}", m.error);
+        let run = &m.running[&m.active_run.expect("habit session was created")];
+        assert_eq!(
+            run.view.read(cx).settings.access,
+            AccessMode::ReadOnly,
+            "a habit must inherit the saved Bot permissions, never FullAccess"
+        );
+        assert!(!run.view.read(cx).busy);
+    });
+}
+
+#[gpui::test]
 fn heartbeat_runs_keep_the_monos_selected_permissions(cx: &mut TestAppContext) {
     for mode in [
         AccessMode::ReadOnly,
@@ -701,6 +781,24 @@ fn call(
     cx: &mut TestAppContext,
 ) -> mpsc::Receiver<Result<Value, String>> {
     call_as(s, s.session, request, action, input, cx)
+}
+
+fn automation_service(s: &Setup) -> native_code_core::automations::Service {
+    let path = locked(&s.store).unwrap().database_path().to_path_buf();
+    native_code_core::automations::Service::open(&path).unwrap()
+}
+
+fn automation_card(s: &Setup, cx: &mut TestAppContext, card_id: &str) -> Option<Value> {
+    s.manager.read_with(cx, |m, cx| {
+        let chat = m.chats.get(&s.id)?.read(cx);
+        chat.mono_rows(cx)
+            .iter()
+            .filter(|row| row.role == "mono-card")
+            .find_map(|row| {
+                let value: Value = serde_json::from_str(&row.text).ok()?;
+                (value["id"] == card_id).then_some(value)
+            })
+    })
 }
 
 fn call_as(
@@ -4298,6 +4396,245 @@ fn cards_diary_and_multi_project_session_tools(cx: &mut TestAppContext) {
     .try_recv()
     .unwrap();
     assert!(rejected.unwrap_err().contains("operator"));
+}
+
+#[gpui::test]
+fn bot_automations_actions_respect_permissions_scope_cards_and_idempotency(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let input = json!({
+        "name": "Morning digest",
+        "prompt": "Summarize the repository",
+        "project": s.project,
+        "schedule": {"kind": "daily", "time": "09:00"},
+        "workspaceMode": "current",
+    });
+    let created = call(
+        &s,
+        "automation-create",
+        "automations.create",
+        input.clone(),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let id = created["automation"]["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with(&format!("app-{}-", s.session)));
+    assert_eq!(created["automation"]["cwd"], s.project);
+    assert_eq!(created["automation"]["runtimeMode"], "auto");
+    assert_eq!(created["automation"]["triggerLabel"], "Daily at 09:00");
+    let card_id = format!("automation-{id}");
+    assert_eq!(
+        automation_card(&s, cx, &card_id).unwrap()["title"],
+        "Morning digest"
+    );
+    assert_eq!(automation_card(&s, cx, &card_id).unwrap()["enabled"], true);
+
+    // A retry after the in-memory receipt cache is gone still returns the same
+    // automation because create ids derive from the caller and request id.
+    s.manager.update(cx, |m, _| m.app_results.clear());
+    let retry = call(&s, "automation-create", "automations.create", input, cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry["automation"]["id"], id);
+    assert_eq!(automation_service(&s).list().unwrap().len(), 1);
+
+    let outside =
+        std::env::temp_dir().join(format!("native-automation-outside-{}", mono::new_id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    let denied = call(
+        &s,
+        "automation-outside",
+        "automations.create",
+        json!({
+            "name": "Outside",
+            "prompt": "Run elsewhere",
+            "project": outside.to_string_lossy(),
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap_err();
+    assert!(denied.contains("assigned projects"), "{denied}");
+
+    let listed = call(&s, "automation-list", "automations.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["automations"][0]["id"], id);
+
+    let paused = call(
+        &s,
+        "automation-pause",
+        "automations.pause",
+        json!({"id": id}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(paused["automation"]["enabled"], false);
+    assert_eq!(automation_card(&s, cx, &card_id).unwrap()["enabled"], false);
+    let resumed = call(
+        &s,
+        "automation-resume",
+        "automations.resume",
+        json!({"id": id}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(resumed["automation"]["enabled"], true);
+    assert_eq!(automation_card(&s, cx, &card_id).unwrap()["enabled"], true);
+
+    let updated = call(
+        &s,
+        "automation-update",
+        "automations.update",
+        json!({
+            "id": id,
+            "name": "Evening digest",
+            "schedule": {"kind": "weekdays", "time": "18:00"},
+            "missedRunGraceMinutes": 30,
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(updated["automation"]["name"], "Evening digest");
+    assert_eq!(updated["automation"]["triggerLabel"], "Weekdays at 18:00");
+    assert_eq!(updated["automation"]["missedRunGraceMinutes"], 30);
+    let card = automation_card(&s, cx, &card_id).unwrap();
+    assert_eq!(card["title"], "Evening digest");
+    assert_eq!(card["trigger"], "Weekdays at 18:00");
+
+    let ran = call(
+        &s,
+        "automation-run",
+        "automations.run",
+        json!({"id": id}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(ran["accepted"], true);
+    assert_eq!(automation_service(&s).runs(&id).unwrap().len(), 1);
+
+    let deleted = call(
+        &s,
+        "automation-delete",
+        "automations.delete",
+        json!({"id": id}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["undoable"], true);
+    let card = automation_card(&s, cx, &card_id).unwrap();
+    assert_eq!(card["deleted"], true);
+    assert_eq!(card["undoable"], true);
+    assert!(automation_service(&s).get(&id).unwrap().is_none());
+
+    let undo = call(
+        &s,
+        "automation-undo",
+        "automations.undo",
+        json!({"id": id}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(undo["restored"], true);
+    let card = automation_card(&s, cx, &card_id).unwrap();
+    assert_eq!(card["deleted"], false);
+    assert_eq!(card["title"], "Evening digest");
+
+    // Chat card controls drive the same validated actions.
+    s.manager.update(cx, |m, cx| {
+        m.card_action(
+            &s.id,
+            &json!({"type": "automation", "action": "pause", "automationId": id}),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(!automation_service(&s).get(&id).unwrap().unwrap().enabled);
+    assert_eq!(automation_card(&s, cx, &card_id).unwrap()["enabled"], false);
+    s.manager.update(cx, |m, cx| {
+        m.card_action(
+            &s.id,
+            &json!({"type": "automation", "action": "toggle", "automationId": id}),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(automation_service(&s).get(&id).unwrap().unwrap().enabled);
+    assert_eq!(automation_card(&s, cx, &card_id).unwrap()["enabled"], true);
+
+    // A ReadOnly Bot can only create and manage read-only automations.
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, cx| chat.mono_access(AccessMode::ReadOnly, cx));
+    });
+    cx.run_until_parked();
+    let elevated = call(
+        &s,
+        "automation-elevated",
+        "automations.create",
+        json!({
+            "name": "Elevated",
+            "prompt": "Run with full access",
+            "project": s.project,
+            "runtimeMode": "full-access",
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        elevated.contains("exceeds this Bot's Read-only permissions"),
+        "{elevated}"
+    );
+    let limited = call(
+        &s,
+        "automation-limited",
+        "automations.create",
+        json!({
+            "name": "Limited",
+            "prompt": "Read only inspection",
+            "project": s.project,
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(limited["automation"]["runtimeMode"], "read-only");
+    let refused = call(
+        &s,
+        "automation-refused-pause",
+        "automations.pause",
+        json!({"id": id}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        refused.contains("above this Bot's Read-only permissions"),
+        "{refused}"
+    );
 }
 
 #[gpui::test]

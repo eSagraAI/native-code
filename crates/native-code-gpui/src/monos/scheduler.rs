@@ -139,7 +139,7 @@ fn duration(ms: u64) -> String {
         format!("{}m {}s", seconds / 60, seconds % 60)
     }
 }
-fn when(at: u64, now: u64) -> String {
+pub(super) fn when(at: u64, now: u64) -> String {
     let Some(at) = chrono::DateTime::from_timestamp_millis(at as i64) else {
         return String::new();
     };
@@ -1540,7 +1540,7 @@ impl Monos {
         })
         .detach();
     }
-    fn start_habit(&mut self, id: &str, habit: Habit, cx: &mut Context<Self>) {
+    pub(super) fn start_habit(&mut self, id: &str, habit: Habit, cx: &mut Context<Self>) {
         let text = format!(
             "[Scheduled habit: {}]\n{}\n\nDo this scheduled work independently. Return a concise report; if nothing requires attention, reply exactly NOTHING_TO_REPORT. Any session you start belongs to this habit. Do not change the habit unless asked.",
             habit.name, habit.instructions
@@ -1573,21 +1573,38 @@ impl Monos {
             return;
         };
         self.ensure_chat(id, cx);
-        let mut inherited = self
-            .chats
-            .get(id)
-            .map(|v| v.read(cx).settings.clone())
-            .unwrap_or_default();
-        let provider = self
-            .chats
-            .get(id)
-            .map(|v| v.read(cx).summary.provider.clone())
-            .unwrap_or_else(|| "codex".into());
+        // The Bot chat's own settings are the Bot's effective permissions and
+        // model. When the chat is not loaded yet (for example after a restart
+        // before opening the Bot), the background worker reads the persisted
+        // conversation settings instead of inventing a default.
+        let live = self.chats.get(id).map(|v| {
+            (
+                v.read(cx).summary.provider.clone(),
+                v.read(cx).settings.clone(),
+            )
+        });
         let store = self.store.clone();
         let target = id.to_string();
         let workspace = mono::workspace(&self.root, &mono.id);
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
+            let (provider, mut inherited) = match live {
+                Some(live) => live,
+                None => {
+                    let saved = mono
+                        .session_id
+                        .map(|session| {
+                            let provider = db
+                                .mono_session(session)?
+                                .map(|summary| summary.provider)
+                                .unwrap_or_else(|| "codex".into());
+                            let settings = db.agent_settings(session)?.unwrap_or_default();
+                            Ok::<_, String>((provider, settings))
+                        })
+                        .transpose()?;
+                    saved.unwrap_or_else(|| ("codex".into(), Settings::default()))
+                }
+            };
             let cwd = workspace.to_string_lossy().into_owned();
             std::fs::create_dir_all(&workspace)
                 .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
@@ -1631,9 +1648,9 @@ impl Monos {
                             .as_ref()
                             .map(|b| b.environment(session))
                             .unwrap_or_default();
-                        if !triage {
-                            settings.access = AccessMode::FullAccess;
-                        }
+                        // Habits and heartbeats run under the Bot's effective
+                        // permissions; scheduling never elevates a Bot on its
+                        // own. Explicit FullAccess in its chat is respected.
                         settings.internal_message = true;
                         settings.mono = None;
                         settings.environment.clear();

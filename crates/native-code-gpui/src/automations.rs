@@ -115,6 +115,8 @@ pub(crate) struct Automations {
     automations: Vec<Automation>,
     runs: Vec<AutomationRun>,
     selected: Option<String>,
+    /// Automation requested by a Bot chat card before the list finished loading.
+    pending_select: Option<String>,
     editor: Option<Editor>,
     loading: bool,
     error: Option<String>,
@@ -168,6 +170,7 @@ impl Automations {
             automations: Vec::new(),
             runs: Vec::new(),
             selected: None,
+            pending_select: None,
             editor: None,
             loading: true,
             error: None,
@@ -276,6 +279,16 @@ impl Automations {
                         if this.selected == selected {
                             this.runs = runs;
                         }
+                        if let Some(pending) = this.pending_select.clone() {
+                            if this.automations.iter().any(|a| a.id == pending) {
+                                this.pending_select = None;
+                                this.select(pending, cx);
+                                cx.notify();
+                                return;
+                            }
+                            this.pending_select = None;
+                            this.error = Some("Automation not found.".into());
+                        }
                         if this
                             .selected
                             .as_ref()
@@ -360,6 +373,24 @@ impl Automations {
         self.selected = None;
         self.runs.clear();
         self.set_editor(draft, false, cx);
+    }
+    #[cfg(test)]
+    pub(crate) fn selected_for_test(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+    /// Opens an automation from outside the view (a Bot chat card), selecting
+    /// it once the service list has loaded.
+    pub(crate) fn open_automation(&mut self, id: String, cx: &mut Context<Self>) {
+        if self
+            .automations
+            .iter()
+            .any(|automation| automation.id == id)
+        {
+            self.select(id, cx);
+        } else {
+            self.pending_select = Some(id);
+            self.refresh(cx);
+        }
     }
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(automation) = self.automations.iter().find(|a| a.id == id) else {

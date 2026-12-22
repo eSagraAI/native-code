@@ -102,6 +102,56 @@ fn setup(cx: &mut TestAppContext, classic: bool, boxy: bool) -> (WindowHandle<Sh
 }
 
 #[gpui::test]
+fn opening_an_automation_from_a_bot_card_selects_it_in_the_automations_view(
+    cx: &mut TestAppContext,
+) {
+    let (window, _) = setup(cx, true, false);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    let dir = std::env::temp_dir().join(format!(
+        "native-code-open-automation-{}",
+        native_code_core::mono::new_id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("automations.sqlite");
+    let id = {
+        let mut service = native_code_core::automations::Service::open(&path).unwrap();
+        let mut draft = native_code_core::automations::AutomationUpsert::new(
+            "/work/native-code".into(),
+            "codex".into(),
+            String::new(),
+        );
+        draft.name = "Card automation".into();
+        draft.prompt = "Review the release".into();
+        let saved = service.upsert(draft).unwrap();
+        saved.id
+    };
+    window
+        .update(visual, |shell, _, cx| {
+            shell.automation_state.service = Some(Arc::new(Mutex::new(
+                native_code_core::automations::Service::open(&path).unwrap(),
+            )));
+            shell.open_automation_view(id.clone(), cx);
+        })
+        .unwrap();
+    visual.run_until_parked();
+    window
+        .update(visual, |shell, _, cx| {
+            assert_eq!(
+                shell.active_app_view,
+                Some(crate::workspace::AppView::Automations)
+            );
+            let view = shell.automations.as_ref().expect("automations view");
+            assert_eq!(
+                view.read(cx).selected_for_test(),
+                Some(id.as_str()),
+                "the card's automation opens selected in the editor"
+            );
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[gpui::test]
 fn original_project_plus_offers_local_and_remote_folders(cx: &mut TestAppContext) {
     let (window, _) = setup(cx, true, false);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);

@@ -16,6 +16,94 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-22**.
 
+## Bots: permisos de hábitos, automatizaciones conversacionales y notificaciones Windows (2026-12-22)
+
+Rama `nc/native-8548393702908746-1797947623763` sobre `dev` (`83c2593`),
+worktree `NativeCode-worktrees/nc-native-8548393702908746-1797947623763`,
+Windows 11 x64.
+
+> Rebase sobre `dev` (`5de15df`, con #81/#82 integrados) y verificación conjunta: `cargo fmt --check`, `cargo check --all-targets`, Clippy estricto OK; core dirigido 52/52; GPUI dirigido 37/37.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings`:
+  OK, sin avisos.
+- Tests Rust dirigidos de core:
+  - `cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev automations -- --test-threads=1`:
+    **OK — 10 passed, 0 failed** (5 de `automations::tests`, 4 nuevos de
+    `mono::automations::tests` y 1 de `mono::api::tests::validates_bot_automations_actions`).
+  - Tras el último ajuste de validación (`automations.update` exige `id`):
+    `... -p native-code-core --profile native-dev -- --test-threads=1 mono::automations validates_bot_automations_actions`:
+    **OK — 5 passed, 0 failed**.
+- Tests Rust dirigidos de GPUI (cada uno con `--exact --test-threads=1`):
+  **OK — 13 passed, 0 failed**:
+  - `transcript::scroll_tests::automation_card_renders_live_state_and_emits_real_controls`
+    (render de la tarjeta viva/pausada/eliminada, controles toggle/run/pause/resume/edit/undo
+    y emisión de `CardAction`).
+  - `monos::tests::bot_automations_actions_respect_permissions_scope_cards_and_idempotency`
+    (acciones `automations.*` con scoping, permisos, tarjeta en chat, idempotencia,
+    run/delete/undo y controles de tarjeta).
+  - `monos::tests::habit_runs_keep_the_monos_selected_permissions` y
+    `monos::tests::a_closed_bots_habit_reads_its_saved_restricted_permissions`
+    (hábitos sin elevación implícita a FullAccess, incluso con el chat sin cargar).
+  - `monos::tests::heartbeat_runs_keep_the_monos_selected_permissions`
+    (heartbeats sin cambios).
+  - `shell::classic_surface_tests::opening_an_automation_from_a_bot_card_selects_it_in_the_automations_view`
+    (el botón Edit abre Automations con la automatización seleccionada).
+  - `notifications::delivery::tests::{targets_round_trip_tags_and_keys,gate_dedupes_identical_notifications_and_rate_limits_bursts,gate_caps_bursts_per_minute}`.
+  - `notifications::platform::implementation::tests::{os_settings_decision_respects_master_and_per_app_switches,permission_reports_granted_and_denied_for_os_settings,toasts_use_the_platform_identity_dedupe_rate_limit_and_route_clicks}`
+    (mock de plataforma GPUI en Windows: identidad AUMID, dedupe/rate-limit,
+    permiso y clic).
+  - `shell::notifications::tests::windows_completion_toast_routes_clicks_to_the_bot_and_session`
+    (completados con ventana desenfocada/oculta en bandeja: toast para Bot e hilo,
+    sin toast con ventana enfocada, clic restaura y abre Bot o hilo).
+- `node scripts/check-repo.mjs`: **OK (6 comprobaciones)**.
+- Suite completa de core: intento con `--test-threads=1` agotó el límite de
+  1200 s en este entorno sin completar; no se reporta como pasada. La suite
+  completa de GPUI no se ejecutó (se usaron los 13 tests dirigidos anteriores).
+
+**Cobertura específica.**
+- **Hábitos**: `scheduler.rs::start_run` hereda los ajustes efectivos del chat
+  del Bot (o `agent_settings` persistidos de su sesión si el chat aún no está
+  cargado) y eliminó el override `settings.access = AccessMode::FullAccess`.
+  Hay test para los cinco modos (`ReadOnly`, `Supervised`, `AutoAcceptEdits`,
+  `Auto`, `FullAccess`) y para un Bot restringido con el chat cerrado; el test
+  existente de heartbeats sigue verde.
+- **Automatizaciones**: validación en `mono::api` (campos, `schedule`,
+  `triggers`, `runtimeMode`, `workspaceMode`, `reuseSession`,
+  `missedRunGraceMinutes`, id obligatorio en acciones por id); acciones
+  `automations.list/read/create/update/pause/resume/run/delete/undo` con
+  scoping a proyectos asignados/workspace, techo de permisos (`runtimeMode`
+  nunca supera el permiso efectivo; automatizaciones superiores solo se
+  listan/leen), id determinista idempotente, dedupe de `run` pendiente/en
+  curso, `delete` con snapshot y `undo` (tabla `automation_undo`), bloqueo de
+  mutaciones desde runs programados; tarjeta `mono-card` tipo `automation`
+  viva con toggle/run/pausar-reanudar/editar/undo y refresco desde el motor.
+- **Notificaciones Windows**: `platform_windows.rs` usa el puente WinRT de
+  GPUI (`set_app_identity` + `show_system_notification` +
+  `on_system_notification_response`), comprueba `ToastEnabled` y el permiso
+  por app en el registro, aplica `NotificationGate` (dedupe 15 s por
+  destino+cuerpo, intervalo mínimo 1,5 s, 5/minuto), restaura la ventana
+  oculta en bandeja al hacer clic y suprime el globo heredado cuando las
+  notificaciones nativas están activas.
+
+**Limitaciones / no verificado en esta pasada.**
+- El toast WinRT real no se comprobó visualmente en una sesión de escritorio
+  interactiva; se verificó la compilación Windows y el flujo completo contra el
+  mock de plataforma de GPUI. Focus Assist / No molestar y el centro de
+  notificaciones los aplica Windows; si los switches de registro están a 0,
+  `permission()` devuelve `Denied` y `show` falla con error limpio.
+- `automations.undo` restaura la definición y rearma la próxima ejecución, pero
+  el historial de ejecuciones anterior no se conserva (borrado en cascada).
+- Los toasts de Windows son silenciosos (el puente de GPUI fija audio
+  silencioso); los cues de sonido de la app siguen siendo de macOS.
+- El globo heredado de bandeja (`tray_finish_notifications`) solo se emite si
+  las notificaciones nativas no están activas (o en builds de test).
+
+
 ## Plantillas portables de Bots y biblioteca de skills versionadas (2026-12-22)
 
 Rama `nc/native-4971239890366526-1797947624114` sobre `dev` (`83c2593`),
