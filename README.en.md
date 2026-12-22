@@ -102,6 +102,21 @@ and license obligations are documented in
   cost, a dashboard with today/7d/30d ranges and breakdowns by model,
   agent, day and harness, and a redesigned quota popover. All local,
   no telemetry.
+- **A new Dot-style face**: flat surfaces, a Bots sidebar with search,
+  filters, a hero card for the pinned Bot and dense rows, a chat with a
+  minimal topbar, per-turn meta line, NEW separator and pill composer.
+  Bloub avatars are alive: they breathe, blink, follow your cursor and
+  respect `reduce-motion`.
+- **Organized Bots and projects in view**: persistent pinned Bots and
+  collapsible categories, a first-class **Projects & threads**
+  destination with search, filters and per-project cards, and a live
+  launched-thread card with status, duration and direct access to the
+  thread.
+- **Polish and performance**: three-step first-run onboarding, actionable
+  empty states across the app, consistent focus and keyboard handling in
+  modals and overlays, and a measured performance refactor with
+  before/after probes across the sidebar, Markdown, transcript and store
+  queries.
 - **Installer and auto-update**: per-user NSIS installer, no administrator
   needed, and automatic updates from a signed feed (Ed25519/Minisign) with
   hash and signature verification before installing. See
