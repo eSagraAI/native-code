@@ -10,6 +10,41 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Ask the screen: atajo global de Windows + captura y envío a hilo/Bot**
+  (`crates/native-code-gpui/src/global_hotkey.rs`,
+  `ask_screen/{mod,geometry,chooser,capture}.rs`, `shell/ask_screen.rs`,
+  `conversation.rs`, `monos/mod.rs`, `settings/{preferences,model,pages/general,pages/keybindings}.rs`,
+  `shell/settings.rs`, `docs/ASK_SCREEN.md`):
+  - **Atajo global `Alt+Q`** (configurable en Settings → Keybindings como
+    `App: Ask the Screen`, activable en Settings → General y persistido en
+    `Preferences::ask_screen`): `RegisterHotKey` + `WM_HOTKEY` sobre una
+    ventana oculta del hilo de UI, sin polling ni robo de foco en reposo;
+    funciona con Native Code en segundo plano/bandeja. Si otro proceso posee el
+    atajo, aviso no bloqueante con `Retry` y acceso a Keybindings.
+  - **Overlay sobre captura congelada** mult-monitor y DPI-aware (GDI
+    `BitBlt` del escritorio virtual en memoria, ventana topmost por monitor,
+    ventana de control activa y resto `WS_EX_NOACTIVATE`), con fondo
+    oscurecido, arrastre de región, tiradores de redimensionado, mover/redo,
+    vista previa, nota opcional de hasta 500 caracteres, `Enter` confirma y
+    `Esc` cancela sin enviar. Solo se codifica la región seleccionada; nunca se
+    guarda una captura de pantalla completa.
+  - **Envío por el pipeline de adjuntos existente** a un hilo regular o chat
+    de Bot: chooser rápido con Bot/hilo activo o recientes (máx. 6+6,
+    excluyendo archivados/ocultos/chats de Bot/remotos), adopción del PNG en
+    los adjuntos del hilo o Bot, apertura y foco del destino
+    (`dock_open_thread`/`dock_land_bot`). Un hilo con borrador sin enviar se
+    rechaza sin sobrescribirlo; los errores de envío se muestran en el panel.
+  - **Privacidad y limpieza**: captura completa solo en memoria; PNG temporal
+    con nombre único en `%TEMP%/native-code-ask-screen/`, borrado al enviar,
+    cancelar o cerrar y poda de staging abandonado >24 h; sin logs de píxeles
+    ni notas.
+  - **Tests**: geometría/recorte/DPI mult-monitor, payload PNG y adopción por
+    `Store::adopt_attachments`, cancelación (solo evento `Cancel`, nunca envío
+    ni archivos temporales), conflicto real de `RegisterHotKey` y liberación,
+    parser de atajos, chooser (defaults, filtros y selección), envío de hilo
+    con adjunto y rechazo de borrador. Verificación manual en Windows y
+    resultados en `docs/VERIFICATION.md` / `docs/ASK_SCREEN.md`.
+
 - **Projects & threads: pulido visual y acciones por hilo**
   (`crates/native-code-gpui/src/projects_threads.rs`,
   `shell/{app_views,session_groups,notifications}.rs`, `shell.rs`,

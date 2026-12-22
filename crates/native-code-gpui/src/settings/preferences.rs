@@ -19,6 +19,8 @@ pub(crate) struct Preferences {
     #[serde(alias = "notes")]
     pub todos: bool,
     pub quick_composer: bool,
+    /// System-wide Ask the screen capture shortcut (Windows; default Alt+Q).
+    pub ask_screen: bool,
     /// Global search floats as a command panel instead of opening a page.
     pub search_panel: bool,
     pub working_agents: bool,
@@ -173,6 +175,7 @@ impl Default for Preferences {
             tab_animations: false,
             todos: true,
             quick_composer: true,
+            ask_screen: true,
             search_panel: false,
             working_agents: true,
             browser_enabled: true,

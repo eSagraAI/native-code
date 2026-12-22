@@ -2,6 +2,7 @@ mod accounts;
 mod actions;
 mod app_commands;
 mod app_views;
+mod ask_screen;
 mod automation_runs;
 mod classic_sidebar;
 #[cfg(test)]
@@ -747,6 +748,7 @@ pub(crate) struct Shell {
     notification_state: notifications::State,
     github_star: github_star::State,
     quick: crate::quick_composer::Controller,
+    ask: crate::ask_screen::Controller,
     unseen_finished: HashSet<i64>,
     archiving: HashSet<i64>,
     archive_shortcut_held: bool,
@@ -1218,6 +1220,7 @@ impl Shell {
             notification_state,
             github_star: Default::default(),
             quick: Default::default(),
+            ask: Default::default(),
             unseen_finished: HashSet::new(),
             archiving: HashSet::new(),
             archive_shortcut_held: false,
@@ -1405,6 +1408,7 @@ impl Shell {
             let shell = shell.clone();
             cx.defer(move |cx| {
                 let _ = shell.update(cx, |shell, cx| {
+                    shell.ask_screen_window_closed(id, cx);
                     let before = shell.thread_popups.len();
                     shell
                         .thread_popups

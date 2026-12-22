@@ -204,6 +204,7 @@ impl Shell {
             mobile_invite: self.mobile.invite.clone(),
             threads,
             quick_error: self.quick.error.clone(),
+            ask_screen_error: self.ask.error.clone(),
             inbox_connections: self
                 .inbox
                 .as_ref()
@@ -367,6 +368,7 @@ impl Shell {
                     }
                     this.sync_settings(cx);
                 }
+                SettingsEvent::RetryAskScreen => this.retry_ask_screen_hotkey(cx),
                 SettingsEvent::MobileRefresh => this.sync_settings(cx),
                 SettingsEvent::MobileConfigure {
                     enabled,
@@ -531,6 +533,7 @@ impl Shell {
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
         self.refresh_notification_permission();
         self.configure_quick_composer(cx);
+        self.configure_ask_screen(cx);
         // "Close to tray" owns the notification-area icon.
         self.init_tray(cx);
         // Switching search styles closes an open search of the other style.

@@ -62,6 +62,7 @@ pub(crate) struct SettingsContext {
     pub projects: Vec<(String, String)>,
     pub sessions: Vec<(i64, String, bool)>,
     pub quick_error: Option<String>,
+    pub ask_screen_error: Option<String>,
     pub catalogs: HashMap<String, Vec<(String, String)>>,
     pub inbox_connections: HashMap<String, (bool, String)>,
     /// Mobile access, or `None` when this desktop cannot offer it.
@@ -98,6 +99,7 @@ impl PartialEq for SettingsContext {
             && self.projects == other.projects
             && self.sessions == other.sessions
             && self.quick_error == other.quick_error
+            && self.ask_screen_error == other.ask_screen_error
             && self.catalogs == other.catalogs
             && self.inbox_connections == other.inbox_connections
             && self.mobile == other.mobile
@@ -158,6 +160,8 @@ pub(crate) enum SettingsEvent {
         open_router: bool,
         remote_address: String,
     },
+    /// Retry registering the Ask the screen global shortcut.
+    RetryAskScreen,
     /// Start listening when needed, then make a new pairing code.
     MobilePair,
     MobileCancelInvite,
