@@ -698,6 +698,19 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }) {
         return Err("modelSettings must be an object of strings".into());
     }
+    if action.starts_with("sessions.notes.") && input.get("sessionId").is_none() {
+        return Err(format!("{action} needs sessionId"));
+    }
+    if matches!(action, "sessions.notes.update" | "sessions.notes.delete")
+        && input.get("id").is_none()
+    {
+        return Err(format!("{action} needs id"));
+    }
+    if matches!(action, "sessions.notes.add" | "sessions.notes.update")
+        && input.get("text").is_none()
+    {
+        return Err(format!("{action} needs text"));
+    }
     Ok(())
 }
 

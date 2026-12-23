@@ -649,6 +649,25 @@ impl Shell {
                     }
                 }
             }
+            "sessions.notes.list"
+            | "sessions.notes.add"
+            | "sessions.notes.update"
+            | "sessions.notes.delete" => match self.external_target(&input, cx) {
+                Err(error) => Err(error),
+                Ok(id) => {
+                    self.external_background(
+                        call,
+                        move |store| {
+                            Ok((
+                                app::thread_notes_action(&*locked(&store)?, id, &action, &input)?,
+                                ExternalEffect::None,
+                            ))
+                        },
+                        cx,
+                    );
+                    return;
+                }
+            },
             "worktrees.list" => {
                 let project = match app::text(&input, "project", 4096) {
                     Ok(project) => project,

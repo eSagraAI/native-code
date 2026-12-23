@@ -213,6 +213,32 @@ fn validate_whitelists_fields_and_types() {
     .is_err());
     assert!(validate("sessions.send", &json!({"sessionId":"abc","prompt":"hi"})).is_ok());
     assert!(validate("sessions.stop", &json!({"sessionId":7,"force":true})).is_err());
+    assert!(validate("sessions.notes.list", &json!({"sessionId":7})).is_ok());
+    assert!(validate("sessions.notes.list", &json!({"sessionId":"thread-uuid"})).is_ok());
+    assert!(validate("sessions.notes.list", &json!({"sessionId":7,"extra":true})).is_err());
+    assert!(validate(
+        "sessions.notes.add",
+        &json!({"sessionId":7,"text":"Keep the API stable"})
+    )
+    .is_ok());
+    assert!(validate("sessions.notes.add", &json!({"sessionId":7,"text":""})).is_err());
+    assert!(validate("sessions.notes.add", &json!({"sessionId":7,"text":7})).is_err());
+    assert!(validate(
+        "sessions.notes.update",
+        &json!({"sessionId":7,"id":"tnote-1","text":"Updated"})
+    )
+    .is_ok());
+    assert!(validate(
+        "sessions.notes.update",
+        &json!({"sessionId":7,"id":"","text":"Updated"})
+    )
+    .is_err());
+    assert!(validate(
+        "sessions.notes.delete",
+        &json!({"sessionId":7,"id":"tnote-1"})
+    )
+    .is_ok());
+    assert!(validate("sessions.notes.delete", &json!({"sessionId":7})).is_err());
     assert!(validate("bots.list", &json!({})).is_ok());
     assert!(validate("bots.read", &json!({"id":"mono-1"})).is_ok());
     assert!(validate("bots.read", &json!({"id":7})).is_err());

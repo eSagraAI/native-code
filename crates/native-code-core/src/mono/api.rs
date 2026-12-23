@@ -145,6 +145,26 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
                 "{key} must be a Bot, automation, webhook or card ID string"
             ));
         }
+        if matches!(
+            action,
+            "memory.show_revision"
+                | "memory.diff"
+                | "memory.revert"
+                | "sessions.notes.update"
+                | "sessions.notes.delete"
+        ) && key == "id"
+            && value.as_str().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(format!("{action} needs a non-empty string id"));
+        }
+        if matches!(action, "sessions.notes.add" | "sessions.notes.update") && key == "text" {
+            if value.as_str().is_none_or(|s| s.trim().is_empty()) {
+                return Err("text must contain 1–500 characters".into());
+            }
+            if value.as_str().is_some_and(|s| s.chars().count() > 500) {
+                return Err("text must contain 1–500 characters".into());
+            }
+        }
         if ![
             "draft",
             "reveal",
@@ -1190,5 +1210,52 @@ mod tests {
         assert!(validate("automations.list", &json!({"project": "/repo", "limit": 5})).is_ok());
         assert!(validate("automations.list", &json!({"limit": "5"})).is_err());
         assert!(validate("automations.read", &json!({"id": "a1"})).is_ok());
+    }
+
+    #[test]
+    fn validates_memory_history_and_thread_notes_actions() {
+        assert!(validate("memory.history", &json!({})).is_ok());
+        assert!(validate("memory.history", &json!({"topic": "ui", "limit": 5})).is_ok());
+        assert!(validate("memory.history", &json!({"limit": "5"})).is_err());
+        assert!(validate("memory.history", &json!({"extra": true})).is_err());
+        assert!(validate("memory.show_revision", &json!({"id": "rev-1"})).is_ok());
+        assert!(validate("memory.diff", &json!({"id": "rev-1"})).is_ok());
+        assert!(validate("memory.revert", &json!({"id": "rev-1"})).is_ok());
+        assert!(validate("memory.show_revision", &json!({"id": ""})).is_err());
+        assert!(validate("memory.revert", &json!({"id": 12})).is_err());
+        assert!(validate("memory.revert", &json!({})).is_err());
+        assert!(validate("memory.diff", &json!({"id": "rev-1", "extra": true})).is_err());
+
+        assert!(validate("sessions.notes.list", &json!({"sessionId": 7})).is_ok());
+        assert!(validate("sessions.notes.list", &json!({"sessionId": "thread"})).is_ok());
+        assert!(validate("sessions.notes.list", &json!({"extra": true})).is_err());
+        assert!(validate(
+            "sessions.notes.add",
+            &json!({"sessionId": 7, "text": "Keep the API stable"})
+        )
+        .is_ok());
+        assert!(validate("sessions.notes.add", &json!({"sessionId": 7})).is_err());
+        assert!(validate("sessions.notes.add", &json!({"sessionId": 7, "text": "  "})).is_err());
+        assert!(validate(
+            "sessions.notes.add",
+            &json!({"sessionId": 7, "text": "x".repeat(501)})
+        )
+        .is_err());
+        assert!(validate(
+            "sessions.notes.update",
+            &json!({"sessionId": 7, "id": "tnote-1", "text": "Updated"})
+        )
+        .is_ok());
+        assert!(validate(
+            "sessions.notes.update",
+            &json!({"sessionId": 7, "id": "", "text": "Updated"})
+        )
+        .is_err());
+        assert!(validate(
+            "sessions.notes.delete",
+            &json!({"sessionId": 7, "id": "tnote-1"})
+        )
+        .is_ok());
+        assert!(validate("sessions.notes.delete", &json!({"sessionId": 7})).is_err());
     }
 }

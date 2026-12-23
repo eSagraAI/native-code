@@ -15,6 +15,7 @@ pub mod meta;
 pub mod revisions;
 
 pub use meta::{Kind, Meta, MetaPatch, Scope, Source};
+pub use revisions::{Action as RevisionAction, History as RevisionHistory, Origin, Revision};
 
 use super::files;
 use chrono::{Local, NaiveDate};
@@ -539,7 +540,17 @@ pub fn edit_recorded(
         let (text, moved) = fit(&changed, keep.as_deref(), &day);
         archive_moved(root, id, &moved, &day)?;
         match files::save(root, id, None, &path, &text, Some(&file.hash)) {
-            Ok(hash) => return Ok(hash),
+            Ok(hash) => {
+                let entry = if entry.trim().is_empty() {
+                    default_entry(&before, &text)
+                } else {
+                    entry.trim().to_string()
+                };
+                record(
+                    root, id, &topic_key, origin, action, &entry, &before, &text, None,
+                )?;
+                return Ok(hash);
+            }
             Err(e) if e == files::CONFLICT => continue,
             Err(e) => return Err(e),
         }
@@ -954,6 +965,124 @@ pub fn fit_file(
                     hash,
                     moved: moved.len(),
                     file: path,
+                });
+            }
+            Err(e) if e == files::CONFLICT => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err("Memory kept changing; try again".into())
+}
+
+/// Newest-first revision history, optionally filtered by topic. Omitted or
+/// empty means every memory file; `main` / `MEMORY.md` address `MEMORY.md`.
+pub fn history(
+    root: &Path,
+    id: &str,
+    topic_name: Option<&str>,
+    limit: usize,
+) -> Result<revisions::History, String> {
+    let filter = history_topic(topic_name)?;
+    revisions::list(
+        root,
+        id,
+        filter.as_deref(),
+        limit.clamp(1, revisions::MAX_REVISIONS),
+    )
+}
+
+fn history_topic(topic_name: Option<&str>) -> Result<Option<String>, String> {
+    match topic_name.map(str::trim) {
+        None | Some("") | Some("*") => Ok(None),
+        Some("main") | Some("MEMORY.md") => Ok(Some(String::new())),
+        Some("archive") => {
+            Err("The archive is not revisioned; history covers MEMORY.md and topic files".into())
+        }
+        Some(name) => Ok(Some(topic(name)?)),
+    }
+}
+
+/// Full revision content (before/after snapshots and hashes).
+pub fn show_revision(root: &Path, id: &str, revision_id: &str) -> Result<Revision, String> {
+    if revision_id.trim().is_empty() {
+        return Err("Provide a memory revision id".into());
+    }
+    revisions::get(root, id, revision_id.trim())
+}
+
+/// Simple line diff for one revision.
+pub fn diff_revision(root: &Path, id: &str, revision_id: &str) -> Result<Revision, String> {
+    if revision_id.trim().is_empty() {
+        return Err("Provide a memory revision id".into());
+    }
+    revisions::diff(root, id, revision_id.trim())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertOutcome {
+    pub hash: String,
+    pub reverted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    pub reverted_revision: String,
+    pub file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+}
+
+/// Restores the snapshot before `revision_id` atomically under the memory
+/// writer lock and records a new `revert` revision. Repeating the revert once
+/// the file already equals the snapshot is a no-op with `reverted: false`.
+pub fn revert_revision(
+    root: &Path,
+    id: &str,
+    revision_id: &str,
+    origin: Origin,
+) -> Result<RevertOutcome, String> {
+    let revision_id = revision_id.trim();
+    if revision_id.is_empty() {
+        return Err("Provide a memory revision id".into());
+    }
+    let _guard = write_guard()?;
+    let revision = revisions::get(root, id, revision_id)?;
+    let target = revision.topic.clone();
+    let (path, topic_key) = edit_target(target.as_deref())?;
+    let restore = revision.before.clone().unwrap_or_default();
+    for _ in 0..5 {
+        let file = files::read(root, id, None, &path)?;
+        let current = file.text.as_deref().unwrap_or_default().to_string();
+        if current == restore {
+            return Ok(RevertOutcome {
+                hash: file.hash,
+                reverted: false,
+                revision: None,
+                reverted_revision: revision.id.clone(),
+                file: path,
+                topic: target,
+            });
+        }
+        match files::save(root, id, None, &path, &restore, Some(&file.hash)) {
+            Ok(hash) => {
+                let entry = format!("reverted {} ({})", revision.id, revision.action.as_str());
+                let recorded = record(
+                    root,
+                    id,
+                    &topic_key,
+                    origin,
+                    RevisionAction::Revert,
+                    &entry,
+                    &current,
+                    &restore,
+                    Some(&revision.id),
+                )?;
+                return Ok(RevertOutcome {
+                    hash,
+                    reverted: true,
+                    revision: Some(recorded),
+                    reverted_revision: revision.id.clone(),
+                    file: path,
+                    topic: target,
                 });
             }
             Err(e) if e == files::CONFLICT => continue,

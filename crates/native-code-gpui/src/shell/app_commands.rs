@@ -541,6 +541,33 @@ impl Shell {
                     }
                 }
             }
+            "sessions.notes.list"
+            | "sessions.notes.add"
+            | "sessions.notes.update"
+            | "sessions.notes.delete" => {
+                let target = if input.get("sessionId").is_some() {
+                    match self.app_target(&input, call.session, &project, false, cx) {
+                        Ok(id) => id,
+                        Err(error) => {
+                            self.finish_app_call(call, Err(error), cx);
+                            return;
+                        }
+                    }
+                } else {
+                    call.session
+                };
+                self.app_background(
+                    call,
+                    move |store| {
+                        Ok((
+                            app::thread_notes_action(&*locked(&store)?, target, &action, &input)?,
+                            Effect::None,
+                        ))
+                    },
+                    cx,
+                );
+                return;
+            }
             "notes.list" | "notes.read" | "notes.write" => {
                 let caller = call.session;
                 let request = call.request_id.clone();
