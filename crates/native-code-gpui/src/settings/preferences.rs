@@ -120,6 +120,12 @@ pub(crate) struct Preferences {
     pub binary_paths: HashMap<String, String>,
     pub disabled_skill_paths: Vec<String>,
     pub skill_source_paths: Vec<String>,
+    /// Native Code global agent instructions injected into every harness
+    /// (Settings -> Agent instructions).
+    pub agent_instructions: String,
+    /// Inject project AGENTS.md / CLAUDE.md / .cursorrules (deduplicated per
+    /// harness) through Native Code's control layer.
+    pub project_instructions: bool,
     pub default_provider: Option<String>,
     pub default_models: HashMap<String, String>,
     pub hidden_providers: Vec<String>,
@@ -243,6 +249,8 @@ impl Default for Preferences {
             binary_paths: HashMap::new(),
             disabled_skill_paths: Vec::new(),
             skill_source_paths: Vec::new(),
+            agent_instructions: String::new(),
+            project_instructions: true,
             default_provider: None,
             default_models: HashMap::new(),
             hidden_providers: Vec::new(),

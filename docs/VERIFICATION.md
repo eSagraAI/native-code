@@ -16,6 +16,86 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-23**.
 
+
+## Capa de control Native Code + Computer Use global (2026-12-23)
+
+Rama `nc/native-5888045752340488-1798022712487` sobre `dev` (`64e8e3a`, v0.5.0),
+worktree `NativeCode-worktrees/nc-native-5888045752340488-1798022712487`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --check --manifest-path crates/native-code-gpui/Cargo.toml`: OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos (se ajustó un `assert_eq!(…, false)` preexistente
+  en `webhooks/tools.rs` para pasar el lint estricto).
+- Tests dirigidos de core (`cargo test --locked -p native-code-core --lib`):
+  - `control::tests`: **8/8** (payloads Claude/Codex/ACP/OpenCode/Pi/omp sin
+    secretos en argv/JSON, bindings de entorno, catálogo de skills, composición
+    de instrucciones con precedencia y dedupe por contenido, staging
+    content-addressed fuera del proyecto, `prepare_turn` con refs de Vault
+    rotas).
+  - `mcp_registry::tests`: **9/9** (validación estricta, rechazo de secretos
+    literales, round-trip, CRUD `mcp.*`, import desde configs crudas, **handshake
+    real stdio** con servidor MCP de prueba implementado por el binario de test y
+    **HTTP local** `initialize` + `tools/list` con `Mcp-Session-Id`).
+  - `capabilities::tests`: **5/5** (precedencia hilo→Bot→global para las
+    capacidades restantes; Computer Use global-only; datos legacy con
+    `"computer":"on|off"` ignorados).
+  - `provider::tests`: **20/20** (args de Claude con `--strict-mcp-config`,
+    merge de servidores CLI sin colisión y Native Code ganando colisiones;
+    args de Codex con `-c mcp_servers.*` y `env_http_headers`; developer
+    instructions; `shared_service` de OpenCode desactivado con control activo).
+  - `provider::acp::tests`: **16/16** (servidores en `mcpServers` y bloque de
+    instrucciones antepuesto al prompt; `text_only` sin control).
+  - `provider::pi::tests`: **5/5** (Pi: extensión `-e`, `--no-skills`,
+    `--skill`, `--no-context-files`, `--append-system-prompt`; omp:
+    `--plugin-dir` con `.mcp.json` + `--no-rules`).
+  - `mono::api::tests`: **4/4** (validación de `mcp.*` añadida).
+- Tests dirigidos de GPUI (`cargo test --locked -p native-code-gpui --bin native-code`):
+  - `settings::layout_tests`: **14/14**, incluidos
+    `mcp_page_shows_registry_health_form_and_compact_cli_discovery`,
+    `agent_instructions_page_has_global_field_toggle_and_project_preview`,
+    `connector_capability_stays_in_settings_without_thread_lists` (sin
+    `capability-threads`/`capability-bots`) y el resto de páginas.
+  - `conversation::menu_tests` (filtro `thread_tool`): **4/4** (Computer Use ya
+    no tiene switch por hilo; el id legacy se ignora).
+  - `shell::hub_tests`: **6/6** (Computer Use global-only; el override legacy
+    por hilo se ignora y `computer_use_enabled` manda).
+  - `monos::tests::bot_browser_surface_follows_capability_and_persists_override`:
+    **1/1**.
+  - `settings::model` tests: **3/3**.
+  - `shell::app_commands::tests`: **12/12** con `--test-threads=1`; en paralelo
+    6 tests agotaron el timeout del scheduler de GPUI (`test_scheduler.rs:194`)
+    por contención de la máquina, y cada uno pasa aislado.
+- Suite completa de core (dos ejecuciones): **1157 passed, 1 failed** y
+  **1156 passed, 2 failed** (3 ignorados). Los fallos fueron únicamente
+  `browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn`
+  (`Invalid browser tool reply`) y
+  `browser::integration_tests::real_browser_end_to_end_fixture_workflow`; ambos
+  pasan aislados (**1/1** cada uno) y no tocan ningún módulo modificado por esta
+  entrega (fallos intermitentes preexistentes bajo carga paralela).
+- `node scripts/check-repo.mjs`: **OK** (6/6: archivos obligatorios, versión
+  única, sin GitHub Actions, includes de `crates/`, enlaces Markdown y sin
+  patrones de secretos).
+- `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-gpui --profile native-dev`: **OK** (`target/native-dev/native-code.exe`).
+- Verificación manual del mecanismo de plugin de omp (binario omp 19.8.9 local,
+  `PI_CODING_AGENT_DIR` aislado y MCP de prueba stdio local): `omp --plugin-dir
+  <carpeta>` con `package.json` + `.mcp.json` descubrió el servidor y listó su
+  tool en `render-system`; `--skill`/`--no-skills` confirmados por `--help`.
+
+**Limitaciones de verificación.**
+- No se lanzaron sesiones reales de Claude/Codex/ACP/OpenCode/Pi/omp contra
+  modelos o cuentas externas; la inyección se verificó con los tests de
+  payload/args por harness y con servidores MCP locales reales (stdio y HTTP).
+- El CRUD del registro se probó vía `mcp_registry::app_action` y la validación
+  de `mono::api`; no se ejecutó una llamada end-to-end de un Bot real a un
+  servidor MCP externo (SearxNG/Crawl4AI en Docker).
+
 ## Webhooks entrantes (2026-12-22/23)
 
 Rama `nc/native-7394668189818545-1797976557509` sobre `dev` (`a94bd95`),

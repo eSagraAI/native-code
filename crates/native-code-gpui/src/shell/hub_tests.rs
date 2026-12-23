@@ -2,7 +2,7 @@ use super::tests::window;
 use crate::right_panel::RightTab;
 use crate::settings::Section;
 use gpui::TestAppContext;
-use native_code_core::capabilities::{Capability, CapabilityOverride};
+use native_code_core::capabilities::CapabilityOverride;
 
 fn click(visual: &mut gpui::VisualTestContext, selector: &'static str) {
     let bounds = visual
@@ -92,7 +92,17 @@ fn thread_capabilities_gate_browser_hub_entry_and_persist(cx: &mut TestAppContex
     // Turn Browser off for the active thread: hub row and Browser tab vanish.
     window
         .update(visual, |shell, _, cx| {
-            shell.set_session_capability(active, Capability::Browser, CapabilityOverride::Off, cx);
+            let mut caps = crate::runtime::locked(&shell.store)
+                .unwrap()
+                .session_capabilities(active)
+                .unwrap();
+            caps.browser = CapabilityOverride::Off;
+            crate::runtime::locked(&shell.store)
+                .unwrap()
+                .save_session_capabilities(active, &caps)
+                .unwrap();
+            shell.sync_right_panel(cx);
+            cx.notify();
         })
         .unwrap();
     visual.run_until_parked();
@@ -122,34 +132,53 @@ fn thread_capabilities_gate_browser_hub_entry_and_persist(cx: &mut TestAppContex
             // The global default remains untouched by a thread override.
             assert!(shell.workspace.preferences.browser_enabled);
             // Restore Inherit: the hub row returns immediately.
-            shell.set_session_capability(
-                active,
-                Capability::Browser,
-                CapabilityOverride::Inherit,
-                cx,
-            );
+            let mut caps = crate::runtime::locked(&shell.store)
+                .unwrap()
+                .session_capabilities(active)
+                .unwrap();
+            caps.browser = CapabilityOverride::Inherit;
+            crate::runtime::locked(&shell.store)
+                .unwrap()
+                .save_session_capabilities(active, &caps)
+                .unwrap();
+            shell.sync_right_panel(cx);
+            cx.notify();
         })
         .unwrap();
     visual.run_until_parked();
     assert!(visual.debug_bounds("hub-tool-browser").is_some());
 
-    // Computer Use is off globally by default; a thread override enables it
-    // only for that thread without touching the global preference.
+    // Computer Use is a global-only switch: an old saved thread override has
+    // no effect and follows Preferences -> computer_use_enabled.
     window
         .update(visual, |shell, _, cx| {
             let before = shell.active_capabilities(cx);
             assert!(!before.computer);
-            shell.set_session_capability(active, Capability::Computer, CapabilityOverride::On, cx);
-            let after = shell.active_capabilities(cx);
-            assert!(after.computer);
-            assert!(!shell.workspace.preferences.computer_use_enabled);
-            // Clean up the persisted override for later tests sharing the file.
-            shell.set_session_capability(
-                active,
-                Capability::Computer,
-                CapabilityOverride::Inherit,
-                cx,
+            crate::runtime::locked(&shell.store)
+                .unwrap()
+                .save_setting(
+                    &format!("session-capabilities:{active}"),
+                    r#"{"computer":"on"}"#,
+                )
+                .unwrap();
+            assert!(
+                !shell.active_capabilities(cx).computer,
+                "legacy per-thread Computer Use override is ignored"
             );
+            shell.workspace.preferences.computer_use_enabled = true;
+            shell.apply_preferences(cx);
+            assert!(shell.active_capabilities(cx).computer);
+            shell.workspace.preferences.computer_use_enabled = false;
+            shell.apply_preferences(cx);
+            let mut caps = crate::runtime::locked(&shell.store)
+                .unwrap()
+                .session_capabilities(active)
+                .unwrap();
+            caps.browser = CapabilityOverride::Inherit;
+            crate::runtime::locked(&shell.store)
+                .unwrap()
+                .save_session_capabilities(active, &caps)
+                .unwrap();
         })
         .unwrap();
 }

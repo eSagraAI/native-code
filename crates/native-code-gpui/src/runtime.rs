@@ -570,6 +570,17 @@ fn run_turn_using(
             .as_ref()
             .map(|context| context.mono.disabled_skills.as_slice())
             .unwrap_or(&[]);
+        // Native Code's control layer (MCP registry, unified skills and
+        // instructions) is prepared per turn for every harness, normal threads
+        // and Bot chats alike. It is transport-only: never saved.
+        if !raw_native_command {
+            settings.control = Some(native_code_core::control::prepare_turn(
+                kind,
+                cwd,
+                disabled_skills,
+                settings.text_only,
+            ));
+        }
         let mut prompt = provider::prepare_prompt_for(
             kind,
             &prompt,

@@ -1,4 +1,42 @@
-# Skills instalables
+# Skills y capa de control Native Code
+
+Las skills se resuelven en dos niveles que comparten la misma fuente efectiva:
+
+1. **Descubrimiento Native Code** (biblioteca instalada + raíces de proyecto,
+   usuario y harness), con dedupe por nombre y `disabled_skills` por Bot.
+2. **Inyección por harness** (`control.rs`), para que cualquier CLI reciba las
+   mismas skills sin depender de dónde las busque.
+
+## Capa de control unificada (todos los harnesses)
+
+`control::prepare_turn` corre en cada turno (hilos normales y chats/subsessions
+de Bots) y produce `TurnControl` (`Settings.control`, `#[serde(skip)]`):
+
+- **Fuente efectiva**: `skills::list_skills_with_library` (proyecto
+  `.agents/skills`, usuario `.agents/skills`, raíces de cada harness y
+  biblioteca Native Code, deduplicado por nombre). Precedencia vigente:
+  proyecto/personal/harness primero; la biblioteca instalada entra al final y
+  solo gana si no existe ese nombre. Se aplican `disabled_skill_paths` globales
+  y los nombres `disabledSkills` del Bot (los deshabilitados no aparecen ni en
+  catálogo ni en `--skill`).
+- **Catálogo compacto** (`name + description + ruta exacta de SKILL.md`): el
+  modelo lee el cuerpo bajo demanda con la tool de lectura; el cuerpo no se
+  inyecta en cada turno.
+- **Cuerpo bajo demanda** para OpenCode/Pi/omp: se exponen las skills reales
+  en el mecanismo nativo del harness (ver tabla).
+
+| Harness | Mecanismo de skills | Dedupe / precedencia |
+| --- | --- | --- |
+| Claude | Catálogo en `--append-system-prompt` (junto a instrucciones) | Native Code deduplica por nombre y manda en el catálogo; Claude puede seguir listando sus skills nativas, pero el catálogo fija la ruta autoritativa |
+| Codex | Catálogo en `developerInstructions` (`thread/start`) | Igual que Claude; el catálogo se envía al crear el hilo |
+| ACP (Cursor, Grok, Mistral Vibe, etc.) | Catálogo + instrucciones se anteponen al prompt de `session/prompt` en cada turno (ACP no tiene campo de system prompt estándar) | Native Code deduplica por nombre; el prompt lleva el catálogo autoritativo |
+| OpenCode | Las skills efectivas se materializan en `<datos>/control/skills-<hash>/<nombre>/` (copia acotada: 128 ficheros, 256 KiB/fichero, 2 MiB total, sin symlinks) y se pasan en `OPENCODE_CONFIG_CONTENT` → `skills:[ruta]` | Las entradas explícitas de `skills` tienen la máxima precedencia en OpenCode y sustituyen el mismo ID descubierto por la CLI; nunca se escribe en el repo |
+| Pi | `--no-skills` + `--skill <carpeta>` repetible por cada skill efectiva; `-e` extensión temporal solo para MCP | Se desactiva el descubrimiento propio de Pi y se cargan exactamente las skills efectivas |
+| omp | `--no-skills` + `--skill <carpeta>` repetible por cada skill efectiva; `--no-rules --no-context-files` para instrucciones | Igual que Pi: solo las skills efectivas |
+
+Los turnos `text_only` no reciben catálogo ni skills.
+
+## Skills instalables
 
 Native Code conserva el descubrimiento de skills de archivo (`.agents/skills`,
 `.claude/skills`, `.cursor/skills`, `.codex/skills`, etc.) y añade una
@@ -146,3 +184,44 @@ bridge de app.
   texto plano.
 - El estado habilitado global vive en las preferencias de escritorio; un Bot
   en otro dispositivo no hereda ese toggle por sí solo.
+
+
+## Capa de instrucciones unificada
+
+`control::compose_instructions` compone, en cada turno y para todos los
+harnesses (hilos y Bots):
+
+1. **Instrucciones globales** de Settings → Agent instructions
+   (`agent_instructions` en preferencias, se aplican en el siguiente turno).
+2. **Instrucciones de proyecto** si `project_instructions` está activo:
+   detecta `AGENTS.md`, `CLAUDE.md` y `.cursorrules` desde el directorio del
+   proyecto hasta la raíz del repo (inclusive), de más externo a más cercano,
+   y deduplica por contenido idéntico entre ficheros. Un fichero que el harness
+   ya lee por su cuenta se omite para ese harness:
+   - Claude: omite `CLAUDE.md` (lo lee nativo); inyecta `AGENTS.md`/`.cursorrules`.
+   - Codex y OpenCode: omiten `AGENTS.md` (lo leen nativo); inyectan `CLAUDE.md`/`.cursorrules`.
+   - Pi y omp: se ejecutan con `--no-context-files` (y `--no-rules` en omp),
+     así que reciben todos los ficheros.
+   - ACP: recibe todos (se anteponen al prompt; no hay flag estándar para
+     desactivar su lectura propia, así que puede haber solapamiento con su
+     configuración nativa, documentado como limitación).
+3. **Reglas/soul/memoria del Bot** por los caminos existentes (no se duplican).
+4. **Catálogo de skills** al final para harnesses en modo catálogo.
+
+Bajo este bloque, las definiciones de Native Code mandan sobre los ficheros
+propios de la CLI. La UI (Settings → Agent instructions) muestra el campo
+global, el toggle de proyecto y una vista previa del bloque de proyecto
+deduplicado (`preview_project_instructions`).
+
+### Límites
+
+- La lectura de instrucciones de proyecto se acota a 16 ancestros, 128 KiB por
+  fichero y 192 KiB en total; las instrucciones globales a 32 KiB.
+- La materialización de skills para OpenCode y los payloads temporales de
+  Pi/omp viven en `<datos>/control/` (nunca en el proyecto); `prune_staging`
+  elimina entradas con más de 7 días al arrancar.
+- Codex conserva las `developerInstructions` con las que se creó el hilo; en
+  hilos reanudados el catálogo/instrucciones actualizados no se reinyectan en
+  el system prompt (el mencionado `developerInstructions` se envía al crear el
+  hilo o proceso). Para instrucciones actualizadas en caliente, usar un hilo
+  nuevo o editarlas antes de iniciarlo.

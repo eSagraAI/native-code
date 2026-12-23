@@ -379,8 +379,8 @@ impl Monos {
             view.read(cx).hide();
         }
     }
-    /// Persists a Browser / Computer Use override for one Bot and refreshes
-    /// its chat's Bot context so the next turn resolves the new capability.
+    /// Persists a capability override for one Bot and refreshes its chat's Bot
+    /// context so the next turn resolves the new capability.
     pub(crate) fn set_mono_capability(
         &mut self,
         mono_id: &str,
@@ -765,10 +765,6 @@ impl Monos {
                 )
                 .browser
             })
-    }
-    /// Re-renders capability-gated Bot UI after a Settings/thread change.
-    pub(crate) fn capabilities_changed(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
     }
     pub(crate) fn chat(&self) -> Option<Entity<Conversation>> {
         self.active

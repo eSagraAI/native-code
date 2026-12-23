@@ -127,71 +127,63 @@ ComputerService (crates/native-code-core/src/computer/)
   en `<datos>/computer/screenshots/` con poda a 80 archivos; adjuntados como
   imagen MCP si su base64 cabe en 4,5 MB.
 
-## Capacidades unificadas (Browser + Computer Use)
+## Capacidades unificadas (Browser, Cloud Sandboxes, Vault, Email, Connectors)
 
-Un único modelo (`crates/native-code-core/src/capabilities.rs`) gobierna ambas
-capacidades:
+`crates/native-code-core/src/capabilities.rs` define el modelo compartido:
 
-- `Capability::{Browser, Computer}`.
-- `CapabilityOverride::{Inherit, On, Off}` por hilo y por Bot.
-- `GlobalCapabilities { browser: true por defecto, computer: false por defecto }`
-  en `Preferences` de GPUI (`browser_enabled`, `computer_use_enabled`,
-  `computer_permission_mode`, `computer_background_only`,
-  `computer_use_preview`).
+- `Capability::{Browser, Sandbox, Vault, Email, Connectors}` con
+  `CapabilityOverride::{Inherit, On, Off}` por hilo y por Bot.
+- **Computer Use ya no tiene override por hilo ni por Bot**: es un único ajuste
+  global (`computer_use_enabled` en `Preferences`). La variante `Computer` se
+  retiró de `Capability`/`CapabilityOverrides`; los datos guardados antiguos con
+  `"computer":"on|off"` se leen sin error y se ignoran (`serde` ignora el campo
+  desconocido, `Capability::from_id("computer")` devuelve `None`). El runtime
+  usa `GlobalCapabilities.computer` y `EffectiveCapabilities.computer` con
+  origen siempre `Global`.
+- `GlobalCapabilities { browser: true, computer: false, sandbox: true, vault:
+  false, email: false, connectors: false }` en `Preferences` de GPUI
+  (`browser_enabled`, `computer_use_enabled`, etc.).
 - Persistencia por hilo: `Store::session_capabilities/save_session_capabilities`
-  (clave `session-capabilities:<id>` en `native_settings`).
-- Persistencia por Bot: `Mono.capabilities` en el roster de Bots.
-- Precedencia: **override de hilo → override de Bot (si el hilo pertenece al Bot,
-  incluida su chat principal y sesiones lanzadas) → global**. `On`/`Off` fuerzan
-  aunque el global sea lo contrario; `Inherit` delega al siguiente nivel.
-- El runtime del turno (`crates/native-code-gpui/src/runtime.rs`) resuelve las
-  capacidades efectivas al iniciar cada turno (leyendo el store fresco) y solo
-  entonces:
-  - inyecta `native_code_browser` y/o `native_code_computer` (MCP stdio por
-    turno para Claude/Codex/ACP) con variables de entorno efímeras;
-  - añade la referencia CLI (`native-code browser …` / `native-code computer …`)
-    para OMP, Pi, OpenCode y Grok/fx reanudados;
-  - si la capacidad está desactivada, las tools y la instrucción **no** se
-    inyectan. Funciona igual para hilos normales, chats de Bots, sesiones
-    lanzadas y hábitos porque todos pasan por `runtime::run_turn`.
-- La UI se gobierna con la misma resolución (`Shell::active_capabilities`):
+  (clave `session-capabilities:<id>` en `native_settings`) y por Bot:
+  `Mono.capabilities`.
+- Precedencia para las capacidades con override: **override de hilo → override
+  de Bot (si el hilo pertenece al Bot, incluida su chat principal y sesiones
+  lanzadas) → global**.
+- El runtime del turno (`runtime.rs`) resuelve las capacidades efectivas al
+  iniciar cada turno (store fresco) y solo entonces inyecta los bridges
+  `native_code_*` (MCP/CLI) y sus instrucciones; Computer Use depende solo de
+  `computer_use_enabled`. Funciona igual para hilos normales, chats de Bots,
+  sesiones lanzadas y hábitos.
+- La UI de Browser usa la misma resolución (`Shell::active_capabilities`):
   - Hilos normales: el hub del sidebar derecho oculta `Open Browser` y la
-    pestaña `Browser` desaparece cuando Browser está desactivado para ese hilo;
-    al reactivarlo vuelven a aparecer sin reiniciar.
-  - Bots: el panel de detalles del Bot muestra el botón `Open Browser` (icono
-    globo, `mono-overview-Browser`) que abre la misma superficie `BrowserView`
-    compartida en el panel; si Browser está desactivado para ese Bot no se
-    muestra.
-  - El menú **Tools** del composer (hilos normales y chats de Bots) permite
-    cambiar `Inherit/On/Off` del hilo y, en Bots, del Bot, mostrando el estado
-    efectivo y su origen.
-  - Settings → Computer Use incluye controles por hilo y por Bot con el mismo
-    modelo y persistencia.
+    pestaña `Browser` desaparece cuando Browser está desactivado para el hilo.
+  - Bots: el panel del Bot muestra `Open Browser` (`mono-overview-Browser`) solo
+    si Browser está activo para ese Bot.
+  - El menú **Tools** del composer ofrece switches por hilo para Browser, Cloud
+    Sandboxes, Vault, Email y Connectors (sin fila de Computer Use), mostrando
+    estado efectivo y origen. El perfil del Bot ofrece los mismos overrides.
 
 ## Settings → Computer Use
 
-Página nueva en Settings (grupo *Agents*):
+Página global y simple en Settings (grupo *Agents*), sin enumerar hilos ni
+Bots (antes se cargaban hasta 50 hilos con sus overrides solo para pintar esa
+lista; se eliminó esa carga y los campos `threads`/`CapabilityTarget` de
+`SettingsContext`):
 
 - **Computer Use (Windows)**: toggle global real (persistido, arranca/para el
   runtime), modo de permisos *Standard* / *Bounded*, toggle **Background only
   (non-intrusive)** activado por defecto, toggle de **preview en vivo**.
-- **Engine and diagnostics**: versión, ruta, origen, runtime privado
-  (estado/pid/error), daemon global detectado (no usado), versión fijada y
-  mínima, probes reales de `cua-driver doctor --json` (sesión interactiva, UI
-  Automation, EnumWindows, telemetría…), allowlist de Bounded, botones
-  *Refresh diagnostics*, *Install/Update/Repair 0.81.1* (descarga verificada),
-  *Restart engine*, *Test live preview (8 s)* (inicia el runtime y muestra una
-  captura real del escritorio en el PiP durante 8 s, sin tocar el foco),
-  *Copy install command*, *Open Cua Driver docs*. Sin controles muertos: cada
-  botón ejecuta una acción real o queda deshabilitado con motivo visible.
-- **Integrated browser**: toggle global (`browser_enabled`, activado por
-  defecto para no romper el comportamiento existente) y explicación del hub/
-  pestaña.
-- **Threads** y **Bots**: listas con `Inherit/On/Off` para Browser y Computer
-  Use, estado efectivo y origen; persistencia inmediata.
-- **Requirements, limits and provenance**: explicación honesta de la “copia”,
-  límites de background/foreground, preview, privacidad, licencia MIT y
-  checksums.
+- **Controls**: toggles globales de Browser, Cloud Sandboxes, Vault, Email y
+  Connectors (con enlace a Marketplace para Connectors).
+- **Advanced** (colapsado): **Engine and diagnostics** con versión, ruta,
+  origen, runtime privado (estado/pid/error), daemon global detectado (no
+  usado), versión fijada y mínima, probes reales de `cua-driver doctor --json`,
+  allowlist de Bounded, botones *Refresh diagnostics*, *Install/Update/Repair
+  0.81.1*, *Restart engine*, *Test live preview (8 s)*, *Copy install command*,
+  *Open Cua Driver docs*; y **Requirements, limits and provenance**.
+- Se retiraron los grupos `Threads` y `Bots` (`capability-threads`,
+  `capability-bots`), la búsqueda `capability-overrides` («Thread and Bot
+  access») y el estado `SettingsView::mcp_*`/`threads` asociado.
 
 ## Tools para modelos
 

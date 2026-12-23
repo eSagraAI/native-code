@@ -6,7 +6,6 @@ use native_code_core::provider::Kind;
 #[derive(Clone)]
 pub(super) enum Target {
     Cli(Kind),
-    Mcp,
     Skill,
     Worktree,
     DeleteTree(data::Tree),
@@ -15,8 +14,6 @@ pub(super) enum Target {
 pub(super) struct Editor {
     pub target: Target,
     pub name: Entity<Input>,
-    pub body: Entity<Input>,
-    pub provider: String,
     pub scope: String,
     pub base: String,
     pub existing: bool,
@@ -41,7 +38,6 @@ impl SettingsView {
         self.management_generation += 1;
         let (label, placeholder) = match target {
             Target::Cli(_) => ("CLI path", "Auto-detected path"),
-            Target::Mcp => ("Name (optional with mcpServers)", "my-server"),
             Target::Skill => ("Skill name", "skill-name"),
             _ => ("New branch name", "feature/my-task"),
         };
@@ -68,10 +64,8 @@ impl SettingsView {
                 input.set_text(native_code_core::skills::slug_name(&self.skill_query), cx);
             });
         }
-        let body=cx.new(|cx|Input::multiline_field("JSON configuration", "{\"mcpServers\":{\"my-server\":{\"command\":\"npx\",\"args\":[\"-y\",\"example-mcp\"]}}}",cx));
         let subscriptions = vec![
             cx.subscribe(&name, |_, _, _: &input::Changed, cx| cx.notify()),
-            cx.subscribe(&body, |_, _, _: &input::Changed, cx| cx.notify()),
             cx.subscribe(&name, |this, _, _: &input::Submitted, cx| {
                 this.submit_management(cx)
             }),
@@ -85,21 +79,10 @@ impl SettingsView {
         } else {
             window.focus(&name.read(cx).focus_handle(cx), cx);
         }
-        let provider = if self.mcp_filter == "all" {
-            "claude".into()
-        } else {
-            self.mcp_filter.clone()
-        };
-        let scope = if matches!(target, Target::Skill) {
-            if self.selected_project.is_empty() || self.selected_project == "~" {
-                "user"
-            } else {
-                "project"
-            }
-        } else if matches!(provider.as_str(), "claude_desktop" | "codex") {
+        let scope = if matches!(target, Target::Skill)
+            && (self.selected_project.is_empty() || self.selected_project == "~")
+        {
             "user"
-        } else if provider == "claude" {
-            "local"
         } else {
             "project"
         }
@@ -107,8 +90,6 @@ impl SettingsView {
         self.management = Some(Editor {
             target: target.clone(),
             name,
-            body,
-            provider,
             scope,
             base: "HEAD".into(),
             existing: false,
@@ -217,10 +198,8 @@ impl SettingsView {
             return;
         }
         let name = editor.name.read(cx).content.trim().to_owned();
-        let body = editor.body.read(cx).content.to_string();
         let cwd = self.selected_project.clone();
         let target = editor.target.clone();
-        let provider = editor.provider.clone();
         let scope = editor.scope.clone();
         let base = editor.base.clone();
         let existing = editor.existing;
@@ -246,7 +225,6 @@ impl SettingsView {
         let generation = self.management_generation;
         let work = cx.background_executor().spawn(async move {
             match target {
-                Target::Mcp => native_code_core::mcp::mcp_add(cwd, provider, scope, name, body),
                 Target::Skill => {
                     native_code_core::skills::create_blank(&cwd, &name, scope == "user").map(|_| ())
                 }
@@ -277,12 +255,9 @@ impl SettingsView {
         };
         let target = e.target.clone();
         let name = e.name.clone();
-        let body = e.body.clone();
         let busy = e.busy;
         name.update(cx, |input, _| input.set_read_only(busy));
-        body.update(cx, |input, _| input.set_read_only(busy));
         let error = e.error.clone();
-        let provider = e.provider.clone();
         let scope = e.scope.clone();
         let existing = e.existing;
         let base = e.base.clone();
@@ -407,89 +382,6 @@ impl SettingsView {
                             .into_any_element(),
                     );
                 }
-            }
-            Target::Mcp => {
-                let available = self.scroll.bounds().size.width.as_f32();
-                let column = ((if available > 0. {
-                    available.min(560.)
-                } else {
-                    560.
-                }) - 46.)
-                    / 2.;
-                rows.push(note(
-                    "Paste a server configuration and choose where to add it.",
-                ));
-                rows.push(
-                    div()
-                        .flex()
-                        .gap_3()
-                        .child(labeled_control(
-                            "Provider",
-                            self.select(
-                                "mcp-provider",
-                                "Provider",
-                                &provider,
-                                [
-                                    ("claude", "Claude Code"),
-                                    ("claude_desktop", "Claude Desktop"),
-                                    ("codex", "Codex"),
-                                    ("cursor", "Cursor"),
-                                    ("opencode", "OpenCode"),
-                                ]
-                                .into_iter()
-                                .map(|(id, label)| (id.into(), label.into(), None))
-                                .collect(),
-                                Some(column),
-                                cx,
-                                |this, v, cx| {
-                                    if let Some(e) = &mut this.management {
-                                        e.provider = v;
-                                        e.scope = match e.provider.as_str() {
-                                            "claude" => "local",
-                                            "codex" | "claude_desktop" => "user",
-                                            _ => "project",
-                                        }
-                                        .into();
-                                    }
-                                    cx.notify();
-                                },
-                            ),
-                        ))
-                        .child(labeled_control(
-                            "Scope",
-                            self.select(
-                                "mcp-scope",
-                                "Scope",
-                                &scope,
-                                scopes(&provider)
-                                    .iter()
-                                    .map(|s| {
-                                        (
-                                            s.to_string(),
-                                            SharedString::from(match *s {
-                                                "local" => "Local",
-                                                "project" => "Project",
-                                                _ => "User",
-                                            }),
-                                            None,
-                                        )
-                                    })
-                                    .collect(),
-                                Some(column),
-                                cx,
-                                |this, v, cx| {
-                                    if let Some(e) = &mut this.management {
-                                        e.scope = v;
-                                    }
-                                    cx.notify();
-                                },
-                            ),
-                        ))
-                        .into_any_element(),
-                );
-                rows.push(form_field("Name (optional with mcpServers)", name, 32.));
-                rows.push(form_field("JSON configuration", body, 140.));
-                rows.push(note("Paste one entry from an mcpServers block, or a single server object with a name above."));
             }
             Target::Skill => {
                 rows.push(form_field("Skill name", name, 32.));
@@ -743,13 +635,6 @@ impl SettingsView {
         }
         let label = match target {
             Target::Cli(_) => "Save path",
-            Target::Mcp => {
-                if busy {
-                    "Adding…"
-                } else {
-                    "Add server"
-                }
-            }
             Target::Skill => {
                 if busy {
                     "Creating…"
@@ -811,7 +696,6 @@ impl SettingsView {
         }
         let title = match target {
             Target::Cli(kind) => format!("{} CLI details", kind.label()),
-            Target::Mcp => "Add MCP server".into(),
             Target::Worktree => "Create worktree".into(),
             Target::DeleteTree(_) => "Delete worktree?".into(),
             Target::ResetMono(ref mono) => format!("Reset {} to its defaults?", mono.name),
@@ -855,11 +739,7 @@ impl SettingsView {
                     .debug_selector(|| "settings-management-dialog".into())
                     .role(Role::Dialog)
                     .aria_label(title.clone())
-                    .w(px(if matches!(target, Target::Mcp) {
-                        560.
-                    } else {
-                        448.
-                    }))
+                    .w(px(448.))
                     .max_w_full()
                     .relative()
                     .rounded(px(crate::modal::RADIUS))
@@ -900,13 +780,6 @@ impl SettingsView {
         Some(crate::modal::window_overlay(window, overlay).into_any_element())
     }
 }
-fn scopes(provider: &str) -> &'static [&'static str] {
-    match provider {
-        "claude" => &["local", "project", "user"],
-        "codex" | "claude_desktop" => &["user"],
-        _ => &["project", "user"],
-    }
-}
 fn form_field(label: &str, input: Entity<Input>, height: f32) -> AnyElement {
     div()
         .flex()
@@ -929,17 +802,5 @@ fn form_field(label: &str, input: Entity<Input>, height: f32) -> AnyElement {
                 })
                 .child(input),
         )
-        .into_any_element()
-}
-
-fn labeled_control(label: &str, control: AnyElement) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .text_size(px(12.))
-        .text_color(content(0.65))
-        .child(label.to_owned())
-        .child(control)
         .into_any_element()
 }

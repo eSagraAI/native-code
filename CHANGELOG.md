@@ -7,6 +7,79 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Capa de control propia de Native Code para MCP, skills e instrucciones
+  (2026-12-23)** (`crates/native-code-core/src/{mcp_registry,control}.rs`,
+  `mcp.rs`, `agent.rs`, `provider.rs`, `provider/{acp,pi,opencode}.rs`,
+  `mono/{api,bridge}.rs`, `app_access.rs`,
+  `crates/native-code-gpui/src/settings/pages/{mcp,instructions}.rs`,
+  `settings/{mod,model,data,management,preferences}.rs`,
+  `shell/{settings,app_commands,settings}.rs`, `monos/host.rs`,
+  `runtime.rs`, `docs/{MCP,SKILLS,ARCHITECTURE,VERIFICATION}.md`):
+  - **Registro MCP Native Code** en `<datos>/mcp-servers.json` (versionado,
+    toggle global, transporte stdio/http, timeout, `vault:<entry>` en
+    env/headers, validación estricta y rechazo de secretos literales). Ya no se
+    escriben configs de CLIs desde Settings → MCP.
+  - **CRUD y test por app access** (`mcp.list/add/update/remove/test/import`)
+    para Bots, Operator y CLI, con handshake MCP real por stdio y HTTP
+    (`initialize` + `tools/list`), latencia, nº de tools, error legible y caché
+    en memoria. Importación desde configs de Claude/Codex/Cursor/OpenCode/Pi/omp
+    con origen visible; secretos literales se mueven al Vault o se omite el
+    servidor con aviso.
+  - **Inyección efímera por turno** para todos los harnesses: Claude
+    (`--strict-mcp-config` + merge de servidores CLI no colisionantes +
+    `--mcp-config`), Codex (`-c mcp_servers.*` + `env_http_headers`), ACP
+    (`mcpServers` en `session/new|load|resume`), OpenCode
+    (`OPENCODE_CONFIG_CONTENT` inline y `serve` propio por hilo), Pi (extensión
+    temporal `pi.registerMcpServer` vía `-e`) y omp (plugin temporal con
+    `.mcp.json` vía `--plugin-dir`). Secretos por variables de entorno efímeras, nunca en
+    argv/JSON/logs/prompts. Bridges internos `native_code_*` intactos y
+    `text_only` sin control.
+  - **Skills unificadas**: biblioteca Native Code + descubrimiento
+    proyecto/usuario/harness deduplicado por nombre, con `disabledSkills` del
+    Bot. Catálogo compacto en Claude/Codex/ACP; OpenCode recibe skills
+    materializadas content-addressed bajo `<datos>/control/skills-<hash>/` vía
+    `skills` inline (máxima precedencia); Pi/omp usan `--no-skills` +
+    `--skill` explícitos.
+  - **Instrucciones unificadas**: ajuste global en Settings → Agent
+    instructions, toggle de proyecto y vista previa; composición de
+    `AGENTS.md`/`CLAUDE.md`/`.cursorrules` (raíz→directorio actual, dedupe por
+    contenido) omitiendo lo que cada harness ya lee nativo (Claude omite
+    CLAUDE.md; Codex/OpenCode omiten AGENTS.md; Pi/omp reciben todo con
+    discovery desactivado; ACP lo antepone al prompt). Reglas/soul/memoria de
+    Bots siguen por su camino existente.
+  - **Settings → MCP** rediseñado (tema monocromo, sin listas pesadas): toggle
+    global, filas de registro con salud/tools/latencia, acciones Test,
+    Enable/Disable, Edit, Remove, formulario stdio/http con ayuda Docker
+    (`searxng`, `crawl4ai`), y sección compacta «Discovered in CLIs» con
+    Import/Import all y marca de colisión de nombres.
+  - Tests de core y GPUI para payloads por harness, colisiones, importación,
+    handshake real stdio/HTTP local, staging sin ensuciar el proyecto, UI de
+    MCP/instrucciones y acciones `mcp.*`.
+
+### Cambiado
+
+- **Computer Use simplificado a toggle global On/Off (2026-12-23)**
+  (`crates/native-code-core/src/capabilities.rs`,
+  `crates/native-code-gpui/src/settings/{mod,model,pages/computer}.rs`,
+  `shell/{settings,hub_tests}.rs`, `conversation.rs`, `monos/{mod,panels}.rs`,
+  `docs/{COMPUTER_USE,ARCHITECTURE,VERIFICATION}.md`):
+  - Se eliminaron de Settings → Computer Use los grupos `Threads` y `Bots`
+    (`capability-threads`/`capability-bots`), las filas por hilo/Bot
+    (`capability_row`/`capability_choice`), la entrada de búsqueda
+    `capability-overrides` y la carga de hilos/overrides en
+    `SettingsContext`/`shell/settings.rs` (mejora de rendimiento al abrir
+    Settings).
+  - `Capability::Computer` y `CapabilityOverrides.computer` se retiraron del
+    modelo: Computer Use depende solo de `computer_use_enabled`. Los datos
+    antiguos con `"computer":"on|off"` se leen sin error y se ignoran. El menú
+    **Tools** del hilo y el perfil del Bot conservan los overrides de Browser,
+    Cloud Sandboxes, Vault, Email y Connectors.
+  - Settings → Computer Use queda con el toggle global de Computer Use,
+    controles globales restantes y **Advanced** colapsado (driver global,
+    doctor, instalación/actualización, preview y procedencia).
+
 ## [0.5.0] - 2026-12-23
 
 ### Añadido

@@ -1,22 +1,21 @@
 //! Settings → Computer Use: native Windows Computer Use (Cua Driver engine),
-//! integrated browser enablement, diagnostics and per-thread / per-Bot access.
+//! integrated browser enablement and diagnostics.
 //!
-//! Layout, from top to bottom: a status summary card (health badge, master
-//! toggle, engine action and feedback), the essential controls, per-thread /
-//! per-Bot overrides, and two disclosure sections — engine diagnostics and
+//! Computer Use is a single global On/Off switch; it has no per-thread or
+//! per-Bot overrides. Layout, from top to bottom: a status summary card
+//! (health badge, master toggle, engine action and feedback), the essential
+//! controls, and two disclosure sections — engine diagnostics and
 //! requirements — that stay collapsed until opened.
 use crate::{
     settings::{
-        CapabilityTarget, Section, SettingsEvent, SettingsView,
+        Section, SettingsEvent, SettingsView,
         widgets::{note, secondary_button, status_badge},
     },
     theme::*,
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, Hsla, Role, SharedString, Task, div,
-    prelude::*, px,
+    AnyElement, ClipboardItem, Context, FontWeight, Hsla, SharedString, Task, div, prelude::*, px,
 };
-use native_code_core::capabilities::{Capability, CapabilityOverride, CapabilitySource};
 use native_code_core::computer::{ComputerConfig, ComputerStatus, EngineInfo, RuntimeInfo};
 use std::time::Duration;
 
@@ -86,14 +85,6 @@ fn runtime_badge(runtime: &RuntimeInfo) -> (&'static str, Hsla) {
         "error" => ("Error", status_fail()),
         "stopped" => ("Stopped", status_warn()),
         _ => ("Disabled", content(0.5)),
-    }
-}
-
-fn source_label(source: CapabilitySource) -> &'static str {
-    match source {
-        CapabilitySource::Thread => "thread",
-        CapabilitySource::Bot => "bot",
-        CapabilitySource::Global => "global",
     }
 }
 
@@ -399,168 +390,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn capability_choice(
-        &self,
-        target: &CapabilityTarget,
-        is_mono: bool,
-        capability: Capability,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut controls = Vec::new();
-        let current = target.overrides.get(capability);
-        let mut buttons = Vec::new();
-        for option in CapabilityOverride::ALL {
-            let selected = current == option;
-            let key = target.key.clone();
-            let id = SharedString::from(format!(
-                "cap-{}-{}-{}-{}",
-                if is_mono { "mono" } else { "thread" },
-                target.key,
-                capability.id(),
-                option.id()
-            ));
-            buttons.push(
-                div()
-                    .id(id)
-                    .debug_selector(move || {
-                        format!(
-                            "settings-cap-{}-{}-{}-{}",
-                            if is_mono { "mono" } else { "thread" },
-                            target.key,
-                            capability.id(),
-                            option.id()
-                        )
-                    })
-                    .role(Role::RadioButton)
-                    .aria_label(format!(
-                        "{} {}: {}",
-                        target.label,
-                        capability.label(),
-                        option.label()
-                    ))
-                    .aria_selected(selected)
-                    .flex()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .px(px(7.))
-                    .py(px(2.))
-                    .cursor_pointer()
-                    .map(|d| {
-                        if selected {
-                            d.bg(content(0.14)).text_color(content(1.))
-                        } else {
-                            d.text_color(content(0.45))
-                                .hover(|s| s.text_color(content(1.)))
-                        }
-                    })
-                    .child(option.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if is_mono {
-                            cx.emit(SettingsEvent::SetMonoCapability {
-                                mono: key.clone(),
-                                capability,
-                                value: option,
-                            });
-                        } else if let Ok(session) = key.parse::<i64>() {
-                            cx.emit(SettingsEvent::SetSessionCapability {
-                                session,
-                                capability,
-                                value: option,
-                            });
-                        }
-                        this.computer.notice = None;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-            );
-        }
-        let effective = target.effective.get(capability);
-        let source = source_label(target.effective.source(capability));
-        controls.push(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(72.))
-                        .flex_shrink_0()
-                        .text_size(px(11.))
-                        .text_color(content(0.55))
-                        .child(capability.label()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(2.))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(content(0.1))
-                        .p(px(2.))
-                        .text_size(px(11.))
-                        .line_height(px(15.))
-                        .children(buttons),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(if effective {
-                            accent_color()
-                        } else {
-                            content(0.45)
-                        })
-                        .child(format!(
-                            "→ {} ({source})",
-                            if effective { "On" } else { "Off" },
-                        )),
-                )
-                .into_any_element(),
-        );
-        controls
-    }
-
-    fn capability_row(
-        &self,
-        target: &CapabilityTarget,
-        is_mono: bool,
-        first: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let label = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(1.))
-                    .child(target.label.clone()),
-            )
-            .into_any_element();
-        let mut controls = Vec::new();
-        for capability in Capability::ALL {
-            controls.extend(self.capability_choice(target, is_mono, capability, cx));
-        }
-        self.row(
-            None,
-            first,
-            label,
-            Some(target.detail.clone().into()),
-            vec![
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(4.))
-                    .children(controls)
-                    .into_any_element(),
-            ],
-        )
-    }
-
     pub(super) fn computer_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
         let status = self.computer.status.clone();
@@ -823,61 +652,6 @@ impl SettingsView {
             ),
         ];
         page.push(self.group(None, false, "Controls", None, None, control_rows));
-
-        // --- Per-thread access ----------------------------------------------
-        let threads = self.ctx.threads.clone();
-        let mut thread_rows = Vec::new();
-        for (ix, target) in threads.iter().enumerate() {
-            thread_rows.push(self.capability_row(target, false, ix == 0, cx));
-        }
-        if threads.is_empty() {
-            thread_rows.push(note("No threads yet."));
-        } else {
-            thread_rows.push(note("Thread → Bot → global. Inherit keeps the next level."));
-        }
-        page.push(self.group(
-            Some("capability-threads"),
-            false,
-            "Threads",
-            Some("Per-thread overrides.".into()),
-            None,
-            thread_rows,
-        ));
-
-        // --- Per-Bot access --------------------------------------------------
-        let monos = self.ctx.monos.clone();
-        let mut bot_rows = Vec::new();
-        for (ix, mono) in monos.iter().enumerate() {
-            let target = CapabilityTarget {
-                key: mono.id.clone(),
-                label: mono.name.clone(),
-                detail: if mono.projects.is_empty() {
-                    "No projects yet".into()
-                } else {
-                    format!(
-                        "Works on {}{}",
-                        mono.projects.join(", "),
-                        if mono.show { "" } else { " · hidden launches" }
-                    )
-                },
-                overrides: mono.overrides,
-                effective: mono.effective,
-            };
-            bot_rows.push(self.capability_row(&target, true, ix == 0, cx));
-        }
-        if monos.is_empty() {
-            bot_rows.push(note("No Bots yet."));
-        } else {
-            bot_rows.push(note("Bot defaults apply unless a thread overrides them."));
-        }
-        page.push(self.group(
-            Some("capability-bots"),
-            false,
-            "Bots",
-            Some("Per-Bot defaults.".into()),
-            None,
-            bot_rows,
-        ));
 
         // --- Engine and diagnostics (disclosure, closed by default) ----------
         let mut engine_rows: Vec<AnyElement> = Vec::new();

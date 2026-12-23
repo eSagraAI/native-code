@@ -407,17 +407,20 @@
   proceso de la app por un socket loopback con capability efímera e incluyen
   capturas como bloques `image`.
 - `crates/native-code-core/src/capabilities.rs` define el modelo único de
-  capacidades Browser/Computer Use: override por hilo (`Inherit`/`On`/`Off`
-  persistido en el store), override por Bot (`Mono.capabilities`) y defaults
-  globales (`browser_enabled=true`, `computer_use_enabled=false`). El runtime
-  (`runtime.rs`) resuelve hilo → Bot → global en cada turno y solo inyecta los
-  bridges MCP/CLI y las instrucciones cuando la capacidad efectiva está activa;
-  la misma resolución oculta `Open Browser`/pestaña `Browser` en el hub y en el
-  panel del Bot cuando está desactivada.
+  capacidades con override: Browser, Sandbox, Vault, Email y Connectors
+  (`Inherit`/`On`/`Off` por hilo en el store y por Bot en `Mono.capabilities`),
+  más los defaults globales (`browser_enabled`, `computer_use_enabled`, etc.).
+  **Computer Use es global-only**: no tiene override por hilo ni por Bot; los
+  campos `"computer"` de datos antiguos se ignoran al leer. El runtime
+  (`runtime.rs`) resuelve hilo → Bot → global en cada turno para las demás
+  capacidades y solo inyecta los bridges MCP/CLI y las instrucciones cuando la
+  capacidad efectiva está activa; la misma resolución oculta
+  `Open Browser`/pestaña `Browser` en el hub y en el panel del Bot.
 - `crates/native-code-gpui/src/settings/pages/computer.rs` (Settings → Computer
   Use) concentra el toggle global, estado/doctor/instalación, modo de permisos,
-  background-only, preview y controles por hilo y por Bot. El menú **Tools** del
-  composer permite el mismo control desde el hilo o chat del Bot.
+  background-only, preview y los toggles globales restantes, sin listas de
+  hilos ni Bots. El menú **Tools** del composer y el perfil del Bot conservan
+  los switches de las capacidades con override (sin Computer Use).
 - `crates/native-code-gpui/src/floating_pip.rs` comparte la carcasa y geometría
   (`FloatingPipState`) entre `browser_pip.rs` y `computer_pip.rs`; el PiP de
   Computer Use muestra un stream casi continuo de la ventana/escritorio
@@ -601,6 +604,36 @@
   estado, duración y detalle colapsable redactado) tanto en el transcript
   normal como dentro del panel inline de actividad de un Bot.
 
+## Capa de control (MCP, skills e instrucciones)
+
+- `crates/native-code-core/src/mcp_registry.rs`: registro propio
+  `<datos>/mcp-servers.json` (CRUD, validación estricta, referencias
+  `vault:<entry>`, importación desde configs de CLIs, handshake real MCP
+  `initialize` + `tools/list` por stdio/HTTP con caché de salud). Los secretos
+  literales se rechazan; la importación los mueve al Vault o omite el servidor.
+- `crates/native-code-core/src/control.rs`: prepara `TurnControl` en cada turno
+  (`runtime::run_turn` → `Settings.control`, `#[serde(skip)]`): servidores MCP
+  efectivos, skills efectivas (biblioteca + proyecto/usuario/harness,
+  deduplicadas, con `disabled_skills` del Bot), catálogo compacto e
+  instrucciones compuestas (global Settings + proyecto `AGENTS.md`/`CLAUDE.md`/
+  `.cursorrules` deduplicadas + reglas del Bot). Los payloads y el staging
+  content-addressed viven en `<datos>/control/` (nunca en el repo ni en configs
+  de CLIs) y los valores resueltos viajan por variables de entorno efímeras.
+- Inyección por harness: Claude (`--strict-mcp-config` + `--mcp-config` +
+  `--append-system-prompt`), Codex (`-c mcp_servers.*` + `developerInstructions`),
+  ACP (`mcpServers` en `session/new|load|resume` y bloque de control antepuesto
+  al prompt), OpenCode (`OPENCODE_CONFIG_CONTENT` inline con MCP, skills
+  materializadas e instructions; `serve` propio por hilo cuando hay control),
+  Pi (`pi.registerMcpServer` por extensión `-e`, `--no-skills` + `--skill`,
+  `--no-context-files` + `--append-system-prompt`) y omp (plugin temporal con
+  `.mcp.json`, `--no-skills` + `--skill`, `--no-rules --no-context-files`).
+- Turnos `text_only` no reciben tools ni control. La documentación de detalle,
+  precedencia y limitaciones está en [`MCP.md`](MCP.md) y [`SKILLS.md`](SKILLS.md).
+- `crates/native-code-gpui/src/settings/pages/mcp.rs` y
+  `pages/instructions.rs`: Settings → MCP (registro, health, formulario y
+  descubiertos compactos) y Settings → Agent instructions (global, toggle de
+  proyecto y vista previa).
+
 ## Settings
 
 - `crates/native-code-gpui/src/settings/widgets.rs` define el sistema visual
@@ -608,13 +641,14 @@
   tarjeta y cabecera corta, filas densas, toggles/segmentados/selects/sliders
   existentes y la primitiva `disclosure` (`settings-disclosure-{id}`) con
   `aria-expanded` para secciones **Advanced** colapsadas por defecto.
-- `settings/pages/*`: General, Chat, Appearance, Computer Use, Bots, Providers,
-  Vault y demás páginas agrupan lo esencial arriba y dejan opciones
-  secundarias, experimentales o destructivas dentro de **Advanced**; los
-  textos de ayuda se reducen a captions breves, manteniendo avisos de
-  seguridad concisos y todos los controles persistidos. La página de
+- `settings/pages/*`: General, Chat, Agent instructions, Appearance, Computer
+  Use, Bots, Providers, Vault y demás páginas agrupan lo esencial arriba y
+  dejan opciones secundarias, experimentales o destructivas dentro de
+  **Advanced**; los textos de ayuda se reducen a captions breves, manteniendo
+  avisos de seguridad concisos y todos los controles persistidos. La página de
   Connectors se retiró de Settings: el catálogo y la API key de Composio viven
-  en Marketplace → Apps, y la capacidad global + overrides en Computer Use.
+  en Marketplace → Apps, y la capacidad global + overrides de las capacidades
+  restantes en Computer Use.
 
 ## Onboarding, estados vacíos y foco
 

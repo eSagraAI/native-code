@@ -589,7 +589,7 @@ mod tests {
         assert!(url.starts_with("http://127.0.0.1:"));
         assert_eq!(listed["receiver"]["running"], true);
         drop(server);
-        assert_eq!(service.server_status().running, false);
+        assert!(!service.server_status().running);
 
         let deleted = action(
             &service,
