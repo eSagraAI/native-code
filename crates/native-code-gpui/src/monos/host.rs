@@ -1926,6 +1926,17 @@ impl Monos {
                 let workspace_id = mono.id.clone();
                 let todos_mutation = action.starts_with("todos.")
                     && !matches!(action.as_str(), "todos.list" | "todos.read");
+                let notes_session = if action.starts_with("sessions.notes.") {
+                    match session_id(&self.store, &input, "sessionId") {
+                        Ok(id) => Some(id),
+                        Err(error) => {
+                            self.finish_call(call, Err(error), cx);
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
                 self.call_work(call,target.clone(),move|store|{
                     let workspace = mono::workspace(&workspace_root, &workspace_id);
                     let in_workspace = native_code_core::files::path_key(&project)
@@ -1939,11 +1950,30 @@ impl Monos {
                         "soul.update"=>{let body=input.get("text").and_then(Value::as_str).filter(|t|t.len()<=128*1024).ok_or("Provide text")?;let expected=text(&input,"expectedHash",128)?;json!({"hash":files::save(&root,&target,None,"SOUL.md",body,Some(&expected))?})},
                         "memory.read"=>json!(memory::read(&root,&target,input.get("topic").and_then(Value::as_str))?),
                         "memory.search"=>{let limit=bounded(&input,"limit",20,1,50);json!(memory::search_with_limit(&root,&target,&text(&input,"query",4000)?,input.get("since").and_then(Value::as_str),limit)?)},
-                        "memory.add"=>{let patch=meta_patch(&input)?;let outcome=memory::add_fact(&root,&target,input.get("topic").and_then(Value::as_str),&text(&input,"fact",4000)?,input.get("until").and_then(Value::as_str),patch)?;json!(outcome)},
-                        "memory.replace"=>{let patch=meta_patch(&input)?;let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let outcome=memory::replace_fact(&root,&target,input.get("topic").and_then(Value::as_str),find,&text(&input,"fact",4000)?,input.get("until").and_then(Value::as_str),patch)?;json!(outcome)},
-                        "memory.remove"=>{let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::remove_fact(&root,&target,input.get("topic").and_then(Value::as_str),find)?;json!({"hash":hash,"removed":true})},
-                        "memory.pin"=>{let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let pinned=flag(&input,"pin",true);let (hash,pinned)=memory::set_pinned(&root,&target,input.get("topic").and_then(Value::as_str),find,pinned)?;json!({"hash":hash,"pinned":pinned})},
-                        "memory.fit"=>{let outcome=memory::fit_file(&root,&target,input.get("topic").and_then(Value::as_str))?;json!(outcome)},
+                        "memory.add"=>{let patch=meta_patch(&input)?;let outcome=memory::add_fact(&root,&target,input.get("topic").and_then(Value::as_str),&text(&input,"fact",4000)?,input.get("until").and_then(Value::as_str),patch,memory::Origin::Agent)?;json!(outcome)},
+                        "memory.replace"=>{let patch=meta_patch(&input)?;let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let outcome=memory::replace_fact(&root,&target,input.get("topic").and_then(Value::as_str),find,&text(&input,"fact",4000)?,input.get("until").and_then(Value::as_str),patch,memory::Origin::Agent)?;json!(outcome)},
+                        "memory.remove"=>{let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let hash=memory::remove_fact(&root,&target,input.get("topic").and_then(Value::as_str),find,memory::Origin::Agent)?;json!({"hash":hash,"removed":true})},
+                        "memory.pin"=>{let find=input.get("find").and_then(Value::as_str).unwrap_or_default();let pinned=flag(&input,"pin",true);let (hash,pinned)=memory::set_pinned(&root,&target,input.get("topic").and_then(Value::as_str),find,pinned,memory::Origin::Agent)?;json!({"hash":hash,"pinned":pinned})},
+                        "memory.fit"=>{let outcome=memory::fit_file(&root,&target,input.get("topic").and_then(Value::as_str),memory::Origin::Agent)?;json!(outcome)},
+                        "memory.history"=>{let limit=bounded(&input,"limit",30,1,200);json!(memory::history(&root,&target,input.get("topic").and_then(Value::as_str),limit)?)},
+                        "memory.show_revision"=>json!(memory::show_revision(&root,&target,&text(&input,"id",128)?)?),
+                        "memory.diff"=>json!(memory::diff_revision(&root,&target,&text(&input,"id",128)?)?),
+                        "memory.revert"=>{let id=text(&input,"id",128)?;json!(memory::revert_revision(&root,&target,&id,memory::Origin::Agent)?)},
+                        "sessions.notes.list"|"sessions.notes.add"|"sessions.notes.update"|"sessions.notes.delete"=>{
+                            let session=notes_session.ok_or("Provide sessionId")?;
+                            let db=locked(&store)?;
+                            let summary=db.sessions()?.into_iter().find(|s|s.id==session).ok_or("Session not found in the assigned projects")?;
+                            if !mono.works_on(&root,&summary.cwd) {
+                                return Err("Session is outside the assigned projects".into());
+                            }
+                            if let Some(requested)=input.get("project").and_then(Value::as_str) {
+                                let chosen=mono.project(&root,Some(requested))?;
+                                if native_code_core::files::path_key(&chosen)!=native_code_core::files::path_key(&summary.cwd) {
+                                    return Err("Session is outside the chosen project".into());
+                                }
+                            }
+                            app::thread_notes_action(&db,session,&action,&input)?
+                        },
                         "habits.list"=>json!(habits::load(&root,&target)?),
                         "habits.add"=>{let schedule:habits::Schedule=serde_json::from_value(input.get("schedule").cloned().ok_or("Provide schedule")?).map_err(|e|e.to_string())?;let h=Habit::new(text(&input,"name",480)?,text(&input,"instructions",32000)?,schedule,now_ms())?;habits::update(&root,&target,|all|{all.push(h.clone());Ok(())})?;json!(h)},
                         "habits.update"|"habits.run"|"habits.remove"=>{let id=text(&input,"id",128)?;habits::update(&root,&target,|all|{let index=all.iter().position(|h|h.id==id).ok_or("Habit not found")?;if action=="habits.remove"{all.remove(index);return Ok(json!({"removed":true}));}let h=&mut all[index];if action=="habits.run"{if h.running_since.is_some(){return Ok(json!({"id":h.id,"running":true,"alreadyRunning":true}));}h.run_requested=true;}else{if let Some(name)=input.get("name").and_then(Value::as_str){if name.trim().is_empty()||name.chars().count()>120{return Err("Invalid habit name".into());}h.name=name.trim().into();}

@@ -37,6 +37,10 @@ Usage:
   native-code stop <session> [--json] [--grant PATH]
   native-code export <session> [dir] [--format md|json|both] [--json] [--grant PATH]
   native-code automations run <id> [--wait] [--timeout SECONDS] [--json] [--grant PATH]
+  native-code thread-notes list <session> [--json] [--grant PATH]
+  native-code thread-notes add <session> <text> [--json] [--grant PATH]
+  native-code thread-notes update <session> <note-id> <text> [--json] [--grant PATH]
+  native-code thread-notes delete <session> <note-id> [--json] [--grant PATH]
 
 The app must be open; its grant file (external-access.json next to the database)
 is discovered automatically, or pass --grant PATH / set NATIVE_CODE_MCP_GRANT.
@@ -151,6 +155,24 @@ pub struct AutomationsRunOptions {
     pub grant: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadNotesOp {
+    List,
+    Add,
+    Update,
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadNotesOptions {
+    pub op: ThreadNotesOp,
+    pub session: String,
+    pub id: Option<String>,
+    pub text: Option<String>,
+    pub json: bool,
+    pub grant: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Run(RunOptions),
@@ -159,6 +181,7 @@ pub enum Command {
     Stop(StopOptions),
     Export(ExportOptions),
     AutomationsRun(AutomationsRunOptions),
+    ThreadNotes(ThreadNotesOptions),
     Help(String),
 }
 
@@ -171,6 +194,7 @@ impl Command {
             Self::Stop(options) => options.json,
             Self::Export(options) => options.json,
             Self::AutomationsRun(options) => options.json,
+            Self::ThreadNotes(options) => options.json,
             Self::Help(_) => false,
         }
     }
@@ -183,6 +207,7 @@ impl Command {
             Self::Stop(options) => options.grant.as_deref(),
             Self::Export(options) => options.grant.as_deref(),
             Self::AutomationsRun(options) => options.grant.as_deref(),
+            Self::ThreadNotes(options) => options.grant.as_deref(),
             Self::Help(_) => None,
         }
     }
@@ -666,6 +691,7 @@ pub fn parse_command(command: &str, args: &[String]) -> Result<Command, Failure>
         "stop" => parse_stop(args),
         "export" => parse_export(args),
         "automations" => parse_automations(args),
+        "thread-notes" => parse_thread_notes(args),
         _ => Err(usage(format!("Unknown headless command: {command}"))),
     }
 }
@@ -1525,7 +1551,91 @@ fn execute_command(
         Command::Stop(options) => execute_stop(options, access),
         Command::Export(options) => execute_export(options, access),
         Command::AutomationsRun(options) => execute_automations_run(options, access, timing),
+        Command::ThreadNotes(options) => execute_thread_notes(options, access),
         Command::Help(help) => Ok((json!({"ok":true,"help":help}), help.clone())),
+    }
+}
+
+fn execute_thread_notes(
+    options: &ThreadNotesOptions,
+    access: &dyn Access,
+) -> Result<(Value, String), Failure> {
+    let session = session_value(&options.session);
+    let (action, input) = match options.op {
+        ThreadNotesOp::List => ("sessions.notes.list", json!({"sessionId": session})),
+        ThreadNotesOp::Add => (
+            "sessions.notes.add",
+            json!({"sessionId": session, "text": options.text.clone().unwrap_or_default()}),
+        ),
+        ThreadNotesOp::Update => (
+            "sessions.notes.update",
+            json!({
+                "sessionId": session,
+                "id": options.id.clone().unwrap_or_default(),
+                "text": options.text.clone().unwrap_or_default(),
+            }),
+        ),
+        ThreadNotesOp::Delete => (
+            "sessions.notes.delete",
+            json!({
+                "sessionId": session,
+                "id": options.id.clone().unwrap_or_default(),
+            }),
+        ),
+    };
+    let result = call(access, action, input)?;
+    let session_id = result.get("sessionId").cloned().unwrap_or(session);
+    let notes = result["notes"].as_array().cloned().unwrap_or_default();
+    match options.op {
+        ThreadNotesOp::List => {
+            let mut lines = Vec::new();
+            if notes.is_empty() {
+                lines.push("No thread notes.".to_owned());
+            } else {
+                lines.push(format!("Thread notes ({}):", notes.len()));
+                for note in &notes {
+                    lines.push(format!(
+                        "  {}  {}",
+                        id_label(&note["id"]),
+                        note["text"].as_str().unwrap_or_default()
+                    ));
+                }
+            }
+            Ok((
+                json!({"ok": true, "sessionId": session_id, "notes": notes}),
+                lines.join("\n"),
+            ))
+        }
+        ThreadNotesOp::Add | ThreadNotesOp::Update => {
+            let note = result["note"].clone();
+            let verb = if options.op == ThreadNotesOp::Add {
+                "Added"
+            } else {
+                "Updated"
+            };
+            let text = format!(
+                "{verb} thread note {}: {}",
+                id_label(&note["id"]),
+                note["text"].as_str().unwrap_or_default()
+            );
+            Ok((
+                json!({"ok": true, "sessionId": session_id, "note": note, "notes": notes}),
+                text,
+            ))
+        }
+        ThreadNotesOp::Delete => {
+            let id = result["id"].clone();
+            Ok((
+                json!({
+                    "ok": true,
+                    "sessionId": session_id,
+                    "deleted": true,
+                    "id": id,
+                    "notes": notes,
+                }),
+                format!("Deleted thread note {}.", id_label(&id)),
+            ))
+        }
     }
 }
 

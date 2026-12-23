@@ -516,7 +516,7 @@ static INJECTION: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
 /// the next turn. They are neutralized on every write, whatever the source.
 static CONTEXT_TAGS: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
-        r"(?i)</?(?:native_code_context|soul|memory|diary|local_time|rotation_brief|native-code-context)\s*>",
+        r"(?i)</?(?:native_code_context|soul|memory|diary|local_time|rotation_brief|native-code-context|thread_notes)\s*>",
     )
     .unwrap()
 });

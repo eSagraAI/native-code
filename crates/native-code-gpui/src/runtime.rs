@@ -653,6 +653,22 @@ fn run_turn_using(
             } else {
                 prompt
             };
+            // Thread notes are compact, user-fixed decisions/facts for this
+            // thread. They travel on every turn (including when resuming a
+            // fresh provider session) and stay independent of Bot memory.
+            let prompt = if raw_native_command {
+                prompt
+            } else {
+                let notes = locked(&store)
+                    .ok()
+                    .and_then(|db| db.thread_notes_context(summary.id).ok())
+                    .unwrap_or_default();
+                if notes.is_empty() {
+                    prompt
+                } else {
+                    format!("{notes}\n\n{prompt}")
+                }
+            };
             let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
             if attempt == 0
                 && settings.mono.is_none()
@@ -731,7 +747,7 @@ fn run_turn_using(
             if !raw_native_command && settings.operator_enabled {
                 let cli = std::env::current_exe().map_err(|e| e.to_string())?;
                 prompt = format!(
-                    "You have Native Code app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?}}, sessions.send/draft {{sessionId,prompt}}, sessions.stop {{sessionId}}, folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, todos.list {{status?,project?,limit?,offset?}}, todos.read {{id}}, todos.create {{title,body?,status?,priority?,project?,tags?}}, todos.update {{id,title?,body?,status?,priority?,project?,tags?}}, todos.complete {{id,done?}}, todos.delete {{id}}, worktrees.list {{}}. Scope is this thread's project. Use todos.* (not legacy notes.*) for actionable To-dos: create one when asked to track work, update status/priority as it changes and mark it done when finished; the To-dos board updates live. Documents and visual deliverables use the artifact tools (or `native-code artifact`), never To-dos. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
+                    "You have Native Code app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?}}, sessions.send/draft {{sessionId,prompt}}, sessions.stop {{sessionId}}, sessions.notes.list {{}}, sessions.notes.add {{text}}, sessions.notes.update {{id,text}}, sessions.notes.delete {{id}}, folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, todos.list {{status?,project?,limit?,offset?}}, todos.read {{id}}, todos.create {{title,body?,status?,priority?,project?,tags?}}, todos.update {{id,title?,body?,status?,priority?,project?,tags?}}, todos.complete {{id,done?}}, todos.delete {{id}}, worktrees.list {{}}. Scope is this thread's project. Use sessions.notes.* for short decisions/facts fixed in this thread (independent of Bot memory); they travel back as compact context. Use todos.* (not legacy notes.*) for actionable To-dos: create one when asked to track work, update status/priority as it changes and mark it done when finished; the To-dos board updates live. Documents and visual deliverables use the artifact tools (or `native-code artifact`), never To-dos. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
                     shlex_quote(&cli.to_string_lossy())
                 );
             }

@@ -12,6 +12,7 @@
 
 pub mod index;
 pub mod meta;
+pub mod revisions;
 
 pub use meta::{Kind, Meta, MetaPatch, Scope, Source};
 
@@ -19,7 +20,21 @@ use super::files;
 use chrono::{Local, NaiveDate};
 use regex::Regex;
 use serde::Serialize;
-use std::{path::Path, sync::LazyLock};
+use std::{
+    path::Path,
+    sync::{LazyLock, Mutex},
+};
+
+/// Serializes in-process memory edits so read-modify-write, consolidation and
+/// revision capture cannot interleave. Hash-checked saves still protect
+/// against another process writing the same file.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn write_guard() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    WRITE_LOCK
+        .lock()
+        .map_err(|_| "Memory writer lock is unavailable".to_string())
+}
 
 pub const MAX_LINES: usize = 200;
 pub const MAX_BYTES: usize = 24 * 1024;
@@ -465,10 +480,13 @@ fn archive_moved(root: &Path, id: &str, moved: &[String], day: &str) -> Result<(
     Ok(())
 }
 
-fn edit_path(topic_name: Option<&str>) -> Result<String, String> {
+fn edit_target(topic_name: Option<&str>) -> Result<(String, String), String> {
     Ok(match topic_name {
-        Some(name) => format!("memory/{}.md", topic(name)?),
-        None => "MEMORY.md".into(),
+        Some(name) => {
+            let name = topic(name)?;
+            (format!("memory/{name}.md"), name)
+        }
+        None => ("MEMORY.md".into(), String::new()),
     })
 }
 
@@ -476,7 +494,7 @@ pub fn read(root: &Path, id: &str, topic_name: Option<&str>) -> Result<files::Ag
     if topic_name == Some("archive") {
         return files::read(root, id, None, "memory/archive.md");
     }
-    let path = edit_path(topic_name)?;
+    let (path, _) = edit_target(topic_name)?;
     files::read(root, id, None, &path)
 }
 
@@ -488,11 +506,35 @@ pub fn edit(
     topic_name: Option<&str>,
     change: impl Fn(&str) -> Result<String, String>,
 ) -> Result<String, String> {
-    let path = edit_path(topic_name)?;
+    edit_recorded(
+        root,
+        id,
+        topic_name,
+        Origin::Api,
+        RevisionAction::Edit,
+        "",
+        change,
+    )
+}
+
+/// Like [`edit`], but records the revision with its origin, action and
+/// affected entry. Every write goes through this pipeline.
+pub fn edit_recorded(
+    root: &Path,
+    id: &str,
+    topic_name: Option<&str>,
+    origin: Origin,
+    action: RevisionAction,
+    entry: &str,
+    change: impl Fn(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    let (path, topic_key) = edit_target(topic_name)?;
+    let _guard = write_guard()?;
     let day = date();
     for _ in 0..5 {
         let file = files::read(root, id, None, &path)?;
-        let changed = change(file.text.as_deref().unwrap_or_default())?;
+        let before = file.text.as_deref().unwrap_or_default().to_string();
+        let changed = change(&before)?;
         let keep = changed.lines().last().map(str::to_owned);
         let (text, moved) = fit(&changed, keep.as_deref(), &day);
         archive_moved(root, id, &moved, &day)?;
@@ -503,6 +545,43 @@ pub fn edit(
         }
     }
     Err("Memory kept changing; try again".into())
+}
+
+fn default_entry(before: &str, after: &str) -> String {
+    let (added, removed) = revisions::diff_lines(before, after);
+    added
+        .first()
+        .or_else(|| removed.first())
+        .map(|line| line.chars().take(500).collect())
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record(
+    root: &Path,
+    id: &str,
+    topic_key: &str,
+    origin: Origin,
+    action: RevisionAction,
+    entry: &str,
+    before: &str,
+    after: &str,
+    reverted_from: Option<&str>,
+) -> Result<String, String> {
+    revisions::append(
+        root,
+        id,
+        revisions::NewRevision {
+            timestamp: crate::time::now_ms(),
+            action,
+            origin,
+            topic: topic_key.to_string(),
+            entry: entry.chars().take(500).collect(),
+            before: before.to_string(),
+            after: after.to_string(),
+            reverted_from: reverted_from.map(str::to_string),
+        },
+    )
 }
 
 /// A near-duplicate or possible contradiction found while adding.
@@ -535,6 +614,7 @@ pub fn add_fact(
     fact: &str,
     until: Option<&str>,
     patch: MetaPatch,
+    origin: Origin,
 ) -> Result<AddOutcome, String> {
     let meta = patch.apply(Meta {
         source: Source::Bot,
@@ -543,10 +623,12 @@ pub fn add_fact(
     let day = date();
     let entry_line = entry_full(fact, &day, until, &meta)?;
     let wanted = meta::normalize_text(&meta::parse_line(&entry_line).text);
-    let path = edit_path(topic_name)?;
+    let (path, topic_key) = edit_target(topic_name)?;
+    let _guard = write_guard()?;
     for _ in 0..5 {
         let file = files::read(root, id, None, &path)?;
-        let mut rows = lines(file.text.as_deref().unwrap_or_default());
+        let before = file.text.as_deref().unwrap_or_default().to_string();
+        let mut rows = lines(&before);
         let mut duplicate = None;
         let mut similar: Vec<SimilarHit> = Vec::new();
         for line in &rows {
@@ -587,6 +669,17 @@ pub fn add_fact(
         archive_moved(root, id, &moved, &day)?;
         match files::save(root, id, None, &path, &text, Some(&file.hash)) {
             Ok(hash) => {
+                record(
+                    root,
+                    id,
+                    &topic_key,
+                    origin,
+                    RevisionAction::Add,
+                    &entry_line,
+                    &before,
+                    &text,
+                    None,
+                )?;
                 return Ok(AddOutcome {
                     hash,
                     added: true,
@@ -613,6 +706,7 @@ pub struct ReplaceOutcome {
 /// through as superseded and the new line carries the old entry's metadata
 /// unless the patch overrides it. The original creation date survives as
 /// `@created`.
+#[allow(clippy::too_many_arguments)]
 pub fn replace_fact(
     root: &Path,
     id: &str,
@@ -621,15 +715,18 @@ pub fn replace_fact(
     fact: &str,
     until: Option<&str>,
     patch: MetaPatch,
+    origin: Origin,
 ) -> Result<ReplaceOutcome, String> {
     if find.trim().is_empty() {
         return Err("find must not be empty".into());
     }
     let day = date();
-    let path = edit_path(topic_name)?;
+    let (path, topic_key) = edit_target(topic_name)?;
+    let _guard = write_guard()?;
     for _ in 0..5 {
         let file = files::read(root, id, None, &path)?;
-        let mut rows = lines(file.text.as_deref().unwrap_or_default());
+        let before = file.text.as_deref().unwrap_or_default().to_string();
+        let mut rows = lines(&before);
         let found: Vec<_> = rows
             .iter()
             .enumerate()
@@ -657,6 +754,17 @@ pub fn replace_fact(
         archive_moved(root, id, &moved, &day)?;
         match files::save(root, id, None, &path, &text, Some(&file.hash)) {
             Ok(hash) => {
+                record(
+                    root,
+                    id,
+                    &topic_key,
+                    origin,
+                    RevisionAction::Replace,
+                    &entry_line,
+                    &before,
+                    &text,
+                    None,
+                )?;
                 return Ok(ReplaceOutcome {
                     hash,
                     entry: entry_line,
@@ -678,15 +786,18 @@ pub fn remove_fact(
     id: &str,
     topic_name: Option<&str>,
     find: &str,
+    origin: Origin,
 ) -> Result<String, String> {
     if find.trim().is_empty() {
         return Err("find must not be empty".into());
     }
     let day = date();
-    let path = edit_path(topic_name)?;
+    let (path, topic_key) = edit_target(topic_name)?;
+    let _guard = write_guard()?;
     for _ in 0..5 {
         let file = files::read(root, id, None, &path)?;
-        let mut rows = lines(file.text.as_deref().unwrap_or_default());
+        let before = file.text.as_deref().unwrap_or_default().to_string();
+        let mut rows = lines(&before);
         let found: Vec<_> = rows
             .iter()
             .enumerate()
@@ -696,12 +807,25 @@ pub fn remove_fact(
         let [index] = found.as_slice() else {
             return Err("Read memory and quote text matching exactly one live entry".into());
         };
-        rows.remove(*index);
+        let removed_line = rows.remove(*index);
         let changed = join(&rows);
         let (text, moved) = fit(&changed, None, &day);
         archive_moved(root, id, &moved, &day)?;
         match files::save(root, id, None, &path, &text, Some(&file.hash)) {
-            Ok(hash) => return Ok(hash),
+            Ok(hash) => {
+                record(
+                    root,
+                    id,
+                    &topic_key,
+                    origin,
+                    RevisionAction::Remove,
+                    &removed_line,
+                    &before,
+                    &text,
+                    None,
+                )?;
+                return Ok(hash);
+            }
             Err(e) if e == files::CONFLICT => continue,
             Err(e) => return Err(e),
         }
@@ -718,15 +842,18 @@ pub fn set_pinned(
     topic_name: Option<&str>,
     find: &str,
     pinned: bool,
+    origin: Origin,
 ) -> Result<(String, bool), String> {
     if find.trim().is_empty() {
         return Err("find must not be empty".into());
     }
     let day = date();
-    let path = edit_path(topic_name)?;
+    let (path, topic_key) = edit_target(topic_name)?;
+    let _guard = write_guard()?;
     for _ in 0..5 {
         let file = files::read(root, id, None, &path)?;
-        let mut rows = lines(file.text.as_deref().unwrap_or_default());
+        let before = file.text.as_deref().unwrap_or_default().to_string();
+        let mut rows = lines(&before);
         let found: Vec<_> = rows
             .iter()
             .enumerate()
@@ -747,10 +874,24 @@ pub fn set_pinned(
         if new_line == rows[*index] {
             return Ok((file.hash, pinned));
         }
+        let entry_line = new_line.clone();
         rows[*index] = new_line;
         let changed = join(&rows);
         match files::save(root, id, None, &path, &changed, Some(&file.hash)) {
-            Ok(hash) => return Ok((hash, pinned)),
+            Ok(hash) => {
+                record(
+                    root,
+                    id,
+                    &topic_key,
+                    origin,
+                    RevisionAction::Pin,
+                    &entry_line,
+                    &before,
+                    &changed,
+                    None,
+                )?;
+                return Ok((hash, pinned));
+            }
             Err(e) if e == files::CONFLICT => continue,
             Err(e) => return Err(e),
         }
@@ -767,13 +908,19 @@ pub struct FitOutcome {
 
 /// Manual consolidation (`memory.fit`): archives expired and struck entries
 /// and trims overflow, never pinned entries.
-pub fn fit_file(root: &Path, id: &str, topic_name: Option<&str>) -> Result<FitOutcome, String> {
+pub fn fit_file(
+    root: &Path,
+    id: &str,
+    topic_name: Option<&str>,
+    origin: Origin,
+) -> Result<FitOutcome, String> {
     let day = date();
-    let path = edit_path(topic_name)?;
+    let (path, topic_key) = edit_target(topic_name)?;
+    let _guard = write_guard()?;
     for _ in 0..5 {
         let file = files::read(root, id, None, &path)?;
-        let old = file.text.as_deref().unwrap_or_default();
-        let (text, moved) = fit_mode(old, None, &day, FitMode::Full);
+        let old = file.text.as_deref().unwrap_or_default().to_string();
+        let (text, moved) = fit_mode(&old, None, &day, FitMode::Full);
         if moved.is_empty() {
             return Ok(FitOutcome {
                 hash: file.hash,
@@ -784,6 +931,25 @@ pub fn fit_file(root: &Path, id: &str, topic_name: Option<&str>) -> Result<FitOu
         archive_moved(root, id, &moved, &day)?;
         match files::save(root, id, None, &path, &text, Some(&file.hash)) {
             Ok(hash) => {
+                let entry: String = moved
+                    .iter()
+                    .map(|line| line.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+                    .chars()
+                    .take(500)
+                    .collect();
+                record(
+                    root,
+                    id,
+                    &topic_key,
+                    origin,
+                    RevisionAction::Fit,
+                    &entry,
+                    &old,
+                    &text,
+                    None,
+                )?;
                 return Ok(FitOutcome {
                     hash,
                     moved: moved.len(),

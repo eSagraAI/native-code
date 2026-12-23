@@ -1,6 +1,12 @@
 use super::*;
 use mono::memory;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MemoryTab {
+    Facts,
+    History,
+}
+
 impl Monos {
     pub(super) fn memory_page(
         &mut self,
@@ -9,9 +15,17 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let files = self.files.clone();
+        let history_tab = self.memory_tab == MemoryTab::History;
         let mut rows = Vec::new();
-        if self.memory_adding {
-            rows.push(self.memory_editor(mono, None, window, cx));
+        if history_tab {
+            rows.extend(self.memory_history_rows(mono, window, cx));
+        } else {
+            if self.memory_adding {
+                rows.push(self.memory_editor(mono, None, window, cx));
+            }
+            if let Some(files) = &files {
+                rows.extend(self.memory_facts(mono, &files.memory, window, cx));
+            }
         }
         if let Some(files) = &files {
             rows.extend(self.memory_facts(mono, &files.memory, window, cx));
@@ -76,42 +90,65 @@ impl Monos {
             .flex()
             .flex_col()
             .child(
-                Self::settings_page_header("Memory").when(files.is_some(), |d| {
-                    d.child(
-                        icon_button_enabled(
-                            "mono-add-memory",
-                            "Add memory",
-                            "plus",
-                            !self.memory_adding,
+                Self::settings_page_header("Memory")
+                    .child(self.memory_tab_button(
+                        "Facts",
+                        "mono-memory-tab-facts",
+                        MemoryTab::Facts,
+                        cx,
+                    ))
+                    .child(self.memory_tab_button(
+                        "History",
+                        "mono-memory-tab-history",
+                        MemoryTab::History,
+                        cx,
+                    ))
+                    .when(!history_tab && files.is_some(), |d| {
+                        d.child(
+                            icon_button_enabled(
+                                "mono-add-memory",
+                                "Add memory",
+                                "plus",
+                                !self.memory_adding,
+                            )
+                            .size(px(28.))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if this.memory_adding {
+                                        return;
+                                    }
+                                    this.memory_edit = None;
+                                    this.memory_adding = true;
+                                    this.error = None;
+                                    let editor = this.field(
+                                        "memory-fact",
+                                        "New memory",
+                                        String::new(),
+                                        false,
+                                        cx,
+                                    );
+                                    editor.update(cx, |f, cx| f.set_text(String::new(), cx));
+                                    window.focus(&editor.focus_handle(cx), cx);
+                                    cx.notify();
+                                },
+                            )),
                         )
-                        .size(px(28.))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if this.memory_adding {
-                                    return;
-                                }
-                                this.memory_edit = None;
-                                this.memory_adding = true;
-                                this.error = None;
-                                let editor = this.field(
-                                    "memory-fact",
-                                    "New memory",
-                                    String::new(),
-                                    false,
-                                    cx,
-                                );
-                                editor.update(cx, |f, cx| f.set_text(String::new(), cx));
-                                window.focus(&editor.focus_handle(cx), cx);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                }),
+                    }),
             )
-            .child(
+            .child({
                 div()
-                    .id("mono-memory-facts")
-                    .debug_selector(|| "mono-memory-facts".into())
+                    .id(if history_tab {
+                        "mono-memory-history"
+                    } else {
+                        "mono-memory-facts"
+                    })
+                    .debug_selector(move || {
+                        if history_tab {
+                            "mono-memory-history".into()
+                        } else {
+                            "mono-memory-facts".into()
+                        }
+                    })
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -119,7 +156,7 @@ impl Monos {
                     .flex()
                     .flex_col()
                     .gap_px()
-                    .when(files.is_none(), |d| {
+                    .when(!history_tab && files.is_none(), |d| {
                         d.child(
                             div()
                                 .px_2()
@@ -130,7 +167,7 @@ impl Monos {
                                 .child("Loading…"),
                         )
                     })
-                    .when(files.is_some() && rows.is_empty(), |d| {
+                    .when(!history_tab && files.is_some() && rows.is_empty(), |d| {
                         d.child(
                             div()
                                 .px_2()
@@ -422,16 +459,30 @@ impl Monos {
         let (target, content) = (id.clone(), text.clone());
         let edited = original.clone();
         let work = cx.background_executor().spawn(async move {
-            memory::edit(&root, &target, None, |memory| {
-                if let Some(original) = &edited {
-                    memory::edit_line(memory, original, Some(&content))
-                } else {
-                    Ok(memory::add(
-                        memory,
-                        &memory::entry(&content, &memory::date(), None)?,
-                    ))
-                }
-            })
+            let action = if edited.is_some() {
+                memory::RevisionAction::Replace
+            } else {
+                memory::RevisionAction::Add
+            };
+            let entry = content.clone();
+            memory::edit_recorded(
+                &root,
+                &target,
+                None,
+                memory::Origin::User,
+                action,
+                &entry,
+                |memory| {
+                    if let Some(original) = &edited {
+                        memory::edit_line(memory, original, Some(&content))
+                    } else {
+                        Ok(memory::add(
+                            memory,
+                            &memory::entry(&content, &memory::date(), None)?,
+                        ))
+                    }
+                },
+            )
             .map(|_| ())
         });
         cx.spawn(async move |this, cx| {

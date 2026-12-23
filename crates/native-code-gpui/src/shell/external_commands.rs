@@ -29,6 +29,7 @@ fn external_mutating(action: &str) -> bool {
             | "projects.list"
             | "sessions.list"
             | "sessions.read"
+            | "sessions.notes.list"
             | "worktrees.list"
             | "automations.read"
     )

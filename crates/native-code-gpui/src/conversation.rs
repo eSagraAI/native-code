@@ -22,6 +22,7 @@ pub(crate) mod remote_plans;
 mod response_menu;
 #[cfg(test)]
 mod submission_tests;
+mod thread_notes;
 mod title;
 mod worktree_naming;
 use crate::{
@@ -232,6 +233,14 @@ pub(crate) struct Conversation {
     plan_closed_sections: std::collections::HashSet<String>,
     plan_error: Option<String>,
     _plan_watch: gpui::Task<()>,
+    /// Short user-fixed notes for this thread, shown above the composer.
+    thread_notes: Vec<native_code_core::thread_notes::ThreadNote>,
+    thread_notes_open: bool,
+    thread_notes_edit: Option<String>,
+    thread_notes_field: Option<Entity<input::Input>>,
+    _thread_notes_sub: Option<Subscription>,
+    thread_notes_error: Option<String>,
+    _thread_notes_watch: gpui::Task<()>,
     controls: Option<std::sync::mpsc::Sender<Control>>,
     branch: Option<String>,
     git: Option<native_code_core::git::Snapshot>,
@@ -761,6 +770,24 @@ impl Conversation {
                 }
             }
         });
+        let notes_store = store.clone();
+        let notes_session = summary.id;
+        let notes_watch = cx.spawn(async move |this, cx| {
+            let notes = cx
+                .background_executor()
+                .spawn(async move { locked(&notes_store)?.thread_notes(notes_session) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match notes {
+                    Ok(notes) => {
+                        this.thread_notes = notes;
+                        this.thread_notes_error = None;
+                    }
+                    Err(error) => this.thread_notes_error = Some(error),
+                }
+                cx.notify();
+            });
+        });
         Self {
             editing_last_turn: Default::default(),
             btw: None,
@@ -843,6 +870,13 @@ impl Conversation {
             plan_closed_sections: std::collections::HashSet::new(),
             plan_error: None,
             _plan_watch: plan_watch,
+            thread_notes: Vec::new(),
+            thread_notes_open: false,
+            thread_notes_edit: None,
+            thread_notes_field: None,
+            _thread_notes_sub: None,
+            thread_notes_error: None,
+            _thread_notes_watch: notes_watch,
             controls: None,
             branch: git.as_ref().and_then(|s| s.current.clone()),
             git,
@@ -3708,7 +3742,7 @@ impl Conversation {
         runner.update(cx, |r, cx| r.configure(self.busy, name, color, cx));
         Some(runner)
     }
-    fn composer(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let radius = COMPOSER_RADIUS;
         let focused = self.input.focus_handle(cx).is_focused(window);
         let command = if self.follow_ups.draft_selected {
@@ -3772,6 +3806,7 @@ impl Conversation {
             .child(self.composer_anchor.probe())
             .children(menu)
             .children(self.model_list_popover(cx))
+            .child(self.thread_notes_card(window, cx))
             .children(self.session_plan_card(cx))
             .children(self.orchestration_card(cx))
             .children(if self.is_remote() { None } else { self.usage_notice(false, cx) })
@@ -4387,7 +4422,7 @@ impl Conversation {
     // EmptySession.tsx: the composer centred under its question, or resting
     // where it will dock once a neighbouring pane squeezes it narrower than
     // the column. A narrow window alone keeps it centred.
-    fn empty(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn empty(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // A chat background replaces the canvas; the ink only lives in motion.
         let fill = cx
             .try_global::<crate::settings::Preferences>()

@@ -33,6 +33,10 @@ native-code status [--project PATH] [--all] [--json] [--grant PATH]
 native-code stop <session> [--json] [--grant PATH]
 native-code export <session> [dir] [--format md|json|both] [--json] [--grant PATH]
 native-code automations run <id> [--wait] [--timeout SECONDS] [--json] [--grant PATH]
+native-code thread-notes list <session> [--json] [--grant PATH]
+native-code thread-notes add <session> <text> [--json] [--grant PATH]
+native-code thread-notes update <session> <note-id> <text> [--json] [--grant PATH]
+native-code thread-notes delete <session> <note-id> [--json] [--grant PATH]
 ```
 
 Todos los comandos aceptan `--help` / `-h` (imprime la ayuda y sale con 0 sin
@@ -108,6 +112,27 @@ Con `--wait` consulta `automations.read` hasta que esa ejecución llega a
 `skipped`). `succeeded` sale con 0 y `sessionId`; el resto sale con 1 y el
 error de la ejecución; el timeout sale con 3.
 
+### `thread-notes`
+
+Gestiona las notas cortas fijadas de un hilo (decisiones/hechos del hilo,
+independientes de la memoria de un Bot) sobre las acciones
+`sessions.notes.list/add/update/delete`:
+
+- `list <session>`: devuelve `{ok, sessionId, notes}` e imprime una línea por
+  nota con su id y texto.
+- `add <session> <text>`: añade una nota (dedupe por texto normalizado, 1–500
+  caracteres, máximo 50 por hilo, secretos redactados) y devuelve
+  `{ok, sessionId, note, notes}`.
+- `update <session> <note-id> <text>`: cambia el texto de una nota por id.
+- `delete <session> <note-id>`: elimina una nota y devuelve
+  `{ok, sessionId, deleted:true, id, notes}`.
+
+`<session>` acepta id numérico o UUID guardado. También se admiten flags
+`--session`, `--id` y `--text` (por ejemplo
+`native-code thread-notes update --session 7 --id tnote-1 --text "..."`). Los
+hilos de Bot se rechazan igual que en las demás tools de hilos: su memoria es
+`memory.*`.
+
 ## Salida JSON estable
 
 Con `--json`, stdout contiene **un único objeto JSON** por ejecución, tanto en
@@ -164,10 +189,12 @@ Ejemplos:
 - `crates/native-code-core/src/headless_cli.rs`: parseo de argumentos, `--`,
   timeouts, códigos 0/1/2/3/4, JSON estable, `run` de hilo y Bot con `--wait`,
   `status`, `stop`, `wait` con `events.wait` y timeout, `export` paginado con
-  mensajes largos y ficheros Markdown/JSON temporales, y `automations run` con
-  espera, fallo y timeout, todo con un cliente mock en memoria.
+  mensajes largos y ficheros Markdown/JSON temporales, `automations run` con
+  espera, fallo y timeout y `thread-notes` (`list`/`add`/`update`/`delete`)
+  con flags y posicionales, todo con un cliente mock en memoria.
 - `crates/native-code-core/src/external_bridge/tests.rs`: validación de
-  `automations.read` / `automations.run` (id obligatorio, sin campos extra).
+  `automations.read` / `automations.run` (id obligatorio, sin campos extra) y
+  de `sessions.notes.*` / tools `thread_notes_list`/`thread_notes_add`.
 - `crates/native-code-gpui/src/shell/external_commands/tests.rs`: dispatch real
   de `automations.read`/`automations.run` en la app (id ausente rechazado antes
   de mutar, id inexistente devuelve «Automation not found») y `busy` en

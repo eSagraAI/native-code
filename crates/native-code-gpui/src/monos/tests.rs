@@ -6189,3 +6189,101 @@ fn bot_chat_renders_the_pending_agent_interaction_card_above_its_composer(cx: &m
         native_code_core::interact::ask_service().resolve_request(&request.id, AskDecision::Cancel);
     let _ = worker.join();
 }
+
+#[gpui::test]
+fn memory_history_lists_revisions_and_reverts_with_confirmation(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        cx.set_prompt_builder(crate::modal::prompt_builder);
+    });
+    let first = call(
+        &s,
+        "hist-add-1",
+        "memory.add",
+        json!({"fact": "Keep the memory history"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(first["added"], true);
+    let second = call(
+        &s,
+        "hist-add-2",
+        "memory.add",
+        json!({"fact": "Second fact to undo"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(second["added"], true);
+    s.window
+        .update(cx, |_, _, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.settings = Some(SettingsSection::Memory);
+                m.memory_tab = super::memory_ui::MemoryTab::History;
+                cx.notify();
+            })
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-memory-history").is_some());
+    assert!(visual.debug_bounds("mono-memory-revision-0").is_some());
+    assert!(visual.debug_bounds("mono-memory-diff-added-0").is_some());
+    assert!(visual.debug_bounds("mono-memory-tab-facts").is_some());
+    s.manager.read_with(visual, |m, _| {
+        assert_eq!(m.memory_history.len(), 2);
+        assert_eq!(
+            m.memory_history[0].action,
+            mono::memory::RevisionAction::Add
+        );
+    });
+    // Switching to Facts and back keeps both tabs reachable.
+    let facts = visual.debug_bounds("mono-memory-tab-facts").unwrap();
+    visual.simulate_click(facts.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-memory-facts").is_some());
+    let history_tab = visual.debug_bounds("mono-memory-tab-history").unwrap();
+    visual.simulate_click(history_tab.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-memory-history").is_some());
+    // Revert the newest add (Second fact to undo) after confirming the modal.
+    let revert = visual.debug_bounds("mono-memory-revert-0").unwrap();
+    visual.simulate_click(revert.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual.simulate_keystrokes("enter");
+    for _ in 0..60 {
+        cx.run_until_parked();
+        let done = s.manager.read_with(visual, |m, _| {
+            m.memory_history
+                .first()
+                .is_some_and(|revision| revision.action == mono::memory::RevisionAction::Revert)
+        });
+        if done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    visual.refresh().unwrap();
+    let text = mono::files::read(&s.root, &s.id, None, "MEMORY.md")
+        .unwrap()
+        .text
+        .unwrap();
+    assert!(text.contains("Keep the memory history"));
+    assert!(!text.contains("Second fact to undo"));
+    s.manager.read_with(visual, |m, _| {
+        let revert = &m.memory_history[0];
+        assert_eq!(revert.action, mono::memory::RevisionAction::Revert);
+        assert_eq!(revert.origin, mono::memory::Origin::User);
+        assert!(revert.reverted_from.is_some());
+        assert!(!revert.removed.is_empty());
+    });
+    assert!(visual.debug_bounds("mono-memory-revision-0").is_some());
+}

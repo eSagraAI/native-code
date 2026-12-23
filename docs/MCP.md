@@ -251,6 +251,8 @@ Salidas compactas en JSON (contenido `text`). Los errores llegan como
 | `threads_stop` | `{sessionId, requestId?}` | Detiene el turno en curso. |
 | `threads_archive` | `{sessionId, requestId?}` | Archiva (detiene el turno antes). |
 | `threads_delete` | `{sessionId, requestId?}` | Borra el hilo y sus datos. Irreversible. |
+| `thread_notes_list` | `{sessionId}` | Lista las notas cortas fijadas del hilo (`sessions.notes.list`): decisiones/hechos por sesión, independientes de la memoria del Bot. |
+| `thread_notes_add` | `{sessionId, text, requestId?}` | Añade una nota al hilo (`sessions.notes.add`): 1–500 caracteres, dedupe normalizado, máximo 50 notas; secretos redactados y tags de contexto neutralizados. |
 
 Los chats de los Bots **no** son hilos: las tools de hilos los rechazan con un
 error que apunta a las tools `bots_*`.
@@ -272,6 +274,11 @@ error que apunta a las tools `bots_*`.
 
 ## Límites y comportamiento
 
+- Las notas por hilo se guardan por sesión (`thread-notes:<sessionId>`), se
+  borran con el hilo y viajan como bloque compacto `<thread_notes>` en cada
+  turno del hilo. `sessions.notes.update/delete` están disponibles por la app
+  CLI (`native-code app`) y el CLI headless `native-code thread-notes`; el
+  servidor MCP expone list/add para agentes.
 - `threads_read`/`bots_chat` devuelven hasta 3 exchanges por página
   (`maxChars` 200–6000 por mensaje, por defecto 1200); los mensajes largos se
   siguen con `charOffset`.

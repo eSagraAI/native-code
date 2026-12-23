@@ -427,6 +427,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         }
         "sessions.send" => "sessionId prompt",
         "sessions.stop" | "sessions.archive" | "sessions.delete" => "sessionId",
+        "sessions.notes.list" => "sessionId",
+        "sessions.notes.add" => "sessionId text",
+        "sessions.notes.update" => "sessionId id text",
+        "sessions.notes.delete" => "sessionId id",
         "worktrees.list" => "project",
         "bots.list" => "includeArchived",
         "bots.read" | "bots.archive" | "bots.restore" => "id",
@@ -499,6 +503,18 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             && value.as_str().is_none_or(|s| s.trim().is_empty())
         {
             return Err("id must be an Automation ID string".into());
+        }
+        if action.starts_with("sessions.notes.")
+            && key == "id"
+            && value.as_str().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err("id must be a thread note ID string".into());
+        }
+        if matches!(action, "sessions.notes.add" | "sessions.notes.update")
+            && key == "text"
+            && value.as_str().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err("text must contain 1–500 characters".into());
         }
         if key == "cardId" && value.as_str().is_none_or(|s| s.trim().is_empty()) {
             return Err("cardId must be a card ID string".into());
@@ -725,7 +741,7 @@ impl AppAccess for McpClient {
     }
 }
 
-const INSTRUCTIONS: &str = "Native Code external access. Threads are the user's conversations; Bots are persistent Monos. Use projects_list to find project paths, threads_create to start a thread (draft:true saves an unsent draft), threads_read to page a transcript (pass nextBefore as before, nextCharOffset as charOffset), bots_send to message a Bot and bots_chat to read its conversation. Mutating tools accept an optional requestId: retry an uncertain mutation with the same requestId and identical arguments. threads_create with notifyOnComplete:true emits a notifications/message when the thread's turn settles. Never print credentials; the app never returns them.";
+const INSTRUCTIONS: &str = "Native Code external access. Threads are the user's conversations; Bots are persistent Monos. Use projects_list to find project paths, threads_create to start a thread (draft:true saves an unsent draft), threads_read to page a transcript (pass nextBefore as before, nextCharOffset as charOffset), thread_notes_list/thread_notes_add for short user-fixed facts or decisions of one thread (independent of Bot memory), bots_send to message a Bot and bots_chat to read its conversation. Mutating tools accept an optional requestId: retry an uncertain mutation with the same requestId and identical arguments. threads_create with notifyOnComplete:true emits a notifications/message when the thread's turn settles. Never print credentials; the app never returns them.";
 
 fn schema(properties: Map<String, Value>, required: &[&str]) -> Value {
     let mut value = json!({"type":"object","properties":Value::Object(properties),"additionalProperties":false});
@@ -866,6 +882,27 @@ fn tool_definitions() -> Vec<Value> {
         };
         add(name, description, properties, required);
     }
+    let mut properties = Map::new();
+    properties.insert("sessionId".into(), session_id());
+    add(
+        "thread_notes_list",
+        "List the short user-fixed notes (decisions and facts) of one thread. They are independent of a Bot's memory and travel as context when the thread runs.",
+        properties,
+        &["sessionId"],
+    );
+    let mut properties = Map::new();
+    properties.insert("sessionId".into(), session_id());
+    properties.insert(
+        "text".into(),
+        json!({"type":"string","maxLength":500,"description":"1–500 characters; secrets are redacted and context tags neutralized"}),
+    );
+    request_id_property(&mut properties);
+    add(
+        "thread_notes_add",
+        "Add a short fixed note to one thread (idempotent for the same normalized text; max 50 notes). Independent of Bot memory.",
+        properties,
+        &["sessionId", "text"],
+    );
     let mut properties = Map::new();
     properties.insert("project".into(), json!({"type":"string"}));
     add(
@@ -1086,6 +1123,8 @@ fn tool_action(name: &str, arguments: &Value) -> Result<(String, Value, bool), S
         "threads_stop" => "sessions.stop",
         "threads_archive" => "sessions.archive",
         "threads_delete" => "sessions.delete",
+        "thread_notes_list" => "sessions.notes.list",
+        "thread_notes_add" => "sessions.notes.add",
         "worktrees_list" => "worktrees.list",
         "bots_list" => "bots.list",
         "bots_read" => "bots.read",

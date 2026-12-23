@@ -10,6 +10,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "sessions.send" => "sessionId prompt project notifyOnComplete",
         "sessions.draft" => "sessionId prompt project",
         "sessions.stop" | "sessions.archive" | "sessions.delete" => "sessionId project",
+        "sessions.notes.list" => "sessionId project",
+        "sessions.notes.add" => "sessionId text project",
+        "sessions.notes.update" => "sessionId id text project",
+        "sessions.notes.delete" => "sessionId id project",
         "worktrees.create" => "branch base existing project",
         "folders.move" => "sessionId folderId newFolderName project",
         "notes.list" => "limit offset",
@@ -32,6 +36,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "memory.remove" => "find topic",
         "memory.pin" => "find topic pin",
         "memory.fit" => "topic",
+        "memory.history" => "topic limit",
+        "memory.show_revision" | "memory.diff" | "memory.revert" => "id",
         "habits.add" => "name instructions schedule",
         "habits.update" => "id name instructions schedule enabled",
         "habits.run" | "habits.remove" => "id",
@@ -545,6 +551,25 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         if input.get("id").is_some_and(|v| v.as_str().is_none()) {
             return Err("id must be a to-do ID".into());
         }
+    }
+    if action.starts_with("sessions.notes.") && input.get("sessionId").is_none() {
+        return Err(format!("{action} needs sessionId"));
+    }
+    if matches!(
+        action,
+        "memory.show_revision"
+            | "memory.diff"
+            | "memory.revert"
+            | "sessions.notes.update"
+            | "sessions.notes.delete"
+    ) && input.get("id").is_none()
+    {
+        return Err(format!("{action} needs id"));
+    }
+    if matches!(action, "sessions.notes.add" | "sessions.notes.update")
+        && input.get("text").is_none()
+    {
+        return Err(format!("{action} needs text"));
     }
     Ok(())
 }
