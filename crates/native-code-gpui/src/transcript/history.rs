@@ -72,6 +72,7 @@ impl TranscriptView {
         }
         self.prepared_parsers = history.parsers;
         self.patch(0, history.rows, cx);
+        self.settle_pending_jump(cx);
     }
 
     /// Where turns above the loaded rows come from. A paged Mono loads only
@@ -153,6 +154,7 @@ impl TranscriptView {
                 if let Some((row, query)) = this.history_search.take() {
                     this.reveal_search(row, &query, cx);
                 }
+                this.settle_pending_jump(cx);
             });
         })
         .detach();
@@ -160,7 +162,7 @@ impl TranscriptView {
     }
 
     /// Read the turns above the loaded rows from the store, off the main thread.
-    fn load_older_page(&mut self, all: bool, cx: &mut Context<Self>) {
+    pub(super) fn load_older_page(&mut self, all: bool, cx: &mut Context<Self>) {
         let (Some(before), Some(pager)) = (self.history_before, self.history_pager.clone()) else {
             return;
         };
@@ -190,6 +192,7 @@ impl TranscriptView {
                     if let Some((row, query)) = search {
                         this.reveal_saved_search(row, &query, cx);
                     }
+                    this.settle_pending_jump(cx);
                 }
             });
         })
@@ -259,6 +262,7 @@ impl TranscriptView {
         map(&mut self.prepared_parsers, f);
         map(&mut self.entrances, f);
         map(&mut self.reactions, f);
+        map(&mut self.reaction_anchors, f);
         map(&mut self.todo_feedback, f);
         map(&mut self.phases, f);
         map(&mut self.phase_scrolls, f);
@@ -336,6 +340,9 @@ impl TranscriptView {
         self.mono_groups.get_mut().clear();
         self.active_provider_turn_id = None;
         self.search_match = None;
+        self.pending_jump = None;
+        self.highlighted_message = None;
+        self.reaction_anchors.clear();
         self.anchor_turn = None;
         self.prompt_rise = None;
         self.prompt_rise_pending = false;
@@ -418,6 +425,9 @@ impl TranscriptView {
         self.history_requested = false;
         self.history_search = None;
         self.prepared_parsers = HashMap::new();
+        self.reaction_anchors.clear();
+        self.pending_jump = None;
+        self.highlighted_message = None;
         self.mono_groups = Default::default();
         self.attachment_images = HashMap::new();
         self.visuals = HashMap::new();

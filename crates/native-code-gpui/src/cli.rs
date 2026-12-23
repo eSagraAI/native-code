@@ -17,7 +17,7 @@ pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Opti
         "interact-mcp" => mcp(native_code_core::interact::mcp_stdio),
         "app-mcp" => mcp(native_code_core::mono::bridge::mcp_stdio),
         "mcp" => status(native_code_core::external_bridge::mcp_main(rest)),
-        "run" | "wait" | "status" | "stop" | "export" | "automations" => {
+        "run" | "wait" | "status" | "stop" | "export" | "automations" | "thread-notes" => {
             native_code_core::headless_cli::cli_main(command, rest)
         }
         "browser-mcp" => mcp(native_code_core::browser_bridge::mcp_stdio),
@@ -242,6 +242,12 @@ mod tests {
         );
         assert_eq!(
             run_bridge(&["automations".into()], || panic!(
+                "sandbox root must not be read"
+            )),
+            Some(0)
+        );
+        assert_eq!(
+            run_bridge(&["thread-notes".into(), "--help".into()], || panic!(
                 "sandbox root must not be read"
             )),
             Some(0)

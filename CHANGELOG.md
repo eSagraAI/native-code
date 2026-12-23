@@ -7,6 +7,87 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Memoria de Bots: revisiones inmutables, historial, diff y revert (P2-5)
+  (2026-12-23)** (`crates/native-code-core/src/mono/memory/revisions.rs`,
+  `crates/native-code-core/src/mono/memory.rs`,
+  `crates/native-code-core/src/mono/{api,bridge}.rs`,
+  `crates/native-code-gpui/src/monos/{host,memory_ui,mod}.rs`,
+  `docs/{BOTS,USAGE,ARCHITECTURE,CLI,VERIFICATION}.md`):
+  - Cada escritura de memoria (`memory.add/replace/remove/pin/fit`, cambios de
+    tema y `memory.revert`) registra una revisión inmutable en
+    `<datos>/monos/<id>/memory/revisions.sqlite3` con id, timestamp, acción,
+    origen (`agent`/`user`/`api`), tema/archivo, entrada afectada, snapshots
+    previos y posteriores y sus hashes. Rotación acotada a las 200 revisiones
+    más recientes, sin tocar nunca los archivos vivos.
+  - APIs `memory.history {topic?,limit?}` (fecha, acción, origen, entrada y
+    diff simple `added`/`removed`), `memory.show_revision {id}` (snapshots
+    completos), `memory.diff {id}` y `memory.revert {id}` (restaura el snapshot
+    previo de forma atómica, registra una revisión `revert` con
+    `reverted_from` y es idempotente si el archivo ya está restaurado).
+  - Escrituras serializadas con lock de proceso y reintentos hash-check; un
+    revert concurrente con una escritura no corrompe el archivo ni el journal.
+  - UI del panel Memoria del Bot con pestañas **Facts**/**History**; el
+    historial muestra fecha, acción, origen, archivo, entrada y diff simple con
+    botón **Revert** y confirmación modal. Las ediciones de la UI registran
+    origen `user` y los usos del agente `agent`.
+  - Tests core de revisiones, revert/idempotencia, rotación a 200 y
+    concurrencia básica; test GPUI de historial + revert con confirmación.
+- **Notas por hilo independientes de la memoria del Bot (P2-5)
+  (2026-12-23)** (`crates/native-code-core/src/thread_notes.rs`,
+  `crates/native-code-core/src/store/thread_notes.rs`,
+  `crates/native-code-core/src/{app_access,external_bridge,headless_cli}.rs`,
+  `crates/native-code-gpui/src/{shell/app_commands.rs,shell/external_commands.rs,conversation/thread_notes.rs,conversation.rs,runtime.rs,monos/host.rs,monos/bridge.rs}`,
+  `docs/{BOTS,USAGE,MCP,CLI,ARCHITECTURE}.md`):
+  - Acciones `sessions.notes.list/add/update/delete {sessionId, ...}` con
+    límites (1–500 caracteres, máximo 50 notas, dedupe normalizado), secretos
+    redactados y tags de contexto neutralizados; persistidas por sesión en
+    `thread-notes:<sessionId>` y limpiadas al borrar el hilo.
+  - Tool MCP `thread_notes_list`/`thread_notes_add`, CLI headless
+    `native-code thread-notes list|add|update|delete` con `--json`/`--grant`, y
+    soporte en la app CLI/Operator.
+  - Panel monocromo plegable **Thread notes** sobre el composer del chat con
+    lista, añadir, editar y eliminar; las notas viajan como bloque compacto
+    `<thread_notes>` al ejecutar o retomar el hilo.
+  - Tests core de CRUD/aislamiento por sesión/límites/contexto y test GPUI del
+    panel de notas (alta, edición y borrado).
+- **Acciones sociales y de conversación en el chat (P2-6)**
+  (`crates/native-code-core/src/transcript/{annotations,export}.rs`,
+  `crates/native-code-core/src/store/chat.rs`,
+  `crates/native-code-gpui/src/transcript/chat_actions.rs`,
+  `crates/native-code-gpui/src/transcript.rs`,
+  `crates/native-code-gpui/src/conversation.rs`,
+  `crates/native-code-gpui/src/conversation/mono.rs`,
+  `crates/native-code-gpui/src/shell.rs`,
+  `crates/native-code-gpui/src/shell/quick_open.rs`,
+  `crates/native-code-gpui/src/quick_open.rs`,
+  `docs/{ARCHITECTURE,VERIFICATION}.md`):
+  - **Reacciones**: paleta corta (`👍 ❤️ 😄 🎉 👀 ✅`) en mensajes de usuario y
+    asistente/Bot; persistencia por mensaje y autor (`ChatMeta`/`Reaction` en
+    `chat-meta:<sesión>`), chips monocromos bajo la burbuja con contador,
+    toggle, hover/foco visible, activador `smile` y acciones en el menú
+    contextual del mensaje.
+  - **Fijar**: pin/desfijar persistente con indicador «Pinned» en el mensaje,
+    botón en las acciones del mensaje y barra superior de mensajes fijados que
+    salta al mensaje y lo resalta temporalmente (expandiendo páginas antiguas
+    si hace falta).
+  - **Exportar**: Markdown y JSON desde el menú del hilo (`Thread tools`) y
+    command palette, con diálogo nativo de guardado; incluye harness, modelo,
+    fechas ISO/epoch, cwd, adjuntos referenciados por ruta, reacciones por
+    autor, fijados y origen de rama. También «Copy as Markdown/JSON» al
+    portapapeles. El export se construye desde el transcript persistido
+    completo y omite payloads de herramientas.
+  - **Ramificar**: «Branch conversation from here» en el menú contextual del
+    mensaje crea un hilo nuevo en el mismo proyecto y harness/modelo, con
+    ajustes saneados y nueva sesión de proveedor (`provider_id` vacío),
+    transcript sembrado con las filas hasta el mensaje + aviso estructurado
+    `branch-origin`, título `(branch) …` sin prefijos duplicados, origen
+    persistido (`branch-origin:<sesión>`) y anotaciones copiadas/desplazadas.
+    Las tools copiadas son contexto histórico y no se reejecutan; en chats de
+    Bot el hilo nuevo recibe el transcript/contexto como hilo normal. El Shell
+    abre la rama y `Monos` reenvía el evento cuando nace desde un chat de Bot.
+
 ## [0.6.0] - 2026-12-23
 
 ### Añadido

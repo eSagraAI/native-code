@@ -213,6 +213,32 @@ fn validate_whitelists_fields_and_types() {
     .is_err());
     assert!(validate("sessions.send", &json!({"sessionId":"abc","prompt":"hi"})).is_ok());
     assert!(validate("sessions.stop", &json!({"sessionId":7,"force":true})).is_err());
+    assert!(validate("sessions.notes.list", &json!({"sessionId":7})).is_ok());
+    assert!(validate("sessions.notes.list", &json!({"sessionId":"thread-uuid"})).is_ok());
+    assert!(validate("sessions.notes.list", &json!({"sessionId":7,"extra":true})).is_err());
+    assert!(validate(
+        "sessions.notes.add",
+        &json!({"sessionId":7,"text":"Keep the API stable"})
+    )
+    .is_ok());
+    assert!(validate("sessions.notes.add", &json!({"sessionId":7,"text":""})).is_err());
+    assert!(validate("sessions.notes.add", &json!({"sessionId":7,"text":7})).is_err());
+    assert!(validate(
+        "sessions.notes.update",
+        &json!({"sessionId":7,"id":"tnote-1","text":"Updated"})
+    )
+    .is_ok());
+    assert!(validate(
+        "sessions.notes.update",
+        &json!({"sessionId":7,"id":"","text":"Updated"})
+    )
+    .is_err());
+    assert!(validate(
+        "sessions.notes.delete",
+        &json!({"sessionId":7,"id":"tnote-1"})
+    )
+    .is_ok());
+    assert!(validate("sessions.notes.delete", &json!({"sessionId":7})).is_err());
     assert!(validate("bots.list", &json!({})).is_ok());
     assert!(validate("bots.read", &json!({"id":"mono-1"})).is_ok());
     assert!(validate("bots.read", &json!({"id":7})).is_err());
@@ -281,6 +307,20 @@ fn tool_action_maps_tools_to_app_actions() {
         tool_action("projects_list", &json!({})).unwrap().0,
         "projects.list"
     );
+    assert_eq!(
+        tool_action("thread_notes_list", &json!({"sessionId":7}))
+            .unwrap()
+            .0,
+        "sessions.notes.list"
+    );
+    let (action, input, watch) = tool_action(
+        "thread_notes_add",
+        &json!({"sessionId":7,"text":"Keep it","requestId":"r-2"}),
+    )
+    .unwrap();
+    assert_eq!(action, "sessions.notes.add");
+    assert_eq!(input, json!({"sessionId":7,"text":"Keep it"}));
+    assert!(!watch);
     assert!(tool_action("nope", &json!({})).is_err());
 }
 
@@ -340,10 +380,16 @@ fn mcp_protocol_serves_initialize_tools_and_calls() {
         .reply(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
         .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 25);
+    assert_eq!(tools.len(), 27);
     assert!(tools
         .iter()
         .any(|tool| tool["name"].as_str() == Some("bots_categories_reorder")));
+    assert!(tools
+        .iter()
+        .any(|tool| tool["name"].as_str() == Some("thread_notes_list")));
+    assert!(tools
+        .iter()
+        .any(|tool| tool["name"].as_str() == Some("thread_notes_add")));
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert!(

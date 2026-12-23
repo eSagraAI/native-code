@@ -70,7 +70,25 @@ impl Shell {
                                         _ => "orchestrator",
                                     },
                                     cx,
-                                )
+                                );
+                            });
+                        }
+                    }
+                    Command::ExportMarkdown | Command::ExportJson | Command::CopyMarkdown => {
+                        if let Some(view) = this.active_conversation(cx) {
+                            view.update(cx, |view, cx| match command {
+                                Command::ExportMarkdown => view.export_conversation(
+                                    crate::conversation::ExportFormat::Markdown,
+                                    cx,
+                                ),
+                                Command::ExportJson => view.export_conversation(
+                                    crate::conversation::ExportFormat::Json,
+                                    cx,
+                                ),
+                                _ => view.copy_conversation(
+                                    crate::conversation::ExportFormat::Markdown,
+                                    cx,
+                                ),
                             });
                         }
                     }
@@ -85,6 +103,15 @@ impl Shell {
             _events: events,
         });
         cx.notify();
+    }
+    fn active_conversation(&self, cx: &App) -> Option<Entity<Conversation>> {
+        if self.mono_active(cx) {
+            self.monos.as_ref().and_then(|monos| monos.read(cx).chat())
+        } else {
+            self.workspace
+                .active
+                .and_then(|id| self.sessions.get(&id).cloned())
+        }
     }
     pub(super) fn quick_open_modal(
         &self,

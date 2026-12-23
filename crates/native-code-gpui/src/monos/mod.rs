@@ -31,7 +31,7 @@ mod template;
 mod tests;
 mod work;
 use crate::{
-    conversation::{Conversation, MonoSubmitted, SessionChanged},
+    conversation::{BranchCreated, Conversation, MonoSubmitted, SessionChanged},
     input::{self, Input},
     popover::{Anchor, AnchorSlot, Menu, MenuEvent, menu_popover, popover},
     runtime::{Database, locked},
@@ -130,6 +130,11 @@ pub(crate) struct Monos {
     memory_edit: Option<String>,
     memory_adding: bool,
     memory_pending: HashSet<String>,
+    memory_tab: memory_ui::MemoryTab,
+    memory_history: Vec<mono::memory::Revision>,
+    memory_history_total: usize,
+    memory_history_loading: bool,
+    memory_reverting: HashSet<String>,
     field_blurs: HashSet<gpui::EntityId>,
     file_versions: HashMap<String, (String, String)>,
     saving_files: HashSet<String>,
@@ -508,6 +513,11 @@ impl Monos {
             memory_edit: None,
             memory_adding: false,
             memory_pending: HashSet::new(),
+            memory_tab: memory_ui::MemoryTab::Facts,
+            memory_history: Vec::new(),
+            memory_history_total: 0,
+            memory_history_loading: false,
+            memory_reverting: HashSet::new(),
             field_blurs: HashSet::new(),
             file_versions: HashMap::new(),
             saving_files: HashSet::new(),
@@ -1108,6 +1118,16 @@ impl Monos {
                         this.chat_changed(&source, cx);
                     },
                 ));
+                this.observations.push(cx.subscribe(
+                    &view,
+                    |this, _, event: &BranchCreated, cx| {
+                        let event = event.clone();
+                        let owner = this.owner.clone();
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |shell, cx| shell.branch_created(event, cx));
+                        });
+                    },
+                ));
                 let source = id.clone();
                 this.observations.push(cx.subscribe(
                     &view,
@@ -1483,6 +1503,11 @@ impl Monos {
             self.habits.clear();
             self.memory_adding = false;
             self.memory_edit = None;
+            self.memory_tab = memory_ui::MemoryTab::Facts;
+            self.memory_history.clear();
+            self.memory_history_total = 0;
+            self.memory_history_loading = false;
+            self.memory_reverting.clear();
             self.settings = None;
             self.profile = None;
             self.profile_restore = None;
@@ -1642,19 +1667,22 @@ impl Monos {
         let root = self.root.clone();
         let id = id.to_string();
         let work = cx.background_executor().spawn(async move {
-            Ok::<_, String>((
-                mono::load_files(&root, &mono)?,
-                habits::load(&root, &mono.id)?,
-            ))
+            let files = mono::load_files(&root, &mono)?;
+            let habits = habits::load(&root, &mono.id)?;
+            let history = mono::memory::history(&root, &mono.id, None, 50).unwrap_or_default();
+            Ok::<_, String>((files, habits, history))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 if this.active.as_deref() == Some(&id) && this.file_load_revision == revision {
                     match result {
-                        Ok((files, habits)) => {
+                        Ok((files, habits, history)) => {
                             this.files = Some(files);
                             this.habits = habits;
+                            this.memory_history = history.revisions;
+                            this.memory_history_total = history.total;
+                            this.memory_history_loading = false;
                         }
                         Err(error) => this.error = Some(error),
                     }

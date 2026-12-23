@@ -16,6 +16,104 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-23**.
 
+## Memoria de Bots con revisiones/revert y notas por hilo (P2-5) (2026-12-23)
+
+Rama `nc/native-860668815117602-1798053179314` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-860668815117602-1798053179314`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de core (`native-code-core --lib`, `--test-threads=1`):
+  - `mono::tests_memory::`: **12/12** (revisiones con acción/origen/diff y
+    `show_revision`, revert/idempotencia y reversión de temas, rotación a 200
+    conservando el estado vivo, y concurrencia básica de escrituras y
+    reversiones sin corrupción).
+  - `thread_notes`: **7/7** (CRUD de notas por sesión en store nativo y
+    compartido, limpieza al borrar el hilo, límites 1–500/50, dedupe,
+    redacción de secretos, neutralización de tags, contexto compacto,
+    `sessions.notes.*` de `app_access` y CLI headless).
+  - `external_bridge::tests`: **11/11** (validación de `sessions.notes.*` y
+    mapping `thread_notes_list`/`thread_notes_add`, 27 tools MCP).
+  - `headless_cli::tests::thread_notes`: **1/1**.
+  - `mono::api::tests::validates_memory`: **1/1**.
+  - `app_access::tests::thread_notes`: **1/1**.
+- Tests dirigidos de GPUI (`native-code-gpui --bin native-code --profile
+  native-dev -- <filtro> --test-threads=1`):
+  - `monos::tests::memory_history_lists_revisions_and_reverts_with_confirmation`:
+    **1/1** (pestañas Facts/History, diff visible, confirmación modal y revert
+    que actualiza `MEMORY.md` y registra la revisión `revert`).
+  - `conversation::thread_notes::tests::thread_notes_panel_adds_edits_and_deletes_notes`:
+    **1/1** (panel plegable, alta con Enter, edición y borrado).
+  - Regresión relacionada: `monos::tests::memory_actions_carry_metadata_pin_fit_and_ranked_search`
+    **1/1**, `monos::tests::memory_editor_saves_with_enter_and_stays_open_for_the_next_fact`
+    **1/1**, `shell::external_commands::tests` **7/7** y
+    `shell::app_commands::tests` **12/12**.
+## Acciones sociales y de conversación en el chat (P2-6) (2026-12-23)
+
+Rama `nc/native-138354166778404-1798053182029` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-138354166778404-1798053182029`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+  **OK**.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  **OK** (solo el aviso externo de `imap-proto` sobre futuras versiones de
+  Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: **OK**, sin avisos.
+- Tests dirigidos de core (`native-code-core --lib`):
+  - `store::chat::tests::`: **4/4** (persistencia de reacciones/fijados y
+    autores, reopen del store desktop en fichero, export Markdown/JSON con
+    modelo/fechas/adjuntos/anotaciones, y rama con prefijo `(branch)`,
+    ajustes saneados, `provider_id` nuevo, origen y anotaciones desplazadas).
+  - `transcript::annotations::tests::`: **4/4** (toggle por autor, pins,
+    `prefix(through, offset)`, títulos de rama sin prefijos duplicados y
+    serde por defecto).
+  - `transcript::export::tests::`: **1/1** (Markdown y JSON con modelo,
+    fechas ISO, adjuntos por ruta, reacciones, fijados y sin payload de tool).
+- Tests dirigidos de GPUI (`native-code-gpui --bin native-code`):
+  - `conversation::menu_tests::`: **23/23**; incluyen
+    `message_reactions_and_pins_toggle_visibly_and_persist` (chips, paleta,
+    pin, barra de fijados, salto resaltado y persistencia en el store),
+    `conversation_export_menu_copies_markdown_and_writes_json_and_markdown`
+    (portapapeles, diálogo nativo simulado y ficheros Markdown/JSON) y
+    `message_context_menu_branches_from_the_selected_message` (clic derecho,
+    acción de menú, rama con título `(branch)`, origen y ajustes).
+  - `quick_open::tests::` + `shell::quick_open::tests::`: **3/3**, incluida la
+    presencia de las entradas de export/copia en la command palette.
+- `node scripts/check-repo.mjs`: **OK** (6/6).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Limitaciones de verificación.**
+- No se ejecutó prueba manual de la ventana ni un turno real con proveedor
+  para observar el bloque `<thread_notes>` en el prompt: la inyección en
+  `runtime.rs` se verificó por compilación y el formateo/presupuesto del bloque
+  con tests unitarios de `thread_notes::context`.
+- El servidor MCP externo y el CLI headless se verificaron con mocks/loopback
+  en tests; no se hizo una prueba E2E contra una app real abierta.
+- Solo Windows 11 x64; no se ejecutaron pruebas en macOS ni Linux.
+- No se ejecutó la suite Rust completa; se ejecutaron `check`/`clippy`
+  `--all-targets` y los tests dirigidos de core/GPUI anteriores.
+- La UI se verificó con tests GPUI sobre el árbol renderizado y selectores
+  `debug_selector`, sin captura manual interactiva de la ventana.
+- Ramificar conversaciones remotas se rechaza explícitamente (`remote://`).
+  En chats de Bot la rama es un hilo normal en el mismo proyecto con el
+  transcript/contexto sembrado y sin outbox/efectos del Bot; el export
+  incluye solo prosa usuario/asistente y adjuntos, omitiendo payloads de
+  tools.
+
 ## Motores personalizados ACP/OpenAI-compatible y detección local (2026-12-23)
 
 Rama `nc/native-8128971126136201-1798042863449` sobre `dev` (`98f78bb`),

@@ -383,6 +383,82 @@ fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
 }
 
 #[test]
+fn thread_notes_action_manages_per_thread_notes_independently() {
+    for shared in [false, true] {
+        let store = if shared {
+            Store::open_desktop(Path::new(":memory:")).unwrap()
+        } else {
+            Store::open(Path::new(":memory:")).unwrap()
+        };
+        let first = store.create("codex", "/project").unwrap();
+        let second = store.create("codex", "/project").unwrap();
+        assert!(
+            thread_notes_action(&store, first.id, "sessions.notes.list", &json!({})).unwrap()
+                ["notes"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let added = thread_notes_action(
+            &store,
+            first.id,
+            "sessions.notes.add",
+            &json!({"text": "Keep the public API stable"}),
+        )
+        .unwrap();
+        let note_id = added["note"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(added["notes"].as_array().unwrap().len(), 1);
+        // Add is idempotent for cosmetic duplicates.
+        let again = thread_notes_action(
+            &store,
+            first.id,
+            "sessions.notes.add",
+            &json!({"text": "keep the public API stable."}),
+        )
+        .unwrap();
+        assert_eq!(again["note"]["id"], note_id);
+        // Other sessions stay isolated.
+        assert!(
+            thread_notes_action(&store, second.id, "sessions.notes.list", &json!({})).unwrap()
+                ["notes"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let updated = thread_notes_action(
+            &store,
+            first.id,
+            "sessions.notes.update",
+            &json!({"id": note_id, "text": "Never write to main"}),
+        )
+        .unwrap();
+        assert_eq!(updated["note"]["text"], "Never write to main");
+        assert!(thread_notes_action(
+            &store,
+            first.id,
+            "sessions.notes.update",
+            &json!({"id": "missing", "text": "x"})
+        )
+        .is_err());
+        let deleted = thread_notes_action(
+            &store,
+            first.id,
+            "sessions.notes.delete",
+            &json!({"id": note_id}),
+        )
+        .unwrap();
+        assert_eq!(deleted["deleted"], true);
+        assert!(
+            thread_notes_action(&store, first.id, "sessions.notes.list", &json!({})).unwrap()
+                ["notes"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn operator_notes_support_desktop_ids_partial_updates_empty_bodies_and_pagination() {
     let store = Store::open_desktop(Path::new(":memory:")).unwrap();
     let caller = store.create("codex", "/project").unwrap();

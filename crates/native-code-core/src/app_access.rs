@@ -25,6 +25,10 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
             | "sessions.stop"
             | "sessions.archive"
             | "sessions.delete"
+            | "sessions.notes.list"
+            | "sessions.notes.add"
+            | "sessions.notes.update"
+            | "sessions.notes.delete"
             | "folders.list"
             | "folders.move"
             | "notes.list"
@@ -485,6 +489,61 @@ pub fn conversation_page(blocks: &[Value], input: &Value) -> Result<Value, Strin
         let text=crate::composer::consume_command(text,"operator").unwrap_or(text);
         json!({"turnId":user["id"],"user":capped(text,max,offset),"assistant":answers.last().map(|b|capped(b["text"].as_str().unwrap_or(""),max,offset)),"earlierAssistantMessages":answers.len().saturating_sub(1)})
     }).collect::<Vec<_>>(),"nextBefore":if start>0 {selected.first().map(|(b,_)|b["id"].clone())}else{None}}))
+}
+
+/// Per-thread fixed notes (`sessions.notes.*`): CRUD scoped by the caller's
+/// already-resolved session. Text validation lives in `thread_notes`.
+pub fn thread_notes_action(
+    store: &Store,
+    session: i64,
+    action: &str,
+    input: &Value,
+) -> Result<Value, String> {
+    let id = || {
+        input
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "Provide a thread note id".to_string())
+    };
+    match action {
+        "sessions.notes.list" => Ok(json!({
+            "sessionId": session,
+            "notes": store.thread_notes(session)?,
+        })),
+        "sessions.notes.add" => {
+            let text = text(input, "text", 2000)?;
+            let note = store.add_thread_note(session, &text)?;
+            Ok(json!({
+                "sessionId": session,
+                "note": note,
+                "notes": store.thread_notes(session)?,
+            }))
+        }
+        "sessions.notes.update" => {
+            let id = id()?;
+            let text = text(input, "text", 2000)?;
+            let note = store.update_thread_note(session, &id, &text)?;
+            Ok(json!({
+                "sessionId": session,
+                "note": note,
+                "notes": store.thread_notes(session)?,
+            }))
+        }
+        "sessions.notes.delete" => {
+            let id = id()?;
+            let removed = store.delete_thread_note(session, &id)?;
+            Ok(json!({
+                "sessionId": session,
+                "deleted": true,
+                "id": removed.id,
+                "notes": store.thread_notes(session)?,
+            }))
+        }
+        _ => Err("Unknown thread notes action".into()),
+    }
 }
 
 /// Notes use their actual persisted string IDs, including desktop-created notes.
