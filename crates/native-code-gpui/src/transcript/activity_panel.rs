@@ -6,7 +6,7 @@
 use super::TranscriptView;
 use crate::theme::*;
 use gpui::{AnyElement, Context, Role, SharedString, div, prelude::*, px};
-use native_code_core::tool::{ToolCall, ToolState};
+use native_code_core::tool::{ImageStep, ToolCall, ToolState};
 use native_code_core::transcript::Row;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -148,6 +148,13 @@ impl TranscriptView {
         self.source[turn..end]
             .iter()
             .filter(|row| matches!(row.role.as_str(), "tool" | "reasoning"))
+            .filter(|row| {
+                row.role != "tool"
+                    || !serde_json::from_str::<ToolCall>(&row.text)
+                        .ok()
+                        .and_then(|call| call.image_step())
+                        .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit))
+            })
             .cloned()
             .collect()
     }

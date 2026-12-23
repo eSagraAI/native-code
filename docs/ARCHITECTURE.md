@@ -619,6 +619,46 @@
   completo, los tests con servidores mock TCP y los límites están en
   [`EMAIL.md`](EMAIL.md).
 
+## Generación de imágenes
+
+- `crates/native-code-core/src/image/` es el motor: `config.rs` (configuración
+  versionada `<datos>/images.json` con proveedor, modelo, override opcional de
+  endpoint, límites `1–10` por turno y `1–4` por llamada y solo una referencia
+  `vault:<entrada>`, rechazando claves literales), `providers.rs` (clientes HTTP
+  bloqueantes con `ureq` y timeouts para OpenAI Images `/images/generations` y
+  `/images/edits` multipart, OpenRouter `/chat/completions` con modalidad de
+  imagen y Google Gemini `generateContent`; respuestas acotadas y errores
+  accionables con la clave redactada), `service.rs` (`ImageService` global bajo
+  `<datos>`, resolución de la entrada del Vault por id o nombre único,
+  normalización PNG/JPEG/WebP con límites de 20 MiB, 8192 px y 40 MP, y guardado
+  atómico en `<datos>/generated/img-<hash>.<ext>` con nombre estable por
+  contenido), `tools.rs` (`generate_image`, `edit_image`; argumentos `prompt`,
+  `size`, `n`, fuentes `image`/`artifact`, contador atómico por turno y salida
+  JSON compacta con `id`, `path`, `url` local, MIME, dimensiones, proveedor,
+  modelo y tamaño) y `tool_spec.rs` (schemas y guía `image_docs`).
+- `crates/native-code-core/src/image_bridge.rs` expone por turno el servidor
+  MCP stdio `image-mcp` (`native_code_image`) y el CLI `native-code image …`
+  con el patrón de capability efímera (socket loopback, token SHA-256 por
+  sesión, tramas acotadas y presupuesto del turno); solo se inyecta cuando
+  `image::available()` (habilitado, con referencia de Vault y configuración
+  válida). `runtime.rs` lo arranca para hilos y Bots; `provider.rs`,
+  `provider/acp.rs` y `provider/perf_probes.rs` lo añaden a Claude, Codex y ACP,
+  y los transportes sin MCP reciben `cli_hint`. `tool/presentation.rs`
+  reconoce `generate_image`/`edit_image`/`image_docs` bajo cualquier prefijo
+  MCP y el CLI de respaldo `native-code image generate|edit`.
+- `crates/native-code-gpui/src/settings/pages/images.rs` añade **Settings →
+  Images** (sección `Images` del rail): habilitación, proveedor, modelo por
+  defecto, referencia de Vault, base URL opcional y límites; todo en el estilo
+  monocromo con labels y roles accesibles. El servicio global se inicializa en
+  `shell.rs` junto a vault/sandbox/email.
+- `crates/native-code-gpui/src/transcript/tools/image.rs` dibuja la tarjeta
+  premium de imagen en hilos y chats de Bot: estados loading/error/cancelled/ok,
+  imagen decodificada en segundo plano, chips de proveedor/modelo/tamaño,
+  duración, botones **Open** (visor nativo `ImageLightbox`) y **Download**
+  (diálogo nativo con copia y feedback). Las filas de imagen no se pliegan con
+  el trabajo del turno ni se ocultan en el panel de actividad del Bot. Detalle
+  completo, CLI, límites y pruebas en [`IMAGES.md`](IMAGES.md).
+
 ## Conectores (apps conectadas)
 
 - `crates/native-code-core/src/connectors/` es el motor: `catalog.rs` (catálogo

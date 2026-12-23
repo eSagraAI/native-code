@@ -308,6 +308,7 @@ pub(crate) struct SettingsView {
     disclosures: HashMap<&'static str, bool>,
     mobile: pages::MobileState,
     computer: pages::ComputerState,
+    images: pages::ImagesState,
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
     pub(super) webhooks: pages::WebhooksState,
@@ -469,6 +470,7 @@ impl SettingsView {
             disclosures: HashMap::new(),
             mobile: pages::MobileState::default(),
             computer: pages::ComputerState::default(),
+            images: pages::ImagesState::default(),
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
             webhooks: pages::WebhooksState::default(),
@@ -480,6 +482,7 @@ impl SettingsView {
         this.watch_mobile(cx);
         this.watch_connections(cx);
         this.watch_computer(cx);
+        this.watch_images(cx);
         this.watch_sandbox(cx);
         this.watch_vault(cx);
         this.watch_webhooks(cx);
@@ -561,6 +564,7 @@ impl SettingsView {
             self.management_generation += 1;
             self.leave_mobile(cx);
             self.leave_connections(cx);
+            self.leave_images(cx);
             self.leave_sandbox(cx);
             self.leave_vault(cx);
             self.leave_webhooks(cx);
@@ -570,6 +574,7 @@ impl SettingsView {
             self.watch_mobile(cx);
             self.watch_connections(cx);
             self.watch_computer(cx);
+            self.watch_images(cx);
             self.watch_sandbox(cx);
             self.watch_vault(cx);
             self.watch_webhooks(cx);

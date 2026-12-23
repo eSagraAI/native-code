@@ -72,6 +72,15 @@ Windows 11 x64.
 
 **Comprobaciones ejecutadas (worktree de la rama).**
 - `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+## Generación y edición de imágenes (P1-6) (2026-12-23)
+
+Rama `nc/native-7493218185263052-1798053174131` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-7493218185263052-1798053174131`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama, posteriores al último
+cambio de código).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
   **OK**.
 - `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
   native-code-core -p native-code-gpui --all-targets --profile native-dev`:
@@ -101,6 +110,38 @@ Windows 11 x64.
   - `quick_open::tests::` + `shell::quick_open::tests::`: **3/3**, incluida la
     presencia de las entradas de export/copia en la command palette.
 - `node scripts/check-repo.mjs`: **OK** (6/6).
+- Tests dirigidos de core (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev
+  --lib image -- --test-threads=1`): **33 passed, 0 failed**. Cubren:
+  - motor `image::tests` (8/8): configuración versionada y rechazo de claves
+    literales/límites fuera de rango, OpenAI Images generate (JSON/b64), OpenAI
+    Images edit (multipart `image` y `image[]`, `response_format` para
+    DALL-E), Gemini y OpenRouter generate/edit con `n` en bucle y pista de
+    proporción, artifacts de imagen y fuentes locales válidas/ inválidas,
+    límites por llamada y por turno con contador atómico, errores
+    401/429/500/JSON inválido/sin imagen con la clave redactada, normalización
+    BMP→PNG y límites de tamaño/dimensiones;
+  - bridge `image_bridge::tests` (5/5): capability loopback con token/sesión,
+    MCP `native_code_image` (initialize/list/call/docs/errores), entorno
+    efímero + configuración Codex/ACP + instrucciones y `cli_hint`, `docs` sin
+    capability, CLI con `--json`/flags y sin imprimir secretos;
+  - presentación `tool::presentation` (incluido
+    `image_tools_and_cli_fallback_read_as_image_steps_under_every_name`):
+    prefijos MCP, estados y CLI de respaldo.
+- Tests dirigidos de GPUI (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev
+  --bin native-code -- <filtro> -- --test-threads=1`):
+  - `settings::pages::images::tests`: **1/1**, formulario real de Settings →
+    Images con proveedor/select, guardado, rechazo de clave literal, toggle y
+    límite por turno.
+  - `transcript::tools::image::tests`: **4/4**, tarjeta con estados
+    loading/error/cancelled/ok, botones Open/Download, apertura del
+    `ImageLightbox` y tarjeta inline en el chat de un Bot.
+  - `settings::model::tests`: **4/4**, incluida la búsqueda de Settings →
+    Images por proveedor, Vault y límites.
+- `node scripts/check-repo.mjs`: **OK** (6/6: archivos obligatorios, versión
+  única 0.6.0, sin GitHub Actions, includes de crates, 554 enlaces Markdown y
+  sin patrones de secretos).
 - `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
   tests de scripts: 23 pasan, 2 omitidos por plataforma).
 
@@ -225,6 +266,16 @@ Windows 11 x64.
   compilación y render con tarjetas/estados; el texto incremental depende del
   provider real).
 - Las plantillas portables no exportan salas (documentado en `docs/BOTS.md`).
+- No se hicieron llamadas reales de pago a OpenAI, OpenRouter ni Gemini: toda
+  la capa HTTP se verificó contra servidores mock locales en `127.0.0.1:0` y
+  las claves usadas son fixtures; no se imprimió ninguna clave del Vault.
+- La UI se verificó con tests GPUI sobre el árbol renderizado y selectores
+  `debug_selector`, no con una prueba manual interactiva de la ventana. El
+  diálogo nativo de **Download** no se ejercita en el entorno headless: el
+  test verifica que el botón se renderiza y el botón **Open** abre el visor;
+  la copia con feedback del picker queda cubierta solo por compilación y
+  clippy. El tamaño exacto solo aplica a OpenAI Images (OpenRouter/Gemini
+  reciben una indicación de proporción en el prompt).
 
 ## Motores personalizados ACP/OpenAI-compatible y detección local (2026-12-23)
 

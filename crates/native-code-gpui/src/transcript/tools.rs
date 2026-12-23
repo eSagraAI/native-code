@@ -1,10 +1,11 @@
 //! Compact semantic tool captions with clickable file targets.
 mod brands;
 mod connector;
+pub(super) mod image;
 use super::{TranscriptView, tasks};
 use crate::theme::*;
 use gpui::{AnyElement, Context, Div, Role, Transformation, div, percentage, prelude::*, px, rgb};
-use native_code_core::tool::{CommandStep, ToolCall, ToolState};
+use native_code_core::tool::{CommandStep, ImageStep, ToolCall, ToolState};
 use std::time::{Duration, Instant};
 
 /// Shell plumbing that says nothing about what a chained command was for.
@@ -95,6 +96,12 @@ impl TranscriptView {
     ) -> AnyElement {
         if let Some(panel) = tasks::render(self, &tool, start, width, cx) {
             return panel;
+        }
+        if matches!(
+            tool.image_step(),
+            Some(ImageStep::Generate | ImageStep::Edit)
+        ) {
+            return self.image_tool_card(tool, start, cx);
         }
         let identity = scope.map_or_else(|| start.to_string(), |scope| format!("{start}:{scope}"));
         if tool.is_milestone() {

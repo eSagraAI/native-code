@@ -738,6 +738,16 @@ impl Protocol {
                             )
                             .into();
                         }
+                        if let Some(instructions) = crate::image_bridge::instructions(
+                            &self.request.settings.environment,
+                            false,
+                        ) {
+                            params["developerInstructions"] = format!(
+                                "{}\n\n{instructions}",
+                                params["developerInstructions"].as_str().unwrap_or_default()
+                            )
+                            .into();
+                        }
                         if let Some(instructions) = crate::connectors_bridge::instructions(
                             &self.request.settings.environment,
                             false,
@@ -1690,6 +1700,7 @@ fn launch_command(
                 crate::sandbox_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::vault_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::email_bridge::configure_codex(&mut command, &request.settings.environment);
+                crate::image_bridge::configure_codex(&mut command, &request.settings.environment);
                 crate::connectors_bridge::configure_codex(
                     &mut command,
                     &request.settings.environment,
@@ -1838,6 +1849,15 @@ fn launch_command(
                     allowed.push(crate::email_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                     if let Some(instructions) =
                         crate::email_bridge::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                if let Some(server) = crate::image_bridge::mcp_server(&settings.environment) {
+                    servers.insert(crate::image_bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::image_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::image_bridge::instructions(&settings.environment, true)
                     {
                         system.push(instructions);
                     }

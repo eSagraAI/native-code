@@ -32,6 +32,8 @@ pub mod git;
 pub mod github_star;
 pub mod harness_updates;
 pub mod headless_cli;
+pub mod image;
+pub mod image_bridge;
 pub mod inbox;
 pub mod interact;
 pub mod mobile;
