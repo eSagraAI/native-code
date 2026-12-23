@@ -1,8 +1,10 @@
 use super::*;
+use crate::provider_runtimes::RuntimePhase;
 use gpui::{
     Bounds, Context, Render, TestAppContext, VisualTestContext, Window, WindowBounds, WindowHandle,
     WindowOptions, div, point, prelude::*, px, size,
 };
+use native_code_core::provider::Kind;
 
 struct ButtonFixture;
 
@@ -999,4 +1001,129 @@ fn agent_instructions_page_has_global_field_toggle_and_project_preview(cx: &mut 
         })
         .unwrap();
     let _ = std::fs::remove_dir_all(&project);
+}
+
+#[gpui::test]
+fn providers_page_shows_managed_install_update_progress_and_errors(cx: &mut TestAppContext) {
+    let window = tall_window(Section::Providers, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(
+        visual.debug_bounds("runtime-check-updates").is_some(),
+        "Agent CLIs exposes Check for updates"
+    );
+    let entry = native_code_core::runtimes::Entry {
+        version: "1.11.0".into(),
+        url: "https://example.invalid/pi.zip".into(),
+        sha256: "a".repeat(64),
+        size: 62_100_000,
+        archive: native_code_core::runtimes::ArchiveFormat::Zip,
+        entry: Some("pi.exe".into()),
+        update_url: None,
+    };
+    window
+        .update(visual, |view, _, cx| {
+            if let Some((_, binary)) = view
+                .discovery
+                .binaries
+                .iter_mut()
+                .find(|(kind, _)| *kind == Kind::Pi)
+            {
+                *binary = None;
+            }
+            view.discovery.runtimes.insert(
+                Kind::Pi,
+                native_code_core::provider::ProviderRuntimeStatus {
+                    resolved: native_code_core::provider::ResolvedRuntime {
+                        path: None,
+                        source: native_code_core::provider::RuntimeSource::Missing,
+                    },
+                    managed: None,
+                    locked: Some(entry.clone()),
+                    update_available: false,
+                },
+            );
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("runtime-action-pi").is_some(),
+        "not-installed managed providers show Install"
+    );
+
+    window
+        .update(visual, |view, _, cx| {
+            view.runtime_phases.insert(
+                Kind::Pi,
+                RuntimePhase::Downloading {
+                    downloaded: 31_000_000,
+                    total: Some(62_100_000),
+                },
+            );
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("runtime-progress-pi").is_some());
+    assert!(
+        visual.debug_bounds("runtime-action-pi").is_none(),
+        "install button is hidden while downloading"
+    );
+
+    window
+        .update(visual, |view, _, cx| {
+            view.runtime_phases.insert(
+                Kind::Pi,
+                RuntimePhase::Failed {
+                    error: "SHA-256 verification failed".into(),
+                },
+            );
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("runtime-error-pi").is_some());
+    assert!(
+        visual.debug_bounds("runtime-action-pi").is_some(),
+        "failed installs offer Retry"
+    );
+
+    let dir = std::env::temp_dir().join(format!("native-code-runtime-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = native_code_core::runtimes::InstalledRuntime {
+        kind: Kind::Pi,
+        version: "1.10.0".into(),
+        sha256: "b".repeat(64),
+        path: dir.join("pi.exe"),
+        root: dir.clone(),
+    };
+    window
+        .update(visual, |view, _, cx| {
+            view.runtime_phases.remove(&Kind::Pi);
+            view.discovery.runtimes.insert(
+                Kind::Pi,
+                native_code_core::provider::ProviderRuntimeStatus {
+                    resolved: native_code_core::provider::ResolvedRuntime {
+                        path: Some(old.path.clone()),
+                        source: native_code_core::provider::RuntimeSource::Managed {
+                            version: old.version.clone(),
+                        },
+                    },
+                    managed: Some(old),
+                    locked: Some(entry),
+                    update_available: true,
+                },
+            );
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("runtime-action-pi").is_some(),
+        "outdated managed runtimes show Update"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

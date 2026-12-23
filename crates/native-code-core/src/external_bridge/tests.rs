@@ -235,6 +235,11 @@ fn validate_whitelists_fields_and_types() {
     assert!(validate("bots.cards.dismiss", &json!({"id":"m","cardId":""})).is_err());
     assert!(validate("events.wait", &json!({"sessionId":7,"timeoutMs":50000})).is_ok());
     assert!(validate("events.wait", &json!({"sessionId":7,"timeoutMs":"soon"})).is_err());
+    assert!(validate("automations.read", &json!({"id":"auto-1"})).is_ok());
+    assert!(validate("automations.run", &json!({"id":"auto-1"})).is_ok());
+    assert!(validate("automations.run", &json!({"id":7})).is_err());
+    assert!(validate("automations.run", &json!({"id":""})).is_err());
+    assert!(validate("automations.run", &json!({"id":"auto-1","force":true})).is_err());
     assert!(validate("sessions.list", &json!("not an object")).is_err());
 }
 

@@ -2,7 +2,9 @@
 use native_code_core::{
     git,
     provider::{self, Kind},
+    runtimes::{self as cli_runtimes, UpdateCache},
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub(super) struct Skill {
@@ -15,6 +17,8 @@ pub(super) struct Skill {
 #[derive(Default)]
 pub(super) struct Discovery {
     pub binaries: Vec<(Kind, Option<PathBuf>)>,
+    pub runtimes: HashMap<Kind, provider::ProviderRuntimeStatus>,
+    pub updates: UpdateCache,
     pub skills: Vec<Skill>,
     pub worktrees: ResultTrees,
 }
@@ -33,12 +37,33 @@ pub(super) struct ResultTrees {
     pub main: String,
     pub error: Option<String>,
 }
-pub(super) fn discover(cwd: &str, library_root: Option<std::path::PathBuf>) -> Discovery {
+pub(super) fn discover(
+    cwd: &str,
+    library_root: Option<std::path::PathBuf>,
+    data_dir: Option<&Path>,
+) -> Discovery {
+    let runtimes: HashMap<Kind, provider::ProviderRuntimeStatus> = Kind::ALL
+        .into_iter()
+        .map(|kind| (kind, provider::runtime_status(kind)))
+        .collect();
+    let binaries = Kind::ALL
+        .into_iter()
+        .map(|kind| {
+            (
+                kind,
+                runtimes
+                    .get(&kind)
+                    .and_then(|status| status.resolved.path.clone()),
+            )
+        })
+        .collect();
+    let updates = data_dir
+        .and_then(cli_runtimes::read_update_cache)
+        .unwrap_or_default();
     let mut data = Discovery {
-        binaries: Kind::ALL
-            .into_iter()
-            .map(|k| (k, provider::resolve(k)))
-            .collect(),
+        binaries,
+        runtimes,
+        updates,
         ..Default::default()
     };
     let discovered = match library_root.as_deref() {

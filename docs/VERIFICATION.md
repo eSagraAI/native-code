@@ -17,6 +17,112 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
  Última actualización: **2026-12-23**.
 
 
+## CLIs de proveedor gestionados (P1-12) (2026-12-23)
+
+Rama `nc/native-8788909633036159-1798042866168` sobre `dev` (`98f78bb`),
+worktree `NativeCode-worktrees/nc-native-8788909633036159-1798042866168`,
+Windows 11 x64.
+
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+  OK.
+- `cargo check --locked --offline --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui
+  --all-targets --profile native-dev`: OK (solo el aviso externo de
+  `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --offline --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui
+  --all-targets --profile native-dev -- -D warnings`: OK, sin avisos.
+- Tests dirigidos de core (`cargo test --locked --offline --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev`):
+  - `runtimes::`: **7/7** — manifiesto embebido válido, descarga+zip con
+    progreso, rechazo por SHA-256 incorrecto sin restos, zip malicioso con path
+    traversal y symlink rechazados, binario raw, actualización con borrado de la
+    versión anterior y caché diaria/offline.
+  - `provider::tests::resolution_precedence_is_explicit_then_managed_then_system`:
+    **1/1** — `binary_paths` > entorno > gestionado > sistema/ausente.
+- Tests dirigidos GPUI (`cargo test --locked --offline --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev`):
+  - `settings::layout_tests::providers_page_shows_managed_install_update_progress_and_errors`:
+    **1/1** — `Check for updates`, `Install`, progreso, error/Retry y `Update`.
+  - `shell::onboarding::tests::first_run_walks_steps_persists_and_returns_focus`:
+    **1/1** — el paso de proveedor del onboarding muestra `Install` y
+    `Check for updates` para un CLI ausente con pin verificado.
+- Manifiesto real: descarga de los 5 artefactos oficiales de
+  `runtime-lock.json` (Claude `165961008` B, Codex `207801519` B, OpenCode
+  `131273528` B, Pi `62102743` B, omp `388273920` B) con SHA-256 y tamaño
+  coincidentes al byte; zips inspeccionados sin cifrado, ZIP64, symlinks ni
+  rutas inválidas. Los archivos se descargaron fuera del repo y no se
+  versionaron. Tamaño máximo extraído del zip de Codex: 585 MiB (límite 2 GiB).
+- `node scripts/check-repo.mjs`: **OK** (6/6: archivos obligatorios, versión
+  única, sin GitHub Actions, includes de `crates/`, enlaces Markdown y sin
+  patrones de secretos).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Limitaciones de verificación.**
+- No se ejecutó una prueba interactiva manual ni captura de la ventana; la UI se
+  verificó con los tests GPUI sobre el árbol renderizado (selectores y bounds).
+- No se ejecutaron los CLIs descargados (`--version`/login) para evitar consumo
+  de cuota; la instalación se probó con servidor HTTP local y los hashes reales
+  se comprobaron contra los artefactos oficiales.
+- `runtime-lock.json` sólo fija `windows-x64`; otras plataformas y los
+  proveedores sin artefacto fiable (Cursor, Grok, fx, Hermes, Devin, Mistral
+  Vibe, Antigravity) mantienen la pista manual.
+
+
+## CLI headless sobre el grant server (2026-12-23)
+
+Rama `nc/native-4010637666266192-1798042869273` sobre `dev` (`98f78bb`),
+worktree `NativeCode-worktrees/nc-native-4010637666266192-1798042869273`,
+Windows x64.
+
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core --all-targets --profile native-dev`: OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-gpui --all-targets --profile native-dev`: OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos (perfil `native-dev`):
+  - `cargo test ... -p native-code-core --profile native-dev headless_cli`:
+    **12/12** (parseo de args y `--help`, códigos 0/1/2/3/4, JSON estable,
+    `run` de hilo y Bot con `--wait`, `status`, `stop`, `wait` vía
+    `events.wait` y timeout, `export` paginado con mensajes largos y ficheros
+    Markdown/JSON en un directorio temporal, `automations run` con espera,
+    fallo y timeout, todo con cliente mock).
+  - `cargo test ... -p native-code-core --profile native-dev
+    external_bridge::tests`: **11/11** (incluye `validate` estricto de
+    `automations.read`/`automations.run` y no regresión de tools MCP).
+  - `cargo test ... -p native-code-gpui --profile native-dev cli::tests`:
+    **4/4** (incluye dispatch de `run --help`/`automations` a
+    `headless_cli::cli_main`).
+  - `cargo test ... -p native-code-gpui --profile native-dev
+    shell::external_commands::tests`: **7/7** (incluye dispatch de
+    `automations.read`/`automations.run` con id rechazado/inexistente y
+    `busy` en `bots.list`; no regresión de hilos ni Bots).
+- `node scripts/check-repo.mjs`: **OK** (6/6, incluidos enlaces Markdown de
+  `docs/CLI.md`).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Limitaciones de verificación.**
+- No se abrió la app de escritorio para una prueba manual end-to-end ni se
+  lanzó un turno real de proveedor; el CLI se verificó con el cliente mock y
+  el dispatch externo con los tests GPUI de la app. El grant real
+  (`external-access.json`, `0600` en Unix) reutiliza el código ya cubierto por
+  `external_bridge::tests`.
+- `npm run check` completo (que repite fmt/clippy y toda la suite Rust) no se
+  ejecutó por tiempo; se ejecutaron los mismos checks sobre los paquetes
+  tocados y sus tests dirigidos.
+
+
+
 ## Settings → MCP premium y botones con label (2026-12-23)
 
 Rama `nc/native-7717162957592894-1798027477487` sobre `dev` (`c1c0436`),

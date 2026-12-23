@@ -190,6 +190,11 @@ impl Shell {
                         .harness
                         .update(cx, |notice, cx| notice.check_now(hidden, cx));
                 }
+                SettingsEvent::RuntimeInstalled(kind) => {
+                    native_code_core::catalog::invalidate_all(*kind);
+                    this.sync_settings(cx);
+                    cx.notify();
+                }
                 SettingsEvent::Changed(prefs) => {
                     #[cfg(target_os = "linux")]
                     if this.workspace.preferences.wayland_window_decorations

@@ -137,20 +137,133 @@ fn codex_error(error: &Value, fallback: &str) -> String {
     }
 }
 
+/// Where a resolved provider executable came from. Precedence is explicit
+/// configuration (`binary_paths`) > environment override > managed runtime
+/// under `<datos>/runtimes` > discovery on PATH and standard install folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeSource {
+    Configured,
+    Environment,
+    Managed { version: String },
+    System,
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedRuntime {
+    pub path: Option<PathBuf>,
+    pub source: RuntimeSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderRuntimeStatus {
+    pub resolved: ResolvedRuntime,
+    pub managed: Option<crate::runtimes::InstalledRuntime>,
+    pub locked: Option<crate::runtimes::Entry>,
+    pub update_available: bool,
+}
+
 /// GUI apps may not inherit the login shell PATH. Try the same common user and
 /// system install locations as harness.rs, plus Claude's versioned native install.
 /// An explicit override wins and errors at launch rather than silently falling back.
 pub fn resolve(kind: Kind) -> Option<PathBuf> {
-    if let Some(path) = crate::cli::configured(kind) {
+    resolve_detailed(kind).path
+}
+
+pub fn env_binary(kind: Kind) -> Option<PathBuf> {
+    let key = format!("NATIVE_CODE_{}_BINARY", kind.env_id());
+    std::env::var_os(key)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Resolution with provenance, used by Settings and onboarding to show whether
+/// the active CLI is managed, configured, or discovered on the system.
+pub fn resolve_detailed(kind: Kind) -> ResolvedRuntime {
+    let configured = crate::cli::configured(kind);
+    let environment = env_binary(kind);
+    let managed = if configured.is_none() && environment.is_none() {
+        crate::runtimes::installed(kind)
+    } else {
+        None
+    };
+    let discovered = if configured.is_none() && environment.is_none() && managed.is_none() {
+        discover_in_path(kind)
+    } else {
+        None
+    };
+    resolve_from(configured, environment, managed, discovered)
+}
+
+fn resolve_from(
+    configured: Option<PathBuf>,
+    environment: Option<PathBuf>,
+    managed: Option<crate::runtimes::InstalledRuntime>,
+    discovered: Option<PathBuf>,
+) -> ResolvedRuntime {
+    if let Some(path) = configured {
+        return ResolvedRuntime {
+            path: Some(path),
+            source: RuntimeSource::Configured,
+        };
+    }
+    if let Some(path) = environment {
+        return ResolvedRuntime {
+            path: Some(path),
+            source: RuntimeSource::Environment,
+        };
+    }
+    if let Some(runtime) = managed {
+        return ResolvedRuntime {
+            path: Some(runtime.path),
+            source: RuntimeSource::Managed {
+                version: runtime.version,
+            },
+        };
+    }
+    match discovered {
+        Some(path) => ResolvedRuntime {
+            path: Some(path),
+            source: RuntimeSource::System,
+        },
+        None => ResolvedRuntime {
+            path: None,
+            source: RuntimeSource::Missing,
+        },
+    }
+}
+
+pub fn runtime_status(kind: Kind) -> ProviderRuntimeStatus {
+    let resolved = resolve_detailed(kind);
+    let managed = crate::runtimes::installed(kind);
+    let locked = crate::runtimes::entry(kind);
+    let managed_active = matches!(resolved.source, RuntimeSource::Managed { .. });
+    let update_available = managed_active
+        && managed
+            .as_ref()
+            .zip(locked.as_ref())
+            .is_some_and(|(installed, entry)| crate::runtimes::update_available(installed, entry));
+    ProviderRuntimeStatus {
+        resolved,
+        managed,
+        locked,
+        update_available,
+    }
+}
+
+/// Auto-detection used when no explicit path is configured: environment
+/// override, then the managed runtime, then PATH/standard install folders.
+pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
+    if let Some(path) = env_binary(kind) {
         return Some(path);
     }
-    resolve_auto(kind)
-}
-pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
-    let key = format!("NATIVE_CODE_{}_BINARY", kind.env_id());
-    if let Some(path) = std::env::var_os(key).filter(|s| !s.is_empty()) {
-        return Some(path.into());
+    if let Some(runtime) = crate::runtimes::installed(kind) {
+        return Some(runtime.path);
     }
+    discover_in_path(kind)
+}
+
+fn discover_in_path(kind: Kind) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Some(std::ffi::OsString::from(
         crate::scm::shell::gui_search_path(),
     ))
@@ -2158,6 +2271,57 @@ fn run_operation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_precedence_is_explicit_then_managed_then_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let configured = dir.path().join("configured.exe");
+        let environment = dir.path().join("environment.exe");
+        let system = dir.path().join("system.exe");
+        let managed = crate::runtimes::InstalledRuntime {
+            kind: Kind::Codex,
+            version: "0.180.0".into(),
+            sha256: "0".repeat(64),
+            path: dir.path().join("managed.exe"),
+            root: dir.path().join("runtimes/codex/0.180.0"),
+        };
+
+        let explicit = resolve_from(
+            Some(configured.clone()),
+            Some(environment.clone()),
+            Some(managed.clone()),
+            Some(system.clone()),
+        );
+        assert_eq!(explicit.source, RuntimeSource::Configured);
+        assert_eq!(explicit.path, Some(configured));
+
+        let env = resolve_from(
+            None,
+            Some(environment.clone()),
+            Some(managed.clone()),
+            Some(system.clone()),
+        );
+        assert_eq!(env.source, RuntimeSource::Environment);
+        assert_eq!(env.path, Some(environment));
+
+        let runtime = resolve_from(None, None, Some(managed.clone()), Some(system.clone()));
+        assert_eq!(
+            runtime.source,
+            RuntimeSource::Managed {
+                version: "0.180.0".into()
+            }
+        );
+        assert_eq!(runtime.path, Some(managed.path));
+
+        let discovered = resolve_from(None, None, None, Some(system.clone()));
+        assert_eq!(discovered.source, RuntimeSource::System);
+        assert_eq!(discovered.path, Some(system));
+
+        let missing = resolve_from(None, None, None, None);
+        assert_eq!(missing.source, RuntimeSource::Missing);
+        assert!(missing.path.is_none());
+    }
+
     fn protocol(kind: Kind) -> Protocol {
         Protocol::new(Request {
             kind,

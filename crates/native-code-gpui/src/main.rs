@@ -80,6 +80,7 @@ mod project_settings;
 mod project_tabs;
 mod project_theme;
 mod projects_threads;
+mod provider_runtimes;
 mod pulse;
 mod questions;
 mod quick_composer;

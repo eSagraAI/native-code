@@ -1030,6 +1030,7 @@ impl Conversation {
                     .children(self.usage_notice(true, cx))
                     .children(self.auth_notice(cx))
                     .child(self.approval_shelf(window, cx))
+                    .when_some(self.interaction_overlay(), |d, card| d.child(card))
                     .child({
                         let composer = div()
                             .child(self.mono_composer_box(window, cx))

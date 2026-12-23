@@ -649,13 +649,23 @@
   Connectors se retiró de Settings: el catálogo y la API key de Composio viven
   en Marketplace → Apps, y la capacidad global + overrides de las capacidades
   restantes en Computer Use.
+- **Settings → Providers (instalación gestionada):** encabezado "Agent CLIs" con
+  **Check for updates** (fuerza la comprobación upstream) y estado de la última
+  comprobación/caché diaria/offline; cada tarjeta muestra origen y versión del CLI
+  (`Managed CLI vX`, `System CLI`, `Custom path`), badges `Available/Not installed`
+  y `Update available`, y acciones **Install/Update/Retry** con barra de progreso,
+  estado de éxito o error legible. Toda la E/S (descarga, SHA-256, extracción,
+  descubrimiento y check) ocurre en workers; el render solo consume el estado.
 
 ## Onboarding, estados vacíos y foco
 
 - **Onboarding de primer arranque** (`crates/native-code-gpui/src/onboarding.rs`,
   `shell/onboarding.rs`, `main.rs`): modal nativo GPUI centrado de tres pasos
   —elegir proveedor/modelo, conectar apps desde Marketplace → Apps y crear el
-  primer hilo o Bot—. Se muestra una sola vez: `Shell::onboarding_if_first_run`
+  primer hilo o Bot—. El paso de proveedor muestra el estado del CLI elegido
+  (sistema, gestionado con versión o ausente), ofrece **Install/Update** cuando
+  hay artefacto fijado en `runtime-lock.json` con progreso y errores legibles, y
+  un botón **Check for updates** con caché diaria/offline. Se muestra una sola vez: `Shell::onboarding_if_first_run`
   comprueba el ajuste `onboarding-v1` del store y trata como uso previo el
   estado de UI guardado, preferencias no por defecto, hilos con mensajes o Bots
   existentes; al saltar, cerrar o completar una acción escribe
@@ -752,6 +762,21 @@ Grok usan métodos propietarios de preguntas, Devin su propio adaptador de
 modelos y Mistral Vibe su política de aprobación (`session/set_mode`), niveles
 de pensamiento (`configOptions.thinking`), elicitación de formulario para
 `ask_user_question` y reanudación con `mcpServers` en `session/resume`.
+
+**CLIs gestionados (P1-12).** `crates/native-code-core/src/runtimes.rs` y
+`runtime-lock.json` (compilado con `include_str!`) definen una versión fijada
+por proveedor/plataforma con URL, SHA-256, tamaño, formato, entrada y feed de
+releases. El instalador descarga en un worker con progreso y timeout, verifica
+SHA-256 y tamaño, extrae zip/tar.gz de forma segura (sin path traversal,
+symlinks, duplicados ni bombas de tamaño), publica en
+`<datos>/runtimes/<kind>/<version>/` con marcador y borra versiones antiguas.
+`provider.rs` resuelve con precedencia `binary_paths` > entorno > runtime
+gestionado > PATH y expone origen/versión (`ResolvedRuntime`,
+`ProviderRuntimeStatus`). La caché diaria `runtime-updates.json` guarda la
+última comprobación upstream y los errores offline; `provider_runtimes.rs`
+conecta descarga/progreso/check con GPUI en Settings → Providers y onboarding.
+El updater legado de harness omite los proveedores gestionados. Detalle en
+[`PROVIDERS.md`](PROVIDERS.md).
 
 **Adjuntos de imagen.** `composer.rs` valida hasta 20 adjuntos / 20 MB y
 normaliza las imágenes antes del transporte: `png/jpg/gif/webp` pasan tal cual
@@ -1092,6 +1117,16 @@ que el proveedor entrante no llegó a aceptar).
   códigos de error testeables); `main.rs` conserva solo el arranque de la app.
   Los micro-benchmarks acotados viven en `store::perf_probes` y
   `transcript::perf_probes` (core y GPUI), junto a `provider::perf_probes`.
+- El CLI headless de conveniencia (`native-code run|wait|status|stop|export|
+  automations run`) vive en `crates/native-code-core/src/headless_cli.rs` y se
+  despacha desde esa misma tabla. Es un cliente del grant server existente:
+  reutiliza `external_bridge::Client`, la sesión externa 0 y las acciones
+  `sessions.*`, `events.wait`, `bots.*` y `automations.read`/`automations.run`
+  (estas dos añadidas al dispatch de `shell/external_commands.rs` reutilizando
+  `automations::Service` y `launch_automation`), sin abrir listeners ni tocar
+  la base de datos directamente. El token del grant nunca se imprime; la
+  salida `--json` es estable y los códigos distinguen éxito, error, uso,
+  timeout y app no disponible (ver [`CLI.md`](CLI.md)).
 - Los visuales interactivos se ejecutan en un intérprete QuickJS acotado
   (16 MiB de memoria y 60 ms por llamada, entre otros límites; ver
   [`VISUALS.md`](VISUALS.md)). Los artifacts aplican límites propios por tipo

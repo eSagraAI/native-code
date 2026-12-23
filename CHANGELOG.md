@@ -9,6 +9,61 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Descarga y actualización gestionada de CLIs de proveedor (P1-12)
+  (2026-12-23)** (`crates/native-code-core/{runtimes.rs,runtime-lock.json,provider.rs}`,
+  `harness_updates.rs`, `crates/native-code-gpui/src/{provider_runtimes.rs,onboarding.rs,shell.rs,shell/settings.rs,shell/onboarding.rs}`,
+  `settings/{mod.rs,data.rs,pages/providers.rs,layout_tests.rs}`,
+  `docs/{PROVIDERS,ARCHITECTURE,VERIFICATION}.md`):
+  - **Manifiesto fijado** `runtime-lock.json` (`schema: 1`, `windows-x64`)
+    compilado con `include_str!` para Claude Code `2.1.357`, Codex `0.180.0`,
+    OpenCode `2.6.7`, Pi `1.11.0` y omp `19.8.11`, con URL HTTPS oficial,
+    SHA-256, tamaño, formato (`zip`/`raw`), entrada del ejecutable y feed de
+    releases. Hashes contrastados con `SHASUMS`/`SHA256SUMS` y metadatos de
+    GitHub; el resto de proveedores mantiene su pista manual documentada.
+  - **Instalador** en `<datos>/runtimes/<kind>/<version>/`: descarga `ureq` con
+    progreso y timeouts, verificación obligatoria de tamaño y SHA-256, extracción
+    zip/tar.gz segura (rechaza path traversal, unidades, symlinks, duplicados,
+    cifrado, ZIP64, CRC inválido y límites de tamaño), publicación atómica,
+    marcador `.native-code-runtime.json`, limpieza de staging/versiones antiguas
+    y errores legibles. Sin modificar el CLI del sistema ni el `PATH`.
+  - **Precedencia y estado:** `binary_paths` > `NATIVE_CODE_<ID>_BINARY` >
+    runtime gestionado > PATH/instalaciones habituales; Settings y onboarding
+    muestran `Managed CLI vX`, `System CLI`, `Custom path` o
+    `Environment override`. El updater legado de harness omite proveedores con
+    runtime gestionado.
+  - **Actualizaciones:** caché diaria `runtime-updates.json` (24 h, comprobación
+    al arrancar), botones **Check for updates**/**Install**/**Update**/**Retry**
+    con progreso, éxito o error en Settings → Providers y onboarding; offline
+    conserva resultados y marca caché; una release upstream más nueva que el pin
+    solo se informa.
+  - **Tests deterministas** con servidor HTTP local (descarga+zip con progreso,
+    hash incorrecto, zip malicioso, symlink, raw, actualización, caché
+    diaria/offline), precedencia de resolución y tests GPUI de UI.
+- **CLI headless sobre el grant server para scripts y CI (2026-12-23)**
+  (`crates/native-code-core/src/headless_cli.rs`,
+  `crates/native-code-gpui/src/cli.rs`,
+  `crates/native-code-gpui/src/shell/external_commands.rs`,
+  `crates/native-code-gpui/src/monos/external.rs`):
+  - Nuevos subcomandos `native-code run`, `wait`, `status`, `stop`, `export` y
+    `automations run` que hablan con la app en marcha mediante el grant
+    existente (`external-access.json`), sin listeners nuevos ni duplicar lógica:
+    reutilizan `sessions.*`, `events.wait`, `bots.*` y añaden
+    `automations.read`/`automations.run` (reutilizando el servicio y
+    `launch_automation` de Automations).
+  - `run` crea un hilo o envía a un Bot (`--bot <id|name>`) con `--wait` y
+    `--timeout`; `wait` usa long-polling de `events.wait`; `status` lista
+    hilos y Bots en marcha (`--all` incluye inactivos y `bots.list` expone
+    `busy`); `stop` llama a `sessions.stop`; `export` pagina `sessions.read`
+    (incluidos mensajes largos con `charOffset`) y escribe Markdown y/o JSON;
+    y `automations run <id> [--wait]` lanza y espera la ejecución.
+  - `--json` emite un único objeto JSON estable (éxito y error) y códigos de
+    salida 0 éxito, 1 error, 2 uso, 3 timeout y 4 app no disponible (con
+    mensaje claro y `--grant` / `NATIVE_CODE_MCP_GRANT`).
+  - Tests deterministas con mock del cliente en `headless_cli.rs`, validación
+    de `automations.*` en `external_bridge/tests.rs`, dispatch de Automations y
+    `busy` de Bots en la app, y documentación en `docs/CLI.md` enlazada desde
+    `docs/MCP.md` y `docs/ARCHITECTURE.md`.
+
 - **Settings → MCP: rediseño premium, agrupado de CLIs y feedback transitorio
   (2026-12-23)** (`crates/native-code-gpui/src/settings/pages/mcp.rs`,
   `settings/widgets.rs`, `settings/mod.rs`, `settings/layout_tests.rs`,

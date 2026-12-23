@@ -447,6 +447,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.cards.dismiss" => "id cardId",
         "bots.diary.read" => "id limit",
         "events.wait" => "sessionId timeoutMs",
+        "automations.read" | "automations.run" => "id",
         _ => return Err("Unknown external action".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
@@ -492,6 +493,12 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             && value.as_str().is_none_or(|s| s.trim().is_empty())
         {
             return Err("id must be a Bot ID string".into());
+        }
+        if action.starts_with("automations.")
+            && key == "id"
+            && value.as_str().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err("id must be an Automation ID string".into());
         }
         if key == "cardId" && value.as_str().is_none_or(|s| s.trim().is_empty()) {
             return Err("cardId must be a card ID string".into());
