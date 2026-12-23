@@ -17,6 +17,61 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
  Última actualización: **2026-12-23**.
 
 
+## Settings → MCP premium y botones con label (2026-12-23)
+
+Rama `nc/native-7717162957592894-1798027477487` sobre `dev` (`c1c0436`),
+worktree `NativeCode-worktrees/nc-native-7717162957592894-1798027477487`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+  OK (el worktree no tiene `Cargo.toml` en la raíz; el workspace vive en
+  `crates/native-code-gpui/Cargo.toml`).
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de GPUI (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev`):
+  - `settings::layout_tests::`: **16/16**, incluidos los nuevos
+    `buttons_paint_their_visible_label_in_the_rendered_tree`,
+    `mcp_page_shows_registry_health_form_and_compact_cli_discovery` (cabecera,
+    toggle compacto, fila de registro, salud clicable, labels de botones,
+    descubrimiento colapsado por defecto, apertura del disclosure, una fila
+    `xkit` agrupada para Claude/Codex/OpenCode, menú `…` con
+    `settings-mcp-remove-searxng`, formulario y `Save server`/`Cancel`) y
+    `mcp_empty_states_offer_real_ctas` (`settings-mcp-empty-add` abre el
+    formulario y `settings-mcp-empty-refresh` existe al expandir el
+    descubrimiento vacío), además del resto de `layout_tests` existentes.
+  - `settings::pages::mcp::tests::`: **2/2**
+    (`cli_discovery_groups_one_row_per_server_name`,
+    `failed_health_is_a_short_badge_with_error_detail`).
+  - `settings::model::tests::`: **3/3**.
+- `node scripts/check-repo.mjs`: **OK** (6/6: archivos obligatorios, versión
+  única, sin GitHub Actions, includes de `crates/`, enlaces Markdown y sin
+  patrones de secretos).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Limitaciones de verificación.**
+- No se ejecutó una prueba interactiva manual ni captura de la ventana de
+  Settings → MCP; la verificación de UI es por los tests GPUI sobre el árbol
+  renderizado (selectores, bounds, foco, visibilidad) y las pruebas unitarias
+  de agrupado/salud.
+- Una ejecución amplia con filtro `settings::` incluyó dos tests preexistentes
+  de `shell::settings::tests` que fallan por expectativas ajenas a este cambio
+  (el archivo `shell/settings.rs` no se modificó):
+  `escape_closes_the_inner_settings_dialog_first` espera
+  `settings-management-dialog` tras `settings-add-mcp` cuando el flujo MCP abre
+  su propio formulario, y
+  `settings_replace_native_rail_and_tabs_and_return_to_the_same_session` usa
+  una lista de 16 selectores de navegación frente a las 18 secciones actuales.
+  Los tests dirigidos de `settings::layout_tests`, `settings::pages::mcp::tests`
+  y `settings::model::tests` pasan completos.
+
+
 ## Capa de control Native Code + Computer Use global (2026-12-23)
 
 Rama `nc/native-5888045752340488-1798022712487` sobre `dev` (`64e8e3a`, v0.5.0),

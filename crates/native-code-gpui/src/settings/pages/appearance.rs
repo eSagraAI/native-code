@@ -617,14 +617,12 @@ impl SettingsView {
                         .gap_2()
                         .child(
                             secondary_button("change-chat-background", "Change", false, false)
-                                .child("Change")
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(SettingsEvent::ChooseBackground)
                                 })),
                         )
                         .child(
                             secondary_button("remove-chat-background", "Remove", true, false)
-                                .child("Remove")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.update(cx, |p| p.chat_background = None)
                                 })),
@@ -790,15 +788,15 @@ impl SettingsView {
                 .items_center()
                 .gap_2()
                 .child(
-                    secondary_button("export-theme", "Export theme", false, false)
+                    secondary_button("export-theme", "Export…", false, false)
                         .debug_selector(|| "export-theme".into())
-                        .child("Export…")
+                        .aria_label("Export theme")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportTheme))),
                 )
                 .child(
-                    secondary_button("import-theme", "Import theme", false, false)
+                    secondary_button("import-theme", "Import…", false, false)
                         .debug_selector(|| "import-theme".into())
-                        .child("Import…")
+                        .aria_label("Import theme")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTheme))),
                 )
                 .child(

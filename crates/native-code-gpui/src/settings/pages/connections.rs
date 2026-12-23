@@ -4,7 +4,7 @@ use crate::{
     popover::AnchorSlot,
     settings::{
         Section, SettingsView,
-        widgets::{red, secondary_button},
+        widgets::{red, secondary_button, secondary_button_with_leading, secondary_icon_button},
     },
     theme::*,
 };
@@ -713,24 +713,28 @@ impl SettingsView {
                 )
                 .when(!self.connections.adding, |d| {
                     d.child(
-                        secondary_button("add-machine", "Add machine", false, disabled)
-                            .child(icon("plus", 16.))
-                            .child("Add machine")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.connections.busy
-                                    || this.connections.revoking
-                                    || this.ctx.remote.is_none()
-                                {
-                                    return;
-                                }
-                                this.connections.adding = true;
-                                if let Some(input) = this.fields.get(TARGET) {
-                                    window.focus(&input.focus_handle(cx), cx);
-                                }
-                                this.connections.error.clear();
-                                this.connections.notice.clear();
-                                cx.notify();
-                            })),
+                        secondary_button_with_leading(
+                            "add-machine",
+                            "Add machine",
+                            icon("plus", 16.),
+                            false,
+                            disabled,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.connections.busy
+                                || this.connections.revoking
+                                || this.ctx.remote.is_none()
+                            {
+                                return;
+                            }
+                            this.connections.adding = true;
+                            if let Some(input) = this.fields.get(TARGET) {
+                                window.focus(&input.focus_handle(cx), cx);
+                            }
+                            this.connections.error.clear();
+                            this.connections.notice.clear();
+                            cx.notify();
+                        })),
                     )
                 })
                 .into_any_element(),
@@ -771,11 +775,11 @@ impl SettingsView {
                             .when(machine.ssh.is_some() && update, |d| d.child(paragraph("Updating restarts the host and interrupts active agent turns.").mt_1().text_size(px(11.)))))
                         .when(machine.ssh.is_some(), |d| d.child(div().flex().items_center().gap_2()
                             .when(update, |d| d.child(secondary_button(SharedString::from(format!("update-host-{id}")), "Update Host", false, disabled)
-                                .child("Update Host").on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(update_id.clone()), true, cx)))))
+                                .on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(update_id.clone()), true, cx)))))
                             .child(secondary_button(SharedString::from(format!("reconnect-{id}")), "Reconnect", false, disabled)
-                                .child("Reconnect").on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(reconnect_id.clone()), false, cx))))))
-                        .child(secondary_button(SharedString::from(format!("remove-machine-{id}")), format!("Remove {}", machine.name), true, disabled)
-                            .child(icon("trash", 16.)).on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(reconnect_id.clone()), false, cx))))))
+                        .child(secondary_icon_button(SharedString::from(format!("remove-machine-{id}")), format!("Remove {}", machine.name), "trash", 16., true, disabled)
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.connections.busy || this.connections.revoking { return; }
                                 this.connections.error.clear(); this.connections.removing = Some(remove_id.clone()); cx.notify();
                             }))))
@@ -813,10 +817,10 @@ impl SettingsView {
                 .when(self.connections.advanced, |d| d.child(div().max_w(px(160.)).child(port)))
                 .child(paragraph("Installs the background host over SSH. Keep the host signed in and awake; Linux uses a systemd user service.").text_size(px(11.5)).text_color(content(0.42)))
                 .child(div().flex().justify_end().gap_2()
-                    .child(secondary_button("cancel-machine", "Cancel", false, busy).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                    .child(secondary_button("cancel-machine", "Cancel", false, busy).on_click(cx.listener(|this, _, _, cx| {
                         if !this.connections.busy { this.connections.adding = false; cx.notify(); }
                     })))
-                    .child(secondary_button("connect-machine", "Connect", false, connect_disabled).child(if busy { "Connecting…" } else { "Connect" })
+                    .child(secondary_button("connect-machine", if busy { "Connecting…" } else { "Connect" }, false, connect_disabled)
                         .on_click(cx.listener(|this, _, _, cx| this.begin_connection(None, false, cx)))))
                 .into_any_element());
         }
@@ -864,20 +868,23 @@ impl SettingsView {
                         .flex()
                         .gap_2()
                         .child(
-                            secondary_button("answer-ssh-prompt", "Continue", false, answering)
-                                .child(if prompt.confirm {
+                            secondary_button(
+                                "answer-ssh-prompt",
+                                if prompt.confirm {
                                     "Trust host and continue"
                                 } else {
                                     "Continue"
-                                })
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.answer_connection(None, cx)),
-                                ),
+                                },
+                                false,
+                                answering,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.answer_connection(None, cx)),
+                            ),
                         )
                         .when(prompt.confirm, |d| {
                             d.child(
                                 secondary_button("reject-ssh-host", "Reject", false, answering)
-                                    .child("Reject")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.answer_connection(Some("no"), cx)
                                     })),
@@ -894,7 +901,6 @@ impl SettingsView {
                             false,
                             false,
                         )
-                        .child("Cancel connection")
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_connection(cx))),
                     )
                     .into_any_element(),
@@ -961,7 +967,6 @@ impl SettingsView {
                     .child(token)
                     .child(
                         secondary_button("connect-host-url", "Connect by URL", false, disabled)
-                            .child("Connect by URL")
                             .on_click(cx.listener(|this, _, _, cx| this.connect_url(cx))),
                     )
                     .into_any_element(),
@@ -1016,7 +1021,6 @@ impl SettingsView {
                             true,
                             disabled,
                         )
-                        .child("Revoke access and remove")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.remove_connection(revoke_machine.clone(), true, cx)
                         })),
@@ -1028,14 +1032,12 @@ impl SettingsView {
                             false,
                             disabled,
                         )
-                        .child("Remove from this desktop only")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.remove_connection(machine.clone(), false, cx)
                         })),
                     )
                     .child(
                         secondary_button("cancel-remove-machine", "Cancel", false, disabled)
-                            .child("Cancel")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !this.connections.revoking {
                                     this.connections.removing = None;

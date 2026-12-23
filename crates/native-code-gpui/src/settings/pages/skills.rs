@@ -447,17 +447,15 @@ impl SettingsView {
                     .child(
                         secondary_button("cancel-skill-install", "Cancel", false, busy)
                             .debug_selector(|| "skill-import-cancel".into())
-                            .child("Cancel")
                             .on_click(cx.listener(|this, _, _, cx| this.dismiss_skill_preview(cx))),
                     )
                     .child(
                         crate::settings::widgets::primary_button(
                             "confirm-skill-install",
-                            action_label,
+                            if busy { "Installing…" } else { action_label },
                             busy || !has_changes,
                         )
                         .debug_selector(|| "skill-import-confirm".into())
-                        .child(if busy { "Installing…" } else { action_label })
                         .when(!busy && has_changes, |d| {
                             d.on_click(cx.listener(|this, _, _, cx| this.apply_skill_preview(cx)))
                         }),
@@ -528,7 +526,6 @@ impl SettingsView {
                                             || self.skill_library.preview_loading,
                                     )
                                     .debug_selector(|| "settings-install-skill-file".into())
-                                    .child("Install file…")
                                     .on_click(cx.listener(
                                         |this, _, _, cx| this.choose_skill_source(false, cx),
                                     )),
@@ -542,7 +539,6 @@ impl SettingsView {
                                             || self.skill_library.preview_loading,
                                     )
                                     .debug_selector(|| "settings-install-skill-folder".into())
-                                    .child("Install folder…")
                                     .on_click(cx.listener(
                                         |this, _, _, cx| this.choose_skill_source(true, cx),
                                     )),
@@ -583,7 +579,6 @@ impl SettingsView {
                     .child(div().min_w_0().flex_1().child(error.clone()))
                     .child(
                         secondary_button("dismiss-skill-import-error", "Dismiss", false, false)
-                            .child("Dismiss")
                             .on_click(cx.listener(|this, _, _, cx| this.dismiss_skill_preview(cx))),
                     ),
             );
@@ -628,7 +623,6 @@ impl SettingsView {
                     .child(div().min_w_0().flex_1().child(error.clone()))
                     .child(
                         secondary_button("retry-skill-library", "Retry", false, false)
-                            .child("Retry")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_library(cx))),
                     ),
             );
@@ -787,43 +781,31 @@ impl SettingsView {
                             )),
                         )
                         .child(
-                            secondary_button(
-                                "update-installed-skill",
-                                format!("Update {} from a file", def.name),
-                                false,
-                                busy,
-                            )
-                            .child("Update…")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.skill_library.notice = None;
-                                this.choose_skill_source(false, cx);
-                            })),
+                            secondary_button("update-installed-skill", "Update…", false, busy)
+                                .aria_label(format!("Update {} from a file", def.name))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.skill_library.notice = None;
+                                    this.choose_skill_source(false, cx);
+                                })),
                         )
                         .when(confirming, |d| {
                             d.child(
-                                secondary_button(
-                                    "cancel-uninstall-skill",
-                                    "Keep skill",
-                                    false,
-                                    busy,
-                                )
-                                .child("Keep")
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
+                                secondary_button("cancel-uninstall-skill", "Keep", false, busy)
+                                    .aria_label("Keep skill")
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.skill_library.confirm_uninstall = None;
                                         cx.notify();
-                                    },
-                                )),
+                                    })),
                             )
                             .child(
                                 secondary_button(
                                     "confirm-uninstall-skill",
-                                    format!("Confirm uninstall {}", def.name),
+                                    "Confirm uninstall",
                                     true,
                                     busy,
                                 )
+                                .aria_label(format!("Confirm uninstall {}", def.name))
                                 .debug_selector(|| "skill-uninstall-confirm".into())
-                                .child("Confirm uninstall")
                                 .on_click(cx.listener({
                                     let name = uninstall_name.clone();
                                     move |this, _, _, cx| {
@@ -834,22 +816,18 @@ impl SettingsView {
                         })
                         .when(!confirming, |d| {
                             d.child(
-                                secondary_button(
-                                    "uninstall-skill",
-                                    format!("Uninstall {}", def.name),
-                                    true,
-                                    busy,
-                                )
-                                .debug_selector(|| "skill-uninstall".into())
-                                .child("Uninstall")
-                                .on_click(cx.listener({
-                                    let name = uninstall_name.clone();
-                                    move |this, _, _, cx| {
-                                        this.skill_library.confirm_uninstall = Some(name.clone());
-                                        this.skill_library.notice = None;
-                                        cx.notify();
-                                    }
-                                })),
+                                secondary_button("uninstall-skill", "Uninstall", true, busy)
+                                    .aria_label(format!("Uninstall {}", def.name))
+                                    .debug_selector(|| "skill-uninstall".into())
+                                    .on_click(cx.listener({
+                                        let name = uninstall_name.clone();
+                                        move |this, _, _, cx| {
+                                            this.skill_library.confirm_uninstall =
+                                                Some(name.clone());
+                                            this.skill_library.notice = None;
+                                            cx.notify();
+                                        }
+                                    })),
                             )
                         }),
                 );
@@ -1164,16 +1142,16 @@ impl SettingsView {
                     .child(
                         secondary_button(
                             "add-skill",
-                            if adding {
-                                "Close skill form"
-                            } else {
-                                "Add skill"
-                            },
+                            if adding { "Close" } else { "Add skill" },
                             false,
                             busy,
                         )
+                        .aria_label(if adding {
+                            "Close skill form"
+                        } else {
+                            "Add skill"
+                        })
                         .debug_selector(|| "settings-add-skill".into())
-                        .child(if adding { "Close" } else { "Add skill" })
                         .on_click(cx.listener(|this, _, window, cx| {
                             if this
                                 .management

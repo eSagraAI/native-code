@@ -3,17 +3,22 @@
 //! and a compact section for servers discovered in CLI configs.
 use crate::{
     input::Input,
+    popover::{Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, MenuItem, menu_popover},
     settings::{
-        SettingsView,
-        widgets::{note, primary_button, secondary_button, status_badge},
+        Section, SettingsView,
+        widgets::{icon_action, note, primary_button, secondary_button},
     },
     theme::*,
 };
-use gpui::{AnyElement, Context, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use gpui::{
+    AnyElement, AnyView, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, Role,
+    SharedString, Subscription, Task, Window, div, prelude::*, px,
+};
 use native_code_core::mcp::McpConnection;
 use native_code_core::mcp_registry::{self, McpHealth, McpRegistry, McpServerDef, McpTransport};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub(crate) struct McpForm {
@@ -35,6 +40,25 @@ pub(crate) struct McpState {
     pub enabled: bool,
     pub import_busy: bool,
     pub generation: u64,
+    notice_generation: u64,
+    notice_task: Option<Task<()>>,
+    menu: Option<McpMenu>,
+    add_focus: Option<FocusHandle>,
+    edit_focus: HashMap<String, FocusHandle>,
+    return_focus: Option<FocusHandle>,
+    focus_return_pending: bool,
+}
+
+struct McpMenu {
+    menu: Entity<Menu>,
+    anchor: AnchorSlot,
+    _events: Subscription,
+}
+
+impl McpState {
+    pub(crate) fn clear_menu(&mut self) {
+        self.menu = None;
+    }
 }
 
 impl Default for McpState {
@@ -53,6 +77,13 @@ impl Default for McpState {
             enabled: true,
             import_busy: false,
             generation: 0,
+            notice_generation: 0,
+            notice_task: None,
+            menu: None,
+            add_focus: None,
+            edit_focus: HashMap::new(),
+            return_focus: None,
+            focus_return_pending: false,
         }
     }
 }
@@ -97,12 +128,12 @@ fn form_spec(key: &'static str) -> (&'static str, &'static str, bool) {
     }
 }
 
-fn health_badge(health: Option<&McpHealth>, testing: bool) -> (String, Hsla) {
+fn health_badge(health: Option<&McpHealth>, testing: bool) -> (String, Hsla, Option<String>) {
     if testing {
-        return ("Testing…".into(), status_warn());
+        return ("Testing…".into(), status_warn(), None);
     }
     match health {
-        None => ("Not tested".into(), content(0.45)),
+        None => ("Not tested".into(), content(0.45), None),
         Some(health) if health.ok => (
             format!(
                 "OK · {} tool{} · {} ms",
@@ -111,16 +142,18 @@ fn health_badge(health: Option<&McpHealth>, testing: bool) -> (String, Hsla) {
                 health.latency_ms
             ),
             status_ok(),
+            None,
         ),
         Some(health) => (
-            health
-                .error
-                .clone()
-                .unwrap_or_else(|| "Failed".into())
-                .chars()
-                .take(120)
-                .collect(),
+            "Failed".into(),
             status_fail(),
+            Some(
+                health
+                    .error
+                    .clone()
+                    .filter(|error| !error.trim().is_empty())
+                    .unwrap_or_else(|| "Handshake failed".into()),
+            ),
         ),
     }
 }
@@ -175,12 +208,91 @@ fn transport_summary(def: &McpServerDef) -> String {
         }
         McpTransport::Http { url, headers } => {
             if headers.is_empty() {
-                format!("http · {url}")
+                url.clone()
             } else {
-                format!("http · {url} · {} header(s)", headers.len())
+                format!("{url} · {} header(s)", headers.len())
             }
         }
     }
+}
+
+/// One CLI-discovered server name with every CLI/scope where it appears.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiscoveredGroup {
+    name: String,
+    providers: Vec<String>,
+    scopes: Vec<String>,
+    transports: Vec<String>,
+    sources: usize,
+}
+
+fn discovered_groups(discovered: &[McpConnection]) -> Vec<DiscoveredGroup> {
+    let mut groups: BTreeMap<String, DiscoveredGroup> = BTreeMap::new();
+    for row in discovered {
+        let group = groups
+            .entry(row.name.clone())
+            .or_insert_with(|| DiscoveredGroup {
+                name: row.name.clone(),
+                providers: Vec::new(),
+                scopes: Vec::new(),
+                transports: Vec::new(),
+                sources: 0,
+            });
+        if !group.providers.contains(&row.provider) {
+            group.providers.push(row.provider.clone());
+        }
+        if !group.scopes.contains(&row.scope) {
+            group.scopes.push(row.scope.clone());
+        }
+        if !group.transports.contains(&row.transport) {
+            group.transports.push(row.transport.clone());
+        }
+        group.sources += 1;
+    }
+    groups.into_values().collect()
+}
+
+fn soft_chip(label: impl Into<SharedString>, tint: Hsla) -> AnyElement {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(tint.opacity(0.24))
+        .bg(tint.opacity(0.05))
+        .px(px(7.))
+        .py(px(2.))
+        .text_size(px(10.5))
+        .line_height(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tint)
+        .child(label.into())
+        .into_any_element()
+}
+
+struct McpTooltip(String);
+
+impl Render for McpTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(pane_fill())
+            .border_1()
+            .border_color(content(0.15))
+            .max_w(px(320.))
+            .text_size(px(11.5))
+            .line_height(px(16.))
+            .text_color(content(1.))
+            .child(self.0.clone())
+    }
+}
+
+fn tooltip(text: impl Into<String>) -> impl Fn(&mut Window, &mut gpui::App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| McpTooltip(text.clone())).into()
 }
 
 impl SettingsView {
@@ -239,8 +351,20 @@ impl SettingsView {
         input.update(cx, |input, cx| input.set_text(value, cx));
     }
 
-    fn open_mcp_form(&mut self, server: Option<McpServerDef>, cx: &mut Context<Self>) {
+    fn open_mcp_form(
+        &mut self,
+        server: Option<McpServerDef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let return_focus = server
+            .as_ref()
+            .and_then(|server| self.mcp.edit_focus.get(&server.name).cloned())
+            .or_else(|| self.mcp.add_focus.clone())
+            .unwrap_or_else(|| self.focus.clone());
+        self.mcp.return_focus = Some(return_focus);
         self.mcp.notice = None;
+        self.mcp.menu = None;
         if let Some(server) = server {
             self.mcp.transport = server.transport.id().into();
             self.mcp.enabled = server.enabled;
@@ -304,7 +428,129 @@ impl SettingsView {
             }
             self.mcp.form = Some(McpForm { original: None });
         }
+        let name = self.mcp_input("name", false, cx);
+        window.focus(&name.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    fn mcp_notice(&mut self, message: impl Into<String>, error: bool, cx: &mut Context<Self>) {
+        self.mcp.notice = Some((message.into(), error));
+        self.mcp.notice_generation = self.mcp.notice_generation.wrapping_add(1);
+        let generation = self.mcp.notice_generation;
+        let delay = if error { 6_000 } else { 4_000 };
+        self.mcp.notice_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.mcp.notice_generation == generation {
+                    this.mcp.notice = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn close_mcp_form(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.mcp.form = None;
+        if let Some(window) = window {
+            if let Some(handle) = self.mcp.return_focus.take() {
+                window.focus(&handle, cx);
+            }
+        } else if self.mcp.return_focus.is_some() {
+            self.mcp.focus_return_pending = true;
+        }
+        cx.notify();
+    }
+
+    fn open_mcp_menu(
+        &mut self,
+        name: String,
+        anchor: AnchorSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let remove_id = format!("settings-mcp-remove-{name}");
+        let remove = MenuAction::new(remove_id.clone(), "Remove")
+            .danger()
+            .icon("trash")
+            .debug_selector(remove_id.clone())
+            .disabled(self.mcp.busy);
+        let menu = cx.new(|cx| {
+            Menu::new(
+                format!("Actions for {name}"),
+                vec![MenuItem::Action(Box::new(remove))],
+                window,
+                cx,
+            )
+            .width(190.)
+        });
+        let target = name.clone();
+        let events = cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
+            if let MenuEvent::Picked(id, _) = event
+                && id.as_ref() == remove_id
+            {
+                let name = target.clone();
+                this.mcp_mutate(cx, move |registry| {
+                    registry.remove(&name)?;
+                    Ok(format!("Removed MCP server {name}."))
+                });
+            }
+            this.mcp.menu = None;
+            cx.notify();
+        });
+        self.mcp.menu = Some(McpMenu {
+            menu,
+            anchor,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    pub(in crate::settings) fn mcp_window_state(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.section != Section::Mcp || !self.mcp.focus_return_pending {
+            return;
+        }
+        self.mcp.focus_return_pending = false;
+        if let Some(handle) = self.mcp.return_focus.take() {
+            window.focus(&handle, cx);
+        }
+    }
+
+    pub(in crate::settings) fn dismiss_mcp_transient(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.mcp.menu.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
+        if self.mcp.form.take().is_some() {
+            if let Some(handle) = self.mcp.return_focus.take() {
+                window.focus(&handle, cx);
+            }
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::settings) fn mcp_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.section != Section::Mcp {
+            return None;
+        }
+        let menu = self.mcp.menu.as_ref()?;
+        Some(
+            menu_popover(&menu.menu, Anchor::Slot(menu.anchor.clone()), cx)
+                .gap(4.)
+                .into_any_element(),
+        )
     }
 
     /// Loads the registry and the CLI discovery snapshot off the UI thread.
@@ -358,7 +604,7 @@ impl SettingsView {
             return;
         }
         let Ok(path) = self.mcp_registry_path() else {
-            self.mcp.notice = Some(("MCP registry is unavailable without app data.".into(), true));
+            self.mcp_notice("MCP registry is unavailable without app data.", true, cx);
             cx.notify();
             return;
         };
@@ -387,7 +633,7 @@ impl SettingsView {
         let transport = match transport_result {
             Ok(transport) => transport,
             Err(error) => {
-                self.mcp.notice = Some((error, true));
+                self.mcp_notice(error, true, cx);
                 cx.notify();
                 return;
             }
@@ -402,7 +648,7 @@ impl SettingsView {
         let def = match def.normalize() {
             Ok(def) => def,
             Err(error) => {
-                self.mcp.notice = Some((error, true));
+                self.mcp_notice(error, true, cx);
                 cx.notify();
                 return;
             }
@@ -432,9 +678,10 @@ impl SettingsView {
                     Ok(registry) => {
                         this.mcp.registry = registry;
                         this.mcp.form = None;
-                        this.mcp.notice = Some((format!("Saved MCP server {saved_name}."), false));
+                        this.mcp.focus_return_pending = this.mcp.return_focus.is_some();
+                        this.mcp_notice(format!("Saved MCP server {saved_name}."), false, cx);
                     }
-                    Err(error) => this.mcp.notice = Some((error, true)),
+                    Err(error) => this.mcp_notice(error, true, cx),
                 }
                 cx.notify();
             });
@@ -452,7 +699,7 @@ impl SettingsView {
             return;
         }
         let Ok(path) = self.mcp_registry_path() else {
-            self.mcp.notice = Some(("MCP registry is unavailable without app data.".into(), true));
+            self.mcp_notice("MCP registry is unavailable without app data.", true, cx);
             cx.notify();
             return;
         };
@@ -471,9 +718,9 @@ impl SettingsView {
                 match result {
                     Ok((registry, message)) => {
                         this.mcp.registry = registry;
-                        this.mcp.notice = Some((message, false));
+                        this.mcp_notice(message, false, cx);
                     }
-                    Err(error) => this.mcp.notice = Some((error, true)),
+                    Err(error) => this.mcp_notice(error, true, cx),
                 }
                 cx.notify();
             });
@@ -514,7 +761,7 @@ impl SettingsView {
             return;
         }
         let Ok(path) = self.mcp_registry_path() else {
-            self.mcp.notice = Some(("MCP registry is unavailable without app data.".into(), true));
+            self.mcp_notice("MCP registry is unavailable without app data.", true, cx);
             cx.notify();
             return;
         };
@@ -545,7 +792,7 @@ impl SettingsView {
                         let skipped = value["skipped"].as_array().map_or(0, Vec::len);
                         this.mcp.registry = registry;
                         this.mcp.discovered = discovered;
-                        this.mcp.notice = Some((
+                        this.mcp_notice(
                             if imported == 0 && skipped == 0 {
                                 "Nothing new to import from CLI configs.".into()
                             } else {
@@ -554,9 +801,10 @@ impl SettingsView {
                                 )
                             },
                             false,
-                        ));
+                            cx,
+                        );
                     }
-                    Err(error) => this.mcp.notice = Some((error, true)),
+                    Err(error) => this.mcp_notice(error, true, cx),
                 }
                 cx.notify();
             });
@@ -584,48 +832,113 @@ impl SettingsView {
 
     pub(super) fn mcp_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let busy = self.mcp.busy || self.mcp.import_busy;
+        let loading = self.mcp.loading;
+        let registry_enabled = self.mcp.registry.enabled;
+        let add_focus = self
+            .mcp
+            .add_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
         let mut page: Vec<AnyElement> = Vec::new();
         page.push(
             div()
+                .debug_selector(|| "settings-page-header".into())
                 .relative()
                 .child(self.reveal_probe("mcp-servers"))
+                .pb_5()
                 .flex()
                 .flex_wrap()
-                .items_center()
+                .items_start()
                 .justify_between()
-                .gap_3()
+                .gap_4()
                 .child(
                     div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(px(19.))
+                                .line_height(px(24.))
                                 .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(content(1.))
                                 .child("MCP servers"),
                         )
                         .child(
                             div()
-                                .mt_1()
                                 .text_size(px(12.))
-                                .text_color(content(0.55))
-                                .child("Native Code registry · injected into every harness per turn, independent of the CLI."),
+                                .line_height(px(17.))
+                                .text_color(content(0.42))
+                                .child("Native Code registry, shared across every harness."),
                         ),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
+                        .flex_wrap()
                         .gap_2()
                         .child(
-                            secondary_button("refresh-mcp", "Refresh", false, self.mcp.loading)
-                                .debug_selector(|| "settings-mcp-refresh".into())
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh_mcp_registry(cx))),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_1()
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .line_height(px(16.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(content(if registry_enabled { 0.62 } else { 0.4 }))
+                                        .child("MCP tools"),
+                                )
+                                .child(self.toggle(
+                                    "mcp-enabled",
+                                    "MCP tools",
+                                    registry_enabled,
+                                    busy,
+                                    cx,
+                                    |this, on, cx| {
+                                        this.mcp_mutate(cx, move |registry| {
+                                            registry.enabled = on;
+                                            Ok(if on {
+                                                "MCP registry enabled.".into()
+                                            } else {
+                                                "MCP registry disabled; registry servers are no longer injected."
+                                                    .into()
+                                            })
+                                        });
+                                    },
+                                )),
+                        )
+                        .child(
+                            icon_action(
+                                "refresh-mcp",
+                                "Refresh MCP servers",
+                                "refresh-cw",
+                                28.,
+                                14.,
+                                0.55,
+                                loading,
+                            )
+                            .debug_selector(|| "settings-mcp-refresh".into())
+                            .tooltip(tooltip("Refresh registry and CLI discovery"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.mcp.loading {
+                                    this.refresh_mcp_registry(cx);
+                                }
+                            })),
                         )
                         .child(
                             primary_button("add-mcp", "Add server", busy)
                                 .debug_selector(|| "settings-add-mcp".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .track_focus(&add_focus)
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     if !this.mcp.busy {
-                                        this.open_mcp_form(None, cx);
+                                        this.open_mcp_form(None, window, cx);
                                     }
                                 })),
                         ),
@@ -636,190 +949,386 @@ impl SettingsView {
             page.push(
                 div()
                     .id("settings-page-error")
-                    .role(gpui::Role::Alert)
-                    .mt_3()
+                    .debug_selector(|| "settings-page-error".into())
+                    .role(Role::Alert)
+                    .mb_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(status_fail().opacity(0.35))
+                    .bg(status_fail().opacity(0.06))
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .text_size(px(12.))
-                    .text_color(gpui::rgb(0xf87171))
+                    .line_height(px(18.))
+                    .text_color(status_fail())
+                    .child(icon("alert-circle", 14.))
                     .child(error.clone())
                     .into_any_element(),
             );
         }
         if let Some((message, error)) = &self.mcp.notice {
+            let tint = if *error { status_fail() } else { content(0.62) };
+            let notice = div()
+                .id("settings-mcp-notice")
+                .debug_selector(|| "settings-mcp-notice".into())
+                .role(if *error { Role::Alert } else { Role::Status })
+                .mb_4()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .text_color(tint);
+            let notice = if *error {
+                notice
+                    .rounded_md()
+                    .border_1()
+                    .border_color(tint.opacity(0.3))
+                    .bg(tint.opacity(0.06))
+                    .px_3()
+                    .py_2()
+            } else {
+                notice.px_1().py_1()
+            };
             page.push(
-                div()
-                    .id("settings-mcp-notice")
-                    .mt_3()
-                    .text_size(px(12.))
-                    .text_color(if *error { status_fail() } else { status_ok() })
+                notice
+                    .child(div().size(px(5.)).rounded_full().bg(tint))
                     .child(message.clone())
                     .into_any_element(),
             );
         }
 
-        let mut rows: Vec<AnyElement> = vec![self.row(
-            Some("mcp-enabled"),
-            true,
-            "MCP tools",
-            Some("Global switch for Native Code registry servers on every turn.".into()),
-            vec![self.toggle(
-                "mcp-enabled",
-                "MCP tools",
-                self.mcp.registry.enabled,
-                busy,
-                cx,
-                |this, on, cx| {
-                    this.mcp_mutate(cx, move |registry| {
-                        registry.enabled = on;
-                        Ok(if on {
-                            "MCP registry enabled.".into()
-                        } else {
-                            "MCP registry disabled; registry servers are no longer injected.".into()
-                        })
-                    });
-                },
-            )],
-        )];
         let servers = self.mcp.registry.servers.clone();
+        let narrow =
+            self.scroll.bounds().size.width > px(0.) && self.scroll.bounds().size.width < px(560.);
+        let mut rows: Vec<AnyElement> = Vec::new();
         if servers.is_empty() {
-            rows.push(note("No servers in the Native Code registry yet. Add one above or import from a CLI config below."));
+            rows.push(if loading {
+                div()
+                    .px_4()
+                    .py(px(18.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(12.))
+                    .text_color(content(0.45))
+                    .child(icon("loader", 13.))
+                    .child("Reading the Native Code registry…")
+                    .into_any_element()
+            } else {
+                div()
+                    .px_4()
+                    .py_6()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(content(0.5))
+                            .child("No servers in the Native Code registry yet."),
+                    )
+                    .child(
+                        primary_button("mcp-empty-add", "Add server", busy)
+                            .debug_selector(|| "settings-mcp-empty-add".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if !this.mcp.busy {
+                                    this.open_mcp_form(None, window, cx);
+                                }
+                            })),
+                    )
+                    .into_any_element()
+            });
         }
         for (ix, server) in servers.iter().enumerate() {
-            let health = self.mcp.health.get(&server.name);
-            let testing = self.mcp.testing.contains(&server.name);
-            let (health_label, health_tint) = health_badge(health, testing);
             let name = server.name.clone();
-            let label = div()
+            let enabled = server.enabled;
+            let testing = self.mcp.testing.contains(&name);
+            let health = self.mcp.health.get(&name);
+            let health_ok = health.is_some_and(|health| health.ok);
+            let (health_label, health_tint, health_detail) = health_badge(health, testing);
+            let edit_focus = self
+                .mcp
+                .edit_focus
+                .entry(name.clone())
+                .or_insert_with(|| cx.focus_handle())
+                .clone();
+            let row_selector_name = name.clone();
+            let name_element = div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(1.))
+                .child(name.clone());
+            let toggle_selector = format!("settings-mcp-toggle-server-{name}");
+            let toggle_enabled = !enabled;
+            let toggle_click_name = name.clone();
+            let toggle = div()
+                .id(SharedString::from(format!("mcp-toggle-{name}")))
+                .debug_selector(move || toggle_selector.clone())
+                .role(Role::Button)
+                .aria_label(if enabled {
+                    format!("Disable server {name}")
+                } else {
+                    format!("Enable server {name}")
+                })
+                .flex_shrink_0()
                 .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(server.name.clone()),
-                        )
-                        .child(status_badge(
-                            if server.enabled {
-                                "Enabled"
-                            } else {
-                                "Disabled"
-                            },
-                            if server.enabled {
-                                status_ok()
-                            } else {
-                                content(0.45)
-                            },
-                            false,
-                        ))
-                        .child(status_badge("Native Code", accent_color(), false)),
-                )
-                .child(
-                    div()
-                        .mt_1()
-                        .text_size(px(11.))
-                        .text_color(health_tint)
-                        .child(format!("Health: {health_label}")),
-                )
-                .into_any_element();
-            let mut detail = format!("{} · {}", server.transport.id(), transport_summary(server));
-            if let Some(description) = &server.description {
-                detail.push_str(&format!(" · {description}"));
+                .items_center()
+                .gap(px(5.))
+                .rounded_full()
+                .border_1()
+                .border_color(if enabled {
+                    status_ok().opacity(0.28)
+                } else {
+                    content(0.2)
+                })
+                .when(enabled, |d| d.bg(status_ok().opacity(0.07)))
+                .px(px(7.))
+                .py(px(2.))
+                .text_size(px(10.5))
+                .line_height(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if enabled { status_ok() } else { content(0.48) })
+                .when(busy, |d| d.opacity(0.4))
+                .when(!busy, |d| {
+                    let name = toggle_click_name.clone();
+                    d.tab_index(0)
+                        .focus(crate::primitives::focus_ring)
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(content(0.3)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let name = name.clone();
+                            this.mcp_mutate(cx, move |registry| {
+                                let Some(server) = registry.server_mut(&name) else {
+                                    return Err(format!("No MCP server named {name}"));
+                                };
+                                server.enabled = toggle_enabled;
+                                Ok(format!(
+                                    "MCP server {name} {}.",
+                                    if toggle_enabled {
+                                        "enabled"
+                                    } else {
+                                        "disabled"
+                                    }
+                                ))
+                            });
+                        }))
+                })
+                .child(div().size(px(5.)).rounded_full().bg(if enabled {
+                    status_ok()
+                } else {
+                    content(0.45)
+                }))
+                .child(if enabled { "Enabled" } else { "Disabled" });
+
+            let mut meta = format!("{} · {}", server.transport.id(), transport_summary(server));
+            if let Some(description) = server
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|description| !description.is_empty())
+            {
+                meta.push_str(&format!(" · {description}"));
             }
             if !server.vault_references().is_empty() {
-                detail.push_str(&format!(
-                    " · Vault refs: {}",
+                meta.push_str(&format!(
+                    " · vault: {}",
                     server.vault_references().join(", ")
                 ));
             }
-            let mut controls: Vec<AnyElement> = vec![
-                secondary_button(
-                    SharedString::from(format!("mcp-test-{ix}")),
-                    "Test",
-                    false,
-                    busy || testing,
-                )
-                .debug_selector({
-                    let name = server.name.clone();
-                    move || format!("settings-mcp-test-{name}")
+            let meta_row = div()
+                .id(SharedString::from(format!("mcp-meta-{name}")))
+                .min_w_0()
+                .mt(px(2.))
+                .truncate()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(content(0.42))
+                .tooltip(tooltip(meta.clone()))
+                .child(meta);
+
+            let health_selector = format!("settings-mcp-health-{name}");
+            let health_tooltip = match &health_detail {
+                Some(error) => format!("{health_label} · {error}"),
+                None => format!("{health_label} · click to test"),
+            };
+            let health_aria = match &health_detail {
+                Some(error) => {
+                    format!("Health of {name}: {health_label}, {error}. Test handshake.")
+                }
+                None => format!("Health of {name}: {health_label}. Test handshake."),
+            };
+            let health_click_name = name.clone();
+            let health_badge = div()
+                .id(SharedString::from(format!("mcp-health-{name}")))
+                .debug_selector(move || health_selector.clone())
+                .role(Role::Button)
+                .aria_label(health_aria)
+                .tooltip(tooltip(health_tooltip))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded_full()
+                .border_1()
+                .border_color(health_tint.opacity(0.28))
+                .when(health_ok, |d| d.bg(health_tint.opacity(0.07)))
+                .px(px(7.))
+                .py(px(2.))
+                .text_size(px(10.5))
+                .line_height(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(health_tint)
+                .when(testing || busy, |d| d.opacity(0.6))
+                .when(!testing && !busy, |d| {
+                    let name = health_click_name.clone();
+                    d.tab_index(0)
+                        .focus(crate::primitives::focus_ring)
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(health_tint.opacity(0.55)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.mcp_test(name.clone(), cx);
+                        }))
                 })
-                .on_click(cx.listener({
-                    let name = server.name.clone();
-                    move |this, _, _, cx| this.mcp_test(name.clone(), cx)
+                .child(div().size(px(5.)).rounded_full().bg(health_tint))
+                .child(health_label.clone());
+
+            let test_selector_name = name.clone();
+            let test_click_name = name.clone();
+            let test_button = secondary_button(
+                SharedString::from(format!("mcp-test-{ix}")),
+                "Test",
+                false,
+                busy || testing,
+            )
+            .debug_selector(move || format!("settings-mcp-test-{test_selector_name}"))
+            .h(px(24.))
+            .px(px(8.))
+            .py_0()
+            .text_size(px(11.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.mcp.busy
+                    && !this.mcp.import_busy
+                    && !this.mcp.testing.contains(&test_click_name)
+                {
+                    this.mcp_test(test_click_name.clone(), cx);
+                }
+            }));
+
+            let edit_selector_name = name.clone();
+            let edit_server = server.clone();
+            let edit_button = secondary_button(
+                SharedString::from(format!("mcp-edit-{ix}")),
+                "Edit",
+                false,
+                busy,
+            )
+            .debug_selector(move || format!("settings-mcp-edit-{edit_selector_name}"))
+            .track_focus(&edit_focus)
+            .h(px(24.))
+            .px(px(8.))
+            .py_0()
+            .text_size(px(11.))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !this.mcp.busy {
+                    this.open_mcp_form(Some(edit_server.clone()), window, cx);
+                }
+            }));
+
+            let menu_anchor = AnchorSlot::default();
+            let menu_probe = menu_anchor.clone();
+            let menu_name = name.clone();
+            let menu_selector_name = name.clone();
+            let menu_button = icon_action(
+                SharedString::from(format!("mcp-menu-{ix}")),
+                SharedString::from(format!("More actions for {name}")),
+                "more-horizontal",
+                24.,
+                14.,
+                0.55,
+                busy,
+            )
+            .debug_selector(move || format!("settings-mcp-menu-{menu_selector_name}"))
+            .tooltip(tooltip("More actions"))
+            .child(menu_probe.probe())
+            .when(!busy, |d| {
+                let name = menu_name.clone();
+                let anchor = menu_anchor.clone();
+                d.on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_mcp_menu(name.clone(), anchor.clone(), window, cx);
                 }))
-                .into_any_element(),
-                secondary_button(
-                    SharedString::from(format!("mcp-toggle-{ix}")),
-                    if server.enabled { "Disable" } else { "Enable" },
-                    false,
-                    busy,
-                )
-                .debug_selector({
-                    let name = server.name.clone();
-                    move || format!("settings-mcp-toggle-server-{name}")
-                })
-                .on_click(cx.listener({
-                    let name = server.name.clone();
-                    let enabled = !server.enabled;
-                    move |this, _, _, cx| {
-                        let name = name.clone();
-                        this.mcp_mutate(cx, move |registry| {
-                            let Some(server) = registry.server_mut(&name) else {
-                                return Err(format!("No MCP server named {name}"));
-                            };
-                            server.enabled = enabled;
-                            Ok(format!(
-                                "MCP server {name} {}.",
-                                if enabled { "enabled" } else { "disabled" }
-                            ))
-                        });
+            });
+
+            let controls = div()
+                .flex()
+                .flex_shrink_0()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .map(|d| {
+                    if narrow {
+                        d.justify_start()
+                    } else {
+                        d.justify_end()
                     }
-                }))
-                .into_any_element(),
-                secondary_button(
-                    SharedString::from(format!("mcp-edit-{ix}")),
-                    "Edit",
-                    false,
-                    busy,
-                )
-                .debug_selector({
-                    let name = server.name.clone();
-                    move || format!("settings-mcp-edit-{name}")
                 })
-                .on_click(cx.listener({
-                    let server = server.clone();
-                    move |this, _, _, cx| this.open_mcp_form(Some(server.clone()), cx)
-                }))
-                .into_any_element(),
-                secondary_button(
-                    SharedString::from(format!("mcp-remove-{ix}")),
-                    "Remove",
-                    true,
-                    busy,
-                )
-                .debug_selector({
-                    let name = server.name.clone();
-                    move || format!("settings-mcp-remove-{name}")
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let name = name.clone();
-                    this.mcp_mutate(cx, move |registry| {
-                        registry.remove(&name)?;
-                        Ok(format!("Removed MCP server {name}."))
-                    });
-                }))
-                .into_any_element(),
-            ];
-            if testing {
-                controls.push(note("Testing handshake (initialize + tools/list)…"));
-            }
-            rows.push(self.row(None, false, label, Some(detail.into()), controls));
+                .child(health_badge)
+                .child(test_button)
+                .child(edit_button)
+                .child(menu_button)
+                .into_any_element();
+            rows.push(
+                div()
+                    .debug_selector(move || format!("settings-mcp-server-{row_selector_name}"))
+                    .when(ix > 0, |d| d.border_t_1().border_color(content(0.05)))
+                    .px_4()
+                    .py(px(13.))
+                    .map(|d| {
+                        if narrow {
+                            d.flex().flex_col().items_stretch().gap_3()
+                        } else {
+                            d.flex().items_center().gap_3()
+                        }
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(name_element)
+                                    .child(toggle)
+                                    .child(soft_chip("Native Code", content(0.55))),
+                            )
+                            .child(meta_row),
+                    )
+                    .child(controls)
+                    .into_any_element(),
+            );
         }
-        page.push(self.group(Some("mcp-registry"), false, "Registry", None, None, rows));
+        let registry_title = div().flex().items_center().gap_2().child("Registry").child(
+            div()
+                .text_size(px(10.5))
+                .line_height(px(14.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(content(0.35))
+                .child(servers.len().to_string()),
+        );
+        page.push(self.group(Some("mcp-registry"), true, registry_title, None, None, rows));
 
         // --- Add / edit form ------------------------------------------------
         if self.mcp.form.is_some() {
@@ -870,9 +1379,16 @@ impl SettingsView {
                     },
                 )],
             ));
-            form_rows.push(note(
-                "Credentials: use vault:<entry id or unique name> in env/headers JSON. Literal secrets are rejected by the Vault-backed display and never shown in logs or prompts.",
-            ));
+            form_rows.push(
+                div()
+                    .px_4()
+                    .py(px(11.))
+                    .text_size(px(11.5))
+                    .line_height(px(16.))
+                    .text_color(content(0.42))
+                    .child("Credentials: use vault:<entry id or unique name> in env/headers JSON. Literal secrets are rejected by the Vault-backed display and never shown in logs or prompts.")
+                    .into_any_element(),
+            );
             let actions = vec![
                 primary_button("mcp-save", "Save server", busy)
                     .debug_selector(|| "settings-mcp-save".into())
@@ -880,10 +1396,9 @@ impl SettingsView {
                     .into_any_element(),
                 secondary_button("mcp-cancel", "Cancel", false, busy)
                     .debug_selector(|| "settings-mcp-cancel".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.mcp.form = None;
-                        cx.notify();
-                    }))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_mcp_form(Some(window), cx)),
+                    )
                     .into_any_element(),
             ];
             if editing.is_some() {
@@ -915,7 +1430,7 @@ impl SettingsView {
             ));
         }
 
-        // --- Discovered in CLIs (compact) ----------------------------------
+        // --- Discovered in CLIs (grouped by server name) -------------------
         let registry_names: HashSet<String> = self
             .mcp
             .registry
@@ -924,87 +1439,176 @@ impl SettingsView {
             .map(|server| server.name.clone())
             .collect();
         let discovered = self.mcp.discovered.clone();
+        let groups = discovered_groups(&discovered);
+        let discovered_count = groups.len();
         let mut discovered_rows: Vec<AnyElement> = Vec::new();
-        if discovered.is_empty() {
-            discovered_rows.push(note(
-                "No MCP servers found in CLI configs for this project.",
-            ));
-        } else {
-            let mut import_all = primary_button("mcp-import-all", "Import all", busy)
-                .debug_selector(|| "settings-mcp-import-all".into())
-                .on_click(cx.listener(|this, _, _, cx| this.mcp_import(None, None, cx)))
-                .into_any_element();
-            let _ = &mut import_all;
+        if groups.is_empty() {
             discovered_rows.push(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
                     .px_4()
-                    .py(px(8.))
-                    .child(note(
-                        "Servers that only exist in a CLI stay visible here and can be imported into the Native Code registry. Native Code wins name collisions on Claude, Codex and OpenCode; Pi, omp and ACP may prefer their own file for the same name (shown as Name collision).",
-                    ))
-                    .child(import_all)
-                    .into_any_element(),
-            );
-            for (ix, server) in discovered.iter().enumerate() {
-                let collision = registry_names.contains(&server.name);
-                let provider = server.provider.clone();
-                let name = server.name.clone();
-                let label = div()
+                    .py_6()
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
                     .child(
                         div()
                             .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(server.name.clone()),
+                            .text_color(content(0.5))
+                            .child("No MCP servers found in CLI configs for this project."),
                     )
-                    .child(status_badge(
-                        format!("CLI: {}", provider_label(&server.provider)),
-                        content(0.5),
-                        false,
-                    ))
-                    .when(collision, |d| {
-                        d.child(status_badge("Name collision", status_warn(), false))
-                    })
-                    .into_any_element();
-                let detail: SharedString = format!(
-                    "{} · {} · {}{}",
-                    server.scope,
-                    server.transport,
-                    provider_label(&server.provider),
-                    if server.enabled { "" } else { " · disabled" }
-                )
-                .into();
-                let import = secondary_button(
+                    .child(
+                        secondary_button("mcp-empty-refresh", "Refresh", false, loading)
+                            .debug_selector(|| "settings-mcp-empty-refresh".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.mcp.loading {
+                                    this.refresh_mcp_registry(cx);
+                                }
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        } else {
+            discovered_rows.push(
+                div()
+                    .border_b_1()
+                    .border_color(content(0.05))
+                    .px_4()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .text_color(content(0.42))
+                            .child("Read from your CLI configs for this project."),
+                    )
+                    .child(
+                        primary_button("mcp-import-all", "Import all", busy)
+                            .debug_selector(|| "settings-mcp-import-all".into())
+                            .h(px(24.))
+                            .px(px(8.))
+                            .py_0()
+                            .text_size(px(11.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.mcp.import_busy {
+                                    this.mcp_import(None, None, cx);
+                                }
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            for (ix, group) in groups.iter().enumerate() {
+                let collision = registry_names.contains(&group.name);
+                let name = group.name.clone();
+                let mut chips: Vec<AnyElement> = group
+                    .providers
+                    .iter()
+                    .map(|provider| soft_chip(provider_label(provider), content(0.58)))
+                    .collect();
+                chips.extend(
+                    group
+                        .scopes
+                        .iter()
+                        .map(|scope| soft_chip(scope.clone(), content(0.42))),
+                );
+                if collision {
+                    chips.push(soft_chip("Name collision", status_warn()));
+                }
+                let transports = group.transports.join(" / ");
+                let sources = format!(
+                    "{} · {} source{}",
+                    transports,
+                    group.sources,
+                    if group.sources == 1 { "" } else { "s" }
+                );
+                let row_selector_name = name.clone();
+                let import_selector_name = name.clone();
+                let import_name = name.clone();
+                let import_button = secondary_button(
                     SharedString::from(format!("mcp-import-{ix}")),
                     "Import",
                     false,
                     busy || collision,
                 )
-                .debug_selector({
-                    let name = server.name.clone();
-                    move || format!("settings-mcp-import-{name}")
+                .debug_selector(move || format!("settings-mcp-import-{import_selector_name}"))
+                .h(px(24.))
+                .px(px(8.))
+                .py_0()
+                .text_size(px(11.))
+                .when(collision, |d| {
+                    d.tooltip(tooltip("Already in the Native Code registry"))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.mcp_import(Some(provider.clone()), Some(name.clone()), cx)
-                }))
-                .into_any_element();
-                discovered_rows.push(self.row(None, false, label, Some(detail), vec![import]));
+                    if !this.mcp.import_busy && !collision {
+                        this.mcp_import(None, Some(import_name.clone()), cx);
+                    }
+                }));
+                discovered_rows.push(
+                    div()
+                        .debug_selector(move || {
+                            format!("settings-mcp-discovered-{row_selector_name}")
+                        })
+                        .when(ix > 0, |d| d.border_t_1().border_color(content(0.05)))
+                        .px_4()
+                        .py_3()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .flex_wrap()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .line_height(px(17.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(content(0.95))
+                                                .child(name),
+                                        )
+                                        .children(chips),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
+                                        .text_color(content(0.4))
+                                        .child(sources),
+                                ),
+                        )
+                        .child(import_button)
+                        .into_any_element(),
+                );
             }
         }
-        page.push(self.group(
-            Some("mcp-discovered"),
-            false,
-            "Discovered in CLIs",
-            Some("Compact list read from your existing CLI configs.".into()),
-            None,
-            discovered_rows,
-        ));
+        let discovered_title = format!("Discovered in CLIs · {discovered_count}");
+        page.push(
+            div()
+                .debug_selector(|| "settings-group-mcp-discovered".into())
+                .child(self.disclosure(
+                    "mcp-discovered",
+                    discovered_title,
+                    None,
+                    discovered_rows,
+                    cx,
+                ))
+                .into_any_element(),
+        );
         page
     }
 }
@@ -1018,5 +1622,57 @@ fn provider_label(provider: &str) -> String {
         native_code_core::provider::Kind::from_id(provider)
             .label()
             .to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn discovered(provider: &str, name: &str, scope: &str, transport: &str) -> McpConnection {
+        McpConnection {
+            provider: provider.into(),
+            name: name.into(),
+            scope: scope.into(),
+            config_path: String::new(),
+            transport: transport.into(),
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn cli_discovery_groups_one_row_per_server_name() {
+        let groups = discovered_groups(&[
+            discovered("claude", "xkit", "user", "stdio"),
+            discovered("claude", "xkit", "local", "stdio"),
+            discovered("codex", "xkit", "user", "stdio"),
+            discovered("opencode", "xkit", "user", "stdio"),
+            discovered("cursor", "docs", "user", "http"),
+        ]);
+        assert_eq!(groups.len(), 2, "xkit must not repeat per CLI");
+        let xkit = groups.iter().find(|group| group.name == "xkit").unwrap();
+        assert_eq!(xkit.providers, ["claude", "codex", "opencode"]);
+        assert_eq!(xkit.scopes, ["user", "local"]);
+        assert_eq!(xkit.transports, ["stdio"]);
+        assert_eq!(xkit.sources, 4);
+        let docs = groups.iter().find(|group| group.name == "docs").unwrap();
+        assert_eq!(docs.providers, ["cursor"]);
+        assert_eq!(docs.scopes, ["user"]);
+        assert_eq!(docs.transports, ["http"]);
+        assert_eq!(docs.sources, 1);
+    }
+
+    #[test]
+    fn failed_health_is_a_short_badge_with_error_detail() {
+        let health = McpHealth {
+            ok: false,
+            tools: 0,
+            latency_ms: 0,
+            error: Some("connection refused".into()),
+            checked_at_ms: 0,
+        };
+        let (label, _, detail) = health_badge(Some(&health), false);
+        assert_eq!(label, "Failed");
+        assert_eq!(detail.as_deref(), Some("connection refused"));
     }
 }

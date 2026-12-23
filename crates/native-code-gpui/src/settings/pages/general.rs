@@ -3,7 +3,7 @@
 use crate::notifications::updater::{self, Action};
 use crate::settings::{
     SettingsView,
-    widgets::{primary_button, secondary_button},
+    widgets::{primary_button_with_leading, secondary_button, secondary_button_with_leading},
 };
 use crate::theme::*;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
@@ -135,7 +135,6 @@ impl SettingsView {
                         controls.push(super::super::widgets::note(error.clone()));
                         controls.push(
                             secondary_button("ask-screen-retry", "Retry", false, false)
-                                .child("Retry")
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(crate::settings::SettingsEvent::RetryAskScreen)
                                 }))
@@ -143,8 +142,8 @@ impl SettingsView {
                         );
                     }
                     controls.push(
-                        secondary_button("ask-screen-shortcut", "Change shortcut", false, false)
-                            .child("Shortcut")
+                        secondary_button("ask-screen-shortcut", "Shortcut", false, false)
+                            .aria_label("Change shortcut")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.select_section(
                                     crate::settings::Section::Keybindings,
@@ -336,11 +335,11 @@ impl SettingsView {
                         .items_center()
                         .gap_2()
                         .child(
-                            secondary_button("whats-new", "What's new", false, false)
-                                .child("What's new")
-                                .on_click(cx.listener(|_, _, _, cx| {
+                            secondary_button("whats-new", "What's new", false, false).on_click(
+                                cx.listener(|_, _, _, cx| {
                                     cx.emit(crate::settings::SettingsEvent::WhatsNew)
-                                })),
+                                }),
+                            ),
                         )
                         .child(
                             secondary_button(
@@ -349,7 +348,6 @@ impl SettingsView {
                                 false,
                                 false,
                             )
-                            .child("Check harness updates")
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(crate::settings::SettingsEvent::CheckHarnessUpdates)
                             })),
@@ -378,31 +376,38 @@ impl SettingsView {
                 let label = format!("Update to {version}");
                 let mut ink = shell_fill();
                 ink.a = 1.;
-                primary_button("check-updates", label.clone(), false)
-                    .child(icon("arrow-down-circle", 14.).text_color(ink))
-                    .child(label)
-                    .on_click(move |_, _, cx| {
-                        if let Some(updater) = &updater {
-                            updater::install(updater, cx)
-                        }
-                    })
-                    .into_any_element()
+                primary_button_with_leading(
+                    "check-updates",
+                    label,
+                    icon("arrow-down-circle", 14.).text_color(ink),
+                    false,
+                )
+                .on_click(move |_, _, cx| {
+                    if let Some(updater) = &updater {
+                        updater::install(updater, cx)
+                    }
+                })
+                .into_any_element()
             }
-            Some(Action::Busy(label)) => {
-                secondary_button("check-updates", label.clone(), false, true)
-                    .child(icon("loader", 14.).text_color(content(0.7)))
-                    .child(label)
-                    .into_any_element()
-            }
-            Some(Action::Check) | None => {
-                secondary_button("check-updates", "Check for updates", false, false)
-                    .child(icon("refresh-cw", 14.).text_color(content(0.7)))
-                    .child("Check for updates")
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(crate::settings::SettingsEvent::CheckAppUpdates)
-                    }))
-                    .into_any_element()
-            }
+            Some(Action::Busy(label)) => secondary_button_with_leading(
+                "check-updates",
+                label,
+                icon("loader", 14.).text_color(content(0.7)),
+                false,
+                true,
+            )
+            .into_any_element(),
+            Some(Action::Check) | None => secondary_button_with_leading(
+                "check-updates",
+                "Check for updates",
+                icon("refresh-cw", 14.).text_color(content(0.7)),
+                false,
+                false,
+            )
+            .on_click(
+                cx.listener(|_, _, _, cx| cx.emit(crate::settings::SettingsEvent::CheckAppUpdates)),
+            )
+            .into_any_element(),
         }
     }
 }
