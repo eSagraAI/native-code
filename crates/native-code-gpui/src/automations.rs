@@ -95,6 +95,7 @@ enum Choice {
     Conversation,
     Folder,
     Grace,
+    Limit,
     AddTrigger,
     TriggerEvent(String),
     Schedule(String),

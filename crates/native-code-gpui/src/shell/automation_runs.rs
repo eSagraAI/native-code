@@ -8,6 +8,7 @@ pub(super) struct Running {
     run_id: String,
     submitting: bool,
     generation_before: u64,
+    on_limit: String,
 }
 
 pub(super) struct State {
@@ -423,6 +424,29 @@ impl Shell {
             }
             let store = locked(&store)?;
             let mut settings = settings;
+            if launch.automation.on_limit == automations::ON_LIMIT_FALLBACK {
+                let bot_fallback = launch
+                    .automation
+                    .mono_id
+                    .as_deref()
+                    .and_then(|mono_id| {
+                        native_code_core::mono::Roster::load(&store)
+                            .ok()?
+                            .get(mono_id)
+                            .and_then(|mono| mono.fallback.clone())
+                    })
+                    .or_else(|| {
+                        settings
+                            .mono
+                            .as_ref()
+                            .and_then(|context| context.mono.fallback.clone())
+                    });
+                settings.fallback = bot_fallback
+                    .or_else(|| settings.fallback.clone())
+                    .and_then(native_code_core::agent::FallbackTarget::normalized);
+            } else {
+                settings.fallback = None;
+            }
             let mut summary = if let Some(id) = reuse {
                 if let Some(previous) = store.agent_settings(id)? {
                     settings.turns = previous.turns;
@@ -491,6 +515,7 @@ impl Shell {
                                 generation_before: this.sessions[&id]
                                     .read(cx)
                                     .submission_generation,
+                                on_limit: due.automation.on_limit.clone(),
                             },
                         );
                         this.update_automation_run(
@@ -563,9 +588,37 @@ impl Shell {
         }
         let cancelled = view.notification_was_cancelled();
         let (mut ok, mut message) = view.external_outcome(cx);
+        let limited = view
+            .settings
+            .usage_limit
+            .clone()
+            .or_else(|| native_code_core::usage::Limit::from_error(&message));
         if view.submission_generation == run.generation_before {
             ok = false;
             message = "The selected agent session could not start this run.".into();
+        }
+        let run = self.automation_state.running.remove(&id).unwrap();
+        if !ok
+            && !cancelled
+            && let Some(limit) = limited
+        {
+            match automations::limit_decision(&run.on_limit, limit.resets_at, now()) {
+                automations::LimitDecision::Skip { reason } => {
+                    let detail = message.lines().next().unwrap_or_default().trim();
+                    let reason = if detail.is_empty() {
+                        reason
+                    } else {
+                        format!("{reason} {detail}")
+                    };
+                    self.update_automation_run(run.run_id, "skipped", None, Some(reason), cx);
+                    return;
+                }
+                automations::LimitDecision::Queue { retry_at, reason } => {
+                    self.queue_automation_run(run.run_id, retry_at, reason, cx);
+                    return;
+                }
+                automations::LimitDecision::Fallback => {}
+            }
         }
         let status = if cancelled {
             "cancelled"
@@ -574,7 +627,6 @@ impl Shell {
         } else {
             "failed"
         };
-        let run = self.automation_state.running.remove(&id).unwrap();
         self.update_automation_run(
             run.run_id,
             status,
@@ -616,6 +668,43 @@ impl Shell {
                     let monos = monos.clone();
                     // refresh_cards reads the Shell, which is leased while
                     // this update runs; defer until the lease is released.
+                    cx.defer(move |cx| {
+                        monos.update(cx, |monos, cx| monos.refresh_automation_cards_now(cx));
+                    });
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn queue_automation_run(
+        &mut self,
+        run_id: String,
+        retry_at: i64,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(service) = self.automation_state.service.clone() else {
+            return;
+        };
+        let previous = self.automation_state.writes.take();
+        self.automation_state.writes = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let work = cx.background_executor().spawn(async move {
+                service_lock(&service)?.queue_after_limit(&run_id, retry_at, &reason, now())
+            });
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.error = Some(format!("Could not queue automation retry: {error}"));
+                }
+                if let Some(view) = &this.automations {
+                    view.update(cx, |view, cx| view.refresh(cx));
+                }
+                if let Some(monos) = &this.monos {
+                    let monos = monos.clone();
                     cx.defer(move |cx| {
                         monos.update(cx, |monos, cx| monos.refresh_automation_cards_now(cx));
                     });

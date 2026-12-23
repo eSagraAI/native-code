@@ -37,15 +37,15 @@ soul.read {}; soul.update {text,expectedHash}
 memory.read {topic?}; memory.search {query,since?,limit?}; memory.add {fact,topic?,until?,kind?,tags?,pin?,importance?,source?,scope?}; memory.replace {find,fact,topic?,until?,kind?,tags?,pin?,importance?,source?,scope?}; memory.remove {find,topic?}; memory.pin {find,topic?,pin}; memory.fit {topic?}
 habits.list {}; habits.add {name,instructions,schedule:{kind,time?,minute?,dayOfWeek?}}; habits.update {id,name?,instructions?,schedule?,enabled?}; habits.run {id}; habits.remove {id}
 automations.list {project?,limit?,offset?}; automations.read {id}
-automations.create {name,prompt,project?,schedule?,triggers?,harness?,model?,modelSettings?,runtimeMode?,workspaceMode?,reuseSession?,missedRunGraceMinutes?,enabled?}
-automations.update {id,name?,prompt?,project?,schedule?,triggers?,harness?,model?,modelSettings?,runtimeMode?,workspaceMode?,reuseSession?,missedRunGraceMinutes?,enabled?}
+automations.create {name,prompt,project?,schedule?,triggers?,harness?,model?,modelSettings?,runtimeMode?,workspaceMode?,reuseSession?,missedRunGraceMinutes?,onLimit?,enabled?}
+automations.update {id,name?,prompt?,project?,schedule?,triggers?,harness?,model?,modelSettings?,runtimeMode?,workspaceMode?,reuseSession?,missedRunGraceMinutes?,onLimit?,enabled?}
 automations.pause {id}; automations.resume {id}; automations.run {id}; automations.delete {id}; automations.undo {id}
 chat.card {type:"pr",repo?,number,note?} / {type:"session",sessionId,note?} / {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
 cards.list {limit?}; cards.dismiss {id}
 diary.read {limit?}; diary.add {text}
 monos.list {includeArchived?}; monos.read {id}
-monos.create {name?,role?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?,pinned?,category?}
-monos.update {id,name?,role?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?,pinned?,category?}
+monos.create {name?,role?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?,fallback?,pinned?,category?}
+monos.update {id,name?,role?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?,fallback?,pinned?,category?}
 monos.categories.list {}
 monos.categories.create {name}; monos.categories.rename {id|name, newName}; monos.categories.delete {id|name}; monos.categories.reorder {order:[id|name,...]}
 monos.archive {id}; monos.restore {id}

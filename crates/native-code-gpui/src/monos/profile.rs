@@ -485,6 +485,23 @@ impl Monos {
                 )
                 .into_any_element()
         };
+        let fallback = mono
+            .fallback
+            .as_ref()
+            .map(|target| {
+                let kind = Kind::parse(&target.harness).unwrap_or(Kind::Codex);
+                let name = crate::pickers::cached_model_name(kind, Some(&target.model));
+                format!(
+                    "{} · {name}{}",
+                    kind.label(),
+                    target
+                        .effort
+                        .as_deref()
+                        .map(|effort| format!(" · {}", crate::conversation::effort_name(effort)))
+                        .unwrap_or_default()
+                )
+            })
+            .unwrap_or_else(|| "Off".into());
         let details = div()
             .flex()
             .flex_col()
@@ -492,6 +509,7 @@ impl Monos {
             .child(section_label("Details"))
             .child(row("Model", model))
             .child(row("Harness", harness))
+            .child(row("Fallback on quota limit", fallback))
             .child(row(
                 "Sub-agents",
                 format!("up to {} at once", mono.max_active_sessions),

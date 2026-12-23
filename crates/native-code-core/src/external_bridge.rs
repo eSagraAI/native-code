@@ -431,10 +431,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.list" => "includeArchived",
         "bots.read" | "bots.archive" | "bots.restore" => "id",
         "bots.create" => {
-            "name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions pinned category"
+            "name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category"
         }
         "bots.update" => {
-            "id name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions pinned category"
+            "id name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category"
         }
         "bots.categories.list" => "",
         "bots.categories.create" => "name",
@@ -524,6 +524,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "modelSettings",
             "projects",
             "subsessions",
+            "fallback",
         ]
         .contains(&key.as_str())
             && !value.is_string()
@@ -574,6 +575,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             return Err(
                 "subsessions must be null or an object with harness, model and effort".into(),
             );
+        }
+        if key == "fallback" {
+            crate::agent::fallback_from_json(value)?;
         }
     }
     if let Some(name) = input.get("name") {
@@ -919,6 +923,10 @@ fn tool_definitions() -> Vec<Value> {
             (
                 "subsessions",
                 json!({"type":["object","null"],"description":"Default harness/model/effort for sessions the Bot starts"}),
+            ),
+            (
+                "fallback",
+                json!({"type":["object","null"],"description":"One-shot fallback harness/model/model_settings/effort when a turn exhausts quota"}),
             ),
         ] {
             properties.insert(key.into(), value);

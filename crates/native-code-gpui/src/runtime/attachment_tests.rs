@@ -128,7 +128,7 @@ fn run_worker(
             store,
             Arc::new(AtomicBool::new(false)),
             updates,
-            |_| Some(binary),
+            |_| Some(binary.clone()),
         );
     });
     let status = loop {

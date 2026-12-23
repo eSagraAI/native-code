@@ -281,6 +281,11 @@ pub fn launch_settings(
     settings.usage_limit = None;
     settings.handoff = None;
     settings.pending_provider_switch = None;
+    settings.fallback = settings
+        .fallback
+        .take()
+        .and_then(crate::agent::FallbackTarget::normalized)
+        .filter(|fallback| fallback.harness == kind.id());
     settings.remote_action = None;
     settings.prepared_prompt = None;
     settings.turn_model = None;

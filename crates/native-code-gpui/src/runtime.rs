@@ -13,6 +13,8 @@ use std::time::Duration;
 #[cfg(test)]
 mod attachment_tests;
 pub(crate) mod contributions;
+#[cfg(test)]
+mod fallback_tests;
 #[cfg(all(test, unix))]
 mod follow_up_tests;
 mod handoff;
@@ -57,6 +59,9 @@ pub(crate) struct Update {
     pub(crate) rows: Vec<Row>,
     pub(crate) provider_id: Option<String>,
     pub(crate) model: Option<String>,
+    /// The provider/model that actually answered this turn when a fallback
+    /// replaced the selected target. Never changes the thread's selection.
+    pub(crate) turn_identity: Option<(String, String, Option<String>)>,
     pub(crate) config_model: Option<String>,
     pub(crate) config_settings: Option<std::collections::HashMap<String, String>>,
     /// A title the host changed since the last update; never written back.
@@ -97,6 +102,31 @@ pub(crate) fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store
         .map_err(|_| "Native session store unavailable".into())
 }
 
+fn display_model_name(kind: Kind, model: &str) -> String {
+    let name =
+        native_code_core::catalog::cached_name(kind, model).unwrap_or_else(|| model.to_owned());
+    if kind == Kind::Claude
+        && let Some(short) = name.strip_prefix("Claude ")
+    {
+        short.to_owned()
+    } else {
+        name
+    }
+}
+
+fn model_summary(kind: Kind, model: Option<&str>, effort: Option<&str>) -> String {
+    let name = model
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| display_model_name(kind, id))
+        .unwrap_or_else(|| kind.label().into());
+    let mut summary = format!("{} · {name}", kind.label());
+    if let Some(effort) = effort.filter(|effort| !effort.trim().is_empty()) {
+        summary.push_str(" · ");
+        summary.push_str(effort);
+    }
+    summary
+}
+
 pub(crate) fn run_turn(
     summary: Session,
     prompt: String,
@@ -130,7 +160,7 @@ fn run_turn_using(
     store: Database,
     cancel: Arc<AtomicBool>,
     tx: async_channel::Sender<Update>,
-    resolve_binary: impl FnOnce(Kind) -> Option<std::path::PathBuf>,
+    resolve_binary: impl Fn(Kind) -> Option<std::path::PathBuf>,
 ) {
     let TurnInput {
         summary,
@@ -168,6 +198,7 @@ fn run_turn_using(
     let mut turn_receipt: Option<(usize, native_code_core::agent::TurnInfo)> = None;
     let mut mono_fingerprint = None;
     let mut visual_introduction = None;
+    let mut final_turn_identity: Option<(String, String, Option<String>)> = None;
     let mut prepared_handoff = None;
     let mut handoff_accepted = false;
     let mut turn_attachments = Vec::new();
@@ -278,6 +309,7 @@ fn run_turn_using(
                 rows: transcript.rows[start..].to_vec(),
                 provider_id: None,
                 model: None,
+                turn_identity: None,
                 config_model: None,
                 config_settings: None,
                 title: None,
@@ -333,6 +365,7 @@ fn run_turn_using(
                     rows: Vec::new(),
                     provider_id: None,
                     model: None,
+                    turn_identity: None,
                     config_model: None,
                     config_settings: None,
                     title: None,
@@ -381,6 +414,7 @@ fn run_turn_using(
                     rows: transcript.rows[transfer_row..].to_vec(),
                     provider_id: None,
                     model: None,
+                    turn_identity: None,
                     config_model: None,
                     config_settings: None,
                     title: None,
@@ -441,6 +475,7 @@ fn run_turn_using(
                     rows: transcript.rows[transfer_row..].to_vec(),
                     provider_id: None,
                     model: None,
+                    turn_identity: None,
                     config_model: None,
                     config_settings: None,
                     title: None,
@@ -458,770 +493,973 @@ fn run_turn_using(
                 },
             )?;
         }
-        let kind = Kind::parse(&summary.provider)
-            .ok_or_else(|| format!("Unknown provider: {}", summary.provider))?;
-        let binary = resolve_binary(kind).ok_or_else(|| {
-            format!(
-                "{} Set NATIVE_CODE_{}_BINARY to choose a different path.",
-                kind.unavailable_hint(),
-                kind.env_id()
-            )
-        })?;
-        // These providers parse slash arguments themselves. App context before
-        // the command would turn it into an ordinary message instead.
-        let prompt = settings.prepared_prompt.take().unwrap_or(prompt);
-        let raw_native_command = matches!(kind, Kind::Omp | Kind::Devin | Kind::MistralVibe)
-            && provider::native_prompt(kind, &prompt)
-                .trim_start()
-                .starts_with('/');
-        let prompt = if raw_native_command {
-            prompt
-        } else if let Some(mono) = &settings.mono {
-            let files = native_code_core::mono::load_files(&mono.root, &mono.mono)?;
-            let rotated = provider_id.is_some() && context.ratio().is_some_and(|r| r >= 0.8);
-            if rotated {
-                provider_id = None;
-                locked(&store)?.reset_provider_id(summary.id)?;
-            }
-            let receipt = locked(&store)?.setting(&format!("mono-context:{}", summary.id))?;
-            let rules = native_code_core::mono::files::content_hash(
-                &native_code_core::mono::instructions(&mono.mono, &mono.root, &mono.executable),
-            );
-            let held_rules = receipt
-                .as_deref()
-                .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
-                .and_then(|r| r["rules"].as_str().map(str::to_owned));
-            let added = native_code_core::mono::context(
-                &mono.mono,
-                &mono.root,
-                &files,
-                &mono.executable,
-                native_code_core::mono::rules_in_system(
-                    kind,
-                    provider_id.is_some(),
-                    held_rules.as_deref(),
-                    &rules,
-                ),
-            );
-            let fingerprint = native_code_core::mono::files::content_hash(&added);
-            mono_fingerprint = Some((fingerprint.clone(), rules.clone()));
-            let expected =
-                serde_json::json!({"provider":provider_id,"hash":fingerprint,"rules":rules})
+        let base_settings = settings.clone();
+        let base_prompt = prompt.clone();
+        let fallback_target = settings
+            .fallback
+            .clone()
+            .or_else(|| {
+                settings
+                    .mono
+                    .as_ref()
+                    .and_then(|context| context.mono.fallback.clone())
+            })
+            .and_then(native_code_core::agent::FallbackTarget::normalized);
+        let mut fallback_settings: Option<Settings> = None;
+        let mut used_fallback = false;
+        let mut result: Result<(), String> = Err("Turn did not run".into());
+        let mut pending_controls = Some(controls);
+        for attempt in 0..2 {
+            let is_fallback = attempt == 1;
+            let mut settings = fallback_settings
+                .take()
+                .unwrap_or_else(|| base_settings.clone());
+            let kind = if is_fallback {
+                Kind::parse(&fallback_target.as_ref().unwrap().harness)
+                    .ok_or_else(|| "Unknown fallback provider".to_string())?
+            } else {
+                Kind::parse(&summary.provider)
+                    .ok_or_else(|| format!("Unknown provider: {}", summary.provider))?
+            };
+            let binary = resolve_binary(kind).ok_or_else(|| {
+                format!(
+                    "{} Set NATIVE_CODE_{}_BINARY to choose a different path.",
+                    kind.unavailable_hint(),
+                    kind.env_id()
+                )
+            })?;
+            let mut attempt_provider_id = if is_fallback
+                && (kind.id() != summary.provider || settings.account.id != source_account)
+            {
+                None
+            } else {
+                provider_id.clone()
+            };
+            // These providers parse slash arguments themselves. App context before
+            // the command would turn it into an ordinary message instead.
+            let prompt = settings
+                .prepared_prompt
+                .take()
+                .unwrap_or_else(|| base_prompt.clone());
+            let raw_native_command = matches!(kind, Kind::Omp | Kind::Devin | Kind::MistralVibe)
+                && provider::native_prompt(kind, &prompt)
+                    .trim_start()
+                    .starts_with('/');
+            let prompt = if raw_native_command {
+                prompt
+            } else if let Some(mono) = &settings.mono {
+                let files = native_code_core::mono::load_files(&mono.root, &mono.mono)?;
+                let rotated =
+                    attempt_provider_id.is_some() && context.ratio().is_some_and(|r| r >= 0.8);
+                if rotated {
+                    attempt_provider_id = None;
+                    if !is_fallback {
+                        provider_id = None;
+                        locked(&store)?.reset_provider_id(summary.id)?;
+                    }
+                }
+                let receipt = locked(&store)?.setting(&format!("mono-context:{}", summary.id))?;
+                let rules = native_code_core::mono::files::content_hash(
+                    &native_code_core::mono::instructions(&mono.mono, &mono.root, &mono.executable),
+                );
+                let held_rules = receipt
+                    .as_deref()
+                    .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
+                    .and_then(|r| r["rules"].as_str().map(str::to_owned));
+                let added = native_code_core::mono::context(
+                    &mono.mono,
+                    &mono.root,
+                    &files,
+                    &mono.executable,
+                    native_code_core::mono::rules_in_system(
+                        kind,
+                        attempt_provider_id.is_some(),
+                        held_rules.as_deref(),
+                        &rules,
+                    ),
+                );
+                let fingerprint = native_code_core::mono::files::content_hash(&added);
+                mono_fingerprint = Some((fingerprint.clone(), rules.clone()));
+                let expected = serde_json::json!({"provider":attempt_provider_id,"hash":fingerprint,"rules":rules})
                     .to_string();
-            let intro = if provider_id.is_none() || receipt.as_deref() != Some(&expected) {
-                added
-            } else {
-                String::new()
-            };
-            let brief = if provider_id.is_none() && turn_start > 0 {
-                native_code_core::mono::rotation_brief(&transcript.rows[..turn_start])
-            } else {
-                String::new()
-            };
-            let prompt = if let Some(handoff) = &settings.handoff {
+                let intro =
+                    if attempt_provider_id.is_none() || receipt.as_deref() != Some(&expected) {
+                        added
+                    } else {
+                        String::new()
+                    };
+                let brief = if attempt_provider_id.is_none() && turn_start > 0 {
+                    native_code_core::mono::rotation_brief(&transcript.rows[..turn_start])
+                } else {
+                    String::new()
+                };
+                let prompt = if let Some(handoff) = &settings.handoff {
+                    native_code_core::response::wrap_handoff_prompt(
+                        &handoff.from,
+                        &handoff.brief,
+                        &prompt,
+                    )
+                } else {
+                    prompt
+                };
+                // Outside the hashed context, so the clock never resends it.
+                let now = chrono::Local::now().format("%A %-d %B %Y, %H:%M");
+                format!("{intro}\n\n{brief}\n\n<local_time>{now}</local_time>\n{prompt}")
+            } else if let Some(handoff) = &settings.handoff {
                 native_code_core::response::wrap_handoff_prompt(
                     &handoff.from,
                     &handoff.brief,
                     &prompt,
                 )
+            } else if attempt_provider_id.is_none() && turn_start > 0 {
+                let mut history = String::new();
+                for row in transcript.rows[..turn_start]
+                    .iter()
+                    .rev()
+                    .filter(|r| matches!(r.role.as_str(), "user" | "assistant"))
+                {
+                    if history.len() + row.text.len() > 32_000 {
+                        break;
+                    }
+                    history = format!("{}: {}\n\n{history}", row.role, row.text);
+                }
+                format!(
+                    "Continue this conversation, using the prior messages as context.\n\n{history}\nCurrent user message:\n{prompt}"
+                )
             } else {
                 prompt
             };
-            // Outside the hashed context, so the clock never resends it.
-            let now = chrono::Local::now().format("%A %-d %B %Y, %H:%M");
-            format!("{intro}\n\n{brief}\n\n<local_time>{now}</local_time>\n{prompt}")
-        } else if let Some(handoff) = &settings.handoff {
-            native_code_core::response::wrap_handoff_prompt(&handoff.from, &handoff.brief, &prompt)
-        } else if provider_id.is_none() && turn_start > 0 {
-            let mut history = String::new();
-            for row in transcript.rows[..turn_start]
-                .iter()
-                .rev()
-                .filter(|r| matches!(r.role.as_str(), "user" | "assistant"))
+            let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
+            if attempt == 0
+                && settings.mono.is_none()
+                && cwd != "~"
+                && let Some(store) = native_code_core::checkpoint::store()
             {
-                if history.len() + row.text.len() > 32_000 {
-                    break;
-                }
-                history = format!("{}: {}\n\n{history}", row.role, row.text);
+                let id = native_code_core::checkpoint::new_turn_id();
+                let session = summary.id.to_string();
+                // Capture errors are persisted and shown in the review.
+                let _ = store.exclusive(|store| {
+                    // An interrupted turn continues with this session's edit evidence.
+                    store.capture(&session, cwd, &edited_paths(&transcript.rows[..turn_start]))?;
+                    store.begin_turn(&session, cwd, &id)
+                });
+                checkpoint = Some((cwd.to_owned(), id));
             }
-            format!(
-                "Continue this conversation, using the prior messages as context.\n\n{history}\nCurrent user message:\n{prompt}"
-            )
-        } else {
-            prompt
-        };
-        let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
-        if settings.mono.is_none()
-            && cwd != "~"
-            && let Some(store) = native_code_core::checkpoint::store()
-        {
-            let id = native_code_core::checkpoint::new_turn_id();
-            let session = summary.id.to_string();
-            // Capture errors are persisted and shown in the review.
-            let _ = store.exclusive(|store| {
-                // An interrupted turn continues with this session's edit evidence.
-                store.capture(&session, cwd, &edited_paths(&transcript.rows[..turn_start]))?;
-                store.begin_turn(&session, cwd, &id)
-            });
-            checkpoint = Some((cwd.to_owned(), id));
-        }
-        let disabled_skills = settings
-            .mono
-            .as_ref()
-            .map(|context| context.mono.disabled_skills.as_slice())
-            .unwrap_or(&[]);
-        // Native Code's control layer (MCP registry, unified skills and
-        // instructions) is prepared per turn for every harness, normal threads
-        // and Bot chats alike. It is transport-only: never saved.
-        if !raw_native_command {
-            settings.control = Some(native_code_core::control::prepare_turn(
+            let disabled_skills = settings
+                .mono
+                .as_ref()
+                .map(|context| context.mono.disabled_skills.as_slice())
+                .unwrap_or(&[]);
+            // Native Code's control layer (MCP registry, unified skills and
+            // instructions) is prepared per turn for every harness, normal threads
+            // and Bot chats alike. It is transport-only: never saved.
+            if !raw_native_command {
+                settings.control = Some(native_code_core::control::prepare_turn(
+                    kind,
+                    cwd,
+                    disabled_skills,
+                    settings.text_only,
+                ));
+            }
+            let mut prompt = provider::prepare_prompt_for(
                 kind,
+                &prompt,
                 cwd,
+                &settings.attachments,
                 disabled_skills,
-                settings.text_only,
-            ));
-        }
-        let mut prompt = provider::prepare_prompt_for(
-            kind,
-            &prompt,
-            cwd,
-            &settings.attachments,
-            disabled_skills,
-        )?;
-        if !raw_native_command && prompt.contains("@note:") {
-            let notes = locked(&store)?.notes()?;
-            for note in notes {
-                let token = format!("@note:{}", note.id);
-                if prompt
-                    .lines()
-                    .filter(|line| !line.trim_start().starts_with('>'))
-                    .flat_map(str::split_whitespace)
-                    .any(|word| word.trim_end_matches([',', '.', ';']) == token)
-                {
-                    prompt = format!(
-                        "Referenced note: {}\n<note>\n{}\n</note>\n\n{prompt}",
-                        note.title,
-                        native_code_core::response::limit(&note.body, 64_000)
-                    );
-                }
-            }
-        }
-        if !raw_native_command && settings.orchestrator {
-            prompt = format!(
-                "{}\n\nUser request:\n{prompt}",
-                native_code_core::orchestration::INSTRUCTIONS
-            );
-        }
-        if !raw_native_command && settings.operator_enabled {
-            let cli = std::env::current_exe().map_err(|e| e.to_string())?;
-            prompt = format!(
-                "You have Native Code app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?}}, sessions.send/draft {{sessionId,prompt}}, sessions.stop {{sessionId}}, folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, todos.list {{status?,project?,limit?,offset?}}, todos.read {{id}}, todos.create {{title,body?,status?,priority?,project?,tags?}}, todos.update {{id,title?,body?,status?,priority?,project?,tags?}}, todos.complete {{id,done?}}, todos.delete {{id}}, worktrees.list {{}}. Scope is this thread's project. Use todos.* (not legacy notes.*) for actionable To-dos: create one when asked to track work, update status/priority as it changes and mark it done when finished; the To-dos board updates live. Documents and visual deliverables use the artifact tools (or `native-code artifact`), never To-dos. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
-                shlex_quote(&cli.to_string_lossy())
-            );
-        }
-        // Every foreground session receives an independent visual capability.
-        // This happens after configuration was persisted, and Settings' env is
-        // transport-only, so credentials never enter saved conversation settings.
-        let visual_bridge = if !settings.text_only && !raw_native_command {
-            Some(native_code_core::visual_bridge::Server::start(summary.id)?)
-        } else {
-            None
-        };
-        if let Some(visual_bridge) = &visual_bridge {
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            settings
-                .environment
-                .extend(visual_bridge.environment(&executable));
-            visual_introduction = visual_discovery::Discovery::prepare(
-                &*locked(&store)?,
-                summary.id,
-                kind,
-                &settings.account.id,
-                provider_id.as_deref(),
-                &executable,
             )?;
-            if let Some(discovery) = &visual_introduction {
-                prompt = discovery.prepend(prompt);
-            }
-        }
-        // Unified per-thread/Bot capabilities govern provider injection: thread
-        // override -> Bot override -> global preference. Read the thread
-        // override fresh from the store so Settings edits apply on the next turn.
-        let capabilities = {
-            let bot = settings.mono.as_ref().map(|context| &context.mono);
-            match locked(&store) {
-                Ok(store) => store.resolve_session_capabilities(summary.id, bot),
-                Err(_) => {
-                    let thread = Default::default();
-                    native_code_core::capabilities::resolve(
-                        native_code_core::capabilities::global(),
-                        thread,
-                        bot.map(|mono| mono.capabilities),
-                    )
-                }
-            }
-        };
-        let fallback_hint = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
-            || (provider_id.is_some() && matches!(kind, Kind::Grok | Kind::Fx));
-        // Native questions and the per-thread plan are core agent<->human
-        // interaction, available to every foreground thread and Bot chat. The
-        // bridge is ephemeral and transport-only, like the visual capability.
-        let interact_bridge = if !settings.text_only && !raw_native_command {
-            let interact_cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
-            let interact_cwd = (interact_cwd != "~").then(|| execution_cwd(interact_cwd));
-            match native_code_core::interact::Server::start(
-                store.clone(),
-                summary.id,
-                Some(summary.provider.clone()),
-                interact_cwd,
-            ) {
-                Ok(mut bridge) => {
-                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-                    settings.environment.extend(bridge.environment(&executable));
-                    if fallback_hint {
+            if !raw_native_command && prompt.contains("@note:") {
+                let notes = locked(&store)?.notes()?;
+                for note in notes {
+                    let token = format!("@note:{}", note.id);
+                    if prompt
+                        .lines()
+                        .filter(|line| !line.trim_start().starts_with('>'))
+                        .flat_map(str::split_whitespace)
+                        .any(|word| word.trim_end_matches([',', '.', ';']) == token)
+                    {
                         prompt = format!(
-                            "{}\n\n{prompt}",
-                            native_code_core::interact::cli_hint(&executable)
+                            "Referenced note: {}\n<note>\n{}\n</note>\n\n{prompt}",
+                            note.title,
+                            native_code_core::response::limit(&note.body, 64_000)
                         );
                     }
-                    Some(bridge)
-                }
-                Err(error) => {
-                    log::warn!("Native interaction tools are unavailable for this turn: {error}");
-                    None
                 }
             }
-        } else {
-            None
-        };
-        let _interact_bridge = &interact_bridge;
-        // Integrated browser capability: MCP for Claude/Codex/ACP and a CLI
-        // hint for transports that cannot refresh MCP servers per turn (OMP is
-        // the primary one). The listener lives for this turn only.
-        let browser_bridge = if !settings.text_only && !raw_native_command && capabilities.browser {
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            let bridge = native_code_core::browser_bridge::Server::start(summary.id)?;
-            settings.environment.extend(bridge.environment(&executable));
-            if fallback_hint {
+            if !raw_native_command && settings.orchestrator {
                 prompt = format!(
-                    "{}\n\n{prompt}",
-                    native_code_core::browser_bridge::cli_hint(&executable)
+                    "{}\n\nUser request:\n{prompt}",
+                    native_code_core::orchestration::INSTRUCTIONS
                 );
             }
-            Some(bridge)
-        } else {
-            None
-        };
-        let _browser_bridge = &browser_bridge;
-        // Computer Use capability: same ephemeral capability pattern, with
-        // screenshots/observations attached as MCP image content.
-        let computer_bridge = if !settings.text_only && !raw_native_command && capabilities.computer
-        {
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            let bridge = native_code_core::computer_bridge::Server::start(summary.id)?;
-            settings.environment.extend(bridge.environment(&executable));
-            if fallback_hint {
+            if !raw_native_command && settings.operator_enabled {
+                let cli = std::env::current_exe().map_err(|e| e.to_string())?;
                 prompt = format!(
-                    "{}\n\n{prompt}",
-                    native_code_core::computer_bridge::cli_hint(&executable)
+                    "You have Native Code app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?}}, sessions.send/draft {{sessionId,prompt}}, sessions.stop {{sessionId}}, folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, todos.list {{status?,project?,limit?,offset?}}, todos.read {{id}}, todos.create {{title,body?,status?,priority?,project?,tags?}}, todos.update {{id,title?,body?,status?,priority?,project?,tags?}}, todos.complete {{id,done?}}, todos.delete {{id}}, worktrees.list {{}}. Scope is this thread's project. Use todos.* (not legacy notes.*) for actionable To-dos: create one when asked to track work, update status/priority as it changes and mark it done when finished; the To-dos board updates live. Documents and visual deliverables use the artifact tools (or `native-code artifact`), never To-dos. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
+                    shlex_quote(&cli.to_string_lossy())
                 );
             }
-            Some(bridge)
-        } else {
-            None
-        };
-        let _computer_bridge = &computer_bridge;
-        // Cloud sandboxes: providers are connected in Settings, so the bridge
-        // only needs the shared service and this turn's capability.
-        let sandbox_bridge = if !settings.text_only && !raw_native_command && capabilities.sandbox {
-            match native_code_core::sandbox_bridge::Server::start_with_default(
-                summary.id,
-                settings.sandbox.clone(),
-            ) {
-                Ok(bridge) => {
-                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-                    settings.environment.extend(bridge.environment(&executable));
-                    if fallback_hint {
-                        prompt = format!(
-                            "{}\n\n{prompt}",
-                            native_code_core::sandbox_bridge::cli_hint(&executable)
-                        );
-                    }
-                    Some(bridge)
-                }
-                Err(error) => {
-                    log::warn!("Cloud sandboxes are unavailable for this turn: {error}");
-                    None
+            // Every foreground session receives an independent visual capability.
+            // This happens after configuration was persisted, and Settings' env is
+            // transport-only, so credentials never enter saved conversation settings.
+            let visual_bridge = if !settings.text_only && !raw_native_command {
+                Some(native_code_core::visual_bridge::Server::start(summary.id)?)
+            } else {
+                None
+            };
+            if let Some(visual_bridge) = &visual_bridge {
+                let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                settings
+                    .environment
+                    .extend(visual_bridge.environment(&executable));
+                visual_introduction = visual_discovery::Discovery::prepare(
+                    &*locked(&store)?,
+                    summary.id,
+                    kind,
+                    &settings.account.id,
+                    provider_id.as_deref(),
+                    &executable,
+                )?;
+                if let Some(discovery) = &visual_introduction {
+                    prompt = discovery.prepend(prompt);
                 }
             }
-        } else {
-            None
-        };
-        let _sandbox_bridge = &sandbox_bridge;
-        // Encrypted vault: the bridge only needs the shared service and this
-        // turn's capability. Agents never receive secret values; handles die
-        // with the turn when the bridge drops.
-        let vault_bridge = if !settings.text_only && !raw_native_command && capabilities.vault {
-            let vault_cwd = execution_cwd(settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd));
-            match native_code_core::vault_bridge::Server::start_with_cwd(
-                summary.id,
-                Some(vault_cwd),
-            ) {
-                Ok(bridge) => {
-                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-                    settings.environment.extend(bridge.environment(&executable));
-                    if fallback_hint {
-                        prompt = format!(
-                            "{}\n\n{prompt}",
-                            native_code_core::vault_bridge::cli_hint(&executable)
-                        );
+            // Unified per-thread/Bot capabilities govern provider injection: thread
+            // override -> Bot override -> global preference. Read the thread
+            // override fresh from the store so Settings edits apply on the next turn.
+            let capabilities = {
+                let bot = settings.mono.as_ref().map(|context| &context.mono);
+                match locked(&store) {
+                    Ok(store) => store.resolve_session_capabilities(summary.id, bot),
+                    Err(_) => {
+                        let thread = Default::default();
+                        native_code_core::capabilities::resolve(
+                            native_code_core::capabilities::global(),
+                            thread,
+                            bot.map(|mono| mono.capabilities),
+                        )
                     }
-                    Some(bridge)
                 }
-                Err(error) => {
-                    log::warn!("The vault is unavailable for this turn: {error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let _vault_bridge = &vault_bridge;
-        // Native email: the bridge only needs the shared service and this
-        // turn's capability. No tool sends mail; drafts wait for the user's
-        // confirmation in the Email view.
-        let email_bridge = if !settings.text_only && !raw_native_command && capabilities.email {
-            match native_code_core::email_bridge::Server::start(summary.id) {
-                Ok(bridge) => {
-                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-                    settings.environment.extend(bridge.environment(&executable));
-                    if fallback_hint {
-                        prompt = format!(
-                            "{}\n\n{prompt}",
-                            native_code_core::email_bridge::cli_hint(&executable)
-                        );
-                    }
-                    Some(bridge)
-                }
-                Err(error) => {
-                    log::warn!("Email is unavailable for this turn: {error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let _email_bridge = &email_bridge;
-        // Connected apps: the bridge exposes bounded Composio search/execute
-        // and the turn environment also carries direct MCP servers (GitHub,
-        // Google Workspace) when the user has them configured.
-        let connectors_bridge =
-            if !settings.text_only && !raw_native_command && capabilities.connectors {
-                match native_code_core::connectors_bridge::Server::start(summary.id) {
-                    Ok(bridge) => {
+            };
+            let fallback_hint = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
+                || (provider_id.is_some() && matches!(kind, Kind::Grok | Kind::Fx));
+            // Native questions and the per-thread plan are core agent<->human
+            // interaction, available to every foreground thread and Bot chat. The
+            // bridge is ephemeral and transport-only, like the visual capability.
+            let interact_bridge = if !settings.text_only && !raw_native_command {
+                let interact_cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
+                let interact_cwd = (interact_cwd != "~").then(|| execution_cwd(interact_cwd));
+                match native_code_core::interact::Server::start(
+                    store.clone(),
+                    summary.id,
+                    Some(summary.provider.clone()),
+                    interact_cwd,
+                ) {
+                    Ok(mut bridge) => {
                         let executable = std::env::current_exe().map_err(|e| e.to_string())?;
                         settings.environment.extend(bridge.environment(&executable));
                         if fallback_hint {
                             prompt = format!(
                                 "{}\n\n{prompt}",
-                                native_code_core::connectors_bridge::cli_hint(&executable)
+                                native_code_core::interact::cli_hint(&executable)
                             );
                         }
                         Some(bridge)
                     }
                     Err(error) => {
-                        log::warn!("Connectors are unavailable for this turn: {error}");
+                        log::warn!(
+                            "Native interaction tools are unavailable for this turn: {error}"
+                        );
                         None
                     }
                 }
             } else {
                 None
             };
-        let _connectors_bridge = &connectors_bridge;
-        turn_attachments = settings.attachments.clone();
-        let request = Request {
-            kind,
-            binary,
-            cwd: execution_cwd(settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd)),
-            prompt,
-            provider_id: provider_id.clone(),
-            model: settings.model.clone(),
-            settings,
-        };
-        let mut tool_rows = std::collections::HashMap::new();
-        // The running-work list attributes the provider and its tools to this session.
-        let result = native_code_core::process::owned_by(summary.id, || {
-            provider::run_with_controls(request, cancel.clone(), Some(controls), |events| {
-                // Cancellation freezes the transcript, even while the native
-                // provider drains its interrupt acknowledgement.
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("Stopped".into());
+            let _interact_bridge = &interact_bridge;
+            // Integrated browser capability: MCP for Claude/Codex/ACP and a CLI
+            // hint for transports that cannot refresh MCP servers per turn (OMP is
+            // the primary one). The listener lives for this turn only.
+            let browser_bridge =
+                if !settings.text_only && !raw_native_command && capabilities.browser {
+                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                    let bridge = native_code_core::browser_bridge::Server::start(summary.id)?;
+                    settings.environment.extend(bridge.environment(&executable));
+                    if fallback_hint {
+                        prompt = format!(
+                            "{}\n\n{prompt}",
+                            native_code_core::browser_bridge::cli_hint(&executable)
+                        );
+                    }
+                    Some(bridge)
+                } else {
+                    None
+                };
+            let _browser_bridge = &browser_bridge;
+            // Computer Use capability: same ephemeral capability pattern, with
+            // screenshots/observations attached as MCP image content.
+            let computer_bridge =
+                if !settings.text_only && !raw_native_command && capabilities.computer {
+                    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                    let bridge = native_code_core::computer_bridge::Server::start(summary.id)?;
+                    settings.environment.extend(bridge.environment(&executable));
+                    if fallback_hint {
+                        prompt = format!(
+                            "{}\n\n{prompt}",
+                            native_code_core::computer_bridge::cli_hint(&executable)
+                        );
+                    }
+                    Some(bridge)
+                } else {
+                    None
+                };
+            let _computer_bridge = &computer_bridge;
+            // Cloud sandboxes: providers are connected in Settings, so the bridge
+            // only needs the shared service and this turn's capability.
+            let sandbox_bridge =
+                if !settings.text_only && !raw_native_command && capabilities.sandbox {
+                    match native_code_core::sandbox_bridge::Server::start_with_default(
+                        summary.id,
+                        settings.sandbox.clone(),
+                    ) {
+                        Ok(bridge) => {
+                            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                            settings.environment.extend(bridge.environment(&executable));
+                            if fallback_hint {
+                                prompt = format!(
+                                    "{}\n\n{prompt}",
+                                    native_code_core::sandbox_bridge::cli_hint(&executable)
+                                );
+                            }
+                            Some(bridge)
+                        }
+                        Err(error) => {
+                            log::warn!("Cloud sandboxes are unavailable for this turn: {error}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+            let _sandbox_bridge = &sandbox_bridge;
+            // Encrypted vault: the bridge only needs the shared service and this
+            // turn's capability. Agents never receive secret values; handles die
+            // with the turn when the bridge drops.
+            let vault_bridge = if !settings.text_only && !raw_native_command && capabilities.vault {
+                let vault_cwd =
+                    execution_cwd(settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd));
+                match native_code_core::vault_bridge::Server::start_with_cwd(
+                    summary.id,
+                    Some(vault_cwd),
+                ) {
+                    Ok(bridge) => {
+                        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                        settings.environment.extend(bridge.environment(&executable));
+                        if fallback_hint {
+                            prompt = format!(
+                                "{}\n\n{prompt}",
+                                native_code_core::vault_bridge::cli_hint(&executable)
+                            );
+                        }
+                        Some(bridge)
+                    }
+                    Err(error) => {
+                        log::warn!("The vault is unavailable for this turn: {error}");
+                        None
+                    }
                 }
-                let publications = visual_bridge
-                    .as_ref()
-                    .map(|bridge| bridge.drain())
-                    .unwrap_or_default();
-                if events.is_empty() && publications.is_empty() {
-                    return Ok(());
+            } else {
+                None
+            };
+            let _vault_bridge = &vault_bridge;
+            // Native email: the bridge only needs the shared service and this
+            // turn's capability. No tool sends mail; drafts wait for the user's
+            // confirmation in the Email view.
+            let email_bridge = if !settings.text_only && !raw_native_command && capabilities.email {
+                match native_code_core::email_bridge::Server::start(summary.id) {
+                    Ok(bridge) => {
+                        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                        settings.environment.extend(bridge.environment(&executable));
+                        if fallback_hint {
+                            prompt = format!(
+                                "{}\n\n{prompt}",
+                                native_code_core::email_bridge::cli_hint(&executable)
+                            );
+                        }
+                        Some(bridge)
+                    }
+                    Err(error) => {
+                        log::warn!("Email is unavailable for this turn: {error}");
+                        None
+                    }
                 }
-                let mut start = transcript.rows.len();
-                let mut status = "Streaming…".to_string();
-                let mut changed_id = None;
-                let mut model = None;
-                let mut config_model = None;
-                let mut config_settings = None;
-                let mut context_changed = false;
-                let mut metrics = None;
-                let mut background = None;
-                let mut approvals = Vec::new();
-                let mut approvals_resolved = Vec::new();
-                let mut questions = Vec::new();
-                let mut questions_resolved = Vec::new();
-                let mut handoff = None;
-                let mut turn_ready = false;
-                let mut follow_up_delivered = Vec::new();
-                let mut follow_up_errors = Vec::new();
-                let mut boundary = false;
-                let mut commands = None;
-                let mut provider_turn_id = None;
-                for event in events {
-                    match event {
-                        Event::Commands(discovered) => commands = Some(discovered),
-                        Event::TurnId(id) => {
-                            if let Some((_, info)) = &mut turn_receipt {
-                                info.provider_turn_id = Some(id.clone());
+            } else {
+                None
+            };
+            let _email_bridge = &email_bridge;
+            // Connected apps: the bridge exposes bounded Composio search/execute
+            // and the turn environment also carries direct MCP servers (GitHub,
+            // Google Workspace) when the user has them configured.
+            let connectors_bridge =
+                if !settings.text_only && !raw_native_command && capabilities.connectors {
+                    match native_code_core::connectors_bridge::Server::start(summary.id) {
+                        Ok(bridge) => {
+                            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                            settings.environment.extend(bridge.environment(&executable));
+                            if fallback_hint {
+                                prompt = format!(
+                                    "{}\n\n{prompt}",
+                                    native_code_core::connectors_bridge::cli_hint(&executable)
+                                );
                             }
-                            provider_turn_id = Some(id);
+                            Some(bridge)
                         }
-                        Event::Ready => {
-                            turn_ready = true;
-                            boundary = true;
-                            if prepared_handoff.is_some() && !handoff_accepted {
-                                handoff_accepted = true;
-                                handoff = Some(None);
-                                let store = locked(&store)?;
-                                let mut persisted =
-                                    store.agent_settings(summary.id)?.unwrap_or_default();
-                                persisted.handoff = None;
-                                store.save_agent_settings(summary.id, &persisted)?;
-                            }
+                        Err(error) => {
+                            log::warn!("Connectors are unavailable for this turn: {error}");
+                            None
                         }
-                        Event::FollowUp(message) => {
-                            let at = transcript.begin("user");
-                            transcript.rows[at].sent_at =
-                                message.sent_at.or(transcript.rows[at].sent_at);
-                            start = start.min(at);
-                            transcript.append(&message.text);
-                            transcript.attach_files(&message.attachments);
-                            // Paint the working receipt with the accepted steer,
-                            // even when the provider has no new output yet.
-                            transcript.begin("assistant");
-                            let turn = transcript
-                                .rows
-                                .iter()
-                                .rposition(Row::is_prompt)
-                                .map_or(0, |at| at + 1);
-                            pending.accept(
-                                &store,
-                                summary.id,
-                                at,
-                                &transcript,
-                                &message.id,
-                                std::time::Instant::now(),
-                            )?;
-                            if let Some((root_turn, root)) = &turn_receipt {
-                                // A steer keeps its send time and model identity,
-                                // while timing/metrics belong to the original run.
-                                let steer = native_code_core::agent::TurnInfo {
-                                    joined_turn: Some(*root_turn),
-                                    provider: root.provider.clone(),
-                                    model: root.model.clone(),
-                                    model_id: root.model_id.clone(),
-                                    provider_turn_id: root.provider_turn_id.clone(),
-                                    ..Default::default()
-                                };
-                                persistence::save_turn_receipt(&store, summary.id, turn, steer)?;
-                            }
-                            accepted_messages.push(message.id.clone());
-                            follow_up_delivered.push(message.id);
+                    }
+                } else {
+                    None
+                };
+            let _connectors_bridge = &connectors_bridge;
+            turn_attachments = settings.attachments.clone();
+            let request = Request {
+                kind,
+                binary,
+                cwd: execution_cwd(settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd)),
+                prompt,
+                provider_id: attempt_provider_id.clone(),
+                model: settings.model.clone(),
+                settings,
+            };
+            let mut tool_rows = std::collections::HashMap::new();
+            // The running-work list attributes the provider and its tools to this session.
+            let attempt_result = native_code_core::process::owned_by(summary.id, || {
+                provider::run_with_controls(
+                    request,
+                    cancel.clone(),
+                    pending_controls.take(),
+                    |events| {
+                        // Cancellation freezes the transcript, even while the native
+                        // provider drains its interrupt acknowledgement.
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err("Stopped".into());
                         }
-                        Event::FollowUpFailed { id, error } => follow_up_errors.push((id, error)),
-                        Event::BeginAssistant => {
-                            if transcript
-                                .rows
-                                .last()
-                                .is_none_or(|r| r.role != "assistant" || !r.text.is_empty())
-                            {
-                                let at = transcript.begin("assistant");
-                                start = start.min(at);
-                                pending.changed(at);
-                            }
+                        let publications = visual_bridge
+                            .as_ref()
+                            .map(|bridge| bridge.drain())
+                            .unwrap_or_default();
+                        if events.is_empty() && publications.is_empty() {
+                            return Ok(());
                         }
-                        Event::Text(text) => {
-                            if transcript.rows.last().is_none_or(|r| r.role != "assistant") {
-                                start = start.min(transcript.begin("assistant"));
-                            }
-                            let at = transcript.append(&text);
-                            start = start.min(at);
-                            pending.changed(at);
-                        }
-                        Event::Reasoning(text) => {
-                            if text.is_empty() {
-                                continue;
-                            }
-                            if transcript.rows.last().is_none_or(|r| r.role != "reasoning") {
-                                start = start.min(transcript.begin("reasoning"));
-                            }
-                            let at = transcript.append(&text);
-                            start = start.min(at);
-                            pending.changed(at);
-                        }
-                        Event::Tool(tool) => {
-                            if tool.is_compaction() {
-                                status =
-                                    if tool.state == native_code_core::tool::ToolState::Running {
-                                        "Compacting context…"
-                                    } else {
-                                        "Working…"
+                        let mut start = transcript.rows.len();
+                        let mut status = "Streaming…".to_string();
+                        let mut changed_id = None;
+                        let mut model = None;
+                        let mut config_model = None;
+                        let mut config_settings = None;
+                        let mut context_changed = false;
+                        let mut metrics = None;
+                        let mut background = None;
+                        let mut approvals = Vec::new();
+                        let mut approvals_resolved = Vec::new();
+                        let mut questions = Vec::new();
+                        let mut questions_resolved = Vec::new();
+                        let mut handoff = None;
+                        let mut turn_ready = false;
+                        let mut follow_up_delivered = Vec::new();
+                        let mut follow_up_errors = Vec::new();
+                        let mut boundary = false;
+                        let mut commands = None;
+                        let mut provider_turn_id = None;
+                        for event in events {
+                            match event {
+                                Event::Commands(discovered) => commands = Some(discovered),
+                                Event::TurnId(id) => {
+                                    if let Some((_, info)) = &mut turn_receipt {
+                                        info.provider_turn_id = Some(id.clone());
                                     }
-                                    .into();
-                            }
-                            let ix = *tool_rows
-                                .entry(tool.id.clone())
-                                .or_insert_with(|| transcript.begin("tool"));
-                            transcript.rows[ix].text =
-                                serde_json::to_string(&tool).map_err(|e| e.to_string())?;
-                            start = start.min(ix);
-                            pending.changed(ix);
-                            contributions::record(&store, summary.id, &summary.cwd, &tool);
-                        }
-                        Event::SessionId(id) => {
-                            if provider_id.as_ref() != Some(&id) {
-                                let store = locked(&store)?;
-                                let mut settings =
-                                    store.agent_settings(summary.id)?.unwrap_or_default();
-                                if let Some(pending) = settings.pending_provider_switch.as_mut()
-                                    && pending.from == summary.provider
-                                    && pending.account.id == source_account
-                                {
-                                    pending.provider_id = Some(id.clone());
-                                    store.save_agent_settings(summary.id, &settings)?;
-                                } else if settings.account.id == source_account
-                                    && store
-                                        .session_provider_matches(summary.id, &summary.provider)?
-                                {
-                                    store.provider_id(summary.id, &id)?;
+                                    provider_turn_id = Some(id);
                                 }
-                                provider_id = Some(id.clone());
-                                changed_id = Some(id);
-                            }
-                        }
-                        Event::Model(id) => {
-                            if let Some((_, info)) = &mut turn_receipt {
-                                info.model_id = Some(id.clone());
-                            }
-                            model = Some(id);
-                        }
-                        Event::ConfigChanged {
-                            model: changed_model,
-                            model_settings,
-                        } => {
-                            let store = locked(&store)?;
-                            let mut settings =
-                                store.agent_settings(summary.id)?.unwrap_or_default();
-                            if let Some(pending) = settings.pending_provider_switch.as_mut()
-                                && pending.from == summary.provider
-                                && pending.account.id == source_account
-                            {
-                                if let Some(id) = &changed_model {
-                                    pending.model = Some(id.clone());
+                                Event::Ready => {
+                                    turn_ready = true;
+                                    boundary = true;
+                                    if prepared_handoff.is_some() && !handoff_accepted {
+                                        handoff_accepted = true;
+                                        handoff = Some(None);
+                                        let store = locked(&store)?;
+                                        let mut persisted =
+                                            store.agent_settings(summary.id)?.unwrap_or_default();
+                                        persisted.handoff = None;
+                                        store.save_agent_settings(summary.id, &persisted)?;
+                                    }
                                 }
-                                pending.model_settings.extend(model_settings.clone());
-                            } else if settings.account.id == source_account
-                                && store.session_provider_matches(summary.id, &summary.provider)?
-                            {
-                                if let Some(id) = &changed_model {
-                                    settings.model = Some(id.clone());
+                                Event::FollowUp(message) => {
+                                    let at = transcript.begin("user");
+                                    transcript.rows[at].sent_at =
+                                        message.sent_at.or(transcript.rows[at].sent_at);
+                                    start = start.min(at);
+                                    transcript.append(&message.text);
+                                    transcript.attach_files(&message.attachments);
+                                    // Paint the working receipt with the accepted steer,
+                                    // even when the provider has no new output yet.
+                                    transcript.begin("assistant");
+                                    let turn = transcript
+                                        .rows
+                                        .iter()
+                                        .rposition(Row::is_prompt)
+                                        .map_or(0, |at| at + 1);
+                                    pending.accept(
+                                        &store,
+                                        summary.id,
+                                        at,
+                                        &transcript,
+                                        &message.id,
+                                        std::time::Instant::now(),
+                                    )?;
+                                    if let Some((root_turn, root)) = &turn_receipt {
+                                        // A steer keeps its send time and model identity,
+                                        // while timing/metrics belong to the original run.
+                                        let steer = native_code_core::agent::TurnInfo {
+                                            joined_turn: Some(*root_turn),
+                                            provider: root.provider.clone(),
+                                            model: root.model.clone(),
+                                            model_id: root.model_id.clone(),
+                                            provider_turn_id: root.provider_turn_id.clone(),
+                                            ..Default::default()
+                                        };
+                                        persistence::save_turn_receipt(
+                                            &store, summary.id, turn, steer,
+                                        )?;
+                                    }
+                                    accepted_messages.push(message.id.clone());
+                                    follow_up_delivered.push(message.id);
                                 }
-                                settings.model_settings.extend(model_settings.clone());
-                            }
-                            store.save_agent_settings(summary.id, &settings)?;
-                            if changed_model.is_some() {
-                                model = changed_model.clone();
-                                config_model = changed_model;
-                            }
-                            config_settings
-                                .get_or_insert_with(std::collections::HashMap::new)
-                                .extend(model_settings);
-                        }
-                        Event::Interjection {
-                            text,
-                            custom_type,
-                            severity,
-                        } => {
-                            if !native_code_core::transcript::hidden_marker(&custom_type) {
-                                let note = native_code_core::transcript::Interjection {
+                                Event::FollowUpFailed { id, error } => {
+                                    follow_up_errors.push((id, error))
+                                }
+                                Event::BeginAssistant => {
+                                    if transcript
+                                        .rows
+                                        .last()
+                                        .is_none_or(|r| r.role != "assistant" || !r.text.is_empty())
+                                    {
+                                        let at = transcript.begin("assistant");
+                                        start = start.min(at);
+                                        pending.changed(at);
+                                    }
+                                }
+                                Event::Text(text) => {
+                                    if transcript.rows.last().is_none_or(|r| r.role != "assistant")
+                                    {
+                                        start = start.min(transcript.begin("assistant"));
+                                    }
+                                    let at = transcript.append(&text);
+                                    start = start.min(at);
+                                    pending.changed(at);
+                                }
+                                Event::Reasoning(text) => {
+                                    if text.is_empty() {
+                                        continue;
+                                    }
+                                    if transcript.rows.last().is_none_or(|r| r.role != "reasoning")
+                                    {
+                                        start = start.min(transcript.begin("reasoning"));
+                                    }
+                                    let at = transcript.append(&text);
+                                    start = start.min(at);
+                                    pending.changed(at);
+                                }
+                                Event::Tool(tool) => {
+                                    if tool.is_compaction() {
+                                        status = if tool.state
+                                            == native_code_core::tool::ToolState::Running
+                                        {
+                                            "Compacting context…"
+                                        } else {
+                                            "Working…"
+                                        }
+                                        .into();
+                                    }
+                                    let ix = *tool_rows
+                                        .entry(tool.id.clone())
+                                        .or_insert_with(|| transcript.begin("tool"));
+                                    transcript.rows[ix].text =
+                                        serde_json::to_string(&tool).map_err(|e| e.to_string())?;
+                                    start = start.min(ix);
+                                    pending.changed(ix);
+                                    contributions::record(&store, summary.id, &summary.cwd, &tool);
+                                }
+                                Event::SessionId(id) => {
+                                    if !is_fallback && provider_id.as_ref() != Some(&id) {
+                                        let store = locked(&store)?;
+                                        let mut settings =
+                                            store.agent_settings(summary.id)?.unwrap_or_default();
+                                        if let Some(pending) =
+                                            settings.pending_provider_switch.as_mut()
+                                            && pending.from == summary.provider
+                                            && pending.account.id == source_account
+                                        {
+                                            pending.provider_id = Some(id.clone());
+                                            store.save_agent_settings(summary.id, &settings)?;
+                                        } else if settings.account.id == source_account
+                                            && store.session_provider_matches(
+                                                summary.id,
+                                                &summary.provider,
+                                            )?
+                                        {
+                                            store.provider_id(summary.id, &id)?;
+                                        }
+                                        provider_id = Some(id.clone());
+                                        changed_id = Some(id);
+                                    }
+                                }
+                                Event::Model(id) => {
+                                    if let Some((_, info)) = &mut turn_receipt {
+                                        info.model_id = Some(id.clone());
+                                    }
+                                    if !is_fallback {
+                                        model = Some(id);
+                                    }
+                                }
+                                Event::ConfigChanged {
+                                    model: changed_model,
+                                    model_settings,
+                                } => {
+                                    if is_fallback {
+                                        // Fallback runs never rewrite the thread's saved
+                                        // model or settings; only the actual responder is
+                                        // recorded for accounting.
+                                        if let Some(id) = &changed_model
+                                            && let Some((_, info)) = &mut turn_receipt
+                                        {
+                                            info.model_id = Some(id.clone());
+                                        }
+                                    } else {
+                                        let store = locked(&store)?;
+                                        let mut settings =
+                                            store.agent_settings(summary.id)?.unwrap_or_default();
+                                        if let Some(pending) =
+                                            settings.pending_provider_switch.as_mut()
+                                            && pending.from == summary.provider
+                                            && pending.account.id == source_account
+                                        {
+                                            if let Some(id) = &changed_model {
+                                                pending.model = Some(id.clone());
+                                            }
+                                            pending.model_settings.extend(model_settings.clone());
+                                        } else if settings.account.id == source_account
+                                            && store.session_provider_matches(
+                                                summary.id,
+                                                &summary.provider,
+                                            )?
+                                        {
+                                            if let Some(id) = &changed_model {
+                                                settings.model = Some(id.clone());
+                                            }
+                                            settings.model_settings.extend(model_settings.clone());
+                                        }
+                                        store.save_agent_settings(summary.id, &settings)?;
+                                        if changed_model.is_some() {
+                                            model = changed_model.clone();
+                                            config_model = changed_model;
+                                        }
+                                        config_settings
+                                            .get_or_insert_with(std::collections::HashMap::new)
+                                            .extend(model_settings);
+                                    }
+                                }
+                                Event::Interjection {
                                     text,
                                     custom_type,
                                     severity,
-                                };
-                                let at = transcript.begin("interjection");
-                                transcript.append(
-                                    &serde_json::to_string(&note).map_err(|e| e.to_string())?,
-                                );
-                                start = start.min(at);
-                                pending.changed(at);
-                                boundary = true;
-                            }
-                        }
-                        Event::Metrics(reading) => {
-                            if let Some((_, info)) = &mut turn_receipt {
-                                info.metrics = Some(reading);
-                            }
-                            metrics = Some(reading);
-                        }
-                        Event::Context { used, window } => {
-                            context.merge(used, window);
-                            context_changed = true;
-                            pending.context_changed();
-                        }
-                        Event::Approval(approval) => {
-                            status = "Waiting for approval".into();
-                            approvals.push(approval);
-                            boundary = true;
-                        }
-                        Event::ApprovalResolved(id) => {
-                            approvals_resolved.push(id);
-                            boundary = true;
-                        }
-                        Event::Question(question) => {
-                            status = "Waiting for your answer".into();
-                            questions.push(question);
-                            boundary = true;
-                        }
-                        Event::QuestionResolved(id) => {
-                            questions_resolved.push(id);
-                            boundary = true;
-                        }
-                        Event::Status(text) => status = text,
-                        Event::Background(tasks) => background = Some(tasks),
-                        Event::UsageLimited(limit) => usage_limit = Some(limit),
-                        Event::Done => {
-                            status = "Ready".into();
-                            boundary = true;
-                        }
-                    }
-                }
-                let mut publication_replies: Vec<Result<serde_json::Value, String>> =
-                    Vec::with_capacity(publications.len());
-                for publication in &publications {
-                    if let Some(document) = &publication.document {
-                        let text = match serde_json::to_string(document) {
-                            Ok(text) => text,
-                            Err(error) => {
-                                publication_replies.push(Err(error.to_string()));
-                                continue;
-                            }
-                        };
-                        let at = transcript.begin("visual");
-                        transcript.append(&text);
-                        start = start.min(at);
-                        pending.changed(at);
-                        boundary = true;
-                        publication_replies.push(Ok(serde_json::json!({
-                            "id": document.id,
-                            "title": document.title,
-                            "saved": true
-                        })));
-                    } else if let Some(artifact) = &publication.artifact {
-                        let saved = locked(&store).and_then(|store| {
-                            store.publish_artifact(
-                                artifact.clone(),
-                                summary.id,
-                                &summary.cwd,
-                                &summary.provider,
-                            )
-                        });
-                        match saved {
-                            Ok(saved) => {
-                                let reference =
-                                    native_code_core::artifacts::ArtifactCardRef::of(&saved);
-                                match serde_json::to_string(&reference) {
-                                    Ok(text) => {
-                                        let at =
-                                            transcript.begin(native_code_core::artifacts::ROLE);
-                                        transcript.append(&text);
+                                } => {
+                                    if !native_code_core::transcript::hidden_marker(&custom_type) {
+                                        let note = native_code_core::transcript::Interjection {
+                                            text,
+                                            custom_type,
+                                            severity,
+                                        };
+                                        let at = transcript.begin("interjection");
+                                        transcript.append(
+                                            &serde_json::to_string(&note)
+                                                .map_err(|e| e.to_string())?,
+                                        );
                                         start = start.min(at);
                                         pending.changed(at);
                                         boundary = true;
-                                        publication_replies.push(Ok(serde_json::json!({
-                                            "id": saved.id,
-                                            "version": saved.version,
-                                            "kind": saved.kind,
-                                            "title": saved.title,
-                                            "streaming": saved.streaming,
-                                            "saved": true
-                                        })));
                                     }
-                                    Err(error) => publication_replies.push(Err(error.to_string())),
+                                }
+                                Event::Metrics(reading) => {
+                                    if let Some((_, info)) = &mut turn_receipt {
+                                        info.metrics = Some(reading);
+                                    }
+                                    metrics = Some(reading);
+                                }
+                                Event::Context { used, window } => {
+                                    context.merge(used, window);
+                                    context_changed = true;
+                                    pending.context_changed();
+                                }
+                                Event::Approval(approval) => {
+                                    status = "Waiting for approval".into();
+                                    approvals.push(approval);
+                                    boundary = true;
+                                }
+                                Event::ApprovalResolved(id) => {
+                                    approvals_resolved.push(id);
+                                    boundary = true;
+                                }
+                                Event::Question(question) => {
+                                    status = "Waiting for your answer".into();
+                                    questions.push(question);
+                                    boundary = true;
+                                }
+                                Event::QuestionResolved(id) => {
+                                    questions_resolved.push(id);
+                                    boundary = true;
+                                }
+                                Event::Status(text) => status = text,
+                                Event::Background(tasks) => background = Some(tasks),
+                                Event::UsageLimited(limit) => usage_limit = Some(limit),
+                                Event::Done => {
+                                    status = "Ready".into();
+                                    boundary = true;
                                 }
                             }
-                            Err(error) => publication_replies.push(Err(error)),
                         }
-                    } else {
-                        publication_replies.push(Err("Invalid publication payload".into()));
-                    }
+                        let mut publication_replies: Vec<Result<serde_json::Value, String>> =
+                            Vec::with_capacity(publications.len());
+                        for publication in &publications {
+                            if let Some(document) = &publication.document {
+                                let text = match serde_json::to_string(document) {
+                                    Ok(text) => text,
+                                    Err(error) => {
+                                        publication_replies.push(Err(error.to_string()));
+                                        continue;
+                                    }
+                                };
+                                let at = transcript.begin("visual");
+                                transcript.append(&text);
+                                start = start.min(at);
+                                pending.changed(at);
+                                boundary = true;
+                                publication_replies.push(Ok(serde_json::json!({
+                                    "id": document.id,
+                                    "title": document.title,
+                                    "saved": true
+                                })));
+                            } else if let Some(artifact) = &publication.artifact {
+                                let saved = locked(&store).and_then(|store| {
+                                    store.publish_artifact(
+                                        artifact.clone(),
+                                        summary.id,
+                                        &summary.cwd,
+                                        &summary.provider,
+                                    )
+                                });
+                                match saved {
+                                    Ok(saved) => {
+                                        let reference =
+                                            native_code_core::artifacts::ArtifactCardRef::of(
+                                                &saved,
+                                            );
+                                        match serde_json::to_string(&reference) {
+                                            Ok(text) => {
+                                                let at = transcript
+                                                    .begin(native_code_core::artifacts::ROLE);
+                                                transcript.append(&text);
+                                                start = start.min(at);
+                                                pending.changed(at);
+                                                boundary = true;
+                                                publication_replies.push(Ok(serde_json::json!({
+                                                    "id": saved.id,
+                                                    "version": saved.version,
+                                                    "kind": saved.kind,
+                                                    "title": saved.title,
+                                                    "streaming": saved.streaming,
+                                                    "saved": true
+                                                })));
+                                            }
+                                            Err(error) => {
+                                                publication_replies.push(Err(error.to_string()))
+                                            }
+                                        }
+                                    }
+                                    Err(error) => publication_replies.push(Err(error)),
+                                }
+                            } else {
+                                publication_replies.push(Err("Invalid publication payload".into()));
+                            }
+                        }
+                        let now = std::time::Instant::now();
+                        let publication_result = (|| {
+                            if pending.due(boundary, now) {
+                                pending.flush(&store, summary.id, &transcript, &context, now)?;
+                            }
+                            publish(
+                                &tx,
+                                &cancel,
+                                Update {
+                                    worktree_cwd: None,
+                                    commands,
+                                    provider_turn_id,
+                                    turn_ready,
+                                    follow_up_delivered,
+                                    follow_up_errors,
+                                    delivered: None,
+                                    start,
+                                    rows: transcript.rows[start..].to_vec(),
+                                    provider_id: changed_id,
+                                    model,
+                                    turn_identity: None,
+                                    config_model,
+                                    config_settings,
+                                    title: None,
+                                    context: context_changed.then_some(context),
+                                    metrics,
+                                    usage_limit: None,
+                                    background,
+                                    approvals,
+                                    approvals_resolved,
+                                    questions,
+                                    questions_resolved,
+                                    handoff,
+                                    status,
+                                    finished: false,
+                                },
+                            )
+                        })();
+                        // A tool succeeds only after both durable storage and the live
+                        // transcript update have accepted its visual or artifact.
+                        for (publication, result) in
+                            publications.into_iter().zip(publication_replies)
+                        {
+                            let result = publication_result
+                                .as_ref()
+                                .map_err(Clone::clone)
+                                .and(result);
+                            let _ = publication.reply.send(result);
+                        }
+                        publication_result
+                    },
+                )
+            });
+            let exhausted = usage_limit.clone().or_else(|| {
+                attempt_result
+                    .as_ref()
+                    .err()
+                    .and_then(|error| native_code_core::usage::Limit::from_error(error))
+            });
+            if attempt_result.is_err()
+                && !is_fallback
+                && !cancel.load(Ordering::Relaxed)
+                && exhausted.is_some()
+                && let Some(target) = &fallback_target
+                && let Some(target_kind) = Kind::parse(&target.harness)
+                && !(target_kind.id() == summary.provider
+                    && base_settings.model.as_deref() == Some(target.model.as_str()))
+            {
+                let from_kind = Kind::from_id(&summary.provider);
+                let notice = format!(
+                    "Usage limit reached on {}; using {} as fallback for this turn.",
+                    model_summary(
+                        from_kind,
+                        base_settings.model.as_deref(),
+                        base_settings.effort.as_deref(),
+                    ),
+                    model_summary(target_kind, Some(&target.model), target.effort.as_deref()),
+                );
+                let at = transcript.begin("interjection");
+                let note = native_code_core::transcript::Interjection {
+                    text: notice,
+                    custom_type: "custom".into(),
+                    severity: None,
+                };
+                transcript.append(&serde_json::to_string(&note).map_err(|e| e.to_string())?);
+                pending.changed(at);
+                let responder = (
+                    target.harness.clone(),
+                    display_model_name(target_kind, &target.model),
+                    Some(target.model.clone()),
+                );
+                final_turn_identity = Some(responder.clone());
+                publish(
+                    &tx,
+                    &cancel,
+                    Update {
+                        worktree_cwd: None,
+                        commands: None,
+                        provider_turn_id: None,
+                        turn_ready: false,
+                        follow_up_delivered: Vec::new(),
+                        follow_up_errors: Vec::new(),
+                        delivered: None,
+                        start: at,
+                        rows: transcript.rows[at..].to_vec(),
+                        provider_id: None,
+                        model: None,
+                        turn_identity: Some(responder),
+                        config_model: None,
+                        config_settings: None,
+                        title: None,
+                        context: None,
+                        metrics: None,
+                        usage_limit: None,
+                        background: None,
+                        approvals: Vec::new(),
+                        approvals_resolved: Vec::new(),
+                        questions: Vec::new(),
+                        questions_resolved: Vec::new(),
+                        handoff: None,
+                        status: "Switching to fallback…".into(),
+                        finished: false,
+                    },
+                )?;
+                let mut next = base_settings.clone();
+                next.model = Some(target.model.clone());
+                next.model_settings = target.model_settings.clone();
+                next.effort = target.effort.clone();
+                next.fast = target
+                    .model_settings
+                    .get("fast")
+                    .is_some_and(|value| value == "true");
+                next.service_tier = target
+                    .model_settings
+                    .get("serviceTier")
+                    .or_else(|| target.model_settings.get("service_tier"))
+                    .cloned();
+                next.thinking = target
+                    .model_settings
+                    .get("thinking")
+                    .and_then(|value| value.parse().ok());
+                if target_kind.id() != summary.provider {
+                    next.account = Default::default();
+                    next.pending_provider_switch = None;
                 }
-                let now = std::time::Instant::now();
-                let publication_result = (|| {
-                    if pending.due(boundary, now) {
-                        pending.flush(&store, summary.id, &transcript, &context, now)?;
-                    }
-                    publish(
-                        &tx,
-                        &cancel,
-                        Update {
-                            worktree_cwd: None,
-                            commands,
-                            provider_turn_id,
-                            turn_ready,
-                            follow_up_delivered,
-                            follow_up_errors,
-                            delivered: None,
-                            start,
-                            rows: transcript.rows[start..].to_vec(),
-                            provider_id: changed_id,
-                            model,
-                            config_model,
-                            config_settings,
-                            title: None,
-                            context: context_changed.then_some(context),
-                            metrics,
-                            usage_limit: None,
-                            background,
-                            approvals,
-                            approvals_resolved,
-                            questions,
-                            questions_resolved,
-                            handoff,
-                            status,
-                            finished: false,
-                        },
-                    )
-                })();
-                // A tool succeeds only after both durable storage and the live
-                // transcript update have accepted its visual or artifact.
-                for (publication, result) in publications.into_iter().zip(publication_replies) {
-                    let result = publication_result
-                        .as_ref()
-                        .map_err(Clone::clone)
-                        .and(result);
-                    let _ = publication.reply.send(result);
+                if handoff_accepted {
+                    next.handoff = None;
                 }
-                publication_result
-            })
-        });
+                next.control = None;
+                if let Some((_, info)) = &mut turn_receipt {
+                    info.provider = target.harness.clone();
+                    info.model = display_model_name(target_kind, &target.model);
+                    info.model_id = Some(target.model.clone());
+                    info.provider_turn_id = None;
+                    info.metrics = None;
+                    info.responder_changed = true;
+                }
+                used_fallback = true;
+                fallback_settings = Some(next);
+                usage_limit = None;
+                continue;
+            }
+            result = attempt_result;
+            break;
+        }
         if result.is_ok()
+            && !used_fallback
             && let Some((fingerprint, rules)) = &mono_fingerprint
         {
             locked(&store)?.save_setting(
@@ -1231,6 +1469,7 @@ fn run_turn_using(
             )?;
         }
         if result.is_ok()
+            && !used_fallback
             && !cancel.load(Ordering::Relaxed)
             && let Some(discovery) = &visual_introduction
         {
@@ -1418,6 +1657,7 @@ fn run_turn_using(
         rows,
         provider_id,
         model: None,
+        turn_identity: final_turn_identity,
         config_model: None,
         config_settings: None,
         title: None,

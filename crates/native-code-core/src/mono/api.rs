@@ -42,8 +42,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "diary.add" => "text",
         "monos.list" => "includeArchived",
         "monos.read" | "monos.archive" | "monos.restore" => "id",
-        "monos.create" => "name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions pinned category",
-        "monos.update" => "id name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions pinned category",
+        "monos.create" => "name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category",
+        "monos.update" => "id name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category",
         "monos.categories.list" => "",
         "monos.categories.create" => "name",
         "monos.categories.rename" => "id name newName",
@@ -64,10 +64,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "automations.read" | "automations.pause" | "automations.resume" | "automations.run"
         | "automations.delete" | "automations.undo" => "id",
         "automations.create" => {
-            "name prompt project schedule triggers harness model modelSettings runtimeMode workspaceMode reuseSession missedRunGraceMinutes enabled"
+            "name prompt project schedule triggers harness model modelSettings runtimeMode workspaceMode reuseSession missedRunGraceMinutes onLimit enabled"
         }
         "automations.update" => {
-            "id name prompt project schedule triggers harness model modelSettings runtimeMode workspaceMode reuseSession missedRunGraceMinutes enabled"
+            "id name prompt project schedule triggers harness model modelSettings runtimeMode workspaceMode reuseSession missedRunGraceMinutes onLimit enabled"
         }
         "webhooks.list" => "",
         "webhooks.read" | "webhooks.delete" | "webhooks.rotate_secret" | "webhooks.test" => "id",
@@ -178,6 +178,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "options",
             "projects",
             "subsessions",
+            "fallback",
+            "onLimit",
             "ids",
             "template",
             "definition",
@@ -232,6 +234,12 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             return Err(
                 "subsessions must be null or an object with harness, model and effort".into(),
             );
+        }
+        if key == "fallback" {
+            crate::agent::fallback_from_json(value)?;
+        }
+        if key == "onLimit" && !matches!(value.as_str(), Some("queue" | "skip" | "fallback")) {
+            return Err("onLimit must be queue, skip or fallback".into());
         }
     }
     if let Some(name) = input.get("name") {
@@ -729,6 +737,7 @@ fn validate_automations(action: &str, input: &Value) -> Result<(), String> {
             "workspaceMode",
             "reuseSession",
             "missedRunGraceMinutes",
+            "onLimit",
             "enabled",
         ]
         .iter()
@@ -838,6 +847,17 @@ mod tests {
         assert!(validate(
             "monos.create",
             &json!({"subsessions": {"harness": "codex", "other": "x"}})
+        )
+        .is_err());
+        assert!(validate(
+            "monos.create",
+            &json!({"fallback": {"harness": "codex", "model": "gpt-6", "model_settings": {"fast": "true"}, "effort": "high"}})
+        )
+        .is_ok());
+        assert!(validate("monos.create", &json!({"fallback": {"harness": "codex"}})).is_err());
+        assert!(validate(
+            "monos.create",
+            &json!({"fallback": {"harness": "codex", "model": "gpt-6", "account": "x"}})
         )
         .is_err());
         assert!(validate("monos.archive", &json!({"id": 12})).is_err());
@@ -1105,6 +1125,26 @@ mod tests {
         assert!(validate(
             "automations.create",
             &json!({"name": "x", "prompt": "y", "missedRunGraceMinutes": 43201})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "onLimit": "queue"})
+        )
+        .is_ok());
+        assert!(validate(
+            "automations.create",
+            &json!({"name": "x", "prompt": "y", "onLimit": "retry"})
+        )
+        .is_err());
+        assert!(validate(
+            "automations.update",
+            &json!({"id": "a1", "onLimit": "fallback"})
+        )
+        .is_ok());
+        assert!(validate(
+            "automations.update",
+            &json!({"id": "a1", "onLimit": "drop"})
         )
         .is_err());
         assert!(validate("automations.update", &json!({"id": "a1"})).is_err());

@@ -57,6 +57,7 @@ pub(super) fn mono_view(mono: &Mono, roster: &mono::Roster) -> Value {
         "showStartedSessionsInSidebar": mono.show_started_sessions_in_sidebar,
         "useSidebarFolders": mono.use_sidebar_folders,
         "subsessions": mono.subsessions,
+        "fallback": mono.fallback,
         "sessionId": mono.session_id,
         "launches": mono.launches.len(),
         "capabilities": mono.capabilities,
@@ -191,6 +192,15 @@ pub(super) fn apply_mono_fields(
             }
             next.normalized()
         };
+    }
+    if let Some(value) = input.get("fallback") {
+        let next = native_code_core::agent::fallback_from_json(value)?;
+        if let Some(target) = &next {
+            let kind = Kind::parse(&target.harness).ok_or("Unknown provider")?;
+            let models = native_code_core::catalog::cached_models_for(kind, &Default::default());
+            target.validate_against(models.as_deref())?;
+        }
+        mono.fallback = next;
     }
     mono.normalize();
     Ok(())

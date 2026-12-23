@@ -126,8 +126,21 @@ impl Limit {
         if message.trim().eq_ignore_ascii_case("rate_limit") {
             return Some(Self::default());
         }
+        // Provider vocabulary observed in the wild:
+        // - Claude/Codex plans & subscription windows: "usage limit reached",
+        //   "You've hit your session limit", "reached your usage limit",
+        //   "usageLimitExceeded", "weekly limit exceeded".
+        // - OpenCode / OpenCode Go: "insufficient_balance", "insufficient balance",
+        //   "credits exhausted", monthly/plan quota errors.
+        // Transient HTTP 429s ("rate limit exceeded, retry in 3 seconds") stay
+        // retryable and must not trigger a fallback.
         static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let pattern=PATTERN.get_or_init(||regex::Regex::new(r"(?i)(?:usage|spending|monthly|weekly|daily)[ _]limit[ _](?:reached|exceeded)|(?:quota|credits?) (?:exceeded|exhausted|depleted)|insufficient[_ ](?:quota|credits)|hit your (?:(?:usage|session) )?limit|credit balance is too low|reached (?:its|your) usage limit").unwrap());
+        let pattern = PATTERN.get_or_init(|| {
+            regex::Regex::new(
+                r"(?i)(?:(?:usage|spending|monthly|weekly|daily|plan|subscription|session|account|provider)[ _]?limit[ _]?(?:reached|exceeded|hit|exhausted)|(?:usage|spending|plan|subscription|account|provider)Limit(?:Reached|Exceeded)|(?:exceeded|reached)[ _](?:its|your|the)[ _](?:(?:usage|plan|monthly|weekly|daily)[ _])?limit|hit your (?:(?:usage|session|plan|monthly|weekly) )?limit|reached (?:its|your) (?:usage|plan) limit|usageLimitExceeded|(?:quota|credits?)[ _]?(?:exceeded|exhausted|depleted|used up|too low)|insufficient[_ ](?:quota|credits|balance|funds)|(?:out of|no|not enough)[ _](?:credits?|quota|balance)|credit balance is too low|balance is (?:too low|insufficient|exhausted)|quota exceeded|plan limit reached)",
+            )
+            .unwrap()
+        });
         pattern.is_match(message).then(Self::default)
     }
     /// Extra-usage refusals fall back to the subscription and do not stop a turn.
@@ -643,6 +656,23 @@ mod tests {
         assert!(Limit::from_error("You've hit your session limit · resets 5:30pm").is_some());
         assert!(Limit::from_error("429: rate limit exceeded, retry in 3 seconds").is_none());
         assert!(Limit::from_error("Network timeout").is_none());
+        for message in [
+            "insufficient_balance",
+            "Insufficient balance",
+            "APIError: insufficient balance for this workspace",
+            "You have exceeded your plan limit",
+            "monthly limit reached",
+            "quota exhausted",
+            "Out of credits",
+            "OpenCode Go usage limit reached",
+            "credit balance is too low",
+            "rate_limit",
+        ] {
+            assert!(Limit::from_error(message).is_some(), "{message}");
+        }
+        assert!(Limit::from_error("429: rate limit exceeded, retry in 3 seconds").is_none());
+        assert!(Limit::from_error("HTTP 429 too many requests").is_none());
+        assert!(Limit::from_error("connection reset by peer").is_none());
     }
     #[test]
     fn opencode_go_requires_known_window_statuses() {

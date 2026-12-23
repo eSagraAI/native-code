@@ -2316,6 +2316,51 @@ impl Monos {
             .map(|v| v.read(cx).mono_model_options())
             .unwrap_or_default();
         let sub = self.subsession_choice(mono, cx);
+        let fallback = mono.fallback.clone();
+        let fallback_kind = fallback
+            .as_ref()
+            .and_then(|target| Kind::parse(&target.harness))
+            .unwrap_or_else(|| Kind::from_id(&provider));
+        let fallback_project = chat
+            .as_ref()
+            .map(|v| v.read(cx).summary.cwd.clone())
+            .unwrap_or_default();
+        let fallback_profile = if fallback
+            .as_ref()
+            .is_some_and(|target| target.harness == provider)
+        {
+            chat.as_ref()
+                .map(|v| v.read(cx).settings.account.clone())
+                .unwrap_or_default()
+        } else {
+            crate::accounts::get(cx)
+                .map(|center| center.read(cx).selected(fallback_kind, &fallback_project))
+                .unwrap_or_default()
+        };
+        let fallback_model_label: SharedString = fallback
+            .as_ref()
+            .map(|target| {
+                let name = crate::pickers::cached_model_name(fallback_kind, Some(&target.model));
+                format!("{} · {name}", fallback_kind.label()).into()
+            })
+            .unwrap_or_else(|| "Off".into());
+        let fallback_efforts = fallback
+            .as_ref()
+            .and_then(|target| {
+                native_code_core::catalog::cached_models_for(fallback_kind, &fallback_profile)?
+                    .into_iter()
+                    .find(|model| model.id == target.model)
+                    .map(|model| {
+                        native_code_core::app_access::effort_choices(fallback_kind, &model)
+                    })
+            })
+            .unwrap_or_default();
+        let fallback_effort_label: SharedString =
+            match fallback.as_ref().and_then(|target| target.effort.clone()) {
+                Some(effort) => crate::conversation::effort_name(&effort).into(),
+                None if fallback.is_some() => "Model default".into(),
+                None => "Off".into(),
+            };
         let access_icon = match mode {
             AccessMode::FullAccess => "shield-alert",
             AccessMode::Auto => "sparkles",
@@ -2374,6 +2419,20 @@ impl Monos {
                                 } else { this.open_model_option(option.label.clone(),option.submenu.clone(),anchor.clone(),w,cx); }
                             })).into_any_element()).border_t_1().border_color(content(0.04)))
                 }))
+                .child(setting("Fallback on quota limit",Some("Retry once with this model when this Bot's turns run out of quota."),
+                    div().id("mono-fallback-model").debug_selector(||"mono-fallback-model".into()).role(Role::Button)
+                        .aria_label(format!("Fallback on quota limit, {fallback_model_label}"))
+                        .h(px(28.)).px_1p5().mx(px(-6.)).rounded_md().flex().items_center().gap_2()
+                        .text_size(px(12.)).text_color(content(0.85)).hover(|s|s.bg(content(0.06)))
+                        .child(self.fallback_model_anchor.probe())
+                        .when(fallback.is_some(),|d|d.child(provider_icon(fallback_kind.id(),14.)))
+                        .child(fallback_model_label)
+                        .on_click(cx.listener(|this,_,w,cx|this.open_fallback_model_picker(w,cx))).into_any_element())
+                    .border_t_1().border_color(content(0.04)))
+                .when(fallback.is_some() && !fallback_efforts.is_empty(),|d|d.child(setting("Fallback effort",None,
+                    plain(SharedString::from("mono-fallback-effort"),fallback_effort_label).child(self.fallback_effort_anchor.probe())
+                        .on_click(cx.listener(|this,_,w,cx|this.open_fallback_effort_picker(w,cx))).into_any_element())
+                    .border_t_1().border_color(content(0.04))))
                 .child(setting("Permissions",Some("What it may do without asking."),
                     div().id("mono-settings-access").role(Role::Button).aria_label(format!("Permissions, {}",mode.label()))
                         .h(px(28.)).max_w(px(208.)).px_1p5().mx(px(-6.)).rounded_md().flex().items_center().gap_2()
@@ -2841,6 +2900,204 @@ impl Monos {
             width: 400.,
             align: crate::popover::Align::Start,
             _events: vec![picked, closed],
+        });
+        cx.notify();
+    }
+    pub(super) fn set_bot_fallback(
+        &mut self,
+        change: impl FnOnce(&mut Option<native_code_core::agent::FallbackTarget>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.active.clone() else {
+            return;
+        };
+        let Some(mono) = self.roster.get_mut(&id) else {
+            return;
+        };
+        change(&mut mono.fallback);
+        mono.fallback = mono
+            .fallback
+            .take()
+            .and_then(native_code_core::agent::FallbackTarget::normalized);
+        self.save(cx);
+        self.configure_chat(&id, cx);
+        self.changed(cx);
+    }
+    fn open_fallback_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mono) = self.current().cloned() else {
+            return;
+        };
+        let chat = self.chat();
+        let project = chat
+            .as_ref()
+            .map(|view| view.read(cx).summary.cwd.clone())
+            .unwrap_or_default();
+        let own_kind = chat
+            .as_ref()
+            .map(|view| Kind::from_id(&view.read(cx).summary.provider))
+            .unwrap_or(Kind::Codex);
+        let existing = mono.fallback.clone();
+        let kind = existing
+            .as_ref()
+            .and_then(|target| Kind::parse(&target.harness))
+            .unwrap_or(own_kind);
+        let current = existing
+            .as_ref()
+            .filter(|target| Kind::parse(&target.harness) == Some(kind))
+            .map(|target| target.model.clone());
+        let profile = if kind == own_kind {
+            chat.as_ref()
+                .map(|view| view.read(cx).settings.account.clone())
+                .unwrap_or_default()
+        } else {
+            crate::accounts::get(cx)
+                .map(|center| center.read(cx).selected(kind, &project))
+                .unwrap_or_default()
+        };
+        let list = cx.new(|cx| ModelList::new_for(kind, current, &project, profile, cx));
+        let focus = list.read(cx).search_focus(cx);
+        let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
+            let profile = if let Some(chat) = this.chat()
+                && Kind::from_id(&chat.read(cx).summary.provider) == picked.0
+            {
+                chat.read(cx).settings.account.clone()
+            } else {
+                Default::default()
+            };
+            let model = picked.1.clone().or_else(|| {
+                native_code_core::catalog::cached_models_for(picked.0, &profile).and_then(
+                    |models| {
+                        models
+                            .iter()
+                            .find(|model| model.default)
+                            .or_else(|| models.first())
+                            .map(|model| model.id.clone())
+                    },
+                )
+            });
+            if let Some(model) = model {
+                this.set_bot_fallback(
+                    |fallback| {
+                        let same = fallback.as_ref().is_some_and(|target| {
+                            target.harness == picked.0.id() && target.model == model
+                        });
+                        let previous = fallback.clone();
+                        *fallback = Some(native_code_core::agent::FallbackTarget {
+                            harness: picked.0.id().to_owned(),
+                            model,
+                            model_settings: if same {
+                                previous
+                                    .as_ref()
+                                    .map(|target| target.model_settings.clone())
+                                    .unwrap_or_default()
+                            } else {
+                                Default::default()
+                            },
+                            effort: if same {
+                                previous.as_ref().and_then(|target| target.effort.clone())
+                            } else {
+                                None
+                            },
+                        });
+                    },
+                    cx,
+                );
+            }
+            this.picker = None;
+            cx.notify();
+        });
+        let items = vec![
+            MenuAction::new("fallback-off", "No fallback")
+                .checked(mono.fallback.is_none())
+                .into(),
+            MenuItem::Separator,
+            MenuItem::Custom(list.into(), focus),
+        ];
+        let menu = cx.new(|cx| Menu::new("Fallback on quota limit", items, window, cx).width(400.));
+        let closed = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
+            if let MenuEvent::Picked(id, _) = event
+                && id.as_ref() == "fallback-off"
+            {
+                this.set_bot_fallback(|fallback| *fallback = None, cx);
+            }
+            this.picker = None;
+            cx.notify();
+        });
+        self.picker = Some(OpenPicker {
+            menu,
+            anchor: Anchor::Slot(self.fallback_model_anchor.clone()),
+            width: 400.,
+            align: crate::popover::Align::Start,
+            _events: vec![picked, closed],
+        });
+        cx.notify();
+    }
+    fn open_fallback_effort_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mono) = self.current().cloned() else {
+            return;
+        };
+        let Some(target) = mono.fallback.clone() else {
+            return;
+        };
+        let kind = Kind::parse(&target.harness).unwrap_or(Kind::Codex);
+        let chat = self.chat();
+        let project = chat
+            .as_ref()
+            .map(|view| view.read(cx).summary.cwd.clone())
+            .unwrap_or_default();
+        let profile = if chat
+            .as_ref()
+            .is_some_and(|view| Kind::from_id(&view.read(cx).summary.provider) == kind)
+        {
+            chat.as_ref()
+                .map(|view| view.read(cx).settings.account.clone())
+                .unwrap_or_default()
+        } else {
+            crate::accounts::get(cx)
+                .map(|center| center.read(cx).selected(kind, &project))
+                .unwrap_or_default()
+        };
+        let efforts = native_code_core::catalog::cached_models_for(kind, &profile)
+            .and_then(|models| models.into_iter().find(|model| model.id == target.model))
+            .map(|model| native_code_core::app_access::effort_choices(kind, &model))
+            .unwrap_or_default();
+        let mut items: Vec<MenuItem> = vec![
+            MenuAction::new("fallback-effort:", "Model default")
+                .checked(target.effort.is_none())
+                .into(),
+        ];
+        items.extend(efforts.iter().map(|(value, name)| {
+            MenuAction::new(
+                format!("fallback-effort:{value}"),
+                crate::conversation::effort_name(name),
+            )
+            .checked(target.effort.as_deref() == Some(value.as_str()))
+            .into()
+        }));
+        let menu = cx.new(|cx| Menu::new("Fallback effort", items, window, cx));
+        let picked = cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
+            if let MenuEvent::Picked(id, _) = event
+                && let Some(value) = id.strip_prefix("fallback-effort:")
+            {
+                let value = (!value.is_empty()).then(|| value.to_owned());
+                this.set_bot_fallback(
+                    |fallback| {
+                        if let Some(target) = fallback {
+                            target.effort = value;
+                        }
+                    },
+                    cx,
+                );
+            }
+            this.picker = None;
+            cx.notify();
+        });
+        self.picker = Some(OpenPicker {
+            menu,
+            anchor: Anchor::Slot(self.fallback_effort_anchor.clone()),
+            width: 228.,
+            align: crate::popover::Align::Start,
+            _events: vec![picked],
         });
         cx.notify();
     }
