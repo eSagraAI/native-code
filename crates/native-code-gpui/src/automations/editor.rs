@@ -31,6 +31,9 @@ pub(super) fn events(kind: &str) -> Vec<(String, String)> {
     if kind == "webhook" {
         return vec![("custom".into(), "On webhook event".into())];
     }
+    if kind == "app_event" {
+        return vec![("custom".into(), "Choose app and trigger type".into())];
+    }
     options(match kind {
         "time" => &[
             ("hourly", "Hourly"),
@@ -166,6 +169,7 @@ impl Automations {
         let Some(editor) = &mut self.editor else {
             return;
         };
+        let mut load_app: Option<String> = None;
         match field {
             Choice::Access => editor.draft.runtime_mode = value,
             Choice::Workspace => {
@@ -186,24 +190,79 @@ impl Automations {
                 if let Some((kind, event)) = value.split_once(':') {
                     let triggers = editor.draft.triggers.get_or_insert_with(Vec::new);
                     if triggers.len() < 20 {
-                        // A webhook trigger's event name is typed inline; the
-                        // menu value only selects the trigger kind.
-                        let event = if kind == "webhook" { "" } else { event };
-                        triggers.push(AutomationTrigger::new(kind, event));
+                        if kind == "app_event" {
+                            // The menu picks the app; the trigger type is chosen
+                            // from that app's cached Composio trigger types.
+                            let mut trigger = AutomationTrigger::new("app_event", "");
+                            trigger.app = event.to_string();
+                            load_app = Some(trigger.app.clone());
+                            triggers.push(trigger);
+                        } else {
+                            // A webhook trigger's event name is typed inline; the
+                            // menu value only selects the trigger kind.
+                            let event = if kind == "webhook" { "" } else { event };
+                            triggers.push(AutomationTrigger::new(kind, event));
+                        }
                     }
                 }
             }
             Choice::TriggerEvent(id) | Choice::Schedule(id) => {
+                let mut app_event_changed = false;
                 if let Some(trigger) = editor
                     .draft
                     .triggers
                     .as_mut()
                     .and_then(|ts| ts.iter_mut().find(|t| t.id == id))
                 {
-                    trigger.event = value.clone();
-                    if trigger.kind == "time" {
-                        trigger.schedule_kind = value;
+                    if trigger.kind == "app_event" {
+                        trigger.event = value.trim().to_ascii_uppercase();
+                        trigger.trigger_config = serde_json::json!({});
+                        app_event_changed = true;
+                    } else {
+                        trigger.event = value.clone();
+                        if trigger.kind == "time" {
+                            trigger.schedule_kind = value;
+                        }
                     }
+                }
+                if app_event_changed && let Some(fields) = editor.fields.iter().find(|f| f.id == id)
+                {
+                    fields
+                        .config
+                        .update(cx, |input, cx| input.set_text("{}".into(), cx));
+                }
+            }
+            Choice::AppEventApp(id) => {
+                let mut selected_app = String::new();
+                if let Some(trigger) = editor
+                    .draft
+                    .triggers
+                    .as_mut()
+                    .and_then(|ts| ts.iter_mut().find(|t| t.id == id))
+                {
+                    trigger.app = value.trim().to_ascii_lowercase();
+                    trigger.event.clear();
+                    trigger.trigger_config = serde_json::json!({});
+                    trigger.account.clear();
+                    selected_app = trigger.app.clone();
+                }
+                if let Some(fields) = editor.fields.iter().find(|f| f.id == id) {
+                    fields
+                        .config
+                        .update(cx, |input, cx| input.set_text("{}".into(), cx));
+                }
+                if !selected_app.is_empty() {
+                    load_app = Some(selected_app);
+                }
+            }
+            Choice::AppEventAccount(id) => {
+                if let Some(trigger) = editor
+                    .draft
+                    .triggers
+                    .as_mut()
+                    .and_then(|ts| ts.iter_mut().find(|t| t.id == id))
+                {
+                    trigger.account = value.clone();
                 }
             }
             Choice::Minute(id) => {
@@ -245,6 +304,9 @@ impl Automations {
         editor.dirty = true;
         self.choice = None;
         self.rebuild_trigger_fields(cx);
+        if let Some(app) = load_app {
+            self.load_app_event_data(&app, cx);
+        }
         cx.notify();
     }
     pub(super) fn render_model_settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -408,6 +470,111 @@ impl Automations {
                             preview_trigger.next_at(native_code_core::time::now_ms() as i64),
                         )),
                 );
+        } else if trigger.kind == "app_event" {
+            let app_label = self
+                .connector_apps
+                .iter()
+                .find(|app| app.id == trigger.app)
+                .map(|app| app.name.clone())
+                .unwrap_or_else(|| {
+                    if trigger.app.is_empty() {
+                        "Choose app".into()
+                    } else {
+                        trigger.app.clone()
+                    }
+                });
+            let mut app_options: Vec<(String, String)> = self
+                .connector_apps
+                .iter()
+                .map(|app| (app.id.clone(), app.name.clone()))
+                .collect();
+            if !trigger.app.is_empty()
+                && !app_options.iter().any(|(value, _)| value == &trigger.app)
+            {
+                app_options.insert(0, (trigger.app.clone(), trigger.app.clone()));
+            }
+            sentence = sentence
+                .child(self.select_control(
+                    ("trigger-app", index),
+                    app_label,
+                    Choice::AppEventApp(id.clone()),
+                    app_options,
+                    cx,
+                ))
+                .child("on");
+            let types = self
+                .trigger_types
+                .get(&trigger.app)
+                .cloned()
+                .unwrap_or_default();
+            let mut type_options: Vec<(String, String)> = types
+                .iter()
+                .map(|trigger_type| (trigger_type.slug.clone(), trigger_type.name.clone()))
+                .collect();
+            if !trigger.event.is_empty()
+                && !type_options
+                    .iter()
+                    .any(|(value, _)| value == &trigger.event)
+            {
+                type_options.push((trigger.event.clone(), trigger.event.clone()));
+            }
+            let type_label = types
+                .iter()
+                .find(|trigger_type| trigger_type.slug == trigger.event)
+                .map(|trigger_type| trigger_type.name.clone())
+                .unwrap_or_else(|| {
+                    if trigger.event.is_empty() {
+                        if self.trigger_types_loading.contains(&trigger.app) {
+                            "Loading events…".into()
+                        } else {
+                            "Choose event".into()
+                        }
+                    } else {
+                        trigger.event.clone()
+                    }
+                });
+            sentence = sentence.child(self.select_control(
+                ("trigger-event", index),
+                type_label,
+                Choice::TriggerEvent(id.clone()),
+                type_options,
+                cx,
+            ));
+            let accounts = self
+                .app_accounts
+                .get(&trigger.app)
+                .cloned()
+                .unwrap_or_default();
+            let mut account_options = vec![(String::new(), "Active account".to_string())];
+            for account in accounts.into_iter().filter(|account| {
+                account.status.eq_ignore_ascii_case("ACTIVE") && !account.disabled
+            }) {
+                if !account_options
+                    .iter()
+                    .any(|(_, label)| label == &account.label)
+                {
+                    account_options.push((account.label.clone(), account.label.clone()));
+                }
+            }
+            if !trigger.account.is_empty()
+                && !account_options
+                    .iter()
+                    .any(|(_, label)| label == &trigger.account)
+            {
+                account_options.push((trigger.account.clone(), trigger.account.clone()));
+            }
+            let account_label = if trigger.account.is_empty() {
+                "Active account".into()
+            } else {
+                trigger.account.clone()
+            };
+            sentence = sentence.child(self.select_control(
+                ("trigger-account", index),
+                account_label,
+                Choice::AppEventAccount(id.clone()),
+                account_options,
+                cx,
+            ));
         } else if trigger.kind == "webhook" {
             sentence = sentence.child("on webhook event");
             if let Some(fields) = fields {
@@ -450,6 +617,7 @@ impl Automations {
                 );
             }
         }
+        let remove_id = id.clone();
         let row = div()
             .debug_selector({
                 let kind = trigger.kind.clone();
@@ -485,7 +653,7 @@ impl Automations {
                                 .draft
                                 .triggers
                                 .get_or_insert_with(Vec::new)
-                                .retain(|t| t.id != id);
+                                .retain(|t| t.id != remove_id);
                             editor.dirty = true;
                         }
                         this.rebuild_trigger_fields(cx);
@@ -493,7 +661,253 @@ impl Automations {
                     })),
             );
         let mut result = div().child(row);
-        if trigger.kind != "time"
+        if trigger.kind == "app_event" {
+            let saved = self.editor.as_ref().is_some_and(|editor| editor.saved);
+            let subscription = trigger.subscription.clone().unwrap_or_default();
+            let (status_label, status_color, status_fill): (&str, gpui::Hsla, gpui::Hsla) =
+                match subscription.status.as_str() {
+                    APP_EVENT_STATUS_SUBSCRIBED => (
+                        "Subscribed",
+                        rgb(0x34d399).into(),
+                        rgb(0x10b981).alpha(0.12).into(),
+                    ),
+                    APP_EVENT_STATUS_PAUSED => (
+                        "Paused",
+                        rgb(0xfbbf24).into(),
+                        rgb(0xf59e0b).alpha(0.12).into(),
+                    ),
+                    APP_EVENT_STATUS_ERROR => (
+                        "Error",
+                        rgb(0xfb7185).into(),
+                        rgb(0xf43f5e).alpha(0.12).into(),
+                    ),
+                    _ => ("Not subscribed", content(0.5), content(0.08)),
+                };
+            let mut details = Vec::new();
+            if matches!(
+                subscription.status.as_str(),
+                APP_EVENT_STATUS_SUBSCRIBED | APP_EVENT_STATUS_PAUSED
+            ) {
+                if !subscription.delivery_type.is_empty() {
+                    details.push(format!("{} instance", subscription.delivery_type));
+                }
+                if !subscription.account_label.is_empty() {
+                    details.push(format!("account {}", subscription.account_label));
+                }
+                if !subscription.trigger_id.is_empty() {
+                    details.push(subscription.trigger_id.clone());
+                }
+            }
+            if !subscription.fallback_reason.is_empty() {
+                details.push(format!("fallback: {}", subscription.fallback_reason));
+            }
+            let hint = self
+                .trigger_types
+                .get(&trigger.app)
+                .and_then(|types| {
+                    types
+                        .iter()
+                        .find(|trigger_type| trigger_type.slug == trigger.event)
+                })
+                .map(|trigger_type| {
+                    let required = trigger_type.required_fields();
+                    if required.is_empty() {
+                        format!(
+                            "{} · {}",
+                            trigger_type.delivery_label(),
+                            trigger_type.description
+                        )
+                    } else {
+                        format!("Required config: {}", required.join(", "))
+                    }
+                })
+                .or_else(|| {
+                    self.trigger_types_error
+                        .get(&trigger.app)
+                        .map(|error| format!("Trigger catalog: {error}"))
+                });
+            let mut panel = div()
+                .pl(px(24.))
+                .pb(px(10.))
+                .pr(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(8.));
+            if let Some(fields) = fields {
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(56.))
+                                .text_size(px(11.))
+                                .text_color(content(0.4))
+                                .child("Config"),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "automation-app-event-config".into())
+                                .flex_1()
+                                .max_w(px(420.))
+                                .child(fields.config.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(56.))
+                                .text_size(px(11.))
+                                .text_color(content(0.4))
+                                .child("Filter"),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| "automation-app-event-filter".into())
+                                .flex_1()
+                                .max_w(px(420.))
+                                .child(fields.filter.clone()),
+                        ),
+                );
+            }
+            if let Some(hint) = hint {
+                panel = panel.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(content(0.38))
+                        .child(hint),
+                );
+            }
+            let testing = self.app_event_testing.as_deref() == Some(id.as_str());
+            let test_disabled = !saved || testing;
+            let mut status_row = div()
+                .debug_selector(|| "automation-app-event-status".into())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(11.))
+                .child(
+                    div()
+                        .rounded_full()
+                        .px(px(7.))
+                        .py(px(2.))
+                        .text_color(status_color)
+                        .bg(status_fill)
+                        .child(status_label),
+                )
+                .when(!details.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(content(0.45))
+                            .child(details.join(" · ")),
+                    )
+                });
+            let test_id = id.clone();
+            status_row = status_row.child(
+                button(
+                    ("automation-app-event-test", index),
+                    if testing { "Testing…" } else { "Test" },
+                )
+                .debug_selector(|| "automation-app-event-test".into())
+                .h(px(22.))
+                .px(px(8.))
+                .text_size(px(10.))
+                .when(test_disabled, |d| d.opacity(0.4))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if saved && !testing {
+                        this.test_app_event(test_id.clone(), cx);
+                    }
+                })),
+            );
+            let retry_disabled = self.app_event_syncing;
+            status_row = status_row.child(
+                button(
+                    ("automation-app-event-retry", index),
+                    if retry_disabled {
+                        "Syncing…"
+                    } else {
+                        "Retry"
+                    },
+                )
+                .debug_selector(|| "automation-app-event-retry".into())
+                .aria_label("Retry app event subscription")
+                .h(px(22.))
+                .px(px(8.))
+                .text_size(px(10.))
+                .when(retry_disabled, |d| d.opacity(0.4))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !retry_disabled {
+                        this.retry_app_event_sync(cx);
+                    }
+                })),
+            );
+            panel = panel.child(status_row);
+            if !subscription.error.is_empty() {
+                panel = panel.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(0xfca5a5))
+                        .child(format!("Subscription error: {}", subscription.error)),
+                );
+            }
+            if !subscription.last_poll_error.is_empty() {
+                panel = panel.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(0xfca5a5))
+                        .child(format!("Delivery error: {}", subscription.last_poll_error)),
+                );
+            }
+            if let Some(deliveries) = self.app_event_deliveries.get(&trigger.id)
+                && !deliveries.is_empty()
+            {
+                panel = panel.child(
+                    div()
+                        .debug_selector(|| "automation-app-event-deliveries".into())
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(content(0.35))
+                                .child("Recent deliveries"),
+                        )
+                        .children(deliveries.iter().take(5).map(|delivery| {
+                            let detail = if !delivery.error.is_empty() {
+                                delivery.error.clone()
+                            } else {
+                                delivery_preview_excerpt(&delivery.preview)
+                            };
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(11.))
+                                .text_color(content(0.45))
+                                .child(div().w(px(100.)).child(at(delivery.delivered_at)))
+                                .child(div().w(px(72.)).child(delivery.status_label()))
+                                .when(!delivery.trigger_slug.is_empty(), |d| {
+                                    d.child(div().child(delivery.trigger_slug.clone()))
+                                })
+                                .when(!detail.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(content(0.38))
+                                            .child(detail),
+                                    )
+                                })
+                        })),
+                );
+            }
+            result = result.child(panel);
+        } else if trigger.kind != "time"
             && trigger.kind != "webhook"
             && let Some(fields) = fields
         {
@@ -1368,6 +1782,14 @@ fn at(timestamp: i64) -> String {
         .single()
         .map(|d| d.format("%-d %b, %H:%M").to_string())
         .unwrap_or_else(|| "—".into())
+}
+fn delivery_preview_excerpt(preview: &str) -> String {
+    let compact = preview.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = compact.chars().take(140).collect();
+    if compact.chars().count() > 140 {
+        out.push('…');
+    }
+    out
 }
 fn duration(run: &AutomationRun) -> String {
     let live = matches!(run.status.as_str(), "pending" | "running");

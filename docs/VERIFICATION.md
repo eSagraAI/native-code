@@ -20,6 +20,10 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Rama `nc/native-860668815117602-1798053179314` sobre `dev` (`ea17873`),
 worktree `NativeCode-worktrees/nc-native-860668815117602-1798053179314`,
+## Disparadores de eventos de apps conectadas (Composio Triggers) (2026-12-23)
+
+Rama `nc/native-6391997558206514-1798053176578` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-6391997558206514-1798053176578`,
 Windows 11 x64.
 
 **Comprobaciones ejecutadas (worktree de la rama).**
@@ -113,6 +117,61 @@ Windows 11 x64.
   transcript/contexto sembrado y sin outbox/efectos del Bot; el export
   incluye solo prosa usuario/asistente y adjuntos, omitiendo payloads de
   tools.
+  **OK**.
+- `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --all-targets
+  --profile native-dev`: **OK** (solo el aviso externo de `imap-proto` sobre
+  futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: **OK**, sin avisos.
+- Tests dirigidos de core (`native-code-core --profile native-dev`):
+  - `app_events::tests`: **6/6** — reconciliación crear/pausar/reanudar/borrar
+    idempotente, backoff con error persistido y reintento forzado/tardío,
+    limpieza durable al quitar trigger y undo que la cancela, polling con
+    solapamiento/dedupe/filtro/redacción/notificación, gramática de filtro,
+    evento de prueba sintético y helpers con mutex.
+  - `automations::tests::app_event_triggers_validate_persist_and_match_delivery_identity`:
+    **1/1** — validación de app/slug/config/filtro, retrocompatibilidad y
+    matching de `claim_event` por app/instancia/cuenta con dedupe.
+  - `mono::automations::tests::app_event_triggers_are_parsed_validated_and_exposed`:
+    **1/1**; `mono::api::tests::validates_bot_automations_actions`: **1/1**.
+  - `connectors::composio::tests::trigger_types_paginate_and_normalize_config_schema`
+    + `trigger_logs_parse_v3_payloads_and_failures`: **2/2**;
+    `upsert_status_and_delete_trigger_are_idempotent`: **1/1**.
+  - `connectors::service::tests::trigger_types_cache_and_stale_fallback_never_store_the_key`:
+    **1/1**; `app_event_backend_methods_resolve_accounts_and_call_composio`:
+    **1/1**.
+  - `webhooks::tests`: **6/6** (1 ignorado: e2e manual aislado) tras añadir
+    campos opcionales a `AutomationEventClaim`.
+- Tests dirigidos de GPUI (`native-code-gpui --bin native-code --profile
+  native-dev --test-threads=1`):
+  - `automations::webhook_trigger_tests`: **2/2**, incluido
+    `app_event_trigger_editor_renders_controls_status_and_collects_config`
+    (selectores app/tipo/cuenta, config/filtro, estado, Test/Retry, edición y
+    guardado con validación JSON).
+  - `monos::tests::app_event_delivery_posts_an_untrusted_card_in_the_bot_chat`:
+    **1/1** (tarjeta `app_event` en el chat del Bot, sin turno extra, errores
+    para Bot ausente/archivado).
+- `node scripts/check-repo.mjs`: **OK** (6/6: archivos obligatorios, versión
+  0.6.0, sin GitHub Actions, includes, 556 enlaces Markdown locales y sin
+  patrones de secretos).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Límites de la verificación.**
+- **Sin cambios reales en la cuenta Composio del usuario**: no se crearon,
+  pausaron ni borraron triggers reales ni se llamó a `webhook_subscriptions`;
+  toda la capa Composio se probó con `MockTransport` y un backend falso. Solo
+  se consultaron la documentación pública y el `openapi.json` de Composio
+  v3.1 para contrastar endpoints, payload V3 y límites.
+- No se ejecutó la suite completa de `native-code-core` ni la de
+  `native-code-gpui`; la cobertura es la dirigida listada arriba. No hubo
+  prueba manual interactiva de la ventana; la UI se verificó con tests GPUI
+  sobre el árbol renderizado y selectores `debug_selector`.
+- No se verificó el push por webhook de Composio en tiempo real: el receptor
+  local es loopback y la app usa el fallback documentado de polling de
+  `/internal/trigger/logs` (endpoint `x-internal` del CLI oficial). Un túnel
+  HTTPS público y la suscripción del proyecto quedan fuera de esta pasada.
 
 ## Motores personalizados ACP/OpenAI-compatible y detección local (2026-12-23)
 

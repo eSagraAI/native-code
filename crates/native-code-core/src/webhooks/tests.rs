@@ -341,6 +341,9 @@ fn claim_event_rejects_unknown_event_kinds_but_accepts_webhook() {
             event: "deploy".into(),
             scheduled_for: now,
             prompt: "x".into(),
+            event_app: None,
+            source_trigger_id: None,
+            source_account_id: None,
         },
         now,
     );
@@ -354,6 +357,9 @@ fn claim_event_rejects_unknown_event_kinds_but_accepts_webhook() {
                 event: "deploy".into(),
                 scheduled_for: now,
                 prompt: "x".into(),
+                event_app: None,
+                source_trigger_id: None,
+                source_account_id: None,
             },
             now,
         )

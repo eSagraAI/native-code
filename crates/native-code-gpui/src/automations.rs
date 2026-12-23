@@ -13,15 +13,17 @@ use gpui::{
 };
 use native_code_core::{
     automations::{
-        self, Automation, AutomationRun, AutomationTrigger, AutomationUpsert, DueAutomationRun,
-        Service,
+        self, APP_EVENT_STATUS_ERROR, APP_EVENT_STATUS_PAUSED, APP_EVENT_STATUS_SUBSCRIBED,
+        AppEventDelivery, Automation, AutomationRun, AutomationTrigger, AutomationUpsert,
+        DueAutomationRun, Service,
     },
+    connectors::{AccountView, CatalogAppView, TriggerTypeView},
     provider::Kind,
     session_groups::Folder,
 };
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -45,6 +47,7 @@ fn trigger_mark(kind: &str, side: f32) -> AnyElement {
         "jira" => ("inbox-jira", rgb(0x2684ff).into()),
         "azuredevops" => ("inbox-azuredevops", content(0.65)),
         "webhook" => ("zap", content(0.65)),
+        "app_event" => ("zap", content(0.65)),
         _ => ("zap", content(0.45)),
     };
     icon(path, side).text_color(color).into_any_element()
@@ -77,6 +80,10 @@ struct TriggerFields {
     actor: Entity<Input>,
     /// Event name of a `webhook` trigger, typed inline.
     event: Entity<Input>,
+    /// JSON object of trigger-specific config for an `app_event` trigger.
+    config: Entity<Input>,
+    /// Optional payload filter for an `app_event` trigger.
+    filter: Entity<Input>,
 }
 struct Editor {
     draft: AutomationUpsert,
@@ -98,6 +105,8 @@ enum Choice {
     Limit,
     AddTrigger,
     TriggerEvent(String),
+    AppEventApp(String),
+    AppEventAccount(String),
     Schedule(String),
     Time(String),
     Minute(String),
@@ -148,6 +157,15 @@ pub(crate) struct Automations {
     trigger_subscription: Option<Subscription>,
     trigger_connections: HashMap<String, bool>,
     request_generation: u64,
+    connector_apps: Vec<CatalogAppView>,
+    app_accounts: HashMap<String, Vec<AccountView>>,
+    trigger_types: HashMap<String, Vec<TriggerTypeView>>,
+    trigger_types_error: HashMap<String, String>,
+    trigger_types_loading: HashSet<String>,
+    app_accounts_loading: HashSet<String>,
+    app_event_deliveries: HashMap<String, Vec<AppEventDelivery>>,
+    app_event_syncing: bool,
+    app_event_testing: Option<String>,
 }
 impl EventEmitter<Event> for Automations {}
 impl Focusable for Automations {
@@ -203,6 +221,15 @@ impl Automations {
             trigger_subscription: None,
             trigger_connections: HashMap::new(),
             request_generation: 0,
+            connector_apps: catalog_apps_snapshot(),
+            app_accounts: HashMap::new(),
+            trigger_types: HashMap::new(),
+            trigger_types_error: HashMap::new(),
+            trigger_types_loading: HashSet::new(),
+            app_accounts_loading: HashSet::new(),
+            app_event_deliveries: HashMap::new(),
+            app_event_syncing: false,
+            app_event_testing: None,
         };
         this.refresh(cx);
         this
@@ -271,17 +298,31 @@ impl Automations {
                 .map(|id| service.runs(id))
                 .transpose()?
                 .unwrap_or_default();
-            Ok::<_, String>((list, runs))
+            let mut deliveries = HashMap::new();
+            if let Some(selected) = selected_for_work.as_deref()
+                && let Some(automation) = list.iter().find(|automation| automation.id == selected)
+            {
+                for trigger in automation.triggers() {
+                    if trigger.kind == "app_event" {
+                        deliveries.insert(
+                            trigger.id.clone(),
+                            service.app_event_deliveries(selected, &trigger.id, 10)?,
+                        );
+                    }
+                }
+            }
+            Ok::<_, String>((list, runs, deliveries))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 match result {
-                    Ok((list, runs)) => {
+                    Ok((list, runs, deliveries)) => {
                         this.automations = list;
                         if this.selected == selected {
                             this.runs = runs;
+                            this.app_event_deliveries = deliveries;
                         }
                         if let Some(pending) = this.pending_select.clone() {
                             if this.automations.iter().any(|a| a.id == pending) {
@@ -450,6 +491,21 @@ impl Automations {
             _subscriptions: subscriptions,
         });
         self.rebuild_trigger_fields(cx);
+        let apps: Vec<String> = self
+            .editor
+            .as_ref()
+            .and_then(|e| e.draft.triggers.as_ref())
+            .map(|triggers| {
+                triggers
+                    .iter()
+                    .filter(|trigger| trigger.kind == "app_event" && !trigger.app.is_empty())
+                    .map(|trigger| trigger.app.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for app in apps {
+            self.load_app_event_data(&app, cx);
+        }
         self.gallery = false;
         self.history = false;
         self.confirm_delete = false;
@@ -511,7 +567,27 @@ impl Automations {
                 },
                 cx,
             );
-            for input in [&time, &repos, &actor, &event] {
+            let config = field(
+                "Trigger config JSON",
+                "{\"owner\":\"acme\",\"repo\":\"app\"}",
+                if trigger.kind == "app_event" && !trigger.trigger_config.is_null() {
+                    serde_json::to_string(&trigger.trigger_config).unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                cx,
+            );
+            let filter = field(
+                "Payload filter",
+                "action=opened or text",
+                if trigger.kind == "app_event" {
+                    trigger.filter.clone()
+                } else {
+                    String::new()
+                },
+                cx,
+            );
+            for input in [&time, &repos, &actor, &event, &config, &filter] {
                 editor._subscriptions.push(cx.subscribe(
                     input,
                     |this, _, _: &input::Changed, cx| {
@@ -528,11 +604,15 @@ impl Automations {
                 repos,
                 actor,
                 event,
+                config,
+                filter,
             });
         }
     }
-    fn collected(&self, cx: &App) -> Option<AutomationUpsert> {
-        let editor = self.editor.as_ref()?;
+    fn collected(&self, cx: &App) -> Result<AutomationUpsert, String> {
+        let Some(editor) = self.editor.as_ref() else {
+            return Err("Automation editor is unavailable.".into());
+        };
         let mut draft = editor.draft.clone();
         draft.name = editor.name.read(cx).content.trim().to_string();
         // Runs later without the picker's index, so save full mention paths.
@@ -557,26 +637,54 @@ impl Automations {
                 if trigger.kind == "webhook" {
                     trigger.event = fields.event.read(cx).content.trim().to_string();
                 }
+                if trigger.kind == "app_event" {
+                    trigger.filter = fields.filter.read(cx).content.trim().to_string();
+                    let raw = fields.config.read(cx).content.trim();
+                    trigger.trigger_config = if raw.is_empty() {
+                        serde_json::json!({})
+                    } else {
+                        let value: serde_json::Value =
+                            serde_json::from_str(raw).map_err(|error| {
+                                format!("Trigger config must be valid JSON: {error}")
+                            })?;
+                        if !value.is_object() {
+                            return Err("Trigger config must be a JSON object.".into());
+                        }
+                        value
+                    };
+                }
             }
         }
         draft.sync_triggers(native_code_core::time::now_ms() as i64);
-        Some(draft)
+        Ok(draft)
     }
     fn save(&mut self, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
-        let Some(draft) = self.collected(cx) else {
-            return;
+        let draft = match self.collected(cx) {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
         };
         self.saving = true;
         self.error = None;
         let service = self.service.clone();
         let work = cx.background_executor().spawn(async move {
-            service
-                .lock()
-                .map_err(|_| "Automations unavailable".to_string())?
-                .upsert(draft)
+            let saved = {
+                let mut guard = service
+                    .lock()
+                    .map_err(|_| "Automations unavailable".to_string())?;
+                guard.upsert(draft)?
+            };
+            if let Some(connectors) = native_code_core::connectors::global() {
+                let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+                let _ = native_code_core::app_events::sync_mutex(&service, &*connectors, now, true);
+            }
+            Ok::<_, String>(saved)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -599,10 +707,17 @@ impl Automations {
     fn toggle(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
         let service = self.service.clone();
         let work = cx.background_executor().spawn(async move {
-            service
-                .lock()
-                .map_err(|_| "Automations unavailable".to_string())?
-                .set_enabled(&id, enabled)
+            let saved = {
+                let mut guard = service
+                    .lock()
+                    .map_err(|_| "Automations unavailable".to_string())?;
+                guard.set_enabled(&id, enabled)?
+            };
+            if let Some(connectors) = native_code_core::connectors::global() {
+                let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+                let _ = native_code_core::app_events::sync_mutex(&service, &*connectors, now, true);
+            }
+            Ok::<_, String>(saved)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -619,6 +734,162 @@ impl Automations {
                     Err(error) => this.error = Some(error),
                 }
                 this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+    fn test_app_event(&mut self, trigger_id: String, cx: &mut Context<Self>) {
+        if self.app_event_testing.is_some() {
+            return;
+        }
+        let Some(automation_id) = self.selected.clone() else {
+            return;
+        };
+        self.app_event_testing = Some(trigger_id.clone());
+        self.error = None;
+        let service = self.service.clone();
+        let work = cx.background_executor().spawn(async move {
+            let mut guard = service
+                .lock()
+                .map_err(|_| "Automations unavailable".to_string())?;
+            let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+            native_code_core::app_events::claim_test_event(
+                &mut guard,
+                &automation_id,
+                &trigger_id,
+                now,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.app_event_testing = None;
+                match result {
+                    Ok(outcome) => {
+                        cx.emit(Event::Launch(Box::new(outcome.run)));
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                this.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn retry_app_event_sync(&mut self, cx: &mut Context<Self>) {
+        if self.app_event_syncing {
+            return;
+        }
+        let Some(connectors) = native_code_core::connectors::global() else {
+            self.error = Some("Connectors are unavailable in this window.".into());
+            cx.notify();
+            return;
+        };
+        self.app_event_syncing = true;
+        self.error = None;
+        let service = self.service.clone();
+        let work = cx.background_executor().spawn(async move {
+            let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+            let sync = native_code_core::app_events::sync_mutex(&service, &*connectors, now, true)?;
+            let poll = native_code_core::app_events::poll_mutex(&service, &*connectors, now)?;
+            Ok::<_, String>((sync, poll))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.app_event_syncing = false;
+                match result {
+                    Ok((sync, poll)) => {
+                        if let Some(error) =
+                            sync.errors.iter().chain(poll.errors.iter()).next().cloned()
+                        {
+                            this.error = Some(error);
+                        }
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                this.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn load_app_event_data(&mut self, app: &str, cx: &mut Context<Self>) {
+        let app = app.trim().to_string();
+        if app.is_empty() {
+            return;
+        }
+        let Some(connectors) = native_code_core::connectors::global() else {
+            return;
+        };
+        let load_types = !self.trigger_types_loading.contains(&app)
+            && (!self.trigger_types.contains_key(&app)
+                || self.trigger_types_error.contains_key(&app));
+        let load_accounts = !self.app_accounts_loading.contains(&app)
+            && (!self.app_accounts.contains_key(&app)
+                || self
+                    .app_accounts
+                    .get(&app)
+                    .is_some_and(|accounts| accounts.is_empty()));
+        if !load_types && !load_accounts {
+            return;
+        }
+        if load_types {
+            self.trigger_types_loading.insert(app.clone());
+        }
+        if load_accounts {
+            self.app_accounts_loading.insert(app.clone());
+        }
+        let request_app = app.clone();
+        let work = cx.background_executor().spawn(async move {
+            let types = if load_types {
+                Some(connectors.trigger_types(&request_app))
+            } else {
+                None
+            };
+            let accounts = if load_accounts {
+                Some(connectors.app_accounts(&request_app))
+            } else {
+                None
+            };
+            (request_app, types, accounts)
+        });
+        cx.spawn(async move |this, cx| {
+            let (app, types, accounts) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.trigger_types_loading.remove(&app);
+                this.app_accounts_loading.remove(&app);
+                if let Some(types) = types {
+                    match types {
+                        Ok(result) => {
+                            this.trigger_types.insert(app.clone(), result.triggers);
+                            match result.error {
+                                Some(error) => {
+                                    this.trigger_types_error.insert(app.clone(), error);
+                                }
+                                None => {
+                                    this.trigger_types_error.remove(&app);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            this.trigger_types_error.insert(app.clone(), error);
+                        }
+                    }
+                }
+                if let Some(accounts) = accounts {
+                    match accounts {
+                        Ok(list) => {
+                            this.app_accounts.insert(app.clone(), list);
+                        }
+                        Err(_) => {
+                            this.app_accounts.entry(app.clone()).or_default();
+                        }
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -680,10 +951,17 @@ impl Automations {
         };
         let service = self.service.clone();
         let work = cx.background_executor().spawn(async move {
-            service
-                .lock()
-                .map_err(|_| "Automations unavailable".to_string())?
-                .delete(&id)
+            {
+                let mut guard = service
+                    .lock()
+                    .map_err(|_| "Automations unavailable".to_string())?;
+                guard.delete(&id)?;
+            }
+            if let Some(connectors) = native_code_core::connectors::global() {
+                let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+                let _ = native_code_core::app_events::sync_mutex(&service, &*connectors, now, true);
+            }
+            Ok::<_, String>(())
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -909,6 +1187,12 @@ impl Automations {
         })
         .detach();
     }
+}
+
+fn catalog_apps_snapshot() -> Vec<CatalogAppView> {
+    native_code_core::connectors::global()
+        .map(|service| service.catalog_apps())
+        .unwrap_or_else(native_code_core::connectors::curated_catalog_apps)
 }
 
 fn project_name(path: &str) -> String {
@@ -1241,6 +1525,7 @@ mod webhook_trigger_tests {
     use gpui::{
         Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, point, size,
     };
+    use native_code_core::automations::AppEventSubscription;
 
     #[gpui::test]
     fn webhook_trigger_editor_renders_event_field_and_collects_its_value(cx: &mut TestAppContext) {
@@ -1352,6 +1637,179 @@ mod webhook_trigger_tests {
                 .iter()
                 .any(|trigger| trigger.kind == "webhook" && trigger.event == "release")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn app_event_trigger_editor_renders_controls_status_and_collects_config(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(
+            editor::events("app_event"),
+            vec![(
+                "custom".to_string(),
+                "Choose app and trigger type".to_string()
+            )]
+        );
+        assert_eq!(
+            automations::event_label("app_event", "GITHUB_COMMIT_EVENT"),
+            "App event: GITHUB_COMMIT_EVENT"
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "nc-automations-app-event-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().into_owned();
+        let service = Arc::new(Mutex::new(
+            Service::open(&dir.join("sessions.sqlite")).unwrap(),
+        ));
+        let handle = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1200.), px(900.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        Automations::new(service.clone(), cwd.clone(), vec![cwd.clone()], cx)
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut VisualTestContext::from_window(handle.into(), cx);
+        visual.run_until_parked();
+        let trigger_id = handle
+            .update(visual, |view, _, cx| {
+                view.begin(None, cx);
+                let editor = view.editor.as_mut().unwrap();
+                editor
+                    .name
+                    .update(cx, |input, cx| input.set_text("Watch GitHub".into(), cx));
+                editor.prompt.update(cx, |input, cx| {
+                    input.set_text("Handle the app event.".into(), cx)
+                });
+                let mut trigger = AutomationTrigger::new("app_event", "GITHUB_COMMIT_EVENT");
+                trigger.app = "github".into();
+                trigger.trigger_config = serde_json::json!({"owner": "acme", "repo": "app"});
+                trigger.account = "Personal".into();
+                trigger.filter = "action=opened".into();
+                trigger.subscription = Some(AppEventSubscription {
+                    status: APP_EVENT_STATUS_SUBSCRIBED.into(),
+                    trigger_id: "ti_abc".into(),
+                    delivery_type: "webhook".into(),
+                    account_label: "Personal".into(),
+                    fingerprint: "fp".into(),
+                    last_poll_at: 1,
+                    ..Default::default()
+                });
+                let id = trigger.id.clone();
+                editor.draft.triggers = Some(vec![trigger]);
+                view.rebuild_trigger_fields(cx);
+                cx.notify();
+                id
+            })
+            .unwrap();
+        visual.run_until_parked();
+        for selector in [
+            "automation-trigger-app_event",
+            "automation-app-event-config",
+            "automation-app-event-filter",
+            "automation-app-event-status",
+            "automation-app-event-test",
+            "automation-app-event-retry",
+        ] {
+            assert!(
+                visual.debug_bounds(selector).is_some(),
+                "missing selector {selector}"
+            );
+        }
+        // Changing the account through the choice menu updates the draft.
+        handle
+            .update(visual, |view, _, cx| {
+                view.apply_choice(
+                    Choice::AppEventAccount(trigger_id.clone()),
+                    "Trabajo".into(),
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        // Editing config/filter inputs feeds collected() and validation.
+        handle
+            .update(visual, |view, _, cx| {
+                let editor = view.editor.as_mut().unwrap();
+                let field = editor
+                    .fields
+                    .iter()
+                    .find(|field| field.id == trigger_id)
+                    .unwrap();
+                field.config.update(cx, |input, cx| {
+                    input.set_text("{\"owner\":\"other\"}".into(), cx)
+                });
+                field
+                    .filter
+                    .update(cx, |input, cx| input.set_text("action=closed".into(), cx));
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let draft = handle
+            .update(visual, |view, _, cx| view.collected(cx).unwrap())
+            .unwrap();
+        let trigger = draft
+            .triggers
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|trigger| trigger.id == trigger_id)
+            .unwrap();
+        assert_eq!(trigger.kind, "app_event");
+        assert_eq!(trigger.app, "github");
+        assert_eq!(trigger.event, "GITHUB_COMMIT_EVENT");
+        assert_eq!(trigger.account, "Trabajo");
+        assert_eq!(trigger.trigger_config["owner"], "other");
+        assert_eq!(trigger.filter, "action=closed");
+        assert!(trigger.notify_bot);
+        let saved = service.lock().unwrap().upsert(draft).unwrap();
+        assert_eq!(saved.trigger_kind, "app_event");
+        let saved_triggers = saved.triggers();
+        let saved_trigger = &saved_triggers[0];
+        assert_eq!(saved_trigger.kind, "app_event");
+        assert_eq!(saved_trigger.app, "github");
+        assert_eq!(saved_trigger.trigger_config["owner"], "other");
+        assert_eq!(
+            saved_trigger.subscription.as_ref().unwrap().trigger_id,
+            "ti_abc"
+        );
+        // Invalid config JSON is rejected by collected() before saving.
+        handle
+            .update(visual, |view, _, cx| {
+                let editor = view.editor.as_mut().unwrap();
+                let field = editor
+                    .fields
+                    .iter()
+                    .find(|field| field.id == trigger_id)
+                    .unwrap();
+                field
+                    .config
+                    .update(cx, |input, cx| input.set_text("not json".into(), cx));
+            })
+            .unwrap();
+        let error = handle
+            .update(visual, |view, _, cx| view.collected(cx).unwrap_err())
+            .unwrap();
+        assert!(error.contains("valid JSON"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

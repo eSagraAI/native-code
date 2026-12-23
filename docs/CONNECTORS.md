@@ -49,6 +49,10 @@ Datos en disco:
   normalizado (`slug`, nombre, descripción, categoría mapeada, `logoUrl` https y
   `toolsCount`), `fetchedAtMs` y versión de esquema; TTL 24 h. Solo metadatos,
   nunca credenciales ni tokens.
+- `<data dir>/connectors/trigger-cache.json`: tipos de trigger de Composio
+  normalizados por toolkit (`slug`, nombre, descripción, `types`, campos de
+  `config` requeridos y flag `requiresWebhookEndpointSetup`), `fetchedAtMs` y
+  versión 1; TTL 24 h por toolkit. Solo metadatos, nunca credenciales.
 - Vault: entrada `Composio API key` (`kind: api_key`, etiquetas `connectors` y
   `composio`, ámbito global). Si el Vault está bloqueado o sin inicializar, las
   operaciones devuelven un error accionable que pide desbloquearlo/inicializarlo
@@ -240,6 +244,108 @@ con binarios, entornos y directorios falsos:
   de la app.
 - En el chat, la tarjeta premium de conectores muestra la etiqueta de cuenta
   pasada a `connectors_execute` como chip opcional junto al título.
+
+## Triggers de apps conectadas (Composio v3.1)
+
+Los disparadores de automatizaciones `trigger_kind: "app_event"` usan la API
+de Triggers de Composio v3.1 (última consulta de documentación: 2026-12-23).
+Toda la capa HTTP sigue aislada en `connectors/composio.rs` detrás de
+`HttpTransport`; no se inventan endpoints.
+
+- **Tipos de trigger**: `GET /triggers_types?toolkit_slugs=<slug>&limit=50&cursor=...`
+  (máximo documentado **50** por página; la app corta a 20 páginas y rechaza
+  cursores repetidos) y `GET /triggers_types/{slug}`. Cada tipo declara `slug`
+  (case-insensitive, normalizado a mayúsculas), `name`, `description`, `type`
+  (deprecado) / `types` (`webhook` y/o `poll`, en orden de preferencia),
+  `toolkit.slug`, `config` (JSON Schema con `required`/`properties`),
+  `payload` y `requires_webhook_endpoint_setup`.
+  <https://docs.composio.dev/reference/api-reference/triggers/getTriggersTypes> ·
+  <https://docs.composio.dev/reference/api-reference/triggers/getTriggersTypesBySlug>
+  La app normaliza solo metadatos (slug/nombre/descripción acotada, toolkit,
+  tipos, flag de endpoint y campos de `config` con tipo/requerido/descripción
+  recortada) y los cachea por toolkit en
+  `<datos>/connectors/trigger-cache.json` (versión 1, TTL 24 h, escritura
+  atómica, sin credenciales). Si Composio falla se sirve la caché caducada con
+  `stale: true` y `error`, o se devuelve un error accionable si no hay caché ni
+  API key.
+- **Crear/actualizar instancia**: `POST /trigger_instances/{slug}/upsert` con
+  `{user_id, connected_account_id?, trigger_config, toolkit_versions:"latest"}`.
+  Devuelve `{trigger_id (ti_…), type: "webhook"|"poll", fallback_reason,
+  polling_interval}`. Es idempotente para la misma configuración y re-habilita
+  una instancia deshabilitada; un `type` distinto sobre una instancia existente
+  responde `409`. La app fija `connected_account_id` resolviendo la cuenta
+  activa preferida o la etiqueta/id pedida (debe estar `ACTIVE`), y guarda
+  `trigger_id`, tipo, `fallback_reason` y cuenta en la suscripción local.
+  <https://docs.composio.dev/reference/api-reference/triggers/postTriggerInstancesBySlugUpsert> ·
+  <https://docs.composio.dev/docs/setting-up-triggers/creating-triggers>
+- **Listar activas**: `GET /trigger_instances/active` con filtros
+  `connected_account_ids`, `trigger_ids`, `trigger_names`, `auth_config_ids`,
+  `show_disabled`, `limit` (máx. 50) y `cursor`. La app filtra por instancia y
+  usa la lista activa solo para diagnóstico futuro; el reconciliador guarda el
+  `ti_…` al crear.
+  <https://docs.composio.dev/reference/api-reference/triggers/getTriggerInstancesActive>
+- **Activar/pausar**: `PATCH /trigger_instances/manage/{triggerId}` con
+  `{status:"enable"|"disable", user_id}`. `409` (ya activa/deshabilitada) se
+  trata como éxito para que la reconciliación sea idempotente; deshabilitar un
+  trigger webhook hace que Composio retire el webhook del proveedor en segundo
+  plano. `egress_url` (override HTTPS por instancia) existe en la API pero la
+  app no lo usa.
+  <https://docs.composio.dev/reference/api-reference/triggers/patchTriggerInstancesManageByTriggerId>
+- **Eliminar**: `DELETE /trigger_instances/manage/{triggerId}`. `200` borra; la
+  app acepta también `404`/`409`/`410` como “ya eliminada”. Se ejecuta desde
+  una cola durable local (`app_event_cleanup`) cuando se borra/quita un trigger
+  o se reemplaza una instancia.
+  <https://docs.composio.dev/reference/api-reference/triggers/deleteTriggerInstancesManageByTriggerId>
+- **Entrega de eventos (fallback por polling)**: la API pública entrega los
+  triggers por webhook HTTPS del proyecto
+  (`POST /webhook_subscriptions`, un solo subscription por proyecto,
+  `enabled_events:["composio.trigger.message"]`, `version:"V3"`, `secret` de
+  firma) o por el on-ingress del proveedor; la app **no** crea ni modifica esa
+  suscripción (sería un cambio real en la cuenta Composio del usuario y además
+  el receptor local `127.0.0.1` no es público). En su lugar consulta
+  `POST /api/v3.1/internal/trigger/logs` — endpoint `x-internal` que usa el CLI
+  oficial `composio dev logs triggers` — con
+  `{from, to, limit, include_payload:true, search_params:[{field:"trigger_id",
+  operation:"==", value:"ti_…"}], cursor?}`. Devuelve `{data:[…],
+  nextCursor}` con `id`, `connectionId`, `appName`, `createdAt`, `status` y
+  `meta.{triggerName, triggerId/triggerNanoId, triggerClientPayload,
+  triggerProviderPayload, triggerClientError}`; la app parsea el payload (si es
+  el sobre V3 `composio.trigger.message` extrae `data`), detecta fallos y
+  deduplica por `eventKey` local. Límites de la app: desde
+  `lastPollAt - 120 s`, `limit` 50 (máx. 100), hasta 4 páginas por tick de 30 s.
+  <https://docs.composio.dev/reference/api-reference/logs> ·
+  <https://docs.composio.dev/reference/api-reference/webhook-subscriptions> ·
+  <https://docs.composio.dev/docs/setting-up-triggers/subscribing-to-events>
+- **Formato del evento V3** (para push o referencia):
+  ```json
+  {
+    "id": "msg_2f1c9e4a-…",
+    "type": "composio.trigger.message",
+    "timestamp": "2026-01-15T10:30:00Z",
+    "metadata": {
+      "log_id": "log_abc123",
+      "trigger_slug": "GITHUB_COMMIT_EVENT",
+      "toolkit_slug": "github",
+      "trigger_id": "ti_xyz789",
+      "connected_account_id": "ca_def456",
+      "auth_config_id": "ac_xyz789",
+      "user_id": "native-code-desktop"
+    },
+    "data": { "commit_sha": "a1b2c3d", "message": "fix", "author": "jane" }
+  }
+  ```
+  Cabeceras de entrega: `webhook-id` (= `id`, idempotencia estable entre
+  reintentos), `webhook-timestamp`, `webhook-signature` (`v1,<base64>`),
+  `x-composio-webhook-version`, `x-composio-delivery-attempt`. Firma HMAC-SHA256
+  en base64 sobre `{webhook-id}.{webhook-timestamp}.{rawBody}`; Composio reintenta
+  hasta 3 veces (2 s, 4 s, 8 s) si el endpoint no responde `2xx` en 3 s.
+  <https://docs.composio.dev/reference/api-reference/webhook-events/composio_trigger_message>
+- **Decisión y límites**: no se llama a `webhook_subscriptions` ni a
+  `egress_url`; los triggers se crean/pausan/borran solo cuando la
+  automatización se guarda/activa/pausa/borra (nunca al abrir el editor ni en
+  tests). Los tests usan `MockTransport` y una `FakeBackend` sin red ni cuenta
+  real. El detalle de UI, filtros, entregas y límites está en
+  [`AUTOMATIONS.md`](AUTOMATIONS.md).
 
 ## Inyección por turno
 

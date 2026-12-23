@@ -15,9 +15,12 @@
 use super::catalog::{self, RemoteApp};
 use super::http::{HttpRequest, HttpTransport};
 use super::types::{
-    ActionParameter, ActionSummary, ConnectedAccount, COMPOSIO_DEFAULT_BASE, USER_ID,
+    ActionParameter, ActionSummary, ConnectedAccount, TriggerConfigField, TriggerTypeView,
+    COMPOSIO_DEFAULT_BASE, USER_ID,
 };
+use crate::app_events::TriggerEvent;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,6 +38,14 @@ pub struct ConnectLink {
     pub redirect_url: String,
     pub connected_account_id: String,
     pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriggerInstanceInfo {
+    pub trigger_id: String,
+    pub delivery_type: String,
+    pub fallback_reason: String,
+    pub polling_interval: Option<u32>,
 }
 
 pub struct ComposioClient {
@@ -68,14 +79,14 @@ impl ComposioClient {
         }
     }
 
-    fn request(
+    fn send(
         &self,
         method: &str,
         path: &str,
         query: &[(&str, &str)],
         body: Option<Value>,
         timeout: Duration,
-    ) -> Result<Value, String> {
+    ) -> Result<(u16, String), String> {
         let mut url = url::Url::parse(&format!("{}{}", self.base_url, path)).map_err(|_| {
             "Invalid Composio base URL. Check NATIVE_CODE_COMPOSIO_BASE_URL.".to_owned()
         })?;
@@ -99,14 +110,26 @@ impl ComposioClient {
             .transport
             .request(&request)
             .map_err(|error| self.scrub(error))?;
-        if (200..300).contains(&response.status) {
-            if response.body.trim().is_empty() {
+        Ok((response.status, response.body))
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let (status, body) = self.send(method, path, query, body, timeout)?;
+        if (200..300).contains(&status) {
+            if body.trim().is_empty() {
                 return Ok(json!({}));
             }
-            serde_json::from_str(&response.body)
+            serde_json::from_str(&body)
                 .map_err(|_| "Composio returned a response that was not valid JSON.".to_owned())
         } else {
-            Err(self.scrub(error_from_response(response.status, &response.body)))
+            Err(self.scrub(error_from_response(status, &body)))
         }
     }
 
@@ -339,6 +362,287 @@ impl ComposioClient {
             removed += 1;
         }
         Ok(removed)
+    }
+
+    /// Lists trigger types for one toolkit (`GET /triggers_types`), paginated
+    /// with the documented maximum of 50 per page.
+    pub fn list_trigger_types(&self, toolkit: &str) -> Result<Vec<TriggerTypeView>, String> {
+        let toolkit = validate_toolkit(toolkit)?;
+        let mut triggers = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursor: Option<String> = None;
+        for page in 0..20 {
+            let mut query = vec![("toolkit_slugs", toolkit), ("limit", "50")];
+            if let Some(cursor) = cursor.as_deref() {
+                query.push(("cursor", cursor));
+            }
+            let value = self.request("GET", "/triggers_types", &query, None, API_TIMEOUT)?;
+            let items = value
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Composio returned no trigger types list.".to_owned())?;
+            for item in items {
+                let Some(raw_slug) = item.get("slug").and_then(Value::as_str) else {
+                    continue;
+                };
+                let slug = raw_slug.trim().to_ascii_uppercase();
+                if !valid_trigger_slug(&slug) || !seen.insert(slug.clone()) {
+                    continue;
+                }
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&slug)
+                    .to_owned();
+                let description = truncate(
+                    item.get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                    320,
+                );
+                let trigger_toolkit = item
+                    .get("toolkit")
+                    .and_then(|toolkit| toolkit.get("slug"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|slug| !slug.is_empty())
+                    .unwrap_or(toolkit)
+                    .to_owned();
+                let mut types: Vec<String> = item
+                    .get("types")
+                    .and_then(Value::as_array)
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|kind| matches!(*kind, "webhook" | "poll"))
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if types.is_empty() {
+                    if let Some(kind) = item.get("type").and_then(Value::as_str) {
+                        if matches!(kind, "webhook" | "poll") {
+                            types.push(kind.to_owned());
+                        }
+                    }
+                }
+                let requires_webhook_endpoint_setup = item
+                    .get("requires_webhook_endpoint_setup")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let config = item.get("config");
+                let required: Vec<&str> = config
+                    .and_then(|config| config.get("required"))
+                    .and_then(Value::as_array)
+                    .map(|values| values.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let mut config_fields = Vec::new();
+                if let Some(properties) = config
+                    .and_then(|config| config.get("properties"))
+                    .and_then(Value::as_object)
+                {
+                    for (name, property) in properties.iter().take(30) {
+                        let kind = match property.get("type") {
+                            Some(Value::String(kind)) => kind.clone(),
+                            Some(Value::Array(kinds)) => kinds
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("|"),
+                            _ => "any".into(),
+                        };
+                        config_fields.push(TriggerConfigField {
+                            name: name.clone(),
+                            kind,
+                            required: required.contains(&name.as_str()),
+                            description: truncate(
+                                property
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(""),
+                                160,
+                            ),
+                        });
+                    }
+                }
+                triggers.push(TriggerTypeView {
+                    slug,
+                    name,
+                    description,
+                    toolkit: trigger_toolkit,
+                    types,
+                    requires_webhook_endpoint_setup,
+                    config_fields,
+                });
+            }
+            let next = value
+                .get("next_cursor")
+                .and_then(Value::as_str)
+                .filter(|cursor| !cursor.trim().is_empty())
+                .map(str::to_owned);
+            let Some(next) = next else {
+                return Ok(triggers);
+            };
+            if Some(next.as_str()) == cursor.as_deref() {
+                return Err("Composio repeated a trigger types pagination cursor.".into());
+            }
+            if page + 1 == 20 {
+                return Err("Composio trigger types exceeded 20 pages.".into());
+            }
+            cursor = Some(next);
+        }
+        Err("Composio trigger types pagination did not finish.".into())
+    }
+
+    /// Creates or updates a trigger instance idempotently for the pinned
+    /// connected account.
+    pub fn upsert_trigger(
+        &self,
+        trigger_slug: &str,
+        trigger_config: &Value,
+        connected_account_id: Option<&str>,
+    ) -> Result<TriggerInstanceInfo, String> {
+        let slug = validate_trigger_slug(trigger_slug)?;
+        if !trigger_config.is_object() && !trigger_config.is_null() {
+            return Err("Trigger config must be a JSON object.".into());
+        }
+        let mut body = json!({
+            "user_id": USER_ID,
+            "trigger_config": if trigger_config.is_null() { json!({}) } else { trigger_config.clone() },
+            "toolkit_versions": "latest",
+        });
+        if let Some(account) = connected_account_id.filter(|id| valid_account_id(id)) {
+            body["connected_account_id"] = json!(account);
+        }
+        let path = format!("/trigger_instances/{}/upsert", encode_segment(&slug));
+        let (status, text) = self.send("POST", &path, &[], Some(body), API_TIMEOUT)?;
+        if !(200..300).contains(&status) {
+            return Err(self.scrub(error_from_response(status, &text)));
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| "Composio returned a response that was not valid JSON.".to_owned())?;
+        let trigger_id = value
+            .get("trigger_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| valid_trigger_instance_id(id))
+            .ok_or_else(|| "Composio did not return a valid trigger instance id.".to_owned())?
+            .to_owned();
+        let delivery_type = match value.get("type").and_then(Value::as_str) {
+            Some(kind @ ("webhook" | "poll")) => kind.to_owned(),
+            _ => "webhook".to_owned(),
+        };
+        let fallback_reason = truncate(
+            value
+                .get("fallback_reason")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+            320,
+        );
+        let polling_interval = value
+            .get("polling_interval")
+            .and_then(Value::as_u64)
+            .map(|minutes| minutes.min(u64::from(u32::MAX)) as u32);
+        Ok(TriggerInstanceInfo {
+            trigger_id,
+            delivery_type,
+            fallback_reason,
+            polling_interval,
+        })
+    }
+
+    /// Enables or disables a trigger instance. HTTP 409 (already in the
+    /// requested state) is treated as success so reconciliation is idempotent.
+    pub fn set_trigger_status(&self, trigger_id: &str, enabled: bool) -> Result<(), String> {
+        let trigger_id = validate_trigger_instance_id(trigger_id)?;
+        let body = json!({
+            "status": if enabled { "enable" } else { "disable" },
+            "user_id": USER_ID,
+        });
+        let path = format!("/trigger_instances/manage/{}", encode_segment(trigger_id));
+        let (status, text) = self.send("PATCH", &path, &[], Some(body), API_TIMEOUT)?;
+        if (200..300).contains(&status) || status == 409 {
+            return Ok(());
+        }
+        Err(self.scrub(error_from_response(status, &text)))
+    }
+
+    /// Deletes a trigger instance, treating already-deleted responses
+    /// (404/409/410) as success.
+    pub fn delete_trigger(&self, trigger_id: &str) -> Result<(), String> {
+        let trigger_id = validate_trigger_instance_id(trigger_id)?;
+        let path = format!("/trigger_instances/manage/{}", encode_segment(trigger_id));
+        let (status, text) = self.send("DELETE", &path, &[], None, API_TIMEOUT)?;
+        if (200..300).contains(&status) || matches!(status, 404 | 409 | 410) {
+            return Ok(());
+        }
+        Err(self.scrub(error_from_response(status, &text)))
+    }
+
+    /// Polls Composio's trigger log endpoint (the same `x-internal` endpoint
+    /// used by the official CLI's `composio dev logs triggers`) as the
+    /// delivery fallback when no public webhook URL is available.
+    pub fn list_trigger_logs(
+        &self,
+        trigger_id: &str,
+        from_ms: i64,
+        to_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<TriggerEvent>, String> {
+        let trigger_id = validate_trigger_instance_id(trigger_id)?;
+        let limit = limit.clamp(1, 100);
+        let mut events = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursor: Option<String> = None;
+        for page in 0..4 {
+            let mut body = json!({
+                "from": from_ms.max(0),
+                "to": to_ms.max(0),
+                "limit": limit,
+                "include_payload": true,
+                "search_params": [
+                    {"field": "trigger_id", "operation": "==", "value": trigger_id}
+                ],
+            });
+            if let Some(cursor) = cursor.as_deref() {
+                body["cursor"] = json!(cursor);
+            }
+            let value = self.request(
+                "POST",
+                "/internal/trigger/logs",
+                &[],
+                Some(body),
+                API_TIMEOUT,
+            )?;
+            let items = value
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Composio returned no trigger logs list.".to_owned())?;
+            for item in items {
+                if let Some(event) = parse_trigger_log(item, trigger_id, to_ms) {
+                    if seen.insert(event.delivery_id.clone()) {
+                        events.push(event);
+                    }
+                }
+            }
+            let next = value
+                .get("nextCursor")
+                .or_else(|| value.get("next_cursor"))
+                .and_then(Value::as_str)
+                .filter(|cursor| !cursor.trim().is_empty())
+                .map(str::to_owned);
+            let Some(next) = next else {
+                break;
+            };
+            if Some(next.as_str()) == cursor.as_deref() || page == 3 {
+                break;
+            }
+            cursor = Some(next);
+        }
+        Ok(events)
     }
 
     pub fn test_connection(&self, toolkit: &str) -> Result<String, String> {
@@ -589,6 +893,207 @@ fn validate_tool_slug(slug: &str) -> Result<&str, String> {
         );
     }
     Ok(slug)
+}
+
+fn valid_trigger_slug(slug: &str) -> bool {
+    let slug = slug.trim();
+    !slug.is_empty()
+        && slug.len() <= 200
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+fn validate_trigger_slug(slug: &str) -> Result<String, String> {
+    let normalized = slug.trim().to_ascii_uppercase();
+    if !valid_trigger_slug(&normalized) {
+        return Err(
+            "Trigger slug must be a Composio trigger type slug such as GITHUB_COMMIT_EVENT.".into(),
+        );
+    }
+    Ok(normalized)
+}
+
+fn valid_trigger_instance_id(id: &str) -> bool {
+    let id = id.trim();
+    !id.is_empty()
+        && id.len() <= 120
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn validate_trigger_instance_id(id: &str) -> Result<&str, String> {
+    let id = id.trim();
+    if !valid_trigger_instance_id(id) {
+        return Err("Invalid Composio trigger instance id.".into());
+    }
+    Ok(id)
+}
+
+fn parse_maybe_json(value: Option<&Value>) -> Option<Value> {
+    match value? {
+        Value::Null => None,
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            {
+                serde_json::from_str::<Value>(trimmed).ok()
+            } else {
+                Some(Value::String(text.clone()))
+            }
+        }
+        other => Some(other.clone()),
+    }
+}
+
+fn extract_event_data(payload: Value) -> Value {
+    match payload {
+        Value::Object(map) => {
+            let is_envelope = map.contains_key("data")
+                && (map.get("type").and_then(Value::as_str) == Some("composio.trigger.message")
+                    || map.contains_key("metadata"));
+            if is_envelope {
+                map.get("data").cloned().unwrap_or(Value::Null)
+            } else {
+                Value::Object(map)
+            }
+        }
+        other => other,
+    }
+}
+
+fn log_field<'a>(item: &'a Value, meta: Option<&'a Value>, names: &[&str]) -> Option<&'a str> {
+    for name in names {
+        if let Some(value) = item.get(*name).and_then(Value::as_str) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    if let Some(meta) = meta {
+        for name in names {
+            if let Some(value) = meta.get(*name).and_then(Value::as_str) {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_timestamp_ms(value: Option<&Value>, fallback: i64) -> i64 {
+    let Some(value) = value else {
+        return fallback;
+    };
+    match value {
+        Value::Number(number) => {
+            let raw = number.as_i64().unwrap_or(fallback);
+            if raw > 0 && raw < 10_000_000_000 {
+                raw.saturating_mul(1_000)
+            } else {
+                raw
+            }
+        }
+        Value::String(text) => {
+            let text = text.trim();
+            if let Ok(date) = chrono::DateTime::parse_from_rfc3339(text) {
+                return date.timestamp_millis();
+            }
+            if let Ok(number) = text.parse::<i64>() {
+                return if number > 0 && number < 10_000_000_000 {
+                    number.saturating_mul(1_000)
+                } else {
+                    number
+                };
+            }
+            fallback
+        }
+        _ => fallback,
+    }
+}
+
+fn parse_trigger_log(
+    item: &Value,
+    requested_trigger_id: &str,
+    fallback_time: i64,
+) -> Option<TriggerEvent> {
+    let meta = item.get("meta");
+    let created = item.get("createdAt").or_else(|| item.get("created_at"));
+    let created = created
+        .or_else(|| meta.and_then(|meta| meta.get("createdAt").or_else(|| meta.get("created_at"))));
+    let occurred_at = parse_timestamp_ms(created, fallback_time);
+    let status = log_field(item, meta, &["status"]).unwrap_or("success");
+    let failed = status.eq_ignore_ascii_case("error")
+        || status.eq_ignore_ascii_case("failed")
+        || status.eq_ignore_ascii_case("failure");
+    let client_error = log_field(
+        item,
+        meta,
+        &["triggerClientError", "trigger_client_error", "error"],
+    );
+    let error = client_error.unwrap_or("").to_owned();
+    let payload = meta
+        .and_then(|meta| {
+            parse_maybe_json(
+                meta.get("triggerClientPayload")
+                    .or_else(|| meta.get("trigger_client_payload"))
+                    .or_else(|| meta.get("triggerProviderPayload"))
+                    .or_else(|| meta.get("trigger_provider_payload")),
+            )
+        })
+        .or_else(|| parse_maybe_json(item.get("payloadReceived")))
+        .or_else(|| parse_maybe_json(item.get("payload")))
+        .unwrap_or_else(|| json!({}));
+    let data = extract_event_data(payload);
+    let log_id = log_field(item, meta, &["id", "logId", "log_id"])
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let raw = serde_json::to_string(item).unwrap_or_default();
+            let digest = Sha256::digest(raw.as_bytes());
+            let mut out = String::new();
+            for byte in <[u8; 32]>::from(digest) {
+                out.push_str(&format!("{byte:02x}"));
+            }
+            out.chars().take(32).collect()
+        });
+    let connected_account_id = log_field(
+        item,
+        meta,
+        &[
+            "connectedAccountId",
+            "connected_account_id",
+            "connectionId",
+            "connection_id",
+        ],
+    )
+    .unwrap_or("")
+    .to_owned();
+    let toolkit = log_field(
+        item,
+        meta,
+        &["appName", "app_name", "toolkit", "toolkit_key"],
+    )
+    .unwrap_or("")
+    .to_owned();
+    let trigger_slug = log_field(item, meta, &["triggerName", "trigger_name"])
+        .unwrap_or("")
+        .to_owned();
+    Some(TriggerEvent {
+        delivery_id: log_id,
+        trigger_id: requested_trigger_id.to_owned(),
+        trigger_slug,
+        toolkit,
+        connected_account_id,
+        occurred_at,
+        data,
+        failed,
+        error,
+    })
 }
 
 pub(super) fn valid_account_id(id: &str) -> bool {
@@ -970,5 +1475,174 @@ mod tests {
         assert!(client
             .execute_tool("github_create_issue", &json!({}), None)
             .is_err());
+    }
+
+    #[test]
+    fn trigger_types_paginate_and_normalize_config_schema() {
+        let (client, transport) = make_client(vec![
+            ok(json!({
+                "items": [{
+                    "slug": "github_commit_event",
+                    "name": "Commit event",
+                    "description": "A new commit was pushed",
+                    "type": "webhook",
+                    "types": ["webhook"],
+                    "toolkit": {"slug": "github"},
+                    "config": {
+                        "type": "object",
+                        "required": ["owner", "repo"],
+                        "properties": {
+                            "owner": {"type": "string", "description": "Repository owner"},
+                            "repo": {"type": "string", "description": "Repository name"}
+                        }
+                    },
+                    "requires_webhook_endpoint_setup": false
+                }],
+                "next_cursor": "page-2"
+            })),
+            ok(json!({
+                "items": [{
+                    "slug": "GITHUB_PR_EVENT",
+                    "name": "PR event",
+                    "description": "Pull request activity",
+                    "types": ["poll", "webhook"],
+                    "toolkit": {"slug": "github"},
+                    "config": {"properties": {}},
+                    "requires_webhook_endpoint_setup": true
+                }],
+                "next_cursor": null
+            })),
+        ]);
+        let triggers = client.list_trigger_types("github").unwrap();
+        assert_eq!(triggers.len(), 2);
+        assert_eq!(triggers[0].slug, "GITHUB_COMMIT_EVENT");
+        assert_eq!(triggers[0].required_fields(), vec!["owner", "repo"]);
+        assert_eq!(triggers[0].config_fields.len(), 2);
+        assert!(triggers[1].requires_webhook_endpoint_setup);
+        assert_eq!(triggers[1].delivery_label(), "Polling");
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0]
+            .url
+            .contains("/triggers_types?toolkit_slugs=github"));
+        assert!(requests[0].url.contains("limit=50"));
+        assert!(requests[1].url.contains("cursor=page-2"));
+    }
+
+    #[test]
+    fn upsert_status_and_delete_trigger_are_idempotent() {
+        let (client, transport) = make_client(vec![
+            ok(json!({
+                "trigger_id": "ti_abc123",
+                "type": "poll",
+                "fallback_reason": "No webhook endpoint",
+                "polling_interval": 2
+            })),
+            Ok(HttpResponse {
+                status: 409,
+                body: "{}".into(),
+            }),
+            ok(json!({"status": "success"})),
+            Ok(HttpResponse {
+                status: 410,
+                body: "{}".into(),
+            }),
+        ]);
+        let info = client
+            .upsert_trigger(
+                "github_commit_event",
+                &json!({"owner": "acme", "repo": "app"}),
+                Some("ca_work"),
+            )
+            .unwrap();
+        assert_eq!(info.trigger_id, "ti_abc123");
+        assert_eq!(info.delivery_type, "poll");
+        assert_eq!(info.fallback_reason, "No webhook endpoint");
+        assert_eq!(info.polling_interval, Some(2));
+        let requests = transport.requests();
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(
+            requests[0].url,
+            "https://backend.composio.dev/api/v3.1/trigger_instances/GITHUB_COMMIT_EVENT/upsert"
+        );
+        let body = requests[0].body.as_ref().unwrap();
+        assert_eq!(body["user_id"], USER_ID);
+        assert_eq!(body["connected_account_id"], "ca_work");
+        assert_eq!(body["trigger_config"]["owner"], "acme");
+        assert_eq!(body["toolkit_versions"], "latest");
+
+        // 409 means already disabled/enabled; reconcile treats it as success.
+        client.set_trigger_status("ti_abc123", false).unwrap();
+        let requests = transport.requests();
+        assert_eq!(requests[1].method, "PATCH");
+        assert_eq!(
+            requests[1].url,
+            "https://backend.composio.dev/api/v3.1/trigger_instances/manage/ti_abc123"
+        );
+        assert_eq!(requests[1].body.as_ref().unwrap()["status"], "disable");
+        client.set_trigger_status("ti_abc123", true).unwrap();
+        let requests = transport.requests();
+        assert_eq!(requests[2].body.as_ref().unwrap()["status"], "enable");
+        // 410 means already gone; cleanup is idempotent.
+        client.delete_trigger("ti_abc123").unwrap();
+        let requests = transport.requests();
+        assert_eq!(requests[3].method, "DELETE");
+        assert!(client
+            .upsert_trigger("bad slug!", &json!({}), None)
+            .is_err());
+        assert!(client.set_trigger_status("bad/id", true).is_err());
+    }
+
+    #[test]
+    fn trigger_logs_parse_v3_payloads_and_failures() {
+        let (client, transport) = make_client(vec![ok(json!({
+            "data": [
+                {
+                    "id": "log_1",
+                    "connectionId": "ca_1",
+                    "appName": "github",
+                    "createdAt": "2026-01-15T10:30:00Z",
+                    "status": "success",
+                    "meta": {
+                        "triggerName": "GITHUB_COMMIT_EVENT",
+                        "triggerClientPayload": "{\"type\":\"composio.trigger.message\",\"metadata\":{\"trigger_slug\":\"GITHUB_COMMIT_EVENT\"},\"data\":{\"action\":\"opened\",\"number\":7}}"
+                    }
+                },
+                {
+                    "id": "log_2",
+                    "connectionId": "ca_1",
+                    "appName": "github",
+                    "createdAt": 1768473000000i64,
+                    "status": "error",
+                    "meta": {
+                        "triggerName": "GITHUB_COMMIT_EVENT",
+                        "triggerClientError": "provider rejected",
+                        "triggerProviderPayload": "{\"action\":\"closed\"}"
+                    }
+                }
+            ],
+            "nextCursor": null
+        }))]);
+        let events = client
+            .list_trigger_logs("ti_abc123", 1_000, 2_000, 50)
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].delivery_id, "log_1");
+        assert_eq!(events[0].trigger_id, "ti_abc123");
+        assert_eq!(events[0].trigger_slug, "GITHUB_COMMIT_EVENT");
+        assert_eq!(events[0].connected_account_id, "ca_1");
+        assert_eq!(events[0].data["action"], "opened");
+        assert_eq!(events[0].occurred_at, 1_768_473_000_000);
+        assert!(!events[0].failed);
+        assert!(events[1].failed);
+        assert_eq!(events[1].error, "provider rejected");
+        assert_eq!(events[1].data["action"], "closed");
+        let request = &transport.requests()[0];
+        assert_eq!(request.method, "POST");
+        assert!(request.url.ends_with("/internal/trigger/logs"));
+        let body = request.body.as_ref().unwrap();
+        assert_eq!(body["include_payload"], true);
+        assert_eq!(body["search_params"][0]["field"], "trigger_id");
+        assert_eq!(body["search_params"][0]["value"], "ti_abc123");
     }
 }

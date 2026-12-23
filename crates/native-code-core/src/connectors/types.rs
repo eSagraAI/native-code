@@ -251,6 +251,81 @@ pub struct ActionSearch {
     pub tools: Vec<String>,
 }
 
+/// One app in the cached connector catalog (curated + cached remote), used by
+/// selectors such as the automation app-event editor without network calls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogAppView {
+    pub id: String,
+    pub name: String,
+    pub composio_slug: String,
+    pub category: String,
+    pub category_label: String,
+    pub monogram: String,
+    pub accent: u32,
+    pub featured: bool,
+}
+
+/// One config field from a Composio trigger type's JSON schema.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerConfigField {
+    pub name: String,
+    pub kind: String,
+    pub required: bool,
+    pub description: String,
+}
+
+/// Normalized Composio trigger type (metadata only, never credentials).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerTypeView {
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub toolkit: String,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub requires_webhook_endpoint_setup: bool,
+    #[serde(default)]
+    pub config_fields: Vec<TriggerConfigField>,
+}
+
+impl TriggerTypeView {
+    pub fn required_fields(&self) -> Vec<String> {
+        self.config_fields
+            .iter()
+            .filter(|field| field.required)
+            .map(|field| field.name.clone())
+            .collect()
+    }
+    pub fn delivery_label(&self) -> &'static str {
+        match self.types.as_slice() {
+            [kind, ..] if kind == "poll" => "Polling",
+            [kind, ..] if kind == "webhook" => "Webhook",
+            _ => "Automatic",
+        }
+    }
+}
+
+/// Result of listing trigger types for one app, including cache metadata and
+/// any refresh error when stale data was served.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerTypesResult {
+    pub app: String,
+    pub toolkit: String,
+    pub triggers: Vec<TriggerTypeView>,
+    #[serde(default)]
+    pub fetched_at_ms: Option<u64>,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectedAccount {

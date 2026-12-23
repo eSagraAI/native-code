@@ -338,6 +338,14 @@ fn parse_trigger(value: &Value) -> Result<AutomationTrigger, String> {
                 | "repo"
                 | "branch"
                 | "actor"
+                | "app"
+                | "triggerConfig"
+                | "trigger_config"
+                | "account"
+                | "filter"
+                | "notifyBot"
+                | "notify_bot"
+                | "subscription"
         )
     }) {
         return Err(format!("trigger does not take {key}"));
@@ -348,10 +356,10 @@ fn parse_trigger(value: &Value) -> Result<AutomationTrigger, String> {
     };
     if !matches!(
         kind,
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
+        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook" | "app_event"
     ) {
         return Err(
-            "trigger kind must be time, github, linear, jira, gitlab, azuredevops or webhook"
+            "trigger kind must be time, github, linear, jira, gitlab, azuredevops, webhook or app_event"
                 .into(),
         );
     }
@@ -387,7 +395,7 @@ fn parse_trigger(value: &Value) -> Result<AutomationTrigger, String> {
         });
         let mut trigger = schedule_trigger(&schedule, time, minute, day)?;
         if !event.is_empty() {
-            trigger.event = event;
+            trigger.event = event.clone();
         }
         trigger
     } else {
@@ -411,6 +419,85 @@ fn parse_trigger(value: &Value) -> Result<AutomationTrigger, String> {
         trigger.day_of_week = day;
         trigger
     };
+    if kind == "app_event" {
+        let app = match object.get("app") {
+            None | Some(Value::Null) => {
+                return Err("App event triggers need app (for example github)".into())
+            }
+            Some(value) => value
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && text.len() <= 80)
+                .ok_or("trigger app must be text under 80 characters")?,
+        };
+        let config = match object
+            .get("triggerConfig")
+            .or_else(|| object.get("trigger_config"))
+        {
+            None | Some(Value::Null) => serde_json::json!({}),
+            Some(value) if value.is_object() => value.clone(),
+            Some(_) => return Err("triggerConfig must be a JSON object".into()),
+        };
+        let too_large = match serde_json::to_string(&config) {
+            Ok(raw) => raw.len() > 16 * 1024,
+            Err(_) => true,
+        };
+        if too_large {
+            return Err("triggerConfig is too large (maximum 16 KiB)".into());
+        }
+        let account = match object.get("account") {
+            None | Some(Value::Null) => String::new(),
+            Some(value) => value
+                .as_str()
+                .map(str::trim)
+                .filter(|text| text.len() <= 200 && !text.chars().any(|c| c.is_control()))
+                .ok_or("trigger account must be text under 200 characters")?
+                .to_string(),
+        };
+        let filter = match object.get("filter") {
+            None | Some(Value::Null) => String::new(),
+            Some(value) => value
+                .as_str()
+                .map(str::trim)
+                .filter(|text| text.len() <= 400 && !text.chars().any(|c| c.is_control()))
+                .ok_or("trigger filter must be text under 400 characters")?
+                .to_string(),
+        };
+        let notify_bot = match object.get("notifyBot").or_else(|| object.get("notify_bot")) {
+            None | Some(Value::Null) => true,
+            Some(value) => value.as_bool().ok_or("notifyBot must be true or false")?,
+        };
+        let subscription = match object.get("subscription") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                serde_json::from_value::<crate::automations::AppEventSubscription>(value.clone())
+                    .map_err(|error| format!("trigger subscription is invalid: {error}"))?,
+            ),
+        };
+        trigger.app = app.to_ascii_lowercase();
+        trigger.event = event.trim().to_ascii_uppercase();
+        trigger.trigger_config = config;
+        trigger.account = account;
+        trigger.filter = filter;
+        trigger.notify_bot = notify_bot;
+        trigger.subscription = subscription;
+    } else if [
+        "app",
+        "triggerConfig",
+        "trigger_config",
+        "account",
+        "filter",
+        "notifyBot",
+        "notify_bot",
+        "subscription",
+    ]
+    .iter()
+    .any(|key| object.contains_key(*key))
+    {
+        return Err(
+            "Only app_event triggers take app, triggerConfig, account, filter or notifyBot".into(),
+        );
+    }
     if let Some(value) = object.get("id") {
         let id = value
             .as_str()
@@ -1348,6 +1435,94 @@ mod tests {
         )
         .unwrap_err();
         assert!(missing.contains("Nothing to undo"));
+        drop(dir);
+    }
+
+    #[test]
+    fn app_event_triggers_are_parsed_validated_and_exposed() {
+        let (dir, mut service, mono, root, now) = setup();
+        let project = mono.projects[0].clone();
+        let context = ctx(&mono, &root, AccessMode::Auto, now, "bot-app-event");
+        let created = action(
+            &mut service,
+            &context,
+            "automations.create",
+            &json!({
+                "name": "Watch commits",
+                "prompt": "Summarize the commit",
+                "project": project,
+                "triggers": [{
+                    "kind": "app_event",
+                    "app": "GitHub",
+                    "event": "github_commit_event",
+                    "triggerConfig": {"owner": "acme", "repo": "app"},
+                    "account": "Personal",
+                    "filter": "action=opened"
+                }],
+            }),
+        )
+        .unwrap();
+        let automation = &created.value["automation"];
+        assert_eq!(automation["triggerKind"], "app_event");
+        assert_eq!(automation["triggerEvent"], "GITHUB_COMMIT_EVENT");
+        let trigger = &automation["triggers"][0];
+        assert_eq!(trigger["kind"], "app_event");
+        assert_eq!(trigger["app"], "github");
+        assert_eq!(trigger["event"], "GITHUB_COMMIT_EVENT");
+        assert_eq!(trigger["triggerConfig"]["owner"], "acme");
+        assert_eq!(trigger["account"], "Personal");
+        assert_eq!(trigger["filter"], "action=opened");
+        assert_eq!(trigger["notifyBot"], true);
+        assert_eq!(automation["triggerLabel"], "App event: GITHUB_COMMIT_EVENT");
+
+        let missing_app = action(
+            &mut service,
+            &ctx(&mono, &root, AccessMode::Auto, now, "bot-app-event-bad-1"),
+            "automations.create",
+            &json!({
+                "name": "Bad",
+                "prompt": "Nope",
+                "project": project,
+                "triggers": [{"kind": "app_event", "event": "GITHUB_COMMIT_EVENT"}],
+            }),
+        )
+        .unwrap_err();
+        assert!(missing_app.contains("need app"));
+        let bad_config = action(
+            &mut service,
+            &ctx(&mono, &root, AccessMode::Auto, now, "bot-app-event-bad-2"),
+            "automations.create",
+            &json!({
+                "name": "Bad",
+                "prompt": "Nope",
+                "project": project,
+                "triggers": [{
+                    "kind": "app_event",
+                    "app": "github",
+                    "event": "GITHUB_COMMIT_EVENT",
+                    "triggerConfig": [1, 2]
+                }],
+            }),
+        )
+        .unwrap_err();
+        assert!(bad_config.contains("JSON object"));
+        let extra_on_time = action(
+            &mut service,
+            &ctx(&mono, &root, AccessMode::Auto, now, "bot-app-event-bad-3"),
+            "automations.create",
+            &json!({
+                "name": "Bad",
+                "prompt": "Nope",
+                "project": project,
+                "triggers": [{
+                    "kind": "github",
+                    "event": "issue_opened",
+                    "app": "github"
+                }],
+            }),
+        )
+        .unwrap_err();
+        assert!(extra_on_time.contains("Only app_event"), "{extra_on_time}");
         drop(dir);
     }
 }

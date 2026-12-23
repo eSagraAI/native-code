@@ -7,11 +7,13 @@ use super::catalog_cache::{self, CatalogCache};
 use super::composio::{valid_account_id, ComposioClient};
 use super::direct::{self, DetectInput, DirectDetection};
 use super::http::{HttpTransport, UreqTransport};
+use super::trigger_cache::TriggerCache;
 use super::types::{
-    AccountView, ActionSearch, ActionSummary, AppView, Backend, BackendPreference, ConnectOutcome,
-    ConnectedAccount, DirectServer, DirectStatusView, Snapshot, COMPOSIO_API_KEY_ENTRY,
-    COMPOSIO_BASE_ENV, COMPOSIO_VAULT_TAG, USER_ID,
+    AccountView, ActionSearch, ActionSummary, AppView, Backend, BackendPreference, CatalogAppView,
+    ConnectOutcome, ConnectedAccount, DirectServer, DirectStatusView, Snapshot, TriggerTypesResult,
+    COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV, COMPOSIO_VAULT_TAG, USER_ID,
 };
+use crate::app_events::{TriggerEvent, TriggerUpsertRequest, TriggerUpsertResult};
 use crate::vault::{EntryInput, EntryKind, Scope, VaultService};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -100,6 +102,7 @@ pub struct ConnectorsService {
     detect: DetectInput,
     config: RwLock<Config>,
     catalog: RwLock<CatalogState>,
+    trigger_cache: RwLock<TriggerCache>,
     base_url: Option<String>,
     browser: Option<BrowserLauncher>,
     notice: RwLock<Option<String>>,
@@ -156,6 +159,7 @@ impl ConnectorsService {
                 error: Some(error),
             },
         };
+        let trigger_cache = TriggerCache::load(&root).unwrap_or_default();
         Ok(Self {
             root,
             transport,
@@ -163,6 +167,7 @@ impl ConnectorsService {
             detect,
             config: RwLock::new(config),
             catalog: RwLock::new(catalog),
+            trigger_cache: RwLock::new(trigger_cache),
             base_url,
             browser,
             notice: RwLock::new(notice),
@@ -654,6 +659,210 @@ impl ConnectorsService {
             });
         }
         Ok(removed)
+    }
+
+    /// Cached/curated app list for synchronous selectors (no network).
+    pub fn catalog_apps(&self) -> Vec<CatalogAppView> {
+        self.catalog_entries()
+            .into_iter()
+            .map(|app| CatalogAppView {
+                category_label: app.category_label().to_owned(),
+                id: app.id,
+                name: app.name,
+                composio_slug: app.composio_slug,
+                category: app.category,
+                monogram: app.monogram,
+                accent: app.accent,
+                featured: app.featured,
+            })
+            .collect()
+    }
+
+    /// Connected accounts for one app (metadata only) used by the app-event
+    /// editor selector.
+    pub fn app_accounts(&self, app_id: &str) -> Result<Vec<AccountView>, String> {
+        let app = self
+            .resolve_entry(app_id)
+            .ok_or_else(|| format!("Unknown app {app_id:?}."))?;
+        let key = self.composio_key()?;
+        let accounts = self.client(key).list_connected_accounts()?;
+        let preferred = self.config().active_accounts.get(&app.id).cloned();
+        let active = active_account_for(&accounts, &app.composio_slug, preferred.as_deref());
+        let active_id = active.map(|account| account.id.as_str());
+        Ok(accounts
+            .iter()
+            .filter(|account| account.toolkit.eq_ignore_ascii_case(&app.composio_slug))
+            .map(|account| AccountView {
+                id: account.id.clone(),
+                label: account.label(),
+                alias: account.alias.clone(),
+                display_name: account.display_name.clone(),
+                status: account.status.clone(),
+                active: active_id == Some(account.id.as_str()),
+                disabled: account.disabled,
+            })
+            .collect())
+    }
+
+    /// Lists trigger types for an app, using the per-toolkit 24 h cache and
+    /// falling back to stale data with an error note when Composio fails.
+    pub fn trigger_types(&self, app_id: &str) -> Result<TriggerTypesResult, String> {
+        let app = self
+            .resolve_entry(app_id)
+            .ok_or_else(|| format!("Unknown app {app_id:?}."))?;
+        let toolkit = app.composio_slug.clone();
+        let now = catalog_cache::now_ms();
+        let cached = self
+            .trigger_cache
+            .read()
+            .ok()
+            .and_then(|cache| cache.entry(&toolkit).cloned());
+        let fresh = cached
+            .as_ref()
+            .filter(|entry| !entry.is_stale(now))
+            .cloned();
+        if let Some(entry) = &fresh {
+            return Ok(TriggerTypesResult {
+                app: app.id,
+                toolkit,
+                triggers: entry.triggers.clone(),
+                fetched_at_ms: Some(entry.fetched_at_ms),
+                stale: false,
+                error: None,
+            });
+        }
+        let key = match self.composio_key() {
+            Ok(key) => key,
+            Err(error) => {
+                if let Some(entry) = cached.as_ref() {
+                    return Ok(TriggerTypesResult {
+                        app: app.id,
+                        toolkit,
+                        triggers: entry.triggers.clone(),
+                        fetched_at_ms: Some(entry.fetched_at_ms),
+                        stale: true,
+                        error: Some(error),
+                    });
+                }
+                return Err(error);
+            }
+        };
+        match self.client(key).list_trigger_types(&toolkit) {
+            Ok(triggers) => {
+                let fetched_at_ms = catalog_cache::now_ms();
+                let save_result = match self.trigger_cache.write() {
+                    Ok(mut cache) => {
+                        cache.put(&toolkit, fetched_at_ms, triggers.clone());
+                        cache.save(&self.root)
+                    }
+                    Err(_) => Err("The trigger cache is unavailable.".to_owned()),
+                };
+                if let Err(error) = &save_result {
+                    if cached.is_some() {
+                        return Ok(TriggerTypesResult {
+                            app: app.id,
+                            toolkit,
+                            triggers,
+                            fetched_at_ms: Some(fetched_at_ms),
+                            stale: false,
+                            error: Some(error.clone()),
+                        });
+                    }
+                }
+                Ok(TriggerTypesResult {
+                    app: app.id,
+                    toolkit,
+                    triggers,
+                    fetched_at_ms: Some(fetched_at_ms),
+                    stale: false,
+                    error: save_result.err(),
+                })
+            }
+            Err(error) => {
+                if let Some(entry) = cached.as_ref() {
+                    return Ok(TriggerTypesResult {
+                        app: app.id,
+                        toolkit,
+                        triggers: entry.triggers.clone(),
+                        fetched_at_ms: Some(entry.fetched_at_ms),
+                        stale: true,
+                        error: Some(error),
+                    });
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Creates/updates the Composio trigger instance for an app-event
+    /// trigger, resolving and pinning its connected account.
+    pub fn app_event_upsert(
+        &self,
+        request: &TriggerUpsertRequest,
+    ) -> Result<TriggerUpsertResult, String> {
+        let toolkit = request.toolkit.trim().to_ascii_lowercase();
+        let slug = request.slug.trim().to_ascii_uppercase();
+        if toolkit.is_empty() || slug.is_empty() {
+            return Err("App event triggers need an app and a trigger type.".into());
+        }
+        let key = self.composio_key()?;
+        let client = self.client(key);
+        let accounts = client.list_connected_accounts()?;
+        let requested = request
+            .account
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let selected = match requested {
+            Some(requested) => resolve_requested_account(&accounts, &toolkit, requested)?,
+            None => {
+                let app_id = catalog::find_by_composio_slug(&toolkit)
+                    .map(|app| app.id.to_owned())
+                    .unwrap_or_else(|| toolkit.clone());
+                let preferred = self.config().active_accounts.get(&app_id).cloned();
+                active_account_for(&accounts, &toolkit, preferred.as_deref()).ok_or_else(|| {
+                    format!(
+                        "{toolkit} is not connected via Composio. Connect it in Settings → Connectors before subscribing to app events."
+                    )
+                })?
+            }
+        };
+        let upserted = client.upsert_trigger(&slug, &request.config, Some(selected.id.as_str()))?;
+        Ok(TriggerUpsertResult {
+            trigger_id: upserted.trigger_id,
+            delivery_type: upserted.delivery_type,
+            fallback_reason: upserted.fallback_reason,
+            polling_interval: upserted.polling_interval,
+            account_id: selected.id.clone(),
+            account_label: selected.label(),
+        })
+    }
+
+    pub fn app_event_pause(&self, trigger_id: &str) -> Result<(), String> {
+        let key = self.composio_key()?;
+        self.client(key).set_trigger_status(trigger_id, false)
+    }
+
+    pub fn app_event_resume(&self, trigger_id: &str) -> Result<(), String> {
+        let key = self.composio_key()?;
+        self.client(key).set_trigger_status(trigger_id, true)
+    }
+
+    pub fn app_event_delete(&self, trigger_id: &str) -> Result<(), String> {
+        let key = self.composio_key()?;
+        self.client(key).delete_trigger(trigger_id)
+    }
+
+    pub fn app_event_poll(
+        &self,
+        trigger_id: &str,
+        from_ms: i64,
+        to_ms: i64,
+        limit: usize,
+    ) -> Result<Vec<TriggerEvent>, String> {
+        let key = self.composio_key()?;
+        self.client(key)
+            .list_trigger_logs(trigger_id, from_ms, to_ms, limit)
     }
 
     pub fn test(&self, app_id: &str) -> Result<String, String> {
@@ -1207,6 +1416,24 @@ fn direct_action_hint(direct: DirectSupport) -> (Vec<String>, String) {
         ),
         DirectSupport::None => (Vec::new(), String::new()),
     }
+}
+
+/// Curated app list when no `ConnectorsService` has been initialized (tests,
+/// early startup or selectors that must work without network access).
+pub fn curated_catalog_apps() -> Vec<CatalogAppView> {
+    combined_entries(&[])
+        .into_iter()
+        .map(|app| CatalogAppView {
+            category_label: app.category_label().to_owned(),
+            id: app.id,
+            name: app.name,
+            composio_slug: app.composio_slug,
+            category: app.category,
+            monogram: app.monogram,
+            accent: app.accent,
+            featured: app.featured,
+        })
+        .collect()
 }
 
 /// True for actions that create, modify, send or delete data. They require
@@ -2058,5 +2285,183 @@ mod tests {
             config.active_accounts.get("twilio").map(String::as_str),
             Some("ca_twilio_2")
         );
+    }
+
+    #[test]
+    fn trigger_types_cache_and_stale_fallback_never_store_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let types_reply = || {
+            ok(json!({
+                "items": [{
+                    "slug": "GITHUB_COMMIT_EVENT",
+                    "name": "Commit event",
+                    "description": "New commit",
+                    "types": ["webhook"],
+                    "toolkit": {"slug": "github"},
+                    "config": {"required": ["owner", "repo"], "properties": {
+                        "owner": {"type": "string"},
+                        "repo": {"type": "string"}
+                    }}
+                }],
+                "next_cursor": null
+            }))
+        };
+        let (service, transport, _vault) = make_service(
+            dir.path(),
+            vec![types_reply(), types_reply(), ok(json!({"items": []}))],
+            detection(&[], false),
+        );
+        service.save_composio_key("comp-secret-key").unwrap();
+        let first = service.trigger_types("github").unwrap();
+        assert_eq!(first.triggers.len(), 1);
+        assert_eq!(first.triggers[0].slug, "GITHUB_COMMIT_EVENT");
+        assert!(!first.stale);
+        assert!(first.error.is_none());
+        let cache = std::fs::read_to_string(service.root().join("trigger-cache.json")).unwrap();
+        assert!(cache.contains("GITHUB_COMMIT_EVENT"));
+        assert!(!cache.contains("comp-secret-key"));
+        // Fresh cache is served without another request.
+        let second = service.trigger_types("github").unwrap();
+        assert_eq!(second.triggers.len(), 1);
+        assert_eq!(transport.requests().len(), 1);
+        // The catalog URL is the documented trigger-types endpoint.
+        let requests = transport.requests();
+        let trigger_call = requests
+            .iter()
+            .find(|request| request.url.contains("/triggers_types"))
+            .unwrap();
+        assert!(trigger_call.url.contains("toolkit_slugs=github"));
+
+        // A stale cache is returned with the refresh error when Composio fails.
+        let stale_dir = tempfile::tempdir().unwrap();
+        let stale_root = stale_dir.path().join("connectors");
+        std::fs::create_dir_all(&stale_root).unwrap();
+        let mut cache = super::super::trigger_cache::TriggerCache::default();
+        cache.put(
+            "github",
+            1,
+            vec![crate::connectors::TriggerTypeView {
+                slug: "GITHUB_COMMIT_EVENT".into(),
+                name: "Commit event".into(),
+                description: String::new(),
+                toolkit: "github".into(),
+                types: vec!["webhook".into()],
+                requires_webhook_endpoint_setup: false,
+                config_fields: Vec::new(),
+            }],
+        );
+        cache.save(&stale_root).unwrap();
+        let (service, transport, _vault) = make_service(
+            stale_dir.path(),
+            vec![Err("offline".into()), ok(json!({"items": []}))],
+            detection(&[], false),
+        );
+        service.save_composio_key("comp-secret-key").unwrap();
+        let result = service.trigger_types("github").unwrap();
+        assert!(result.stale);
+        assert!(result.error.as_deref().unwrap().contains("offline"));
+        assert_eq!(result.triggers.len(), 1);
+        assert_eq!(transport.requests().len(), 1);
+
+        // Without a key or cache the error is actionable.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let (service, transport, _vault) =
+            make_service(empty_dir.path(), vec![], detection(&[], false));
+        let error = service.trigger_types("github").unwrap_err();
+        assert!(error.contains("Composio API key"));
+        assert!(transport.requests().is_empty());
+    }
+
+    #[test]
+    fn app_event_backend_methods_resolve_accounts_and_call_composio() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = || {
+            ok(json!({
+                "items": [
+                    {"id": "ca_personal", "toolkit": {"slug": "github"}, "status": "ACTIVE", "alias": "Personal"},
+                    {"id": "ca_work", "toolkit": {"slug": "github"}, "status": "ACTIVE", "alias": "Trabajo"},
+                    {"id": "ca_old", "toolkit": {"slug": "github"}, "status": "EXPIRED", "alias": "Old"}
+                ]
+            }))
+        };
+        let replies = vec![
+            accounts(),
+            ok(json!({
+                "trigger_id": "ti_work",
+                "type": "webhook",
+                "fallback_reason": null,
+                "polling_interval": null
+            })),
+            accounts(),
+            ok(json!({
+                "trigger_id": "ti_default",
+                "type": "poll",
+                "fallback_reason": "No webhook",
+                "polling_interval": 2
+            })),
+            ok(json!({"status": "success"})),
+            ok(json!({"status": "success"})),
+            ok(json!({"trigger_id": "ti_work"})),
+            ok(json!({"data": [], "nextCursor": null})),
+            accounts(),
+        ];
+        let (service, transport, _vault) = make_service(dir.path(), replies, detection(&[], false));
+        service.save_composio_key("comp-secret-key").unwrap();
+        let request = crate::app_events::TriggerUpsertRequest {
+            toolkit: "github".into(),
+            slug: "GITHUB_COMMIT_EVENT".into(),
+            config: json!({"owner": "acme", "repo": "app"}),
+            account: Some("Trabajo".into()),
+        };
+        let result = service.app_event_upsert(&request).unwrap();
+        assert_eq!(result.trigger_id, "ti_work");
+        assert_eq!(result.delivery_type, "webhook");
+        assert_eq!(result.account_id, "ca_work");
+        assert_eq!(result.account_label, "Trabajo");
+        let requests = transport.requests();
+        assert_eq!(
+            requests[1].url,
+            "https://backend.composio.dev/api/v3.1/trigger_instances/GITHUB_COMMIT_EVENT/upsert"
+        );
+        assert_eq!(
+            requests[1].body.as_ref().unwrap()["connected_account_id"],
+            "ca_work"
+        );
+
+        // Default account uses the persisted active account or first active.
+        let request_no_account = crate::app_events::TriggerUpsertRequest {
+            account: None,
+            ..request
+        };
+        let result = service.app_event_upsert(&request_no_account).unwrap();
+        assert_eq!(result.account_id, "ca_personal");
+        assert_eq!(result.delivery_type, "poll");
+        assert_eq!(result.fallback_reason, "No webhook");
+        assert_eq!(
+            transport.requests()[3].body.as_ref().unwrap()["connected_account_id"],
+            "ca_personal"
+        );
+        service.app_event_pause("ti_work").unwrap();
+        service.app_event_resume("ti_work").unwrap();
+        service.app_event_delete("ti_work").unwrap();
+        assert_eq!(transport.requests()[4].method, "PATCH");
+        assert_eq!(
+            transport.requests()[4].body.as_ref().unwrap()["status"],
+            "disable"
+        );
+        assert_eq!(
+            transport.requests()[5].body.as_ref().unwrap()["status"],
+            "enable"
+        );
+        assert_eq!(transport.requests()[6].method, "DELETE");
+        service.app_event_poll("ti_work", 1_000, 2_000, 50).unwrap();
+        assert!(transport.requests()[7]
+            .url
+            .ends_with("/internal/trigger/logs"));
+        let accounts = service.app_accounts("github").unwrap();
+        assert_eq!(accounts.len(), 3);
+        assert!(accounts[0].active);
+        let apps = service.catalog_apps();
+        assert!(apps.iter().any(|app| app.id == "github" && app.featured));
     }
 }

@@ -659,6 +659,14 @@ fn validate_trigger_input(value: &Value) -> Result<(), String> {
                 | "repo"
                 | "branch"
                 | "actor"
+                | "app"
+                | "triggerConfig"
+                | "trigger_config"
+                | "account"
+                | "filter"
+                | "notifyBot"
+                | "notify_bot"
+                | "subscription"
         )
     }) {
         return Err(format!("trigger does not take {key}"));
@@ -666,11 +674,78 @@ fn validate_trigger_input(value: &Value) -> Result<(), String> {
     let kind = object.get("kind").and_then(Value::as_str).unwrap_or("time");
     if !matches!(
         kind,
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
+        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook" | "app_event"
     ) {
         return Err(
-            "trigger kind must be time, github, linear, jira, gitlab, azuredevops or webhook"
+            "trigger kind must be time, github, linear, jira, gitlab, azuredevops, webhook or app_event"
                 .into(),
+        );
+    }
+    let app_event_keys = [
+        "app",
+        "triggerConfig",
+        "trigger_config",
+        "account",
+        "filter",
+        "notifyBot",
+        "notify_bot",
+        "subscription",
+    ];
+    if kind == "app_event" {
+        let app = object.get("app").and_then(Value::as_str);
+        if app.is_none_or(|app| {
+            let app = app.trim();
+            app.is_empty()
+                || app.len() > 80
+                || !app
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        }) {
+            return Err("App event triggers need app (for example github)".into());
+        }
+        let config = object
+            .get("triggerConfig")
+            .or_else(|| object.get("trigger_config"));
+        if let Some(config) = config {
+            if !config.is_null() && !config.is_object() {
+                return Err("triggerConfig must be a JSON object".into());
+            }
+            let too_large = match serde_json::to_string(config) {
+                Ok(raw) => raw.len() > 16 * 1024,
+                Err(_) => true,
+            };
+            if too_large {
+                return Err("triggerConfig is too large (maximum 16 KiB)".into());
+            }
+        }
+        if let Some(account) = object.get("account") {
+            if account.as_str().is_none_or(|account| {
+                account.len() > 200 || account.chars().any(|c| c.is_control())
+            }) {
+                return Err("trigger account must be text under 200 characters".into());
+            }
+        }
+        if let Some(filter) = object.get("filter") {
+            if filter
+                .as_str()
+                .is_none_or(|filter| filter.len() > 400 || filter.chars().any(|c| c.is_control()))
+            {
+                return Err("trigger filter must be text under 400 characters".into());
+            }
+        }
+        if let Some(notify) = object.get("notifyBot").or_else(|| object.get("notify_bot")) {
+            if !notify.is_null() && notify.as_bool().is_none() {
+                return Err("notifyBot must be true or false".into());
+            }
+        }
+        if let Some(subscription) = object.get("subscription") {
+            if !subscription.is_null() && !subscription.is_object() {
+                return Err("trigger subscription must be an object".into());
+            }
+        }
+    } else if app_event_keys.iter().any(|key| object.contains_key(*key)) {
+        return Err(
+            "Only app_event triggers take app, triggerConfig, account, filter or notifyBot".into(),
         );
     }
     if let Some(event) = object.get("event") {
@@ -1210,6 +1285,54 @@ mod tests {
         assert!(validate("automations.list", &json!({"project": "/repo", "limit": 5})).is_ok());
         assert!(validate("automations.list", &json!({"limit": "5"})).is_err());
         assert!(validate("automations.read", &json!({"id": "a1"})).is_ok());
+        assert!(validate(
+            "automations.create",
+            &json!({
+                "name": "Watch",
+                "prompt": "Handle",
+                "triggers": [{
+                    "kind": "app_event",
+                    "app": "github",
+                    "event": "GITHUB_COMMIT_EVENT",
+                    "triggerConfig": {"owner": "acme", "repo": "app"},
+                    "account": "Personal",
+                    "filter": "action=opened"
+                }]
+            })
+        )
+        .is_ok());
+        assert!(validate(
+            "automations.create",
+            &json!({
+                "name": "Watch",
+                "prompt": "Handle",
+                "triggers": [{"kind": "app_event", "event": "GITHUB_COMMIT_EVENT"}]
+            })
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({
+                "name": "Watch",
+                "prompt": "Handle",
+                "triggers": [{"kind": "github", "event": "issue_opened", "app": "github"}]
+            })
+        )
+        .is_err());
+        assert!(validate(
+            "automations.create",
+            &json!({
+                "name": "Watch",
+                "prompt": "Handle",
+                "triggers": [{
+                    "kind": "app_event",
+                    "app": "github",
+                    "event": "GITHUB_COMMIT_EVENT",
+                    "triggerConfig": [1]
+                }]
+            })
+        )
+        .is_err());
     }
 
     #[test]

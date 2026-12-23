@@ -1373,6 +1373,49 @@ que el proveedor entrante no llegó a aceptar).
   `native-code webhooks docs` (`webhooks/docs.rs`, `webhooks_bridge.rs`).
   Detalle y límites en [`WEBHOOKS.md`](WEBHOOKS.md).
 
+## Disparadores de eventos de apps conectadas (Composio Triggers)
+
+- **Modelo** (`crates/native-code-core/src/automations.rs`): `trigger_kind:
+  "app_event"` en `AutomationTrigger` con `app`, `event` (slug del trigger
+  type), `triggerConfig` (objeto JSON ≤ 16 KiB), `account` (etiqueta/id de
+  cuenta multi-cuenta), `filter` (≤ 400), `notifyBot` y `subscription`
+  (`AppEventSubscription`: estado `subscribed`/`paused`/`error`, `triggerId`
+  `ti_…`, tipo `webhook`/`poll`, cuenta resuelta, huella de configuración,
+  error, intentos, `lastPollAt`). Validación y normalización retrocompatibles;
+  `claim_event` acepta `event_kind: "app_event"` y exige coincidencia de app,
+  slug, instancia y cuenta; la deduplicación durable sigue en
+  `automation_event_claims` con clave `app_event:<instancia>:<deliveryId>`.
+  Tablas nuevas `app_event_deliveries` (últimas 50 por trigger, preview
+  redactado) y `app_event_cleanup` (borrados pendientes en Composio que
+  sobreviven al borrado de la automation).
+- **Reconciliación y entrega** (`crates/native-code-core/src/app_events.rs`):
+  `plan_sync`/`execute_sync`/`apply_sync` crean/re-habilitan la instancia con
+  `POST /trigger_instances/{slug}/upsert`, la pausan/reactivan con
+  `PATCH /trigger_instances/manage/{id}` y la borran con `DELETE` (idempotente
+  ante 404/409/410), con backoff y errores persistidos. `poll_targets`/
+  `execute_poll`/`apply_poll_results` consultan
+  `POST /internal/trigger/logs` (fallback porque el receptor loopback no es
+  público para el webhook de Composio), solapan 120 s, filtran el payload
+  (`ruta=valor`, `!=`, `&&` o texto), registran entregas y reclaman runs con
+  prompt envuelto en datos no confiables. `claim_test_event` genera un evento
+  sintético local sin tocar Composio.
+- **Conectores** (`crates/native-code-core/src/connectors/`): `ComposioClient`
+  añade `list_trigger_types` (paginado ≤ 50), `upsert_trigger`,
+  `set_trigger_status`, `delete_trigger` y `list_trigger_logs`; `service.rs`
+  resuelve la cuenta conectada (`app_event_upsert`), expone `catalog_apps`,
+  `app_accounts` y `trigger_types` con caché por toolkit en
+  `trigger-cache.json` (TTL 24 h) y `AppEventBackend`. Endpoints y fuentes en
+  [`CONNECTORS.md`](CONNECTORS.md#triggers-de-apps-conectadas-composio-v31) y
+  detalle funcional en [`AUTOMATIONS.md`](AUTOMATIONS.md).
+- **GPUI**: `shell/automation_runs.rs` añade `poll_app_events` (tick de 30 s
+  con secciones cortas de mutex: sincroniza, hace polling, lanza runs y entrega
+  tarjetas), `monos/mod.rs` + `monos/cards.rs` publican la tarjeta `app_event`
+  en el chat del Bot sin iniciar otro turno y `monos/host.rs` sincroniza tras
+  acciones `automations.*` de Bots; el editor
+  (`automations/{editor,trigger_menu}.rs`) añade el trigger «App event» con
+  selector de app/tipo/cuenta desde el catálogo cacheado, config/filtro, estado
+  de suscripción, «Test», «Retry» y últimas entregas.
+
 ## Deuda técnica conocida (ver ROADMAP)
 
 - El icono Liquid Glass `Assets.car` de macOS 26 se generará cuando se verifique
