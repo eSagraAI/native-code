@@ -1,6 +1,7 @@
 //! The same live model catalogs the React model picker queries. No inference.
 mod claude;
 use crate::{
+    engines::{self, Engine, EngineType},
     process,
     provider::{self, Kind},
 };
@@ -260,6 +261,70 @@ pub fn cached_models_for(kind: Kind, account: &crate::accounts::Profile) -> Opti
 pub fn models(kind: Kind) -> Result<Vec<Model>, String> {
     models_for(kind, &crate::accounts::Profile::default())
 }
+/// Live catalog for a custom engine. ACP reuses the normal initialize/session
+/// probe; OpenAI-compatible engines read `/models` and always include the
+/// configured model as the default choice.
+pub fn models_for_engine(engine: &Engine) -> Result<Vec<Model>, String> {
+    engine.validate()?;
+    match engine.kind {
+        EngineType::Acp => {
+            let value = provider::probe_acp_engine(engine)?;
+            Ok(acp_models(engine.transport_kind(), &value))
+        }
+        EngineType::OpenAi => {
+            let key = engine.api_key()?;
+            let base = engine.base_url.as_deref().unwrap_or("");
+            let ids = engines::fetch_models(
+                base,
+                key.as_deref().map(|value| value.as_str()),
+                engines::OPENAI_CATALOG_TIMEOUT,
+            )
+            .map_err(|error| format!("{}: {error}", engine.name))?;
+            let configured = engine.model.clone().unwrap_or_default();
+            let mut rows = Vec::with_capacity(ids.len() + 1);
+            rows.push({
+                let mut row = model(&configured, &configured);
+                row.default = true;
+                row
+            });
+            for id in ids {
+                if id == configured || rows.iter().any(|row| row.id == id) {
+                    continue;
+                }
+                rows.push(model(&id, &id));
+            }
+            Ok(rows)
+        }
+    }
+}
+
+/// Models needed to launch `sessions.start` for any harness id. Built-ins use
+/// the cached catalog unless an explicit model/setting needs fresh choices;
+/// custom OpenAI engines use their configured model without a network probe
+/// unless the caller asked for an explicit model or setting.
+pub fn launch_models_for(
+    harness: &str,
+    account: &crate::accounts::Profile,
+    explicit: bool,
+) -> Result<Vec<Model>, String> {
+    if let Some(kind) = Kind::parse(harness) {
+        if explicit {
+            models_for(kind, account)
+        } else {
+            Ok(cached_models_for(kind, account).unwrap_or_default())
+        }
+    } else if engines::is_custom_harness(harness) {
+        if explicit {
+            let engine = engines::find_checked(harness)?;
+            models_for_engine(&engine)
+        } else {
+            Ok(Vec::new())
+        }
+    } else {
+        Err(format!("Unknown harness: {harness}"))
+    }
+}
+
 pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<Model>, String> {
     let cache = cache();
     let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -416,7 +481,7 @@ fn leaves<'a>(values: &'a Value, out: &mut Vec<&'a Value>) {
         }
     }
 }
-fn acp_models(kind: Kind, value: &Value) -> Vec<Model> {
+pub(crate) fn acp_models(kind: Kind, value: &Value) -> Vec<Model> {
     let configs: Vec<_> = value["configOptions"]
         .as_array()
         .into_iter()
@@ -991,6 +1056,115 @@ mod tests {
         assert_eq!(rows[0].controls[0].current, "false");
         assert_eq!(rows[0].controls[1].choices[1], ("1m".into(), "1M".into()));
     }
+    #[test]
+    fn custom_openai_catalog_adds_configured_default_from_local_mock() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let body = r#"{"data":[{"id":"mock-model"},{"id":"other-model"}]}"#;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+        });
+        let engine = Engine {
+            id: "mock-openai".into(),
+            name: "Mock OpenAI".into(),
+            kind: EngineType::OpenAi,
+            command: None,
+            args: Vec::new(),
+            env: Default::default(),
+            base_url: Some(format!("http://{addr}/v1")),
+            model: Some("mock-model".into()),
+            api_key_ref: None,
+        };
+        let models = models_for_engine(&engine).unwrap();
+        server.join().unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "mock-model");
+        assert!(models[0].default);
+        assert_eq!(models[1].id, "other-model");
+        assert!(!models[1].default);
+    }
+
+    #[test]
+    fn custom_acp_engine_reuses_the_probe_and_streams_a_mock_session() {
+        let Some((_dir, binary)) = crate::provider::test_support::python_fixture(
+            r#"import sys, json
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except Exception:
+        continue
+    method = msg.get("method")
+    ident = msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":ident,"result":{"protocolVersion":1,"authMethods":[]}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":ident,"result":{"sessionId":"s-mock","configOptions":[{"id":"model","category":"model","currentValue":"mock-model","options":[{"value":"mock-model","name":"Mock Model"}]},{"id":"thought_level","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}})
+    elif method == "session/prompt":
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-mock","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hola mock"}}}})
+        send({"jsonrpc":"2.0","id":ident,"result":{"stopReason":"end_turn"}})
+"#,
+        ) else {
+            return;
+        };
+        let engine = Engine {
+            id: "mock-acp".into(),
+            name: "Mock ACP".into(),
+            kind: EngineType::Acp,
+            command: Some(binary.to_string_lossy().into_owned()),
+            args: Vec::new(),
+            env: Default::default(),
+            base_url: None,
+            model: None,
+            api_key_ref: None,
+        };
+        let models = models_for_engine(&engine).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "mock-model");
+        assert_eq!(models[0].efforts, vec!["low", "high"]);
+        assert!(models[0].default);
+        assert_eq!(engine.test_connection().unwrap(), "Connected · 1 model");
+
+        let request = crate::provider::Request {
+            kind: engine.transport_kind(),
+            binary: binary.clone(),
+            cwd: _dir.path().to_path_buf(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: Some("mock-model".into()),
+            settings: crate::agent::Settings {
+                engine: Some(std::sync::Arc::new(engine)),
+                access: crate::agent::AccessMode::Supervised,
+                ..Default::default()
+            },
+        };
+        let mut events = Vec::new();
+        crate::provider::run(
+            request,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            |batch| {
+                events.extend(batch);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(events.contains(&crate::provider::Event::SessionId("s-mock".into())));
+        assert!(events.contains(&crate::provider::Event::Text("Hola mock".into())));
+        assert!(events.contains(&crate::provider::Event::Done));
+    }
+
     #[test]
     fn vibe_catalog_reads_model_thinking_levels_and_ignores_boolean_thinking() {
         let rows = acp_models(

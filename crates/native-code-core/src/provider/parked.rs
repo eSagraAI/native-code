@@ -72,7 +72,7 @@ impl Wire {
         let mut child = spawn_process(command).map_err(|e| {
             format!(
                 "Cannot start {} at {}: {e}",
-                request.kind.label(),
+                request.display_label(),
                 request.binary.display()
             )
         })?;
@@ -219,9 +219,24 @@ fn idle_pool() -> &'static Mutex<Vec<Parked>> {
     static POOL: OnceLock<Mutex<Vec<Parked>>> = OnceLock::new();
     POOL.get_or_init(Default::default)
 }
+fn engine_fingerprint(request: &Request) -> Option<String> {
+    request.engine().map(|engine| {
+        json!([
+            engine.id,
+            engine.kind.id(),
+            engine.command,
+            engine.args,
+            engine.env,
+            engine.base_url,
+            engine.model
+        ])
+        .to_string()
+    })
+}
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Binding {
     kind: Kind,
+    engine: Option<String>,
     session: Option<String>,
     account: String,
     cwd: PathBuf,
@@ -230,6 +245,7 @@ impl Binding {
     fn request(request: &Request) -> Self {
         Self {
             kind: request.kind,
+            engine: request.engine().map(|engine| engine.id.clone()),
             session: request.provider_id.clone(),
             account: request.settings.account.id.clone(),
             cwd: request.cwd.clone(),
@@ -299,6 +315,7 @@ pub(super) fn key(request: &Request) -> String {
     json!([
         process::owner(),
         request.kind.id(),
+        engine_fingerprint(request),
         request.binary,
         request.cwd,
         request.provider_id,
@@ -518,6 +535,7 @@ pub fn discard_worktree(path: &Path) {
 pub(super) fn forget_session(kind: Kind, session: &str, account: &str, cwd: &Path) {
     let binding = Binding {
         kind,
+        engine: None,
         session: Some(session.into()),
         account: account.into(),
         cwd: cwd.into(),
@@ -553,6 +571,8 @@ pub(super) fn discard_session(request: &Request) {
     idle_pool().lock().unwrap().retain(|parked| {
         let old = &parked.protocol.request;
         !(old.kind == request.kind
+            && old.engine().map(|engine| engine.id.as_str())
+                == request.engine().map(|engine| engine.id.as_str())
             && old.provider_id == request.provider_id
             && old.cwd == request.cwd
             && old.settings.account.id == request.settings.account.id)

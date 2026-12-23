@@ -29,7 +29,8 @@ use crate::{
     git_picker::{GitPicker, Mode as GitMode, Picked as GitPicked},
     input,
     pickers::{
-        ModelList, ModelPicked, cached_model_name, model_display_name, model_name, remember_model,
+        ModelList, ModelPicked, cached_model_name_for, model_display_name_for, model_name_for,
+        provider_label, remember_model_for,
     },
     popover::{
         Align, Anchor, AnchorSlot, Flyout, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
@@ -338,12 +339,8 @@ impl Conversation {
             .map(|model| {
                 (
                     model.id.clone(),
-                    model_display_name(
-                        Kind::from_id(&self.summary.provider),
-                        &model.id,
-                        &model.name,
-                    )
-                    .to_string(),
+                    model_display_name_for(&self.summary.provider, &model.id, &model.name)
+                        .to_string(),
                 )
             })
             .collect()
@@ -453,14 +450,13 @@ impl Conversation {
             .then(|| (self.model_label(), self.branch.clone()))
     }
     pub(crate) fn preview(&self, done: bool) -> AnyElement {
-        let kind = Kind::from_id(&self.summary.provider);
         let model = self.resolved_model.as_deref().or(self.model.as_deref());
         let name = self
             .catalog
             .iter()
             .find(|entry| Some(entry.id.as_str()) == model)
-            .map(|entry| model_display_name(kind, &entry.id, &entry.name))
-            .unwrap_or_else(|| model_name(kind, model));
+            .map(|entry| model_display_name_for(&self.summary.provider, &entry.id, &entry.name))
+            .unwrap_or_else(|| model_name_for(&self.summary.provider, model));
         let cwd = self
             .settings
             .worktree_cwd
@@ -667,7 +663,7 @@ impl Conversation {
         });
         let transcript = cx.new(|cx| {
             let mut view = TranscriptView::new();
-            view.identity(&summary.provider, Kind::from_id(&summary.provider).label());
+            view.identity(&summary.provider, &provider_label(&summary.provider));
             view.file_link_base = Some(summary.cwd.clone());
             view.set_store(store.clone());
             // A conversation opened after startup still starts at the saved
@@ -696,9 +692,9 @@ impl Conversation {
         );
         let account = crate::accounts::get(cx)
             .map(|center| {
-                center
-                    .read(cx)
-                    .selected(Kind::from_id(&summary.provider), &summary.cwd)
+                Kind::parse(&summary.provider)
+                    .map(|kind| center.read(cx).selected(kind, &summary.cwd))
+                    .unwrap_or_default()
             })
             .unwrap_or_default();
         let usage_clock = cx.spawn(async move |this, cx| {
@@ -1026,10 +1022,9 @@ impl Conversation {
                     {
                         settings.account = crate::accounts::get(cx)
                             .map(|center| {
-                                center.read(cx).selected(
-                                    Kind::from_id(&this.summary.provider),
-                                    &this.summary.cwd,
-                                )
+                                Kind::parse(&this.summary.provider)
+                                    .map(|kind| center.read(cx).selected(kind, &this.summary.cwd))
+                                    .unwrap_or_default()
                             })
                             .unwrap_or_default();
                     }
@@ -1380,8 +1375,8 @@ impl Conversation {
         if self.account_switching {
             return;
         }
-        let kind = Kind::from_id(&self.summary.provider);
-        if self.settings.account.id != native_code_core::accounts::DEFAULT
+        if let Some(kind) = Kind::parse(&self.summary.provider)
+            && self.settings.account.id != native_code_core::accounts::DEFAULT
             && crate::accounts::get(cx)
                 .is_some_and(|center| !center.read(cx).book.exists(kind, &self.settings.account.id))
         {
@@ -1656,8 +1651,8 @@ impl Conversation {
                                 .iter()
                                 .find(|entry| source_selected && entry.id == model)
                                 .map(|entry| {
-                                    let name = model_display_name(
-                                        Kind::from_id(&source_provider),
+                                    let name = model_display_name_for(
+                                        &source_provider,
                                         &entry.id,
                                         &entry.name,
                                     );
@@ -1666,9 +1661,7 @@ impl Conversation {
                                         .to_owned()
                                         .into()
                                 })
-                                .unwrap_or_else(|| {
-                                    model_name(Kind::from_id(&source_provider), Some(&model))
-                                });
+                                .unwrap_or_else(|| model_name_for(&source_provider, Some(&model)));
                             if source_selected {
                                 this.resolved_model = Some(model);
                             }
@@ -2275,42 +2268,53 @@ impl Conversation {
         if cfg!(test) {
             return;
         }
-        let kind = Kind::from_id(&self.summary.provider);
+        let provider = self.summary.provider.clone();
         self.attach_account(cx);
         self.catalog_epoch += 1;
         let epoch = self.catalog_epoch;
         let account = self.settings.account.clone();
-        let work = cx.background_executor().spawn({
-            let remote_project = self.is_remote().then(|| self.summary.cwd.clone());
-            async move {
-                if let Some(project) = remote_project {
-                    native_code_core::catalog::remote_models(&project, kind.id())
-                } else {
-                    catalog::models_for(kind, &account)
-                }
+        let remote_project = self.is_remote().then(|| self.summary.cwd.clone());
+        let lookup_provider = provider.clone();
+        let work = cx.background_executor().spawn(async move {
+            if let Some(project) = remote_project {
+                native_code_core::catalog::remote_models(&project, &lookup_provider)
+            } else if native_code_core::engines::is_custom_harness(&lookup_provider) {
+                native_code_core::engines::find_checked(&lookup_provider)
+                    .and_then(|engine| catalog::models_for_engine(&engine))
+            } else {
+                let kind = Kind::parse(&lookup_provider)
+                    .ok_or_else(|| format!("Unknown provider: {lookup_provider}"))?;
+                catalog::models_for(kind, &account)
             }
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(models) = work.await {
-                let _ = this.update(cx, |this, cx| {
-                    if Kind::from_id(&this.summary.provider) == kind && this.catalog_epoch == epoch
-                    {
-                        this.catalog = models;
-                        if this.is_remote() && this.model.is_none() {
-                            this.model = this
-                                .catalog
-                                .iter()
-                                .find(|m| m.default)
-                                .or_else(|| this.catalog.first())
-                                .map(|m| m.id.clone());
-                            this.settings.model = this.model.clone();
-                            this.save_settings(cx);
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.summary.provider == provider && this.catalog_epoch == epoch {
+                    match result {
+                        Ok(models) => {
+                            this.catalog = models;
+                            if this.is_remote() && this.model.is_none() {
+                                this.model = this
+                                    .catalog
+                                    .iter()
+                                    .find(|m| m.default)
+                                    .or_else(|| this.catalog.first())
+                                    .map(|m| m.id.clone());
+                                this.settings.model = this.model.clone();
+                                this.save_settings(cx);
+                            }
                         }
-                        cx.emit(SessionChanged);
-                        cx.notify();
+                        Err(_) => {
+                            if native_code_core::engines::is_custom_harness(&provider) {
+                                this.catalog.clear();
+                            }
+                        }
                     }
-                });
-            }
+                    cx.emit(SessionChanged);
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -2457,22 +2461,22 @@ impl Conversation {
         }
         if let Some(choice) = id.strip_prefix("recent-model:") {
             if let Ok((provider, model)) = serde_json::from_str::<(String, Option<String>)>(choice)
-                && let Some(kind) = Kind::parse(&provider)
+                && native_code_core::engines::provider_known(&provider)
             {
-                let picked = ModelPicked(kind, model);
+                let picked = ModelPicked(provider, model);
                 if self.apply_model_pick(&picked, cx) {
-                    remember_model(kind, picked.1, cx);
+                    remember_model_for(&picked.0, picked.1, cx);
                 }
             }
             return;
         }
         if let Some(id) = id.strip_prefix("usage-account:") {
-            if let Some(center) = crate::accounts::get(cx) {
-                let kind = Kind::from_id(&self.summary.provider);
-                if center.read(cx).book.exists(kind, id) {
-                    let profile = center.read(cx).profile(id);
-                    self.switch_account(profile, cx);
-                }
+            if let Some(center) = crate::accounts::get(cx)
+                && let Some(kind) = Kind::parse(&self.summary.provider)
+                && center.read(cx).book.exists(kind, id)
+            {
+                let profile = center.read(cx).profile(id);
+                self.switch_account(profile, cx);
             }
             return;
         }
@@ -2605,7 +2609,7 @@ impl Conversation {
         effort_name(self.selected_effort().unwrap_or("default")).into()
     }
     fn effort_setting_label(&self) -> &'static str {
-        if Kind::from_id(&self.summary.provider) == Kind::Codex {
+        if Kind::parse(&self.summary.provider) == Some(Kind::Codex) {
             "Reasoning"
         } else {
             "Effort"
@@ -2684,14 +2688,14 @@ impl Conversation {
     fn model_label(&self) -> SharedString {
         let name = self
             .model_info()
-            .map(|m| model_display_name(Kind::from_id(&self.summary.provider), &m.id, &m.name))
+            .map(|m| model_display_name_for(&self.summary.provider, &m.id, &m.name))
             .unwrap_or_else(|| {
-                model_name(
-                    Kind::from_id(&self.summary.provider),
+                model_name_for(
+                    &self.summary.provider,
                     self.model.as_deref().or(self.resolved_model.as_deref()),
                 )
             });
-        if Kind::from_id(&self.summary.provider) == Kind::Claude {
+        if self.summary.provider == Kind::Claude.id() {
             name.strip_prefix("Claude ")
                 .map_or(name.clone(), |short| short.to_owned().into())
         } else {
@@ -2708,26 +2712,25 @@ impl Conversation {
         if self.editing_last_turn.pending() || self.status == "Preparing handoff…" {
             return false;
         }
-        let changed_model = self.summary.provider != picked.0.id() || self.model != picked.1;
+        let target = picked.0.clone();
+        let changed_model = self.summary.provider != target || self.model != picked.1;
         if std::env::var_os("NATIVE_CODE_NATIVE_TRACE").is_some() {
             eprintln!(
-                "native model session={} provider={} model={:?}",
-                self.summary.id,
-                picked.0.id(),
-                picked.1
+                "native model session={} provider={target} model={:?}",
+                self.summary.id, picked.1
             );
         }
-        if self.summary.provider != picked.0.id() {
+        if self.summary.provider != target {
             let reverting = self
                 .settings
                 .pending_provider_switch
                 .as_ref()
-                .is_some_and(|pending| pending.from == picked.0.id());
+                .is_some_and(|pending| pending.from == target);
             let restored = reverting
                 .then(|| self.settings.pending_provider_switch.clone())
                 .flatten();
             let changed = locked(&self.store).and_then(|store| {
-                store.change_provider(self.summary.id, picked.0.id())?;
+                store.change_provider(self.summary.id, &target)?;
                 if let Some(id) = restored
                     .as_ref()
                     .and_then(|pending| pending.provider_id.as_deref())
@@ -2772,7 +2775,11 @@ impl Conversation {
                         });
                 }
                 self.settings.account = crate::accounts::get(cx)
-                    .map(|center| center.read(cx).selected(picked.0, &self.summary.cwd))
+                    .map(|center| {
+                        Kind::parse(&target)
+                            .map(|kind| center.read(cx).selected(kind, &self.summary.cwd))
+                            .unwrap_or_default()
+                    })
                     .unwrap_or_default();
                 self.summary.provider_id = None;
                 if let Some(pending) = &self.settings.pending_provider_switch {
@@ -2785,13 +2792,12 @@ impl Conversation {
                     });
                 }
             }
-            self.summary.provider = picked.0.id().into();
-            self.completion.update(cx, |completion, cx| {
-                completion.set_provider(picked.0.id(), cx)
-            });
+            self.summary.provider = target.clone();
+            self.completion
+                .update(cx, |completion, cx| completion.set_provider(&target, cx));
             self.catalog.clear();
             if !self.summary.has_messages {
-                self.summary.title = format!("New {} session", picked.0.label());
+                self.summary.title = format!("New {} session", provider_label(&target));
             }
         }
         self.model = picked.1.clone();
@@ -2825,19 +2831,25 @@ impl Conversation {
     /// Applies a fallback model from the existing harness+model picker. The
     /// effort resets when the target changes.
     fn set_fallback_model(&mut self, picked: &ModelPicked, cx: &mut Context<Self>) -> bool {
-        let profile = if picked.0.id() == self.summary.provider {
+        let profile = if picked.0 == self.summary.provider {
             self.settings.account.clone()
         } else {
             Default::default()
         };
         let model = picked.1.clone().or_else(|| {
-            native_code_core::catalog::cached_models_for(picked.0, &profile).and_then(|models| {
-                models
-                    .iter()
-                    .find(|model| model.default)
-                    .or_else(|| models.first())
-                    .map(|model| model.id.clone())
-            })
+            if let Some(kind) = Kind::parse(&picked.0) {
+                native_code_core::catalog::cached_models_for(kind, &profile).and_then(|models| {
+                    models
+                        .iter()
+                        .find(|model| model.default)
+                        .or_else(|| models.first())
+                        .map(|model| model.id.clone())
+                })
+            } else {
+                native_code_core::engines::find_checked(&picked.0)
+                    .ok()
+                    .and_then(|engine| engine.model)
+            }
         });
         let Some(model) = model else {
             self.status = "Choose a specific model for the fallback.".into();
@@ -2847,9 +2859,9 @@ impl Conversation {
         let previous = self.settings.fallback.clone();
         let same = previous
             .as_ref()
-            .is_some_and(|target| target.harness == picked.0.id() && target.model == model);
+            .is_some_and(|target| target.harness == picked.0 && target.model == model);
         let next = native_code_core::agent::FallbackTarget {
-            harness: picked.0.id().to_owned(),
+            harness: picked.0.clone(),
             model,
             model_settings: if same {
                 previous
@@ -2987,7 +2999,8 @@ impl Conversation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (&'static str, Vec<MenuItem>, f32, MenuStyle) {
-        let provider = Kind::from_id(&self.summary.provider);
+        let provider_id = self.summary.provider.clone();
+        let provider = Kind::parse(&provider_id);
         match kind {
             ComposerMenu::Environment => (
                 "Environment",
@@ -2996,22 +3009,24 @@ impl Conversation {
                 MenuStyle::Composer,
             ),
             ComposerMenu::Account => {
-                let items = crate::accounts::get(cx)
-                    .map(|center| {
-                        center
-                            .read(cx)
-                            .book
-                            .list(provider)
-                            .into_iter()
-                            .map(|account| {
-                                MenuAction::new(
-                                    format!("usage-account:{}", account.id),
-                                    account.label,
-                                )
-                                .checked(account.id == self.settings.account.id)
-                                .into()
-                            })
-                            .collect()
+                let items = provider
+                    .and_then(|provider| {
+                        crate::accounts::get(cx).map(|center| {
+                            center
+                                .read(cx)
+                                .book
+                                .list(provider)
+                                .into_iter()
+                                .map(|account| {
+                                    MenuAction::new(
+                                        format!("usage-account:{}", account.id),
+                                        account.label,
+                                    )
+                                    .checked(account.id == self.settings.account.id)
+                                    .into()
+                                })
+                                .collect::<Vec<MenuItem>>()
+                        })
                     })
                     .unwrap_or_default();
                 ("Switch account", items, 250., MenuStyle::Explorer)
@@ -3128,7 +3143,7 @@ impl Conversation {
                         .map(|p| p.hidden_for(&self.summary.cwd))
                         .unwrap_or_default();
                     ModelList::new_for(
-                        provider,
+                        provider_id.clone(),
                         self.model.clone(),
                         &self.summary.cwd,
                         self.settings.account.clone(),
@@ -3155,12 +3170,15 @@ impl Conversation {
                 } else {
                     Vec::new()
                 };
+                let mut action = MenuAction::new("model", "Model");
+                if let Some(image) = provider.map(Kind::id) {
+                    action = action.value_image(image);
+                }
                 items.push(
-                    MenuAction::new("model", "Model")
-                        .value_image(provider.id())
+                    action
                         .value(self.model_info().map_or_else(
-                            || model_name(provider, self.model.as_deref()),
-                            |model| model_display_name(provider, &model.id, &model.name),
+                            || model_name_for(&provider_id, self.model.as_deref()),
+                            |model| model_display_name_for(&provider_id, &model.id, &model.name),
                         ))
                         .flyout(Flyout {
                             view: list.into(),
@@ -3177,13 +3195,13 @@ impl Conversation {
                     // Thread fallback: harness + model in the existing ModelList,
                     // effort in a submenu. Bot fallback lives on the Bot panel.
                     let fallback = self.settings.fallback.clone();
-                    let fallback_kind = fallback
+                    let fallback_provider = fallback
                         .as_ref()
-                        .and_then(|target| Kind::parse(&target.harness))
-                        .unwrap_or(provider);
+                        .map(|target| target.harness.clone())
+                        .unwrap_or_else(|| provider_id.clone());
                     let fallback_profile = if fallback
                         .as_ref()
-                        .is_some_and(|target| target.harness == provider.id())
+                        .is_some_and(|target| target.harness == provider_id)
                     {
                         self.settings.account.clone()
                     } else {
@@ -3195,7 +3213,7 @@ impl Conversation {
                             .map(|p| p.hidden_for(&self.summary.cwd))
                             .unwrap_or_default();
                         ModelList::new_for(
-                            fallback_kind,
+                            fallback_provider,
                             fallback.as_ref().map(|target| target.model.clone()),
                             &self.summary.cwd,
                             fallback_profile.clone(),
@@ -3217,9 +3235,11 @@ impl Conversation {
                     let summary = fallback
                         .as_ref()
                         .map(|target| {
-                            let kind = Kind::parse(&target.harness).unwrap_or(provider);
-                            let name = cached_model_name(kind, Some(&target.model));
-                            let mut label = format!("{} · {name}", kind.label());
+                            let name = cached_model_name_for(&target.harness, Some(&target.model));
+                            let mut label = format!(
+                                "{} · {name}",
+                                native_code_core::engines::harness_label(&target.harness)
+                            );
                             if let Some(effort) = target.effort.as_deref() {
                                 label.push_str(" · ");
                                 label.push_str(&effort_name(effort));
@@ -3242,15 +3262,21 @@ impl Conversation {
                             .into(),
                     );
                     if let Some(target) = &fallback {
-                        let kind = Kind::parse(&target.harness).unwrap_or(provider);
-                        let profile = if target.harness == provider.id() {
+                        let profile = if target.harness == provider_id {
                             self.settings.account.clone()
                         } else {
                             Default::default()
                         };
-                        let efforts = native_code_core::catalog::cached_models_for(kind, &profile)
-                            .and_then(|models| models.into_iter().find(|m| m.id == target.model))
-                            .map(|model| native_code_core::app_access::effort_choices(kind, &model))
+                        let efforts = Kind::parse(&target.harness)
+                            .and_then(|kind| {
+                                native_code_core::catalog::cached_models_for(kind, &profile)
+                                    .and_then(|models| {
+                                        models.into_iter().find(|m| m.id == target.model)
+                                    })
+                                    .map(|model| {
+                                        native_code_core::app_access::effort_choices(kind, &model)
+                                    })
+                            })
                             .unwrap_or_default();
                         if !efforts.is_empty() {
                             let mut choices = vec![
@@ -3567,20 +3593,23 @@ impl Conversation {
     /// recentMenuModels: up to six remembered choices, with the current model
     /// added when it is not among them.
     fn recent_model_items(&self, cx: &gpui::App) -> Vec<MenuItem> {
-        let provider = Kind::from_id(&self.summary.provider);
-        let current = (provider, self.model.clone());
+        let provider = self.summary.provider.clone();
+        let current = (provider.clone(), self.model.clone());
         let hidden = cx
             .try_global::<crate::settings::Preferences>()
             .map(|p| p.hidden_for(&self.summary.cwd))
             .unwrap_or_default();
-        let mut choices: Vec<(Kind, Option<String>)> = cx
+        let mut choices: Vec<(String, Option<String>)> = cx
             .try_global::<crate::settings::Preferences>()
             .into_iter()
             .flat_map(|p| &p.recent_models)
             .filter_map(|choice| {
-                let kind = Kind::parse(&choice.provider)?;
+                let kind = choice.provider.clone();
+                if !native_code_core::engines::provider_known(&kind) {
+                    return None;
+                }
                 choice.model.as_ref()?;
-                (kind == provider || !hidden.iter().any(|id| id == kind.id()))
+                (kind == provider || !hidden.iter().any(|id| id == &kind))
                     .then(|| (kind, choice.model.clone()))
             })
             .collect();
@@ -3592,22 +3621,27 @@ impl Conversation {
         choices
             .into_iter()
             .map(|(kind, model)| {
-                let selected = (kind, model.clone()) == current;
+                let selected = (kind.clone(), model.clone()) == current;
                 let name = if selected {
                     self.model_label()
                 } else {
-                    let name = cached_model_name(kind, model.as_deref());
+                    let name = cached_model_name_for(&kind, model.as_deref());
                     match name.strip_prefix("Claude ") {
-                        Some(short) if kind == Kind::Claude => short.to_owned().into(),
+                        Some(short) if kind == Kind::Claude.id() => short.to_owned().into(),
                         _ => name,
                     }
                 };
-                let id = serde_json::to_string(&(kind.id(), &model)).unwrap_or_default();
-                MenuAction::new(format!("recent-model:{id}"), name)
-                    .image(kind.id())
-                    .description(kind.label())
-                    .checked(selected)
-                    .into()
+                let image = Kind::parse(&kind).map(Kind::id);
+                let id = serde_json::to_string(&(kind.as_str(), &model)).unwrap_or_default();
+                let action = MenuAction::new(format!("recent-model:{id}"), name)
+                    .description(provider_label(&kind))
+                    .checked(selected);
+                let action = if let Some(image) = image {
+                    action.image(image)
+                } else {
+                    action
+                };
+                action.into()
             })
             .collect()
     }
@@ -3717,7 +3751,6 @@ impl Conversation {
                 cx,
             )
         });
-        let kind = Kind::from_id(&self.summary.provider);
         let menu: Vec<_> = self
             .menu
             .as_ref()
@@ -3763,7 +3796,7 @@ impl Conversation {
                         .child(icon("response-handoff", 14.))
                         .child(div().min_w_0().flex_1().child(format!(
                             "Handoff from {} · Add your next instruction below",
-                            Kind::from_id(&handoff.from).label()
+                            provider_label(&handoff.from)
                         )))
                         .child(
                             tool_pill("dismiss-handoff", "Dismiss handoff")
@@ -3882,7 +3915,9 @@ impl Conversation {
                                             .flex_shrink(1.)
                                             .aria_label(format!(
                                                 "{}, {}{}",
-                                                kind.label(),
+                                                native_code_core::engines::harness_label(
+                                                    &self.summary.provider
+                                                ),
                                                 self.model_label(),
                                                 trigger_effort
                                                     .as_ref()
@@ -5342,7 +5377,7 @@ mod menu_tests {
             .update(cx, |view, _, cx| {
                 view.summary.provider = "codex".into();
                 assert!(view.set_fallback_model(
-                    &ModelPicked(Kind::Claude, Some("claude-opus-5".into())),
+                    &ModelPicked("claude".into(), Some("claude-opus-5".into())),
                     cx
                 ));
                 let target = view.settings.fallback.clone().unwrap();
@@ -5357,19 +5392,17 @@ mod menu_tests {
                 // Re-picking the same target preserves its effort; another
                 // target starts without a stale effort.
                 assert!(view.set_fallback_model(
-                    &ModelPicked(Kind::Claude, Some("claude-opus-5".into())),
+                    &ModelPicked("claude".into(), Some("claude-opus-5".into())),
                     cx
                 ));
                 assert_eq!(
                     view.settings.fallback.as_ref().unwrap().effort.as_deref(),
                     Some("high")
                 );
-                assert!(
-                    view.set_fallback_model(
-                        &ModelPicked(Kind::Codex, Some("gpt-6.1-sol".into())),
-                        cx
-                    )
-                );
+                assert!(view.set_fallback_model(
+                    &ModelPicked("codex".into(), Some("gpt-6.1-sol".into())),
+                    cx
+                ));
                 assert_eq!(view.settings.fallback.as_ref().unwrap().effort, None);
             })
             .unwrap();
@@ -5723,14 +5756,14 @@ mod menu_tests {
         window
             .update(cx, |c, _, cx| {
                 c.menu_choice("effort:medium", cx);
-                c.apply_model_pick(&ModelPicked(Kind::Codex, Some("gpt-6.1-sol".into())), cx);
+                c.apply_model_pick(&ModelPicked("codex".into(), Some("gpt-6.1-sol".into())), cx);
                 c.menu_choice("effort:xhigh", cx);
                 c.apply_model_pick(
-                    &ModelPicked(Kind::Claude, Some("claude-opus-5-5".into())),
+                    &ModelPicked("claude".into(), Some("claude-opus-5-5".into())),
                     cx,
                 );
                 assert_eq!(c.settings.effort.as_deref(), Some("medium"));
-                c.apply_model_pick(&ModelPicked(Kind::Codex, Some("gpt-6.1-sol".into())), cx);
+                c.apply_model_pick(&ModelPicked("codex".into(), Some("gpt-6.1-sol".into())), cx);
                 assert_eq!(c.settings.effort.as_deref(), Some("xhigh"));
                 c.menu_choice("access:auto", cx);
                 let encoded =

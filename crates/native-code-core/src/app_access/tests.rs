@@ -68,6 +68,43 @@ fn operator_launch_applies_validated_overrides_without_transferring_app_access()
 }
 
 #[test]
+fn custom_harness_launch_settings_validate_models_and_use_generic_controls() {
+    let custom = model();
+    let input = json!({
+        "prompt":"Review",
+        "model":"custom:ollama:test-model",
+        "effort":"low",
+        "modelSettings":{"fast":"true"}
+    });
+    let settings = launch_settings_for(
+        &input,
+        "custom:ollama",
+        Settings::default(),
+        "custom:ollama",
+        std::slice::from_ref(&custom),
+    )
+    .unwrap();
+    assert_eq!(settings.model.as_deref(), Some("test-model"));
+    assert_eq!(settings.effort.as_deref(), Some("low"));
+    assert!(settings.fast);
+    assert!(settings.engine.is_none());
+    let descriptor = model_description_for("custom:ollama", &custom);
+    let controls = descriptor["settings"].as_array().unwrap();
+    assert!(controls.iter().any(|control| control["id"] == "effort"));
+    assert!(!controls
+        .iter()
+        .any(|control| control["id"] == "reasoningEffort"));
+    assert!(launch_settings_for(
+        &json!({"prompt":"x","model":"missing"}),
+        "custom:ollama",
+        Settings::default(),
+        "custom:ollama",
+        &[custom]
+    )
+    .is_err());
+}
+
+#[test]
 fn operator_thread_access_survives_reopen_without_enabling_other_sessions() {
     let dir = tempfile::tempdir().unwrap();
     for shared in [false, true] {

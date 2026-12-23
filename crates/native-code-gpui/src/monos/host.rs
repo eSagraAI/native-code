@@ -743,7 +743,13 @@ impl Monos {
                 self.call_work(
                     call,
                     target,
-                    move |_| Ok((app::models_catalog(profiles)?, Effect::None)),
+                    move |_| {
+                        let engines = native_code_core::engines::catalog().unwrap_or_default();
+                        Ok((
+                            app::models_catalog_with_engines(profiles, &engines)?,
+                            Effect::None,
+                        ))
+                    },
                     cx,
                 );
                 return;
@@ -829,7 +835,9 @@ impl Monos {
                         .map(str::to_owned)
                         .or_else(|| source.as_ref().map(|v| v.read(cx).summary.provider.clone()))
                         .unwrap_or_else(|| "codex".into());
-                    let kind = Kind::parse(&provider).ok_or("Unknown provider")?;
+                    if !native_code_core::engines::provider_known(&provider) {
+                        return Err("Unknown provider".into());
+                    }
                     let source_provider = source
                         .as_ref()
                         .map(|v| v.read(cx).summary.provider.clone())
@@ -845,8 +853,11 @@ impl Monos {
                         settings.worktree_cwd = None;
                     }
                     if source_provider != provider {
-                        settings.account = crate::accounts::get(cx)
-                            .map(|center| center.read(cx).selected(kind, &project))
+                        settings.account = Kind::parse(&provider)
+                            .and_then(|kind| {
+                                crate::accounts::get(cx)
+                                    .map(|center| center.read(cx).selected(kind, &project))
+                            })
                             .unwrap_or_default();
                     }
                     let placement = self
@@ -855,9 +866,9 @@ impl Monos {
                             owner.app_placement(&input, call.session, &project, cx)
                         })
                         .map_err(|e| e.to_string())??;
-                    Ok::<_, String>((prompt, provider, kind, source_provider, settings, placement))
+                    Ok::<_, String>((prompt, provider, source_provider, settings, placement))
                 })();
-                let (prompt, provider, kind, source_provider, settings, placement) = match parsed {
+                let (prompt, provider, source_provider, settings, placement) = match parsed {
                     Ok(value) => value,
                     Err(error) => {
                         self.finish_call(call, Err(error), cx);
@@ -879,20 +890,19 @@ impl Monos {
                             std::fs::create_dir_all(&workspace)
                                 .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
                         }
-                        let models = if input.get("model").is_some()
+                        let explicit = input.get("model").is_some()
                             || input.get("modelSettings").is_some()
-                            || input.get("effort").is_some()
-                        {
-                            native_code_core::catalog::models_for(kind, &settings.account)?
-                        } else {
-                            native_code_core::catalog::cached_models_for(kind, &settings.account)
-                                .unwrap_or_default()
-                        };
-                        let mut settings = app::launch_settings(
+                            || input.get("effort").is_some();
+                        let models = native_code_core::catalog::launch_models_for(
+                            &provider,
+                            &settings.account,
+                            explicit,
+                        )?;
+                        let mut settings = app::launch_settings_for(
                             &input,
                             &source_provider,
                             settings,
-                            kind,
+                            &provider,
                             &models,
                         )?;
                         settings.revision = 0;

@@ -284,6 +284,7 @@ pub(crate) struct SettingsView {
     management_generation: u64,
     binary_anchors: RefCell<HashMap<native_code_core::provider::Kind, AnchorSlot>>,
     mcp: pages::McpState,
+    engines: pages::CustomEnginesState,
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
@@ -452,6 +453,7 @@ impl SettingsView {
             provider_scope: "global".into(),
             fields: HashMap::new(),
             connections: pages::ConnectionsState::default(),
+            engines: pages::CustomEnginesState::default(),
             skill_preview: None,
             skill_preview_text: None,
             skill_preview_generation: 0,
@@ -481,6 +483,7 @@ impl SettingsView {
         this.watch_sandbox(cx);
         this.watch_vault(cx);
         this.watch_webhooks(cx);
+        this.watch_engines(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
         }
@@ -500,6 +503,9 @@ impl SettingsView {
                     center.load_provider(kind, true, cx);
                 }
             });
+        }
+        if self.section == Section::Providers {
+            self.watch_engines(cx);
         }
         let cwd = self.selected_project.clone();
         let library_root = self.skill_library_root();
@@ -558,6 +564,7 @@ impl SettingsView {
             self.leave_sandbox(cx);
             self.leave_vault(cx);
             self.leave_webhooks(cx);
+            self.leave_engines(cx);
             self.mcp.clear_menu();
             self.section = section;
             self.watch_mobile(cx);
@@ -566,6 +573,7 @@ impl SettingsView {
             self.watch_sandbox(cx);
             self.watch_vault(cx);
             self.watch_webhooks(cx);
+            self.watch_engines(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_registry(cx);
             }

@@ -1679,9 +1679,8 @@ impl TranscriptView {
                 !self.mono
                     && !self.side_question
                     && !self.streaming
-                    && native_code_core::provider::supports_rewind(
-                        native_code_core::provider::Kind::from_id(&self.provider),
-                    )
+                    && native_code_core::provider::Kind::parse(&self.provider)
+                        .is_some_and(native_code_core::provider::supports_rewind)
                     && start >= base
                     && self
                         .source

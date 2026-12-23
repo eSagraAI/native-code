@@ -433,7 +433,7 @@ impl Shell {
                     session_id: chat.summary.id.to_string(),
                     title: chat.display_title().to_owned(),
                     provider: chat.summary.provider.clone(),
-                    harness: Kind::from_id(&chat.summary.provider).label().to_owned(),
+                    harness: native_code_core::engines::harness_label(&chat.summary.provider),
                     pending: chat.pending_notification_inputs(cx),
                     inbox_ask: false,
                     orchestration_worker: self.orchestration_worker(chat.summary.id),
@@ -707,7 +707,10 @@ impl Shell {
         }
         self.notification_state.sequence = self.notification_state.sequence.wrapping_add(1);
         let body = if body.trim().is_empty() && category == "agentFinished" {
-            format!("{} finished", Kind::from_id(&summary.provider).label())
+            format!(
+                "{} finished",
+                native_code_core::engines::harness_label(&summary.provider)
+            )
         } else {
             body.to_owned()
         };

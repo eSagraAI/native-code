@@ -27,6 +27,7 @@ pub(crate) use computer::ComputerState;
 pub(super) use connections::ConnectionsState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
+pub(crate) use providers::CustomEnginesState;
 pub(crate) use sandbox::SandboxState;
 pub(crate) use vault::VaultState;
 pub(crate) use webhooks::WebhooksState;

@@ -116,6 +116,41 @@
   publica con `gh release create` (`--dry-run` omite solo la publicación). No
   usa GitHub Actions.
 
+## Motores personalizados y transporte OpenAI-compatible
+
+- **Registro**: `crates/native-code-core/src/engines.rs` define el esquema
+  versionado `<datos>/engines.json` (`version: 1`), la validación estricta
+  (slug, campos por transporte, sin secretos literales), la resolución del
+  binario ACP (PATH/directorios habituales o ruta absoluta), las referencias
+  `vault:<entrada>` para `api_key`/`env`, el parseo de `/models` y la detección
+  concurrente de servidores locales (`127.0.0.1:11434` Ollama y
+  `127.0.0.1:1234` LM Studio, timeout 450 ms). `engines::initialize(root)` se
+  llama una vez al abrir la base de datos; la UI de Settings usa
+  `engines::load_at`/`save_at` sobre `SettingsContext::data_dir`.
+- **Transporte**: `Request.settings.engine` (transport-only, `#[serde(skip)]`)
+  lleva la configuración del motor al turno. Los motores ACP usan `Kind::Hermes`
+  como transporte genérico y reutilizan `provider/acp.rs` con ramas
+  `Request::custom_acp()` para omitir quirks de vendedores, no forzar modos no
+  anunciados y aplicar permisos en el cliente; el pool en reposo incluye la
+  huella del motor en su clave. Los motores OpenAI-compatible usan
+  `provider/openai.rs`: `POST /chat/completions` en streaming SSE (texto,
+  razonamiento y uso), respuestas JSON completas y errores explícitos para
+  `tool_calls` o límites de tamaño. El modelo configurado se usa por defecto y
+  también se añade al catálogo de `/models`.
+- **Catálogo y API**: `catalog::models_for_engine`, `catalog::launch_models_for`
+  y `app_access::models_catalog_with_engines` exponen cada motor como harness
+  `custom:<slug>` en `models.list`; `app_access::launch_settings_for` y
+  `model_controls_for` validan modelos/effort sin depender de `Kind`. La UI
+  (`pickers.rs`, `conversation.rs`, `runtime.rs`, `shell/*`, `monos/host.rs`)
+  usa harness ids `String` para el picker y los comandos `sessions.start`,
+  resolviendo el motor en el worker de lanzamiento. La UI de Settings →
+  Providers (`settings/pages/providers.rs`) mantiene `CustomEnginesState` con
+  formulario, prueba de conexión y detección local; los tests GPUI cubren el
+  picker custom y el parsing del formulario.
+- **Límites**: los motores custom no se ofrecen en proyectos remotos, móvil,
+  automatizaciones/subsessions de Bots ni en compactación/rewind/btw; el
+  transporte OpenAI-compatible es solo de chat (sin herramientas/MCP).
+
 ## Sidebar principal unificado
 
 - El layout Focused organiza la navegación izquierda en dos regiones

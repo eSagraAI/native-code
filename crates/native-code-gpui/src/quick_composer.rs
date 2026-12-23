@@ -5,7 +5,7 @@
 use crate::{
     git_picker::{GitPicker, Mode as GitMode, Picked as GitPicked},
     input::{self, Command, Input},
-    pickers::{ModelList, ModelPicked, model_display_name, model_name},
+    pickers::{ModelList, ModelPicked, model_display_name_for, model_name_for},
     popover::{Anchor, AnchorSlot, Side, popover},
     theme::*,
 };
@@ -77,7 +77,8 @@ const PERMISSIONS: [(AccessMode, &str, &str); 4] = [
 #[derive(Clone)]
 pub(crate) struct Launch {
     pub cwd: String,
-    pub kind: Kind,
+    /// Harness id, built-in or `custom:<slug>`.
+    pub kind: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub fast: bool,
@@ -104,7 +105,7 @@ impl Launch {
     ) -> Self {
         Self {
             cwd,
-            kind,
+            kind: kind.id().to_owned(),
             model,
             effort: None,
             fast: false,
@@ -190,7 +191,7 @@ pub(crate) struct QuickComposer {
     projects: Vec<String>,
     appearance: HashMap<String, ProjectAppearance>,
     cwd: String,
-    kind: Kind,
+    kind: String,
     model: Option<String>,
     effort: Option<String>,
     fast: bool,
@@ -259,7 +260,7 @@ impl QuickComposer {
             projects,
             appearance,
             cwd: String::new(),
-            kind: choice.kind,
+            kind: choice.kind.clone(),
             model: None,
             effort: None,
             fast: false,
@@ -324,7 +325,7 @@ impl QuickComposer {
         self.model = choice.model;
         self.effort = choice
             .effort
-            .or_else(|| crate::conversation::preferred_effort(self.kind.id(), cx));
+            .or_else(|| crate::conversation::preferred_effort(&self.kind, cx));
         self.fast = choice.fast;
         if self.cwd != choice.cwd {
             self.cwd = choice.cwd;
@@ -341,7 +342,7 @@ impl QuickComposer {
         } else {
             format!(
                 "Start a {} session in {}…",
-                self.kind.label(),
+                native_code_core::engines::harness_label(&self.kind),
                 crate::workspace::project_name(&self.cwd)
             )
         };
@@ -357,21 +358,22 @@ impl QuickComposer {
             .get(&self.cwd)
             .and_then(|v| v.provider.as_deref())
             .or(p.default_provider.as_deref())
-            .map(Kind::from_id)
-            .unwrap_or(self.kind);
+            .filter(|id| native_code_core::engines::provider_known(id))
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.kind.clone());
         let model = p
             .project_providers
             .get(&self.cwd)
-            .and_then(|v| v.models.get(kind.id()))
-            .or(p.default_models.get(kind.id()))
+            .and_then(|v| v.models.get(&kind))
+            .or(p.default_models.get(&kind))
             .cloned();
         self.set_model(kind, model, cx);
         self.load_git(cx);
         self.update_placeholder(cx);
     }
-    fn set_model(&mut self, kind: Kind, model: Option<String>, cx: &mut Context<Self>) {
+    fn set_model(&mut self, kind: String, model: Option<String>, cx: &mut Context<Self>) {
         if kind != self.kind {
-            self.effort = crate::conversation::preferred_effort(kind.id(), cx);
+            self.effort = crate::conversation::preferred_effort(&kind, cx);
             self.fast = false;
         }
         self.kind = kind;
@@ -412,7 +414,7 @@ impl QuickComposer {
         .detach();
     }
     fn attachments_supported(&self) -> bool {
-        self.kind != Kind::Fx
+        self.kind != Kind::Fx.id()
     }
     fn prompt(&self, cx: &App) -> String {
         self.input.read(cx).content.trim().to_owned()
@@ -453,7 +455,7 @@ impl QuickComposer {
             .unwrap_or_else(|| "HEAD".into());
         cx.emit(Launch {
             cwd: self.cwd.clone(),
-            kind: self.kind,
+            kind: self.kind.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
             fast: self.fast,
@@ -527,24 +529,32 @@ impl QuickComposer {
             }
             Picker::Model => {
                 let profile = crate::accounts::get(cx)
-                    .map(|a| a.read(cx).selected(self.kind, &self.cwd))
+                    .and_then(|a| {
+                        Kind::parse(&self.kind).map(|kind| a.read(cx).selected(kind, &self.cwd))
+                    })
                     .unwrap_or_default();
                 let hidden = cx
                     .global::<crate::settings::Preferences>()
                     .hidden_for(&self.cwd);
                 let list = cx.new(|cx| {
-                    ModelList::new_for(self.kind, self.model.clone(), &self.cwd, profile, cx)
-                        .hide_providers(hidden)
-                        .quick(cx)
+                    ModelList::new_for(
+                        self.kind.clone(),
+                        self.model.clone(),
+                        &self.cwd,
+                        profile,
+                        cx,
+                    )
+                    .hide_providers(hidden)
+                    .quick(cx)
                 });
                 self.picker_events =
                     Some(
                         cx.subscribe_in(&list, window, |this, _, picked: &ModelPicked, _, cx| {
                             // As Tauri's selector: picking keeps it open, so the
                             // effort beneath can follow the new model.
-                            this.set_model(picked.0, picked.1.clone(), cx);
+                            this.set_model(picked.0.clone(), picked.1.clone(), cx);
                             if let Some(list) = this.models.clone() {
-                                let (kind, model) = (this.kind, this.model.clone());
+                                let (kind, model) = (this.kind.clone(), this.model.clone());
                                 list.update(cx, |list, cx| list.set_current(kind, model, cx));
                             }
                             cx.notify();
@@ -1186,10 +1196,10 @@ impl QuickComposer {
     }
     fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let supported = self.attachments_supported();
-        let name = model_display_name(
-            self.kind,
+        let name = model_display_name_for(
+            &self.kind,
             self.model.as_deref().unwrap_or(""),
-            &model_name(self.kind, self.model.as_deref()),
+            &model_name_for(&self.kind, self.model.as_deref()),
         );
         let can_submit = self.can_submit(cx);
         let draft = self.leading(cx) == Some(Command::Draft);
@@ -1198,7 +1208,7 @@ impl QuickComposer {
             && self.models.as_ref().is_some_and(|models| {
                 models
                     .read(cx)
-                    .catalog_model(self.kind, self.model.as_deref())
+                    .catalog_model(&self.kind, self.model.as_deref())
                     .is_some_and(|model| model.fast)
             });
         div()
@@ -1242,13 +1252,13 @@ impl QuickComposer {
                 .max_w(px(WIDTH * 0.4))
                 .px_2()
                 .py_1()
-                .child(provider_icon(self.kind.id(), 14.))
+                .child(provider_icon(&self.kind, 14.))
                 .child(div().truncate().child(name))
                 .when(fast, |d| d.child(crate::conversation::fast_bolt()))
                 .child(icon("chevron-down", 12.).text_color(content(0.4)))
                 .on_click(cx.listener(|this, _, window, cx| this.open(Picker::Model, window, cx))),
             )
-            .when(self.kind != Kind::Fx, |d| {
+            .when(self.kind != Kind::Fx.id(), |d| {
                 let permission = PERMISSIONS
                     .iter()
                     .find(|(mode, ..)| *mode == self.access)
@@ -1656,7 +1666,7 @@ impl QuickComposer {
             .models
             .as_ref()?
             .read(cx)
-            .catalog_model(self.kind, self.model.as_deref())?
+            .catalog_model(&self.kind, self.model.as_deref())?
             .clone();
         if model.efforts.is_empty() {
             return None;
@@ -1770,7 +1780,7 @@ impl QuickComposer {
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.effort =
-                                        crate::conversation::preferred_effort(this.kind.id(), cx);
+                                        crate::conversation::preferred_effort(&this.kind, cx);
                                     this.fast = false;
                                     cx.notify();
                                 })),
@@ -1780,7 +1790,7 @@ impl QuickComposer {
                     div()
                         .id("quick-effort")
                         .role(Role::Slider)
-                        .aria_label(if self.kind == Kind::Codex {
+                        .aria_label(if self.kind == Kind::Codex.id() {
                             "Reasoning"
                         } else {
                             "Effort"

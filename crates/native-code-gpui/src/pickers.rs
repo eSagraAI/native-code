@@ -72,12 +72,41 @@ pub(crate) fn cached_model_name(kind: Kind, id: Option<&str>) -> SharedString {
     id.and_then(|id| catalog::cached_name(kind, id).map(|name| model_display_name(kind, id, &name)))
         .unwrap_or_else(|| model_name(kind, id))
 }
+pub(crate) fn provider_label(provider: &str) -> SharedString {
+    native_code_core::engines::harness_label(provider).into()
+}
+/// Harness-id display name for a model id; `None`/`default` is the provider default.
+pub(crate) fn model_name_for(provider: &str, model: Option<&str>) -> SharedString {
+    if let Some(kind) = Kind::parse(provider) {
+        return model_name(kind, model);
+    }
+    match model {
+        None | Some("default") => provider_label(provider),
+        Some(id) => id.to_owned().into(),
+    }
+}
+pub(crate) fn model_display_name_for(provider: &str, id: &str, name: &str) -> SharedString {
+    if let Some(kind) = Kind::parse(provider) {
+        return model_display_name(kind, id, name);
+    }
+    if name.trim().is_empty() || contains_account_id(name) {
+        model_name_for(provider, Some(id))
+    } else {
+        name.to_owned().into()
+    }
+}
+pub(crate) fn cached_model_name_for(provider: &str, id: Option<&str>) -> SharedString {
+    if let Some(kind) = Kind::parse(provider) {
+        return cached_model_name(kind, id);
+    }
+    model_name_for(provider, id)
+}
 /// saveRecentModelChoice: the pick moves to the front of the six recents.
-pub(crate) fn remember_model(kind: Kind, model: Option<String>, cx: &mut gpui::App) {
+pub(crate) fn remember_model_for(provider: &str, model: Option<String>, cx: &mut gpui::App) {
     if cx.has_global::<crate::settings::Preferences>() {
         cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
             let choice = crate::settings::ModelChoice {
-                provider: kind.id().into(),
+                provider: provider.into(),
                 model,
             };
             prefs.recent_models.retain(|old| old != &choice);
@@ -122,7 +151,7 @@ mod model_label_tests {
         cx.update(|cx| {
             let list = cx.new(|cx| {
                 ModelList::new_for(
-                    Kind::Codex,
+                    "codex",
                     None,
                     "remote://env/home/code",
                     Default::default(),
@@ -132,12 +161,12 @@ mod model_label_tests {
             });
             list.update(cx, |list, cx| {
                 list.remote_providers = Some(vec![Kind::Claude]);
-                list.missing = vec![Kind::Codex];
-                list.tab = ModelTab::Harness(Kind::Claude);
+                list.missing = vec!["codex".into()];
+                list.tab = ModelTab::Harness("claude".into());
                 assert!(list.hidden.is_empty());
-                assert!(list.enabled(Kind::Claude));
-                assert!(!list.enabled(Kind::Codex));
-                assert!(!list.enabled(Kind::Cursor));
+                assert!(list.enabled("claude"));
+                assert!(!list.enabled("codex"));
+                assert!(!list.enabled("cursor"));
                 // Until its host catalog arrives, no local Claude aliases
                 // are advertised as available remote models.
                 let entries = list.entries(cx);
@@ -200,7 +229,7 @@ mod model_label_tests {
             cx.set_global(prefs);
             let list = cx.new(|cx| {
                 ModelList::new_for(
-                    Kind::Codex,
+                    "codex",
                     Some("gpt-saved".into()),
                     "/work",
                     Default::default(),
@@ -210,11 +239,11 @@ mod model_label_tests {
             });
             let favorites = list.read(cx).entries(cx);
             assert_eq!(favorites.len(), 2);
-            assert_eq!(favorites[0].kind, Kind::Codex);
+            assert_eq!(favorites[0].kind, "codex");
             assert!(favorites[0].enabled);
-            assert_eq!(favorites[1].kind, Kind::Claude);
+            assert_eq!(favorites[1].kind, "claude");
             assert!(!favorites[1].enabled);
-            list.update(cx, |list, _| list.tab = ModelTab::Harness(Kind::Codex));
+            list.update(cx, |list, _| list.tab = ModelTab::Harness("codex".into()));
             let rows = list.read(cx).entries(cx);
             assert_eq!(rows[1].id.as_deref(), Some("gpt-recent"));
             assert_eq!(rows[2].id.as_deref(), Some("gpt-saved"));
@@ -222,18 +251,18 @@ mod model_label_tests {
         });
     }
 
-    type Picks = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Option<String>)>>>;
+    type Picks = std::rc::Rc<std::cell::RefCell<Vec<(String, Option<String>)>>>;
 
-    /// A rendered picker over `project`, with `models` as `kind`'s live catalog.
+    /// A rendered picker over `project`, with `models` as `provider`'s live catalog.
     fn rendered_picker(
         cx: &mut gpui::TestAppContext,
-        kind: Kind,
+        provider: &str,
         project: &str,
         models: &[&str],
     ) -> (gpui::WindowHandle<ModelList>, Picks, Subscription) {
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| ModelList::new_for(kind, None, project, Default::default(), cx))
+                cx.new(|cx| ModelList::new_for(provider, None, project, Default::default(), cx))
             })
             .unwrap()
         });
@@ -242,7 +271,7 @@ mod model_label_tests {
         let events = window
             .update(cx, |list, _, cx| {
                 list.catalogs = vec![(
-                    kind,
+                    provider.to_owned(),
                     models
                         .iter()
                         .map(|id| Model {
@@ -259,10 +288,16 @@ mod model_label_tests {
                         })
                         .collect(),
                 )];
-                list.remote_providers = list.remote_project.is_some().then(|| vec![kind]);
+                list.remote_providers = list
+                    .remote_project
+                    .is_some()
+                    .then(|| Kind::parse(provider).map(|kind| vec![kind]))
+                    .flatten();
                 cx.notify();
                 cx.subscribe(&cx.entity(), move |_, _, picked: &ModelPicked, _| {
-                    output.borrow_mut().push((picked.0.id(), picked.1.clone()))
+                    output
+                        .borrow_mut()
+                        .push((picked.0.clone(), picked.1.clone()))
                 })
             })
             .unwrap();
@@ -295,10 +330,84 @@ mod model_label_tests {
     }
 
     #[gpui::test]
+    fn custom_engine_models_are_listed_favorited_and_picked_by_harness(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    ModelList::new_for(
+                        "custom:demo",
+                        Some("qwen".into()),
+                        "/work",
+                        Default::default(),
+                        cx,
+                    )
+                })
+            })
+            .unwrap()
+        });
+        let picks = Picks::default();
+        let output = picks.clone();
+        let events = window
+            .update(cx, |list, _, cx| {
+                list.tab = ModelTab::Harness("custom:demo".into());
+                list.catalogs = vec![(
+                    "custom:demo".into(),
+                    vec![Model {
+                        id: "qwen".into(),
+                        name: "Qwen".into(),
+                        alias_target: None,
+                        efforts: Vec::new(),
+                        default_effort: None,
+                        fast: false,
+                        thinking: false,
+                        default: true,
+                        tiers: Vec::new(),
+                        controls: Vec::new(),
+                    }],
+                )];
+                cx.notify();
+                cx.subscribe(&cx.entity(), move |_, _, picked: &ModelPicked, _| {
+                    output
+                        .borrow_mut()
+                        .push((picked.0.clone(), picked.1.clone()))
+                })
+            })
+            .unwrap();
+        let entries = window.read_with(cx, |list, cx| list.entries(cx)).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].kind, "custom:demo");
+        assert_eq!(entries[1].name.as_ref(), "Qwen");
+        window
+            .update(cx, |list, _, cx| {
+                let entry = list
+                    .entries(cx)
+                    .iter()
+                    .position(|e| e.id.as_deref() == Some("qwen"))
+                    .unwrap();
+                list.pick(entry, cx);
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(
+            *picks.borrow(),
+            vec![("custom:demo".to_owned(), Some("qwen".to_owned()))]
+        );
+        cx.update(|cx| {
+            assert_eq!(
+                cx.global::<crate::settings::Preferences>().recent_models[0].provider,
+                "custom:demo"
+            );
+        });
+        let _events = events;
+    }
+
+    #[gpui::test]
     fn star_toggles_a_favorite_without_picking_the_row(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
-        let (window, picks, _events) =
-            rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
+        let (window, picks, _events) = rendered_picker(cx, "codex", "/work", &["example-model"]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         // Default (0) and the catalog's model (1) both get a star.
         visual.refresh().unwrap();
@@ -314,7 +423,7 @@ mod model_label_tests {
         window
             .update(visual, |list, _, cx| {
                 assert_eq!(list.current, None);
-                assert!(list.favorite(Kind::Codex, Some("example-model"), cx));
+                assert!(list.favorite("codex", Some("example-model"), cx));
                 assert!(
                     !cx.global::<crate::settings::Preferences>()
                         .recent_models
@@ -326,7 +435,7 @@ mod model_label_tests {
                 let entries = list.entries(cx);
                 assert_eq!(entries.len(), 1);
                 assert_eq!(entries[0].id.as_deref(), Some("example-model"));
-                assert_eq!(entries[0].kind, Kind::Codex);
+                assert_eq!(entries[0].kind, "codex");
                 cx.notify();
             })
             .unwrap();
@@ -342,8 +451,7 @@ mod model_label_tests {
     #[gpui::test]
     fn picking_the_option_still_picks_and_leaves_favorites_alone(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
-        let (window, picks, _events) =
-            rendered_picker(cx, Kind::Codex, "/work", &["example-model"]);
+        let (window, picks, _events) = rendered_picker(cx, "codex", "/work", &["example-model"]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.refresh().unwrap();
         // The option sits left of its star, so aim at the row's left edge.
@@ -354,7 +462,7 @@ mod model_label_tests {
         );
         assert_eq!(
             *picks.borrow(),
-            vec![("codex", Some("example-model".to_owned()))]
+            vec![("codex".to_owned(), Some("example-model".to_owned()))]
         );
         visual.update(|_, cx| assert!(favorites(cx).is_empty()));
     }
@@ -375,7 +483,7 @@ mod model_label_tests {
             ..Default::default()
         };
         cx.update(|cx| cx.set_global(prefs));
-        let (window, _picks, _events) = rendered_picker(cx, Kind::Codex, "/work", &[]);
+        let (window, _picks, _events) = rendered_picker(cx, "codex", "/work", &[]);
         window
             .update(cx, |list, _, cx| {
                 list.tab = ModelTab::Favorites;
@@ -395,7 +503,7 @@ mod model_label_tests {
         const REMOTE: &str = "hermes:example-vendor:example-model";
         cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
         let (window, picks, _events) =
-            rendered_picker(cx, Kind::Hermes, "remote://env/home/code", &[REMOTE]);
+            rendered_picker(cx, "hermes", "remote://env/home/code", &[REMOTE]);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         // Default (0), then the host's model (1).
         click_star(visual, 1);
@@ -407,21 +515,24 @@ mod model_label_tests {
                 list.tab = ModelTab::Favorites;
                 let entries = list.entries(cx);
                 assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0].kind, Kind::Hermes);
+                assert_eq!(entries[0].kind, "hermes");
                 assert_eq!(entries[0].id.as_deref(), Some(REMOTE));
                 assert!(entries[0].enabled);
                 list.pick(0, cx);
                 cx.notify();
             })
             .unwrap();
-        assert_eq!(*picks.borrow(), vec![("hermes", Some(REMOTE.to_owned()))]);
+        assert_eq!(
+            *picks.borrow(),
+            vec![("hermes".to_owned(), Some(REMOTE.to_owned()))]
+        );
         // Toggling again from the Favorites row removes it.
         click_star(visual, 0);
         visual.update(|_, cx| assert!(favorites(cx).is_empty()));
         window
             .update(visual, |list, _, cx| {
                 assert!(list.entries(cx).is_empty());
-                assert!(!list.favorite(Kind::Hermes, Some(REMOTE), cx));
+                assert!(!list.favorite("hermes", Some(REMOTE), cx));
             })
             .unwrap();
     }
@@ -436,35 +547,37 @@ fn search_field<T: 'static>(
     cx.new(|cx| input::Input::field(label, placeholder, content(placeholder_alpha), cx))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum ModelTab {
     Favorites,
-    Harness(Kind),
+    Harness(String),
 }
 
 struct ModelEntry {
-    kind: Kind,
+    kind: String,
     id: Option<String>,
     name: SharedString,
     enabled: bool,
 }
 
-/// The model the next turn uses; `None` is the provider's default.
-pub(crate) struct ModelPicked(pub Kind, pub Option<String>);
+/// The model the next turn uses; `None` is the provider's default. The first
+/// field is any harness id, including a custom engine (`custom:<slug>`).
+pub(crate) struct ModelPicked(pub String, pub Option<String>);
 
 /// ModelFlyout: providers down a rail on the left, a search field over the
 /// selected provider's models on the right. Switching providers is available
 /// between turns.
 pub(crate) struct ModelList {
-    provider: Kind,
+    provider: String,
     remote_project: Option<String>,
     remote_providers: Option<Vec<Kind>>,
     current: Option<String>,
-    profiles: std::collections::HashMap<Kind, native_code_core::accounts::Profile>,
-    catalogs: Vec<(Kind, Vec<Model>)>,
-    errors: Vec<(Kind, String)>,
-    loading: Vec<Kind>,
-    missing: Vec<Kind>,
+    profiles: std::collections::HashMap<String, native_code_core::accounts::Profile>,
+    catalogs: Vec<(String, Vec<Model>)>,
+    errors: Vec<(String, String)>,
+    loading: Vec<String>,
+    missing: Vec<String>,
+    custom: Vec<native_code_core::engines::Engine>,
     switch_allowed: bool,
     hidden: Vec<String>,
     /// QuickModelSelector.tsx: providers as tabs above the search and list.
@@ -477,28 +590,35 @@ pub(crate) struct ModelList {
 impl EventEmitter<ModelPicked> for ModelList {}
 impl ModelList {
     pub(crate) fn new_for(
-        provider: Kind,
+        provider: impl Into<String>,
         current: Option<String>,
         project: &str,
         profile: native_code_core::accounts::Profile,
         cx: &mut Context<Self>,
     ) -> Self {
+        let provider = provider.into();
         let mut profiles = crate::accounts::get(cx)
             .map(|center| {
                 Kind::ALL
                     .into_iter()
-                    .map(|kind| (kind, center.read(cx).selected(kind, project)))
+                    .map(|kind| {
+                        (
+                            kind.id().to_owned(),
+                            center.read(cx).selected(kind, project),
+                        )
+                    })
                     .collect::<std::collections::HashMap<_, _>>()
             })
             .unwrap_or_default();
-        profiles.insert(provider, profile);
+        profiles.insert(provider.clone(), profile);
+        let custom = native_code_core::engines::list();
         let search = search_field("Search models", "Search models", 0.4, cx);
         let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
             this.highlighted = this.current_index(cx);
             cx.notify();
         });
         let mut list = Self {
-            provider,
+            provider: provider.clone(),
             remote_project: native_code_core::remote::parse_remote_path(project)
                 .map(|_| project.to_owned()),
             remote_providers: None,
@@ -508,6 +628,7 @@ impl ModelList {
             errors: Vec::new(),
             loading: Vec::new(),
             missing: Vec::new(),
+            custom,
             switch_allowed: true,
             hidden: Vec::new(),
             quick: false,
@@ -517,33 +638,33 @@ impl ModelList {
                 .map(|tab| {
                     if tab == "favorites" {
                         ModelTab::Favorites
+                    } else if native_code_core::engines::provider_known(tab) {
+                        ModelTab::Harness(tab.to_owned())
                     } else {
-                        ModelTab::Harness(Kind::parse(tab).unwrap_or(provider))
+                        ModelTab::Harness(provider.clone())
                     }
                 })
-                .unwrap_or(ModelTab::Harness(provider)),
+                .unwrap_or_else(|| ModelTab::Harness(provider.clone())),
             highlighted: 0,
             search,
             _changed: changed,
         };
         list.highlighted = list.current_index(cx);
         list.probe_installed(cx);
-        list.discover(
-            match list.tab {
-                ModelTab::Harness(kind) => kind,
-                ModelTab::Favorites => provider,
-            },
-            cx,
-        );
+        let initial = match &list.tab {
+            ModelTab::Harness(kind) => kind.clone(),
+            ModelTab::Favorites => list.provider.clone(),
+        };
+        list.discover(initial, cx);
         list
     }
     pub(crate) fn hide_providers(mut self, hidden: Vec<String>) -> Self {
         if self.remote_project.is_some() {
             return self;
         }
-        if let ModelTab::Harness(kind) = self.tab
-            && kind != self.provider
-            && hidden.iter().any(|id| id == kind.id())
+        if let ModelTab::Harness(kind) = &self.tab
+            && kind != &self.provider
+            && hidden.iter().any(|id| id == kind)
         {
             self.tab = ModelTab::Favorites;
         }
@@ -562,32 +683,32 @@ impl ModelList {
     /// Follow a pick made through this list, keeping it open.
     pub(crate) fn set_current(
         &mut self,
-        kind: Kind,
+        provider: impl Into<String>,
         model: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.provider = kind;
+        self.provider = provider.into();
         self.current = model;
         cx.notify();
     }
     /// The live catalog entry behind a choice, once discovery has run.
-    pub(crate) fn catalog_model(&self, kind: Kind, id: Option<&str>) -> Option<&Model> {
-        let models = &self.catalogs.iter().find(|(k, _)| *k == kind)?.1;
+    pub(crate) fn catalog_model(&self, provider: &str, id: Option<&str>) -> Option<&Model> {
+        let models = &self.catalogs.iter().find(|(k, _)| k == provider)?.1;
         match id {
             Some(id) => models.iter().find(|m| m.id == id),
             None => models.iter().find(|m| m.default).or(models.first()),
         }
     }
-    fn favorite(&self, kind: Kind, id: Option<&str>, cx: &gpui::App) -> bool {
+    fn favorite(&self, provider: &str, id: Option<&str>, cx: &gpui::App) -> bool {
         cx.try_global::<crate::settings::Preferences>()
             .is_some_and(|prefs| {
                 prefs
                     .favorite_models
                     .iter()
-                    .any(|c| c.provider == kind.id() && c.model.as_deref() == id)
+                    .any(|c| c.provider == provider && c.model.as_deref() == id)
             })
     }
-    fn toggle_favorite(&mut self, kind: Kind, id: Option<String>, cx: &mut Context<Self>) {
+    fn toggle_favorite(&mut self, provider: &str, id: Option<String>, cx: &mut Context<Self>) {
         if !cx.has_global::<crate::settings::Preferences>() {
             return;
         }
@@ -595,10 +716,10 @@ impl ModelList {
             let before = prefs.favorite_models.len();
             prefs
                 .favorite_models
-                .retain(|c| !(c.provider == kind.id() && c.model == id));
+                .retain(|c| !(c.provider == provider && c.model == id));
             if prefs.favorite_models.len() == before {
                 prefs.favorite_models.push(crate::settings::ModelChoice {
-                    provider: kind.id().into(),
+                    provider: provider.into(),
                     model: id,
                 });
             }
@@ -615,11 +736,21 @@ impl ModelList {
         if cfg!(test) || self.remote_project.is_some() {
             return;
         }
+        let custom = self.custom.clone();
         let work = cx.background_executor().spawn(async move {
-            Kind::ALL
+            let mut missing: Vec<String> = Kind::ALL
                 .into_iter()
                 .filter(|kind| native_code_core::provider::resolve(*kind).is_none())
-                .collect::<Vec<_>>()
+                .map(|kind| kind.id().to_owned())
+                .collect();
+            for engine in &custom {
+                if engine.kind == native_code_core::engines::EngineType::Acp
+                    && engine.resolve_binary().is_err()
+                {
+                    missing.push(engine.harness());
+                }
+            }
+            missing
         });
         cx.spawn(async move |this, cx| {
             let missing = work.await;
@@ -629,11 +760,11 @@ impl ModelList {
                         this.missing.push(kind);
                     }
                 }
-                if let ModelTab::Harness(selected) = this.tab
-                    && selected != this.provider
-                    && this.missing.contains(&selected)
+                if let ModelTab::Harness(selected) = &this.tab
+                    && selected != &this.provider
+                    && this.missing.contains(selected)
                 {
-                    this.tab = ModelTab::Harness(this.provider);
+                    this.tab = ModelTab::Harness(this.provider.clone());
                 }
                 if this.query(cx).is_empty() {
                     this.highlighted = this.current_index(cx);
@@ -643,12 +774,21 @@ impl ModelList {
         })
         .detach();
     }
-    fn discover(&mut self, kind: Kind, cx: &mut Context<Self>) {
+    fn discover(&mut self, kind: String, cx: &mut Context<Self>) {
         if cfg!(test) || self.loading.contains(&kind) {
             return;
         }
         if let Some(project) = self.remote_project.clone() {
-            self.loading = Kind::ALL.to_vec();
+            if Kind::parse(&kind).is_none() {
+                self.errors.clear();
+                self.errors.push((
+                    kind,
+                    "Custom engines are not available for remote projects.".into(),
+                ));
+                cx.notify();
+                return;
+            }
+            self.loading = Kind::ALL.iter().map(|kind| kind.id().to_owned()).collect();
             let work = cx
                 .background_executor()
                 .spawn(async move { catalog::remote_catalog(&project) });
@@ -661,21 +801,30 @@ impl ModelList {
                             this.missing = Kind::ALL
                                 .into_iter()
                                 .filter(|kind| !catalog.providers.contains(kind))
+                                .map(|kind| kind.id().to_owned())
                                 .collect();
                             this.remote_providers = Some(catalog.providers);
-                            this.catalogs = catalog.models.into_iter().collect();
-                            this.errors = catalog.errors.into_iter().collect();
-                            if let ModelTab::Harness(selected) = this.tab
-                                && this.missing.contains(&selected)
-                                && selected != this.provider
+                            this.catalogs = catalog
+                                .models
+                                .into_iter()
+                                .map(|(kind, models)| (kind.id().to_owned(), models))
+                                .collect();
+                            this.errors = catalog
+                                .errors
+                                .into_iter()
+                                .map(|(kind, error)| (kind.id().to_owned(), error))
+                                .collect();
+                            if let ModelTab::Harness(selected) = &this.tab
+                                && this.missing.contains(selected)
+                                && selected != &this.provider
                             {
-                                this.tab = ModelTab::Harness(this.provider);
+                                this.tab = ModelTab::Harness(this.provider.clone());
                             }
                         }
                         Err(error) => {
                             this.errors = Kind::ALL
                                 .into_iter()
-                                .map(|kind| (kind, error.clone()))
+                                .map(|kind| (kind.id().to_owned(), error.clone()))
                                 .collect();
                         }
                     }
@@ -686,32 +835,83 @@ impl ModelList {
             .detach();
             return;
         }
-        self.loading.push(kind);
-        self.errors.retain(|(k, _)| *k != kind);
+        self.loading.push(kind.clone());
+        self.errors.retain(|(k, _)| k != &kind);
+        if let Some(engine) = self
+            .custom
+            .iter()
+            .find(|engine| engine.harness() == kind)
+            .cloned()
+        {
+            let work = cx.background_executor().spawn(async move {
+                let result = catalog::models_for_engine(&engine);
+                let missing = engine.kind == native_code_core::engines::EngineType::Acp
+                    && engine.resolve_binary().is_err();
+                (result, missing)
+            });
+            cx.spawn(async move |this, cx| {
+                let (result, missing) = work.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.loading.retain(|k| k != &kind);
+                    match result {
+                        Ok(models) => {
+                            this.catalogs.retain(|(k, _)| k != &kind);
+                            this.catalogs.push((kind.clone(), models));
+                        }
+                        Err(error) => this.errors.push((kind.clone(), error)),
+                    }
+                    this.missing.retain(|k| k != &kind);
+                    if missing {
+                        this.missing.push(kind.clone());
+                    }
+                    if this.query(cx).is_empty() {
+                        this.highlighted = this.current_index(cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        let Some(builtin) = Kind::parse(&kind) else {
+            self.loading.retain(|k| k != &kind);
+            self.errors.push((
+                kind.clone(),
+                if native_code_core::engines::is_custom_harness(&kind) {
+                    format!(
+                        "Unknown custom engine {kind}. Add it in Settings → Providers → Custom engines."
+                    )
+                } else {
+                    "Unknown provider.".into()
+                },
+            ));
+            cx.notify();
+            return;
+        };
         let work = cx.background_executor().spawn({
             let profile = self.profiles.get(&kind).cloned().unwrap_or_default();
             async move {
-                let result = catalog::models_for(kind, &profile);
+                let result = catalog::models_for(builtin, &profile);
                 // Missing is a fact about the binary, not about the message it
                 // produced. Resolve on the worker so the UI never probes paths.
-                let missing = result.is_err() && provider::resolve(kind).is_none();
+                let missing = result.is_err() && provider::resolve(builtin).is_none();
                 (result, missing)
             }
         });
         cx.spawn(async move |this, cx| {
             let (result, missing) = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.loading.retain(|k| *k != kind);
+                this.loading.retain(|k| k != &kind);
                 match result {
                     Ok(models) => {
-                        this.catalogs.retain(|(k, _)| *k != kind);
-                        this.catalogs.push((kind, models));
+                        this.catalogs.retain(|(k, _)| k != &kind);
+                        this.catalogs.push((kind.clone(), models));
                     }
-                    Err(error) => this.errors.push((kind, error)),
+                    Err(error) => this.errors.push((kind.clone(), error)),
                 }
-                this.missing.retain(|k| *k != kind);
+                this.missing.retain(|k| k != &kind);
                 if missing {
-                    this.missing.push(kind);
+                    this.missing.push(kind.clone());
                 }
                 if this.query(cx).is_empty() {
                     this.highlighted = this.current_index(cx);
@@ -727,55 +927,77 @@ impl ModelList {
     fn query(&self, cx: &gpui::App) -> String {
         self.search.read(cx).content.to_lowercase()
     }
+    fn provider_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Kind::ALL
+            .into_iter()
+            .map(|kind| kind.id().to_owned())
+            .chain(
+                self.custom
+                    .iter()
+                    .map(native_code_core::engines::Engine::harness),
+            )
+            .collect();
+        if native_code_core::engines::provider_known(&self.provider)
+            && !ids.iter().any(|id| id == &self.provider)
+        {
+            ids.push(self.provider.clone());
+        }
+        ids
+    }
     fn entries(&self, cx: &gpui::App) -> Vec<ModelEntry> {
-        let ModelTab::Harness(kind) = self.tab else {
+        let ModelTab::Harness(kind) = &self.tab else {
             let query = self.query(cx);
             return cx
                 .try_global::<crate::settings::Preferences>()
                 .into_iter()
                 .flat_map(|prefs| &prefs.favorite_models)
                 .filter_map(|choice| {
-                    let kind = Kind::parse(&choice.provider)?;
-                    if kind != self.provider && self.hidden.iter().any(|id| id == kind.id()) {
+                    let provider = choice.provider.as_str();
+                    if !native_code_core::engines::provider_known(provider) {
                         return None;
                     }
-                    let name = self.saved_model_name(kind, choice.model.as_deref());
-                    let name: SharedString = format!("{} · {}", kind.label(), name).into();
+                    if provider != self.provider && self.hidden.iter().any(|id| id == provider) {
+                        return None;
+                    }
+                    let name = self.saved_model_name(provider, choice.model.as_deref());
+                    let name: SharedString =
+                        format!("{} · {}", provider_label(provider), name).into();
                     if !query.is_empty() && !name.to_lowercase().contains(&query) {
                         return None;
                     }
                     Some(ModelEntry {
-                        kind,
+                        kind: provider.to_owned(),
                         id: choice.model.clone(),
                         name,
-                        enabled: self.enabled(kind),
+                        enabled: self.enabled(provider),
                     })
                 })
                 .collect();
         };
-        let enabled = self.enabled(kind);
+        let kind = kind.clone();
+        let enabled = self.enabled(&kind);
         let mut entries = vec![ModelEntry {
-            kind,
+            kind: kind.clone(),
             id: None,
             name: "Default".into(),
             enabled,
         }];
         if let Some(prefs) = cx.try_global::<crate::settings::Preferences>() {
             for choice in &prefs.recent_models {
-                if choice.provider == kind.id()
+                if choice.provider == kind
                     && choice.model.is_some()
                     && !entries.iter().any(|entry| entry.id == choice.model)
                 {
                     entries.push(ModelEntry {
-                        kind,
+                        kind: kind.clone(),
                         id: choice.model.clone(),
-                        name: self.saved_model_name(kind, choice.model.as_deref()),
+                        name: self.saved_model_name(&kind, choice.model.as_deref()),
                         enabled,
                     });
                 }
             }
         }
-        if let Some((_, catalog)) = self.catalogs.iter().find(|(k, _)| *k == kind) {
+        if let Some((_, catalog)) = self.catalogs.iter().find(|(k, _)| k == &kind) {
             let additional: Vec<_> = catalog
                 .iter()
                 .filter(|model| {
@@ -785,20 +1007,20 @@ impl ModelList {
                             .any(|entry| entry.id.as_deref() == Some(model.id.as_str()))
                 })
                 .map(|model| ModelEntry {
-                    kind,
+                    kind: kind.clone(),
                     id: Some(model.id.clone()),
-                    name: model_display_name(kind, &model.id, &model.name),
+                    name: model_display_name_for(&kind, &model.id, &model.name),
                     enabled,
                 })
                 .collect();
             entries.extend(additional);
-        } else if kind == Kind::Claude && self.remote_project.is_none() {
+        } else if kind == Kind::Claude.id() && self.remote_project.is_none() {
             // Stable CLI aliases remain usable while discovery is loading.
             let additional: Vec<_> = [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")]
                 .into_iter()
                 .filter(|(id, _)| !entries.iter().any(|entry| entry.id.as_deref() == Some(*id)))
                 .map(|(id, name)| ModelEntry {
-                    kind,
+                    kind: kind.clone(),
                     id: Some(id.into()),
                     name: name.into(),
                     enabled,
@@ -812,39 +1034,41 @@ impl ModelList {
             && !entries.iter().any(|e| e.id.as_ref() == Some(id))
         {
             entries.push(ModelEntry {
-                kind,
+                kind: kind.clone(),
                 id: Some(id.clone()),
-                name: model_name(kind, Some(id)),
+                name: model_name_for(&kind, Some(id)),
                 enabled,
             });
         }
         let query = self.query(cx);
+        let label = provider_label(&kind);
         entries
             .into_iter()
             .filter(|e| {
                 query.is_empty()
-                    || format!("{} {}", e.name, kind.label())
+                    || format!("{} {}", e.name, label)
                         .to_lowercase()
                         .contains(&query)
             })
             .collect()
     }
-    fn enabled(&self, kind: Kind) -> bool {
-        (kind == self.provider || self.switch_allowed)
-            && !self.missing.contains(&kind)
+    fn enabled(&self, provider: &str) -> bool {
+        (provider == self.provider || self.switch_allowed)
+            && !self.missing.iter().any(|id| id == provider)
             && (self.remote_project.is_none()
-                || self
-                    .remote_providers
-                    .as_ref()
-                    .is_some_and(|providers| providers.contains(&kind)))
+                || Kind::parse(provider).is_some_and(|kind| {
+                    self.remote_providers
+                        .as_ref()
+                        .is_some_and(|providers| providers.contains(&kind))
+                }))
     }
-    fn saved_model_name(&self, kind: Kind, id: Option<&str>) -> SharedString {
+    fn saved_model_name(&self, provider: &str, id: Option<&str>) -> SharedString {
         self.catalogs
             .iter()
-            .find(|(provider, _)| *provider == kind)
+            .find(|(candidate, _)| candidate == provider)
             .and_then(|(_, models)| models.iter().find(|model| Some(model.id.as_str()) == id))
-            .map(|model| model_display_name(kind, &model.id, &model.name))
-            .unwrap_or_else(|| model_name(kind, id))
+            .map(|model| model_display_name_for(provider, &model.id, &model.name))
+            .unwrap_or_else(|| model_name_for(provider, id))
     }
     fn current_index(&self, cx: &gpui::App) -> usize {
         self.entries(cx)
@@ -856,21 +1080,18 @@ impl ModelList {
         if self.tab == tab {
             return;
         }
-        self.tab = tab;
+        self.tab = tab.clone();
         if cx.has_global::<crate::settings::Preferences>() {
             cx.update_global::<crate::settings::Preferences, _>(|prefs, _| {
-                prefs.model_picker_tab = Some(
-                    match tab {
-                        ModelTab::Favorites => "favorites",
-                        ModelTab::Harness(kind) => kind.id(),
-                    }
-                    .into(),
-                );
+                prefs.model_picker_tab = Some(match &tab {
+                    ModelTab::Favorites => "favorites".to_owned(),
+                    ModelTab::Harness(kind) => kind.clone(),
+                });
             });
         }
         if let ModelTab::Harness(kind) = tab
-            && !self.catalogs.iter().any(|(k, _)| *k == kind)
-            && !self.errors.iter().any(|(k, _)| *k == kind)
+            && !self.catalogs.iter().any(|(k, _)| k == &kind)
+            && !self.errors.iter().any(|(k, _)| k == &kind)
         {
             self.discover(kind, cx);
         }
@@ -893,31 +1114,31 @@ impl ModelList {
         if let Some(entry) = self.entries(cx).into_iter().nth(ix)
             && entry.enabled
         {
-            remember_model(entry.kind, entry.id.clone(), cx);
+            remember_model_for(&entry.kind, entry.id.clone(), cx);
             cx.emit(ModelPicked(entry.kind, entry.id));
         }
     }
     fn tab(&self, tab: ModelTab, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.tab == tab;
-        let (id, label): (&'static str, SharedString) = match tab {
-            ModelTab::Favorites => ("model-tab-favorites", "Favorites".into()),
+        let hover_tab = tab.clone();
+        let click_tab = tab.clone();
+        let (id, label): (SharedString, SharedString) = match &tab {
+            ModelTab::Favorites => ("model-tab-favorites".into(), "Favorites".into()),
             ModelTab::Harness(kind) => (
-                if kind == Kind::Claude {
-                    "model-tab-claude"
-                } else if kind == Kind::Codex {
-                    "model-tab-codex"
-                } else {
-                    kind.id()
+                match kind.as_str() {
+                    "claude" => "model-tab-claude".into(),
+                    "codex" => "model-tab-codex".into(),
+                    other => other.to_owned().into(),
                 },
-                kind.label().into(),
+                provider_label(kind),
             ),
         };
         div()
-            .id(id)
+            .id(id.clone())
             .role(Role::Tab)
             .aria_label(label)
             .aria_selected(selected)
-            .group(id)
+            .group(id.clone())
             .cursor_pointer()
             .flex_shrink_0()
             .size(px(32.))
@@ -927,20 +1148,22 @@ impl ModelList {
             .justify_center()
             .when(selected, |d| d.bg(content(0.12)))
             .when(!selected, |d| d.hover(|s| s.bg(content(0.08))))
-            .child(match tab {
+            .child(match &tab {
                 ModelTab::Favorites => icon(if selected { "star-filled" } else { "star" }, 16.)
                     .text_color(content(if selected { 1. } else { 0.45 }))
                     .group_hover(id, |s| s.text_color(content(1.)))
                     .into_any_element(),
-                ModelTab::Harness(kind) => provider_icon(kind.id(), 16.).into_any_element(),
+                ModelTab::Harness(kind) => provider_icon(kind, 16.).into_any_element(),
             })
             // Hovering an unselected provider selects it, as in the rail.
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 if *hovered && !this.quick {
-                    this.select_tab(tab, window, cx);
+                    this.select_tab(hover_tab.clone(), window, cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_tab(tab, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_tab(click_tab.clone(), window, cx)
+            }))
             .into_any()
     }
 }
@@ -950,21 +1173,25 @@ impl Render for ModelList {
             return self.render_quick(cx);
         }
         let entries = self.entries(cx);
-        let kind = match self.tab {
-            ModelTab::Harness(kind) => Some(kind),
+        let kind = match &self.tab {
+            ModelTab::Harness(kind) => Some(kind.clone()),
             _ => None,
         };
-        let loading = kind.is_some_and(|kind| self.loading.contains(&kind));
-        let error = kind.and_then(|kind| {
+        let loading = kind
+            .as_ref()
+            .is_some_and(|kind| self.loading.contains(kind));
+        let error = kind.as_ref().and_then(|kind| {
             self.errors
                 .iter()
-                .find(|(k, _)| *k == kind)
+                .find(|(k, _)| k == kind)
                 .map(|(_, error)| error.clone())
         });
-        let empty = match (self.tab, self.query(cx).is_empty()) {
-            (ModelTab::Favorites, true) if entries.is_empty() => Some("No favorite models"),
-            _ if entries.is_empty() => Some("No matching models"),
-            _ => None,
+        let empty = if matches!(self.tab, ModelTab::Favorites) && self.query(cx).is_empty() {
+            (entries.is_empty()).then_some("No favorite models")
+        } else if entries.is_empty() {
+            Some("No matching models")
+        } else {
+            None
         };
         let rows: Vec<AnyElement> = entries
             .into_iter()
@@ -972,8 +1199,8 @@ impl Render for ModelList {
             .map(|(ix, entry)| {
                 let highlighted = self.highlighted == ix && entry.enabled;
                 let current = entry.kind == self.provider && entry.id == self.current;
-                let starred = self.favorite(entry.kind, entry.id.as_deref(), cx);
-                let (star_kind, star_id) = (entry.kind, entry.id.clone());
+                let starred = self.favorite(&entry.kind, entry.id.as_deref(), cx);
+                let (star_kind, star_id) = (entry.kind.clone(), entry.id.clone());
                 let row_group: SharedString = format!("model-row-{ix}").into();
                 div()
                     .id(("model-row", ix))
@@ -1047,7 +1274,7 @@ impl Render for ModelList {
                                     .text_color(content(if starred { 0.6 } else { 0.35 })),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_favorite(star_kind, star_id.clone(), cx)
+                                this.toggle_favorite(&star_kind, star_id.clone(), cx)
                             })),
                     )
                     .when(current, |d| {
@@ -1099,24 +1326,30 @@ impl Render for ModelList {
                     .border_r_1()
                     .border_color(content(0.07))
                     .child(self.tab(ModelTab::Favorites, cx))
-                    .children(
-                        Kind::ALL
+                    .children({
+                        let provider_tabs: Vec<String> = self
+                            .provider_ids()
                             .into_iter()
-                            .filter(|kind| {
+                            .filter(|id| {
                                 if self.remote_project.is_some() {
-                                    *kind == self.provider
-                                        || self
-                                            .remote_providers
-                                            .as_ref()
-                                            .is_some_and(|providers| providers.contains(kind))
+                                    Kind::parse(id).is_some_and(|kind| {
+                                        *id == self.provider
+                                            || self
+                                                .remote_providers
+                                                .as_ref()
+                                                .is_some_and(|providers| providers.contains(&kind))
+                                    })
                                 } else {
-                                    *kind == self.provider
-                                        || (!self.hidden.iter().any(|id| id == kind.id())
-                                            && !self.missing.contains(kind))
+                                    *id == self.provider
+                                        || (!self.hidden.iter().any(|hidden| hidden == id)
+                                            && !self.missing.iter().any(|missing| missing == id))
                                 }
                             })
-                            .map(|kind| self.tab(ModelTab::Harness(kind), cx)),
-                    ),
+                            .collect();
+                        provider_tabs
+                            .into_iter()
+                            .map(|kind| self.tab(ModelTab::Harness(kind), cx))
+                    }),
             )
             .child(
                 div()
@@ -1187,7 +1420,7 @@ impl Render for ModelList {
                                                 .py_2()
                                                 .child("Retry")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(kind) = kind {
+                                                    if let Some(kind) = kind.clone() {
                                                         this.discover(kind, cx);
                                                         cx.notify();
                                                     }
@@ -1203,11 +1436,13 @@ impl Render for ModelList {
 impl ModelList {
     fn render_quick(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.entries(cx);
-        let kind = match self.tab {
-            ModelTab::Harness(kind) => Some(kind),
+        let kind = match &self.tab {
+            ModelTab::Harness(kind) => Some(kind.clone()),
             _ => None,
         };
-        let loading = kind.is_some_and(|kind| self.loading.contains(&kind));
+        let loading = kind
+            .as_ref()
+            .is_some_and(|kind| self.loading.contains(kind));
         let query = !self.query(cx).is_empty();
         let empty = entries.is_empty().then(|| {
             if query {
@@ -1227,8 +1462,8 @@ impl ModelList {
             .map(|(ix, entry)| {
                 let highlighted = self.highlighted == ix;
                 let current = entry.kind == self.provider && entry.id == self.current;
-                let starred = self.favorite(entry.kind, entry.id.as_deref(), cx);
-                let (star_kind, star_id) = (entry.kind, entry.id.clone());
+                let starred = self.favorite(&entry.kind, entry.id.as_deref(), cx);
+                let (star_kind, star_id) = (entry.kind.clone(), entry.id.clone());
                 div()
                     .id(("quick-model", ix))
                     .group("quick-model-row")
@@ -1262,7 +1497,7 @@ impl ModelList {
                             .text_color(content(1.))
                             .when(!entry.enabled, |d| d.opacity(0.35))
                             .when(entry.enabled, |d| d.cursor_pointer())
-                            .when(favorites, |d| d.child(provider_icon(entry.kind.id(), 14.)))
+                            .when(favorites, |d| d.child(provider_icon(&entry.kind, 14.)))
                             .child(div().min_w_0().truncate().child(entry.name.clone()))
                             .when(current, |d| {
                                 d.child(icon("check-2", 14.).ml_auto().text_color(accent_color()))
@@ -1287,7 +1522,7 @@ impl ModelList {
                                     .group_hover("quick-model-star", |s| s.text_color(content(1.))),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_favorite(star_kind, star_id.clone(), cx)
+                                this.toggle_favorite(&star_kind, star_id.clone(), cx)
                             })),
                     )
                     .into_any_element()
@@ -1295,12 +1530,12 @@ impl ModelList {
             .collect();
         let tabs: Vec<ModelTab> = std::iter::once(ModelTab::Favorites)
             .chain(
-                Kind::ALL
+                self.provider_ids()
                     .into_iter()
-                    .filter(|kind| {
-                        *kind == self.provider
-                            || (!self.hidden.iter().any(|id| id == kind.id())
-                                && !self.missing.contains(kind))
+                    .filter(|id| {
+                        *id == self.provider
+                            || (!self.hidden.iter().any(|hidden| hidden == id)
+                                && !self.missing.iter().any(|missing| missing == id))
                     })
                     .map(ModelTab::Harness),
             )
@@ -1339,13 +1574,13 @@ impl ModelList {
                     .border_color(content(0.08))
                     .children(tabs.into_iter().map(|tab| {
                         let selected = self.tab == tab;
-                        let id: SharedString = match tab {
+                        let id: SharedString = match &tab {
                             ModelTab::Favorites => "quick-tab-favorites".into(),
-                            ModelTab::Harness(kind) => format!("quick-tab-{}", kind.id()).into(),
+                            ModelTab::Harness(kind) => format!("quick-tab-{kind}").into(),
                         };
-                        let label = match tab {
-                            ModelTab::Favorites => "Favorites",
-                            ModelTab::Harness(kind) => kind.label(),
+                        let label = match &tab {
+                            ModelTab::Favorites => "Favorites".into(),
+                            ModelTab::Harness(kind) => provider_label(kind),
                         };
                         div()
                             .id(id.clone())
@@ -1365,18 +1600,18 @@ impl ModelList {
                             .when(!selected, |d| {
                                 d.opacity(0.4).hover(|s| s.opacity(1.).bg(content(0.06)))
                             })
-                            .child(match tab {
+                            .child(match &tab {
                                 ModelTab::Favorites => {
                                     icon(if selected { "star-filled" } else { "star" }, 16.)
                                         .text_color(content(1.))
                                         .into_any_element()
                                 }
                                 ModelTab::Harness(kind) => {
-                                    provider_icon(kind.id(), 16.).into_any_element()
+                                    provider_icon(kind, 16.).into_any_element()
                                 }
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_tab(tab, window, cx)
+                                this.select_tab(tab.clone(), window, cx)
                             }))
                     })),
             )
