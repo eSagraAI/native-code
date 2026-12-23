@@ -1,3 +1,128 @@
+# MCP en Native Code: capa de control y servidor externo
+
+Este documento cubre dos piezas distintas:
+
+1. **La capa de control MCP propia de Native Code** (`mcp_registry.rs` +
+   `control.rs`), que registra servidores en datos de la app y los inyecta de
+   forma efímera en cada turno de cualquier harness (Claude, Codex, ACP, Pi,
+   omp, OpenCode), sin escribir en las configs de las CLIs.
+2. **El servidor MCP externo** (`native-code mcp serve`), que expone hilos y
+   Bots de la app a clientes externos.
+
+## Capa de control MCP (registro Native Code)
+
+### Registro y modelo
+
+- **Fuente de verdad**: `<datos>/mcp-servers.json` (versionado,
+  `format: "native-code-mcp-registry"`, `version: 1`, `enabled` global). No se
+  escribe en `.cursor/mcp.json`, configs de Claude/Codex ni similares.
+- **Servidor** (`McpServerDef`): `name` (slug `[a-z0-9][a-z0-9_-]*`, 1–64;
+  prefijo `native_code_` reservado para los bridges internos), `enabled`,
+  `description` opcional, `timeoutMs` opcional (1–600 s, por defecto 30 s) y
+  transporte:
+  - `stdio`: `command`, `args`, `env`, `cwd` opcional.
+  - `http` (Streamable HTTP): `url` http/https sin credenciales en la URL,
+    `headers` opcionales.
+- **Secretos**: los valores de `env`/`headers` son referencias
+  `vault:<id o nombre único>` (también inline, p. ej. `Bearer vault:token`).
+  La validación **rechaza secretos literales** en claves sensibles
+  (`Authorization`, `*token*`, `*key*`, `*secret*`, `*password*`, `cookie`).
+  El valor se resuelve solo en ejecución contra `VaultService::peek`; nunca se
+  guarda en claro en el JSON, la UI, los logs ni los prompts. La UI solo
+  muestra las claves y las referencias, nunca los valores.
+- **Validación estricta** de nombres, JSON, comando/URL, args/env/headers
+  acotados, sin caracteres de control y sin duplicados.
+- **CRUD y test** vía `app` access (Bots y Operator; CLI
+  `native-code app ACTION --json JSON`):
+  - `mcp.list {}` → `{enabled, servers:[metadatos sin valores], discovered:[...]}`.
+  - `mcp.add {name, server, enabled?}` / `mcp.update {name, server, enabled?}`.
+  - `mcp.remove {name}`.
+  - `mcp.test {name}` → handshake real MCP.
+  - `mcp.import {provider?, name?}` → importa configs de CLIs al registro.
+- **Test/health real** en segundo plano (`mcp_registry::test_server`):
+  handshake `initialize` + `notifications/initialized` + `tools/list` por
+  stdio (proceso hijo con timeout, kill al terminar) o HTTP (JSON o SSE,
+  cabecera `Mcp-Session-Id`), con timeout, latencia, nº de tools y error
+  legible; el resultado se cachea en memoria por huella del servidor y se
+  invalida al guardar el registro.
+- **Importación desde CLIs** (`mcp::discover_raw` + `mcp_registry::from_raw`):
+  lee Claude (`.claude.json`, `.mcp.json`), Codex (`config.toml`),
+  Cursor, Claude Desktop, OpenCode, Pi y omp. Cada servidor descubierto se
+  muestra en Settings con su origen (`CLI: Claude/Codex/…`) y puede importarse.
+  Si una config trae un secreto literal, la importación lo mueve al Vault y
+  guarda `vault:<id>`; si el Vault no está disponible, ese servidor se omite
+  con un motivo legible (nunca se escribe el secreto en claro). Los valores con
+  interpolación de entorno de la CLI (`${VAR}`, `{env:VAR}`) se omiten con
+  aviso para añadirlos manualmente con referencia al Vault.
+
+### Inyección efímera por turno
+
+En cada turno (hilos normales y chats/subsessions de Bots pasan por
+`runtime::run_turn`), `control::prepare_turn` compone:
+
+- registro Native Code habilitado (si el toggle global está activo),
+- los bridges internos `native_code_*` como hasta ahora (se añaden por el
+  camino existente de cada harness),
+- los servidores propios preexistentes de la CLI, deduplicados por nombre con
+  precedencia determinista **Native Code primero**: si choca con un servidor
+  del registro/bridge se omite el de la CLI y la colisión se muestra en
+  Settings → MCP («Discovered in CLIs») y en `mcp.list`.
+
+`TurnControl` viaja en `Settings.control` con `#[serde(skip)]` (nunca se
+persiste ni entra en transcripts). Los valores resueltos se pasan al proceso
+hijo como variables de entorno efímeras y los payloads usan referencias
+(`${VAR}` / `{env:VAR}`), de modo que los secretos no aparecen en `argv` ni en
+ficheros de configuración. Los turnos `text_only` no reciben tools ni control.
+
+| Harness | Mecanismo MCP por turno | Colisión con config propia de la CLI |
+| --- | --- | --- |
+| Claude | `--strict-mcp-config` + `--mcp-config` con bridges + registro + servidores Claude no colisionantes | **Native Code gana**: el servidor CLI homónimo se omite del merge estricto |
+| Codex | `-c mcp_servers.<name>.command/args/env_vars/cwd` y para HTTP `url` + `env_http_headers` | **Native Code gana**: `-c` sobrescribe el mismo nombre de `config.toml` |
+| ACP (Cursor, Grok, Mistral Vibe, etc.) | `mcpServers` en `session/new`, `session/load`, `session/resume` | El servidor Native Code se inyecta en la sesión; si el agente lee además su propio archivo con el mismo nombre, su configuración puede prevalecer (se avisa en Settings) |
+| OpenCode | `OPENCODE_CONFIG_CONTENT` inline (`mcp.servers` en v2, `mcp` en v1); con control activo cada hilo usa su propio `serve` (no el servicio compartido) | **Native Code gana**: el config inline tiene la máxima precedencia y reemplaza el objeto del mismo nombre |
+| Pi | Extensión temporal `-e <datos>/control/mcp/pi-<hash>/native-code-mcp.js` que llama `pi.registerMcpServer(name, config)` | `mcp.json` de Pi tiene prioridad sobre la extensión si coincide el nombre; Settings lo marca como colisión |
+| omp | Plugin temporal `--plugin-dir <datos>/control/mcp/omp-<hash>/` con `package.json` + `.mcp.json` (`${VAR}`) | El `.omp/mcp.json` del proyecto o `~/.omp/agent/mcp.json` tiene prioridad si coincide el nombre; Settings lo marca como colisión |
+
+Los bridges internos (`native_code_visual`, `native_code_app`,
+`native_code_interact`, `native_code_browser`, `native_code_computer`,
+`native_code_sandbox`, `native_code_vault`, `native_code_email`,
+`native_code_connectors`) y los servidores directos de Connectors siguen
+funcionando igual; el registro se añade encima sin romperlos. Claude sigue
+recibiendo `--strict-mcp-config --mcp-config {"mcpServers":{}}` en `text_only`.
+
+### Settings → MCP
+
+Rediseñado en el tema monocromo y sin listas pesadas:
+
+- **Registry**: toggle global `MCP tools` y una fila compacta por servidor con
+  nombre, descripción, transporte (`stdio`/`http`), origen `Native Code`,
+  estado Enabled/Disabled, referencias al Vault, salud cacheada o last test
+  (`OK · N tools · latencia` / error), y acciones **Test**, **Enable/Disable**,
+  **Edit**, **Remove**.
+- **Formulario de alta/edición** (`Add server`): nombre, descripción,
+  transporte (stdio/http), comando/args/env/cwd o URL/headers, toggle Enabled y
+  ayuda con ejemplos Docker (`searxng`, `crawl4ai`) y `host.docker.internal`.
+- **Discovered in CLIs**: sección compacta con los servidores descubiertos en
+  configs de CLIs, su origen y botones **Import** / **Import all**; los que
+  chocan con el registro se marcan como colisión. Nada de overrides por Bot ni
+  por hilo.
+
+### Pruebas
+
+- `crates/native-code-core/src/control.rs` (tests): payloads por harness con
+  referencias de entorno y sin secretos en argv/config, colisiones, catálogo,
+  staging content-addressed, `prepare_turn` con refs de Vault rotas.
+- `crates/native-code-core/src/mcp_registry.rs` (tests): validación estricta,
+  round-trip, rechazo de secretos literales, import desde configs crudas, CRUD
+  `mcp.*`, **handshake real stdio** (servidor MCP de prueba implementado por el
+  propio binario de test) y **HTTP local** (initialize/tools/list, sesión SSE).
+- `crates/native-code-core/src/provider.rs`, `provider/acp.rs`,
+  `provider/pi.rs` (tests): args/payload de Claude, Codex, ACP, Pi y omp con
+  servidores del registro y colisión con la CLI; `opencode` cubierto por los
+  payloads v1/v2 en `control.rs` y el test de `shared_service`.
+
+---
+
 # Servidor MCP externo de Native Code
 
 Native Code exposes a real [Model Context Protocol](https://modelcontextprotocol.io)

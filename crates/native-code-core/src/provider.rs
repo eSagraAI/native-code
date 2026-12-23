@@ -633,6 +633,22 @@ impl Protocol {
                             )
                             .into();
                         }
+                        if let Some(control) = self
+                            .request
+                            .settings
+                            .control
+                            .as_ref()
+                            .filter(|_| !self.request.settings.text_only)
+                        {
+                            if !control.instructions.trim().is_empty() {
+                                params["developerInstructions"] = format!(
+                                    "{}\n\n{}",
+                                    params["developerInstructions"].as_str().unwrap_or_default(),
+                                    control.instructions
+                                )
+                                .into();
+                            }
+                        }
                         if self.request.settings.text_only {
                             params["ephemeral"] = true.into();
                             params["developerInstructions"] = "Answer the supplied text request directly. Do not call tools or inspect the workspace.".into();
@@ -1504,6 +1520,14 @@ fn launch_command(
                 request.settings.mono.as_ref(),
                 &request.settings.environment,
             );
+            if let Some(control) = request
+                .settings
+                .control
+                .as_ref()
+                .filter(|_| !request.settings.text_only)
+            {
+                crate::control::configure_codex(&mut command, &control.mcp);
+            }
             if let Some(mono) = &request.settings.mono {
                 if let Some(home) =
                     crate::mono::codex_home(&mono.root, &request.settings.account.id)?
@@ -1646,10 +1670,43 @@ fn launch_command(
             allowed.extend(crate::connectors_bridge::claude_allowed_tools(
                 &settings.environment,
             ));
+            let control_active = !settings.text_only
+                && settings.control.as_ref().is_some_and(|control| {
+                    !control.mcp.is_empty()
+                        || !control.skills.is_empty()
+                        || !control.instructions.trim().is_empty()
+                });
+            if control_active {
+                let control = settings.control.as_ref().unwrap();
+                for server in &control.mcp {
+                    if servers.contains_key(&server.name) {
+                        continue;
+                    }
+                    let bindings = crate::control::apply_bindings(&mut command, server);
+                    servers.insert(
+                        server.name.clone(),
+                        crate::control::claude_server(server, &bindings),
+                    );
+                }
+                // Claude's own configs are replaced by --strict-mcp-config;
+                // merge its pre-existing servers (Native Code wins by name).
+                for raw in crate::mcp::discover_raw(&request.cwd.to_string_lossy()) {
+                    if raw.provider != "claude" || !raw.enabled {
+                        continue;
+                    }
+                    servers.entry(raw.name).or_insert(raw.config);
+                }
+                if !control.instructions.trim().is_empty() {
+                    system.push(control.instructions.clone());
+                }
+            }
             if !system.is_empty() {
                 command.args(["--append-system-prompt", &system.join("\n\n")]);
             }
-            if !servers.is_empty() {
+            if control_active {
+                command.arg("--strict-mcp-config");
+                command.args(["--mcp-config", &json!({"mcpServers":servers}).to_string()]);
+            } else if !servers.is_empty() {
                 command.args(["--mcp-config", &json!({"mcpServers":servers}).to_string()]);
             }
             if !allowed.is_empty() {
@@ -2112,6 +2169,186 @@ mod tests {
             settings: Default::default(),
         })
     }
+    fn control_server(name: &str) -> crate::control::ControlMcpServer {
+        crate::control::ControlMcpServer {
+            name: name.into(),
+            description: Some("Local test server".into()),
+            transport: crate::mcp_registry::ResolvedTransport::Stdio {
+                command: "docker".into(),
+                args: vec!["run".into(), "--rm".into()],
+                env: vec![("API_TOKEN".into(), "secret-value".into())],
+                cwd: None,
+            },
+            timeout_ms: 30_000,
+        }
+    }
+
+    fn control_payload() -> crate::control::TurnControl {
+        crate::control::TurnControl {
+            mcp: vec![control_server("crawl4ai"), {
+                crate::control::ControlMcpServer {
+                    name: "searxng".into(),
+                    description: None,
+                    transport: crate::mcp_registry::ResolvedTransport::Http {
+                        url: "http://127.0.0.1:8080/mcp".into(),
+                        headers: vec![("Authorization".into(), "Bearer secret-value".into())],
+                    },
+                    timeout_ms: 30_000,
+                }
+            }],
+            skills: Vec::new(),
+            instructions: "<native_code_control>Native rules and catalog</native_code_control>"
+                .into(),
+            warnings: Vec::new(),
+            data_dir: None,
+        }
+    }
+
+    #[test]
+    fn control_layer_injects_claude_registry_servers_dedupes_cli_and_keeps_strict() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        std::fs::write(
+            dir.path().join(".mcp.json"),
+            r#"{"mcpServers":{"crawl4ai":{"command":"cli-collision"},"cli-only":{"command":"cli-server"}}}"#,
+        )
+        .unwrap();
+        let request = Request {
+            kind: Kind::Claude,
+            binary: "claude".into(),
+            cwd: dir.path().into(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                control: Some(control_payload()),
+                ..Default::default()
+            },
+        };
+        let command = launch_command(&request, false, false, None).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
+        let pos = args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .expect("--mcp-config");
+        let config: Value = serde_json::from_str(&args[pos + 1]).unwrap();
+        // Native Code wins the collision with the CLI's own config.
+        assert_eq!(config["mcpServers"]["crawl4ai"]["command"], "docker");
+        assert_ne!(config["mcpServers"]["crawl4ai"]["command"], "cli-collision");
+        // Non-colliding CLI servers remain available.
+        assert_eq!(config["mcpServers"]["cli-only"]["command"], "cli-server");
+        // Secrets travel through the child environment, not through argv.
+        assert!(config["mcpServers"]["crawl4ai"]["env"]["API_TOKEN"]
+            .as_str()
+            .unwrap()
+            .contains("NATIVE_CODE_MCP_CRAWL4AI_ENV_0"));
+        assert!(config["mcpServers"]["searxng"]["headers"]["Authorization"]
+            .as_str()
+            .unwrap()
+            .contains("NATIVE_CODE_MCP_SEARXNG_HEADER_0"));
+        assert!(!args.join(" ").contains("secret-value"));
+        let env: HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(env["NATIVE_CODE_MCP_CRAWL4AI_ENV_0"], "secret-value");
+        assert!(env["NATIVE_CODE_MCP_SEARXNG_HEADER_0"].contains("secret-value"));
+        let sys = args
+            .iter()
+            .position(|arg| arg == "--append-system-prompt")
+            .map(|at| args[at + 1].clone())
+            .expect("system prompt");
+        assert!(sys.contains("<native_code_control>Native rules and catalog</native_code_control>"));
+    }
+
+    #[test]
+    fn control_layer_reaches_codex_args_and_developer_instructions() {
+        let mut p = protocol(Kind::Codex);
+        p.request.settings.control = Some(control_payload());
+        let mut out = Vec::new();
+        p.frame(json!({"id":1,"result":{}}), &mut out).unwrap();
+        let started: Value = String::from_utf8_lossy(&out)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|message| message["method"] == "thread/start")
+            .unwrap();
+        let instructions = started["params"]["developerInstructions"].as_str().unwrap();
+        assert!(instructions
+            .contains("<native_code_control>Native rules and catalog</native_code_control>"));
+
+        let request = Request {
+            kind: Kind::Codex,
+            binary: "codex".into(),
+            cwd: "/tmp".into(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                control: Some(control_payload()),
+                ..Default::default()
+            },
+        };
+        let command = launch_command(&request, false, false, None).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let joined = args.join(" ");
+        assert!(joined.contains("mcp_servers.crawl4ai.command=\"docker\""));
+        assert!(
+            joined.contains("mcp_servers.crawl4ai.env_vars=[\"NATIVE_CODE_MCP_CRAWL4AI_ENV_0\"]")
+        );
+        assert!(joined.contains("mcp_servers.searxng.env_http_headers={\"Authorization\":\"NATIVE_CODE_MCP_SEARXNG_HEADER_0\"}"));
+        assert!(!joined.contains("secret-value"));
+        let env: HashMap<_, _> = command
+            .get_envs()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(env["NATIVE_CODE_MCP_CRAWL4AI_ENV_0"], "secret-value");
+        assert_eq!(
+            env["NATIVE_CODE_MCP_SEARXNG_HEADER_0"],
+            "Bearer secret-value"
+        );
+    }
+
+    #[test]
+    fn control_layer_disables_the_shared_opencode_service() {
+        let request = Request {
+            kind: Kind::OpenCode,
+            binary: "opencode".into(),
+            cwd: "/tmp".into(),
+            prompt: "Hello".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                control: Some(control_payload()),
+                ..Default::default()
+            },
+        };
+        assert!(opencode::control_active(&request));
+        assert!(!opencode::shared_service(&request, true));
+        let empty = Request {
+            settings: Default::default(),
+            ..request
+        };
+        assert!(!opencode::control_active(&empty));
+        assert!(opencode::shared_service(&empty, true));
+    }
+
     #[test]
     fn codex_file_changes_retain_every_edited_path() {
         let mut protocol = protocol(Kind::Codex);

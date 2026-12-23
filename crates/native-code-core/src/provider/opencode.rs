@@ -267,11 +267,21 @@ fn service_url(output: &str) -> Option<String> {
 /// OpenCode's shared v2 service is started once, outside any thread, so its
 /// shell tools never see a thread's app credentials. Threads with app access
 /// (/operator and Monos) run their own `serve` child instead.
-fn shared_service(request: &Request, v2: bool) -> bool {
-    v2 && !request
-        .settings
-        .environment
-        .contains_key("NATIVE_CODE_APP_ENDPOINT")
+pub(super) fn control_active(request: &Request) -> bool {
+    !request.settings.text_only
+        && request.settings.control.as_ref().is_some_and(|control| {
+            !control.mcp.is_empty()
+                || !control.skills.is_empty()
+                || !control.instructions.trim().is_empty()
+        })
+}
+
+pub(super) fn shared_service(request: &Request, v2: bool) -> bool {
+    v2 && !control_active(request)
+        && !request
+            .settings
+            .environment
+            .contains_key("NATIVE_CODE_APP_ENDPOINT")
 }
 fn serve_command(
     request: &Request,
@@ -279,6 +289,38 @@ fn serve_command(
     v2: bool,
 ) -> Result<(Command, Option<String>), String> {
     let mut command = command(request)?;
+    if let Some(control) = request
+        .settings
+        .control
+        .as_ref()
+        .filter(|_| !request.settings.text_only)
+    {
+        for server in &control.mcp {
+            crate::control::apply_bindings(&mut command, server);
+        }
+        let data_dir = control.data_dir.clone().or_else(crate::control::data_dir);
+        let skills_stage = data_dir.as_deref().and_then(|dir| {
+            crate::control::stage_skills(dir, &control.skills)
+                .ok()
+                .flatten()
+        });
+        let instructions_file = data_dir.as_deref().and_then(|dir| {
+            (!control.instructions.trim().is_empty())
+                .then(|| {
+                    crate::control::stage_instructions(dir, "opencode", &control.instructions).ok()
+                })
+                .flatten()
+        });
+        let config = crate::control::opencode_config(
+            control,
+            v2,
+            skills_stage.as_deref(),
+            instructions_file.as_deref(),
+        );
+        if config.as_object().is_some_and(|map| !map.is_empty()) {
+            command.env("OPENCODE_CONFIG_CONTENT", config.to_string());
+        }
+    }
     // v2 `serve` requires Basic auth; choose the password instead of parsing it.
     // OpenCode prefers OPENCODE_PASSWORD over OPENCODE_SERVER_PASSWORD, so set
     // the former to override any inherited value the client would not know.

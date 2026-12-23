@@ -17,6 +17,7 @@ pub mod computer_bridge;
 pub mod connectors;
 pub mod connectors_bridge;
 pub mod context;
+pub mod control;
 pub mod desktop_preferences;
 pub mod diff;
 pub mod email;
@@ -72,5 +73,6 @@ pub mod search;
 
 pub mod cli;
 pub mod mcp;
+pub mod mcp_registry;
 
 pub mod worktree_management;

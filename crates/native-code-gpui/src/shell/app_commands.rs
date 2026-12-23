@@ -188,6 +188,8 @@ impl Shell {
                     | "webhooks.list"
                     | "webhooks.read"
                     | "webhooks.deliveries"
+                    | "mcp.list"
+                    | "mcp.test"
             )
         {
             return Err("This thread's access policy allows read-only app actions.".into());
@@ -652,6 +654,34 @@ impl Shell {
                 );
                 return;
             }
+            "mcp.list" | "mcp.add" | "mcp.update" | "mcp.remove" | "mcp.test" | "mcp.import" => {
+                let cwd = project.clone();
+                let action_name = action.clone();
+                let input = input.clone();
+                self.app_background(
+                    call,
+                    move |store| {
+                        let db = locked(&store)?;
+                        let data_dir = db
+                            .data_dir()
+                            .ok_or("MCP registry is unavailable without app data")?
+                            .to_path_buf();
+                        drop(db);
+                        let path = native_code_core::mcp_registry::path_for_data(&data_dir);
+                        Ok((
+                            native_code_core::mcp_registry::app_action(
+                                &path,
+                                &cwd,
+                                &action_name,
+                                &input,
+                            )?,
+                            Effect::None,
+                        ))
+                    },
+                    cx,
+                );
+                return;
+            }
             "folders.list" => Ok(
                 json!({"cwd":project,"folders":self.groups.get(&project).cloned().unwrap_or_default().folders.iter().map(|f|json!({"id":f.id,"name":f.name,"sessionIds":f.session_ids})).collect::<Vec<_>>()}),
             ),
@@ -737,6 +767,8 @@ fn mutating(action: &str) -> bool {
             | "webhooks.list"
             | "webhooks.read"
             | "webhooks.deliveries"
+            | "mcp.list"
+            | "mcp.test"
     )
 }
 pub(super) fn worktree_json(tree: &native_code_core::git::Worktree) -> Value {

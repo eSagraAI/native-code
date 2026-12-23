@@ -143,6 +143,12 @@ impl Protocol {
         ) {
             list.push(app);
         }
+        if !settings.text_only {
+            if let (Some(control), Some(list)) = (settings.control.as_ref(), servers.as_array_mut())
+            {
+                list.extend(control.mcp.iter().map(crate::control::acp_server));
+            }
+        }
         servers
     }
     pub(super) fn acp_cancel(&mut self, stdin: &mut impl Write) -> Result<(), String> {
@@ -323,6 +329,29 @@ impl Protocol {
         }
         self.acp_send(Stage::New, "session/new", params, stdin)
     }
+    /// ACP has no standard system-instruction field, so Native Code's control
+    /// block (global/project instructions + skills catalog) travels with the
+    /// user prompt. It is omitted for compaction and text-only turns.
+    fn acp_prompt_blocks(&self) -> Result<Value, String> {
+        let mut blocks = self.request.acp_content()?;
+        if self.compact || self.request.settings.text_only {
+            return Ok(blocks);
+        }
+        let Some(control) = self.request.settings.control.as_ref() else {
+            return Ok(blocks);
+        };
+        if control.instructions.trim().is_empty() {
+            return Ok(blocks);
+        }
+        if let Some(text) = blocks
+            .get(0)
+            .and_then(|block| block["text"].as_str())
+            .map(str::to_owned)
+        {
+            blocks[0]["text"] = format!("{}\n\n{text}", control.instructions).into();
+        }
+        Ok(blocks)
+    }
     fn acp_next(&mut self, stdin: &mut impl Write) -> Result<(), String> {
         if let Some((method, params)) = self.acp.options.pop_front() {
             if method == "session/set_config_option"
@@ -370,7 +399,7 @@ impl Protocol {
             self.acp_send(
                 Stage::Prompt,
                 "session/prompt",
-                json!({"sessionId":self.acp.session,"prompt":self.request.acp_content()?}),
+                json!({"sessionId":self.acp.session,"prompt":self.acp_prompt_blocks()?}),
                 stdin,
             )
         }
@@ -1623,6 +1652,63 @@ mod tests {
             assert!(p.done);
         }
     }
+    #[test]
+    fn control_layer_injects_mcp_servers_and_instructions_into_acp() {
+        let mut p = protocol(Kind::Cursor);
+        p.request.settings.control = Some(crate::control::TurnControl {
+            mcp: vec![
+                crate::control::ControlMcpServer {
+                    name: "crawl4ai".into(),
+                    description: None,
+                    transport: crate::mcp_registry::ResolvedTransport::Stdio {
+                        command: "docker".into(),
+                        args: vec!["run".into()],
+                        env: vec![("TOKEN".into(), "resolved-secret".into())],
+                        cwd: None,
+                    },
+                    timeout_ms: 30_000,
+                },
+                crate::control::ControlMcpServer {
+                    name: "searxng".into(),
+                    description: None,
+                    transport: crate::mcp_registry::ResolvedTransport::Http {
+                        url: "http://127.0.0.1:8080/mcp".into(),
+                        headers: vec![("Authorization".into(), "Bearer resolved".into())],
+                    },
+                    timeout_ms: 30_000,
+                },
+            ],
+            skills: Vec::new(),
+            instructions: "<native_code_control>Native rules</native_code_control>".into(),
+            warnings: Vec::new(),
+            data_dir: None,
+        });
+        let servers = p.mcp_servers();
+        let servers = servers.as_array().unwrap();
+        let crawl = servers
+            .iter()
+            .find(|server| server["name"] == "crawl4ai")
+            .unwrap();
+        assert_eq!(crawl["command"], "docker");
+        assert_eq!(crawl["env"][0]["name"], "TOKEN");
+        let searx = servers
+            .iter()
+            .find(|server| server["name"] == "searxng")
+            .unwrap();
+        assert_eq!(searx["type"], "http");
+        assert_eq!(searx["headers"][0]["name"], "Authorization");
+        let blocks = p.acp_prompt_blocks().unwrap();
+        assert!(blocks[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("<native_code_control>Native rules</native_code_control>"));
+        assert!(blocks[0]["text"].as_str().unwrap().ends_with("Hello"));
+        // text_only never receives control instructions or servers.
+        p.request.settings.text_only = true;
+        assert!(p.mcp_servers().as_array().unwrap().is_empty());
+        assert_eq!(p.acp_prompt_blocks().unwrap()[0]["text"], "Hello");
+    }
+
     #[test]
     fn vibe_launches_bare_acp_and_maps_modes_models_and_thinking() {
         let mut p = protocol(Kind::MistralVibe);

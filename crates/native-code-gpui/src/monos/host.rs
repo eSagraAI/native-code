@@ -1658,6 +1658,25 @@ impl Monos {
                 }
                 return;
             }
+            "mcp.list" | "mcp.add" | "mcp.update" | "mcp.remove" | "mcp.test" | "mcp.import" => {
+                let data_dir = self.root.parent().unwrap_or(&self.root).to_path_buf();
+                let path = native_code_core::mcp_registry::path_for_data(&data_dir);
+                let cwd = self
+                    .active
+                    .as_ref()
+                    .and_then(|id| self.roster.get(id))
+                    .and_then(|mono| mono.projects.first().cloned())
+                    .or_else(|| {
+                        std::env::current_dir()
+                            .ok()
+                            .map(|dir| dir.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| self.root.to_string_lossy().into_owned());
+                let result =
+                    native_code_core::mcp_registry::app_action(&path, &cwd, &action, &input);
+                self.finish_call(call, result, cx);
+                return;
+            }
             "skills.list" => {
                 let root = self.skills_library_root();
                 let result = library::list(&root).map(|items| {

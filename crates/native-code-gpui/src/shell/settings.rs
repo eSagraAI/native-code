@@ -2,83 +2,10 @@
 //! open conversations. Its breadcrumb/actions occupy the inset title bar.
 use super::*;
 use crate::settings::{
-    ArchivedSession, CapabilityTarget, MonoSetting, Section, SettingsContext, SettingsEvent,
-    SettingsView,
+    ArchivedSession, MonoSetting, Section, SettingsContext, SettingsEvent, SettingsView,
 };
 use std::path::Path;
 impl Shell {
-    /// Per-thread capability rows for Settings → Computer Use. Reads overrides
-    /// and effective values fresh from the store so edits are immediate.
-    fn capability_threads(
-        &self,
-        cx: &App,
-        store: Option<&native_code_core::store::Store>,
-    ) -> Vec<CapabilityTarget> {
-        let mut seen = std::collections::HashSet::new();
-        let mut sessions: Vec<native_code_core::store::Session> = Vec::new();
-        for session in self.session_summaries.values() {
-            if self
-                .monos
-                .as_ref()
-                .is_some_and(|m| m.read(cx).is_mono_session(session.id))
-            {
-                continue;
-            }
-            if seen.insert(session.id) {
-                sessions.push(session.clone());
-            }
-        }
-        for &id in &self.order {
-            if let Some(session) = self.session_summaries.get(&id)
-                && seen.insert(session.id)
-            {
-                sessions.push(session.clone());
-            }
-        }
-        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
-        sessions.truncate(50);
-        // One settings scan and one roster parse per refresh instead of two
-        // queries and a roster load for each of up to 50 rows on the UI thread.
-        let ids: Vec<i64> = sessions.iter().map(|session| session.id).collect();
-        let overrides_by_id = store
-            .map(|store| store.session_capabilities_many(&ids))
-            .unwrap_or_default();
-        let roster = store.and_then(|store| native_code_core::mono::Roster::load(store).ok());
-        sessions
-            .into_iter()
-            .map(|session| {
-                let overrides = overrides_by_id
-                    .get(&session.id)
-                    .copied()
-                    .unwrap_or_default();
-                let effective = native_code_core::capabilities::resolve(
-                    native_code_core::capabilities::global(),
-                    overrides,
-                    roster
-                        .as_ref()
-                        .and_then(|roster| roster.owner_of_session(session.id))
-                        .map(|mono| mono.capabilities),
-                );
-                let title = if session.title.trim().is_empty() {
-                    "Untitled thread".to_owned()
-                } else {
-                    session.title.clone()
-                };
-                let folder = Path::new(&session.cwd)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| session.cwd.clone());
-                CapabilityTarget {
-                    key: session.id.to_string(),
-                    label: title,
-                    detail: format!("{} · {}", session.provider, folder),
-                    overrides,
-                    effective,
-                }
-            })
-            .collect()
-    }
-
     fn settings_context(&self, cx: &App) -> SettingsContext {
         let mut archived: Vec<_> = self
             .order
@@ -141,22 +68,6 @@ impl Shell {
         }
         let store_guard = locked(&self.store).ok();
         let store = store_guard.as_deref();
-        let threads = self.capability_threads(cx, store);
-        let mono_sessions: Vec<i64> = self
-            .monos
-            .as_ref()
-            .map(|m| {
-                m.read(cx)
-                    .roster
-                    .monos
-                    .iter()
-                    .filter_map(|mono| mono.session_id)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mono_overrides = store
-            .map(|store| store.session_capabilities_many(&mono_sessions))
-            .unwrap_or_default();
         let monos: Vec<MonoSetting> = self
             .monos
             .as_ref()
@@ -165,34 +76,21 @@ impl Shell {
                     .roster
                     .monos
                     .iter()
-                    .map(|mono| {
-                        let overrides = mono.capabilities;
-                        let effective = native_code_core::capabilities::resolve(
-                            native_code_core::capabilities::global(),
-                            mono.session_id
-                                .and_then(|id| mono_overrides.get(&id))
-                                .copied()
-                                .unwrap_or_default(),
-                            Some(overrides),
-                        );
-                        MonoSetting {
-                            id: mono.id.clone(),
-                            name: mono.label(),
-                            mascot: mono.mascot.clone(),
-                            color: mono.color,
-                            projects: mono
-                                .projects
-                                .iter()
-                                .map(|p| self.project_label(p))
-                                .collect(),
-                            show: mono.show_started_sessions_in_sidebar,
-                            folders: mono.use_sidebar_folders,
-                            archived: mono.archived,
-                            heartbeat_minutes: mono.heartbeat_minutes,
-                            max_active_sessions: mono.max_active_sessions,
-                            overrides,
-                            effective,
-                        }
+                    .map(|mono| MonoSetting {
+                        id: mono.id.clone(),
+                        name: mono.label(),
+                        mascot: mono.mascot.clone(),
+                        color: mono.color,
+                        projects: mono
+                            .projects
+                            .iter()
+                            .map(|p| self.project_label(p))
+                            .collect(),
+                        show: mono.show_started_sessions_in_sidebar,
+                        folders: mono.use_sidebar_folders,
+                        archived: mono.archived,
+                        heartbeat_minutes: mono.heartbeat_minutes,
+                        max_active_sessions: mono.max_active_sessions,
                     })
                     .collect()
             })
@@ -208,7 +106,6 @@ impl Shell {
                 .or_else(native_code_core::webhooks::global),
             mobile: self.mobile_status(),
             mobile_invite: self.mobile.invite.clone(),
-            threads,
             quick_error: self.quick.error.clone(),
             ask_screen_error: self.ask.error.clone(),
             inbox_connections: self
@@ -400,16 +297,6 @@ impl Shell {
                 SettingsEvent::MobilePair => this.pair_mobile(cx),
                 SettingsEvent::MobileCancelInvite => this.mobile_cancel_invite(cx),
                 SettingsEvent::MobileRevoke(id) => this.mobile_revoke(id, cx),
-                SettingsEvent::SetSessionCapability {
-                    session,
-                    capability,
-                    value,
-                } => this.set_session_capability(*session, *capability, *value, cx),
-                SettingsEvent::SetMonoCapability {
-                    mono,
-                    capability,
-                    value,
-                } => this.set_mono_capability(mono, *capability, *value, cx),
             },
         ));
         // This dialog is painted at the window root, like React's portal.
@@ -445,49 +332,6 @@ impl Shell {
             view.update(cx, |v, cx| v.select_section(section, cx));
         }
         this_update(self, cx);
-    }
-    /// Persists a thread capability override and refreshes the Browser UI
-    /// surfaces and Settings context immediately.
-    pub(super) fn set_session_capability(
-        &mut self,
-        session: i64,
-        capability: native_code_core::capabilities::Capability,
-        value: native_code_core::capabilities::CapabilityOverride,
-        cx: &mut Context<Self>,
-    ) {
-        let result = locked(&self.store).and_then(|store| {
-            let mut caps = store.session_capabilities(session)?;
-            caps.set(capability, value);
-            store.save_session_capabilities(session, &caps)
-        });
-        if let Err(error) = result {
-            self.error = Some(error);
-        }
-        self.refresh_after_capability_change(cx);
-    }
-
-    pub(super) fn set_mono_capability(
-        &mut self,
-        mono_id: &str,
-        capability: native_code_core::capabilities::Capability,
-        value: native_code_core::capabilities::CapabilityOverride,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(monos) = self.monos.clone() {
-            monos.update(cx, |monos, cx| {
-                monos.set_mono_capability(mono_id, capability, value, cx)
-            });
-        }
-        self.refresh_after_capability_change(cx);
-    }
-
-    fn refresh_after_capability_change(&mut self, cx: &mut Context<Self>) {
-        if let Some(monos) = self.monos.clone() {
-            monos.update(cx, |monos, cx| monos.capabilities_changed(cx));
-        }
-        self.sync_right_panel(cx);
-        self.sync_settings(cx);
-        cx.notify();
     }
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.settings.clone() {
@@ -586,6 +430,11 @@ impl Shell {
                 connectors: self.workspace.preferences.connectors_enabled,
             },
         );
+        native_code_core::control::set_global_prefs(native_code_core::control::ControlPrefs {
+            global_instructions: self.workspace.preferences.agent_instructions.clone(),
+            project_instructions: self.workspace.preferences.project_instructions,
+            disabled_skill_paths: self.workspace.preferences.disabled_skill_paths.clone(),
+        });
         native_code_core::computer::configure_global(native_code_core::computer::ComputerConfig {
             enabled: self.workspace.preferences.computer_use_enabled,
             permission_mode: self.workspace.preferences.computer_permission_mode.clone(),

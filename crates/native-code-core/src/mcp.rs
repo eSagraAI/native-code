@@ -429,6 +429,250 @@ pub struct McpConnection {
     pub enabled: bool,
 }
 
+/// A pre-existing CLI MCP server definition with its raw config, used to
+/// import servers into the Native Code registry and to merge Claude's own
+/// config under `--strict-mcp-config`. Never surface `config` in UI or logs:
+/// it can contain credentials owned by the CLI.
+#[derive(Clone, Debug)]
+pub struct McpRawServer {
+    pub provider: String,
+    pub scope: String,
+    pub name: String,
+    pub config: Value,
+    pub enabled: bool,
+}
+
+/// Reads the raw definitions a CLI already has in its own config files.
+/// Callers must keep `config` ephemeral.
+pub fn discover_raw(cwd: &str) -> Vec<McpRawServer> {
+    let Some(home) = dirs_home() else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    let project = expand_home(cwd);
+    discover_raw_at(&home, &project)
+}
+
+fn discover_raw_at(home: &Path, project: &Path) -> Vec<McpRawServer> {
+    let mut servers = Vec::new();
+    let claude = home.join(".claude.json");
+    if let Some(config) = read_json(&claude) {
+        push_raw_json(
+            &mut servers,
+            "claude",
+            "user",
+            config.get("mcpServers"),
+            None,
+        );
+        if let Some(project_entry) = config
+            .get("projects")
+            .and_then(|projects| projects.get(project.to_string_lossy().as_ref()))
+        {
+            push_raw_json(
+                &mut servers,
+                "claude",
+                "local",
+                project_entry.get("mcpServers"),
+                None,
+            );
+        }
+    }
+    push_raw_json_file(
+        &mut servers,
+        "cursor",
+        "user",
+        &home.join(".cursor/mcp.json"),
+        "mcpServers",
+        None,
+    );
+    let desktop = claude_desktop_config(home);
+    push_raw_json_file(
+        &mut servers,
+        "claude_desktop",
+        "user",
+        &desktop,
+        "mcpServers",
+        None,
+    );
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".codex"));
+    push_raw_toml_file(
+        &mut servers,
+        "codex",
+        "user",
+        &codex_home.join("config.toml"),
+    );
+    for file in ["opencode.json", "opencode.jsonc"] {
+        push_raw_opencode_file(
+            &mut servers,
+            "user",
+            &home.join(".config/opencode").join(file),
+        );
+    }
+    if let Some(custom) = std::env::var_os("OPENCODE_CONFIG").map(PathBuf::from) {
+        push_raw_opencode_file(&mut servers, "user", &custom);
+    }
+    push_raw_json_file(
+        &mut servers,
+        "pi",
+        "user",
+        &home.join(".pi/agent/mcp.json"),
+        "mcpServers",
+        None,
+    );
+    push_raw_json_file(
+        &mut servers,
+        "omp",
+        "user",
+        &home.join(".omp/agent/mcp.json"),
+        "mcpServers",
+        None,
+    );
+    for directory in project.ancestors() {
+        if directory == home {
+            break;
+        }
+        push_raw_json_file(
+            &mut servers,
+            "claude",
+            "project",
+            &directory.join(".mcp.json"),
+            "mcpServers",
+            None,
+        );
+        push_raw_json_file(
+            &mut servers,
+            "cursor",
+            "project",
+            &directory.join(".cursor/mcp.json"),
+            "mcpServers",
+            None,
+        );
+        push_raw_toml_file(
+            &mut servers,
+            "codex",
+            "project",
+            &directory.join(".codex/config.toml"),
+        );
+        for file in [
+            "opencode.json",
+            "opencode.jsonc",
+            ".opencode/opencode.json",
+            ".opencode/opencode.jsonc",
+        ] {
+            push_raw_opencode_file(&mut servers, "project", &directory.join(file));
+        }
+        push_raw_json_file(
+            &mut servers,
+            "pi",
+            "project",
+            &directory.join(".pi/mcp.json"),
+            "mcpServers",
+            None,
+        );
+        push_raw_json_file(
+            &mut servers,
+            "omp",
+            "project",
+            &directory.join(".omp/mcp.json"),
+            "mcpServers",
+            None,
+        );
+        if directory.join(".git").exists() {
+            break;
+        }
+    }
+    servers
+}
+
+fn push_raw_json_file(
+    servers: &mut Vec<McpRawServer>,
+    provider: &str,
+    scope: &str,
+    path: &Path,
+    key: &str,
+    _nested: Option<&str>,
+) {
+    if let Some(config) = read_json(path) {
+        push_raw_json(servers, provider, scope, config.get(key), None);
+    }
+}
+
+fn push_raw_json(
+    servers: &mut Vec<McpRawServer>,
+    provider: &str,
+    scope: &str,
+    value: Option<&Value>,
+    _nested: Option<&str>,
+) {
+    let Some(object) = value.and_then(Value::as_object) else {
+        return;
+    };
+    for (name, config) in object {
+        if !config.is_object() {
+            continue;
+        }
+        if provider == "opencode" && name == "timeout" && is_opencode_timeout_settings(config) {
+            continue;
+        }
+        servers.push(McpRawServer {
+            provider: provider.into(),
+            scope: scope.into(),
+            name: name.clone(),
+            config: config.clone(),
+            enabled: config.get("enabled").and_then(Value::as_bool) != Some(false)
+                && config.get("disabled").and_then(Value::as_bool) != Some(true),
+        });
+    }
+}
+
+fn push_raw_opencode_file(servers: &mut Vec<McpRawServer>, scope: &str, path: &Path) {
+    let Some(config) = read_json(path) else {
+        return;
+    };
+    let mcp = config.get("mcp");
+    // OpenCode 2.x nests servers under mcp.servers; older versions use mcp.
+    let servers_value = mcp.and_then(|value| {
+        value
+            .get("servers")
+            .filter(|nested| {
+                nested
+                    .as_object()
+                    .is_some_and(|o| o.values().all(Value::is_object))
+            })
+            .or(Some(value))
+    });
+    push_raw_json(servers, "opencode", scope, servers_value, None);
+}
+
+fn push_raw_toml_file(servers: &mut Vec<McpRawServer>, provider: &str, scope: &str, path: &Path) {
+    let Some(raw) = std::fs::read_to_string(path).ok() else {
+        return;
+    };
+    let Some(config) = toml::from_str::<toml::Value>(&raw).ok() else {
+        return;
+    };
+    let Some(table) = config.get("mcp_servers").and_then(toml::Value::as_table) else {
+        return;
+    };
+    for (name, entry) in table {
+        let Ok(value) = serde_json::to_value(entry) else {
+            continue;
+        };
+        if !value.is_object() {
+            continue;
+        }
+        servers.push(McpRawServer {
+            provider: provider.into(),
+            scope: scope.into(),
+            name: name.clone(),
+            config: value,
+            enabled: entry.get("enabled").and_then(toml::Value::as_bool) != Some(false),
+        });
+    }
+}
+
 pub fn mcp_discover(cwd: String) -> Result<Vec<McpConnection>, String> {
     {
         let home = dirs_home().ok_or("Home directory not found")?;

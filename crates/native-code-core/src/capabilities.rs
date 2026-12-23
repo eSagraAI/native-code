@@ -1,6 +1,8 @@
-//! Unified per-thread and per-Bot capability model for integrated tools
-//! (browser and computer use). Global defaults live in the desktop
-//! preferences; each thread and each Bot can inherit, force on or force off.
+//! Unified per-thread and per-Bot capability model for integrated tools.
+//! Global defaults live in the desktop preferences; each thread and each Bot
+//! can inherit, force on or force off. Computer Use is global-only: it has no
+//! thread or Bot override, so legacy `"computer"` keys in saved overrides are
+//! ignored on read.
 use crate::mono::Mono;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
@@ -10,7 +12,6 @@ use std::sync::{LazyLock, RwLock};
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
     Browser,
-    Computer,
     Sandbox,
     Vault,
     Email,
@@ -18,9 +19,8 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Browser,
-        Self::Computer,
         Self::Sandbox,
         Self::Vault,
         Self::Email,
@@ -30,7 +30,6 @@ impl Capability {
     pub fn id(self) -> &'static str {
         match self {
             Self::Browser => "browser",
-            Self::Computer => "computer",
             Self::Sandbox => "sandbox",
             Self::Vault => "vault",
             Self::Email => "email",
@@ -41,7 +40,6 @@ impl Capability {
     pub fn label(self) -> &'static str {
         match self {
             Self::Browser => "Browser",
-            Self::Computer => "Computer Use",
             Self::Sandbox => "Cloud Sandboxes",
             Self::Vault => "Vault",
             Self::Email => "Email",
@@ -52,7 +50,6 @@ impl Capability {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "browser" => Some(Self::Browser),
-            "computer" => Some(Self::Computer),
             "sandbox" => Some(Self::Sandbox),
             "vault" => Some(Self::Vault),
             "email" => Some(Self::Email),
@@ -119,8 +116,6 @@ pub struct CapabilityOverrides {
     #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
     pub browser: CapabilityOverride,
     #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
-    pub computer: CapabilityOverride,
-    #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
     pub sandbox: CapabilityOverride,
     #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
     pub vault: CapabilityOverride,
@@ -134,7 +129,6 @@ impl CapabilityOverrides {
     pub fn get(&self, capability: Capability) -> CapabilityOverride {
         match capability {
             Capability::Browser => self.browser,
-            Capability::Computer => self.computer,
             Capability::Sandbox => self.sandbox,
             Capability::Vault => self.vault,
             Capability::Email => self.email,
@@ -145,7 +139,6 @@ impl CapabilityOverrides {
     pub fn set(&mut self, capability: Capability, value: CapabilityOverride) {
         match capability {
             Capability::Browser => self.browser = value,
-            Capability::Computer => self.computer = value,
             Capability::Sandbox => self.sandbox = value,
             Capability::Vault => self.vault = value,
             Capability::Email => self.email = value,
@@ -159,7 +152,8 @@ impl CapabilityOverrides {
 }
 
 /// Global defaults edited in Settings. Browser defaults on to preserve the
-/// integrated browser's existing behaviour; Computer Use is opt-in.
+/// integrated browser's existing behaviour; Computer Use is opt-in and
+/// global-only (no thread/Bot override).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GlobalCapabilities {
@@ -229,7 +223,6 @@ impl EffectiveCapabilities {
     pub fn get(&self, capability: Capability) -> bool {
         match capability {
             Capability::Browser => self.browser,
-            Capability::Computer => self.computer,
             Capability::Sandbox => self.sandbox,
             Capability::Vault => self.vault,
             Capability::Email => self.email,
@@ -240,7 +233,6 @@ impl EffectiveCapabilities {
     pub fn source(&self, capability: Capability) -> CapabilitySource {
         match capability {
             Capability::Browser => self.browser_source,
-            Capability::Computer => self.computer_source,
             Capability::Sandbox => self.sandbox_source,
             Capability::Vault => self.vault_source,
             Capability::Email => self.email_source,
@@ -273,8 +265,9 @@ pub fn resolve(
     bot: Option<CapabilityOverrides>,
 ) -> EffectiveCapabilities {
     let (browser, browser_source) = resolve_one(Capability::Browser, global.browser, thread, bot);
-    let (computer, computer_source) =
-        resolve_one(Capability::Computer, global.computer, thread, bot);
+    // Computer Use is a single global switch (Settings -> Computer Use).
+    // Any legacy per-thread/per-Bot override is ignored.
+    let (computer, computer_source) = (global.computer, CapabilitySource::Global);
     let (sandbox, sandbox_source) = resolve_one(Capability::Sandbox, global.sandbox, thread, bot);
     let (vault, vault_source) = resolve_one(Capability::Vault, global.vault, thread, bot);
     let (email, email_source) = resolve_one(Capability::Email, global.email, thread, bot);
@@ -410,26 +403,20 @@ mod tests {
 
         let bot = CapabilityOverrides {
             browser: CapabilityOverride::Off,
-            computer: CapabilityOverride::On,
             ..Default::default()
         };
         let resolved = resolve(global, inherit, Some(bot));
         assert!(!resolved.browser);
-        assert!(resolved.computer);
         assert_eq!(resolved.browser_source, CapabilitySource::Bot);
-        assert_eq!(resolved.computer_source, CapabilitySource::Bot);
         assert!(resolved.sandbox);
 
         let thread = CapabilityOverrides {
             browser: CapabilityOverride::On,
-            computer: CapabilityOverride::Off,
             ..Default::default()
         };
         let resolved = resolve(global, thread, Some(bot));
         assert!(resolved.browser);
-        assert!(!resolved.computer);
         assert_eq!(resolved.browser_source, CapabilitySource::Thread);
-        assert_eq!(resolved.computer_source, CapabilitySource::Thread);
         let mut caps = CapabilityOverrides::default();
         caps.set(Capability::Sandbox, CapabilityOverride::Off);
         let resolved = resolve(global, caps, None);
@@ -442,7 +429,8 @@ mod tests {
             Capability::from_id("connectors"),
             Some(Capability::Connectors)
         );
-        assert_eq!(Capability::ALL.len(), 6);
+        assert_eq!(Capability::from_id("computer"), None);
+        assert_eq!(Capability::ALL.len(), 5);
         // Vault is opt-in globally and resolvable per thread.
         assert!(!resolved.vault);
         let mut caps = CapabilityOverrides::default();
@@ -467,6 +455,32 @@ mod tests {
     }
 
     #[test]
+    fn computer_use_is_global_only_and_legacy_overrides_are_ignored() {
+        let global = GlobalCapabilities {
+            computer: true,
+            ..Default::default()
+        };
+        // Legacy saved data may still contain `"computer":"off"`; serde reads
+        // the remaining fields and the stale computer value has no effect.
+        let legacy: CapabilityOverrides =
+            serde_json::from_str(r#"{"browser":"off","computer":"off"}"#).unwrap();
+        assert_eq!(legacy.browser, CapabilityOverride::Off);
+        assert_eq!(legacy.get(Capability::Browser), CapabilityOverride::Off);
+        let bot: CapabilityOverrides = serde_json::from_str(r#"{"computer":"off"}"#).unwrap();
+        assert!(bot.is_inherit());
+        let resolved = resolve(global, legacy, Some(bot));
+        assert!(!resolved.browser);
+        assert!(resolved.computer, "Computer Use follows the global switch");
+        assert_eq!(resolved.computer_source, CapabilitySource::Global);
+
+        let mut caps = CapabilityOverrides::default();
+        caps.set(Capability::Browser, CapabilityOverride::On);
+        let text = serde_json::to_string(&caps).unwrap();
+        assert_eq!(text, r#"{"browser":"on"}"#);
+        assert!(!text.contains("computer"));
+    }
+
+    #[test]
     fn overrides_round_trip_with_compact_json() {
         let inherit = CapabilityOverrides::default();
         assert_eq!(serde_json::to_string(&inherit).unwrap(), "{}");
@@ -474,9 +488,9 @@ mod tests {
         assert_eq!(parsed, inherit);
         let mut caps = CapabilityOverrides::default();
         caps.set(Capability::Browser, CapabilityOverride::Off);
-        caps.set(Capability::Computer, CapabilityOverride::On);
+        caps.set(Capability::Sandbox, CapabilityOverride::On);
         let text = serde_json::to_string(&caps).unwrap();
-        assert_eq!(text, r#"{"browser":"off","computer":"on"}"#);
+        assert_eq!(text, r#"{"browser":"off","sandbox":"on"}"#);
         assert_eq!(
             serde_json::from_str::<CapabilityOverrides>(&text).unwrap(),
             caps
@@ -492,7 +506,7 @@ mod tests {
             CapabilityOverrides::default()
         );
         let mut caps = CapabilityOverrides::default();
-        caps.set(Capability::Computer, CapabilityOverride::On);
+        caps.set(Capability::Sandbox, CapabilityOverride::On);
         store.save_session_capabilities(session.id, &caps).unwrap();
         assert_eq!(store.session_capabilities(session.id).unwrap(), caps);
 
@@ -508,8 +522,8 @@ mod tests {
         roster.save(&store).unwrap();
         let resolved = store.resolve_session_capabilities(session.id, None);
         // The thread override wins over the Bot override.
-        assert!(resolved.computer);
-        assert_eq!(resolved.computer_source, CapabilitySource::Thread);
+        assert!(resolved.sandbox);
+        assert_eq!(resolved.sandbox_source, CapabilitySource::Thread);
         // The Bot override still applies to Browser because the thread inherits.
         assert!(!resolved.browser);
         assert_eq!(resolved.browser_source, CapabilitySource::Bot);

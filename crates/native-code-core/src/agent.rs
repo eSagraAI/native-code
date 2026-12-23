@@ -109,6 +109,10 @@ pub struct Settings {
     pub environment: std::collections::HashMap<String, String>,
     #[serde(skip)]
     pub mono: Option<MonoContext>,
+    /// Native Code's per-turn control payload (effective MCP registry servers,
+    /// unified skills and instructions). Transport-only; never persisted.
+    #[serde(skip)]
+    pub control: Option<crate::control::TurnControl>,
     #[serde(skip)]
     pub mono_message_id: Option<String>,
     #[serde(skip)]
