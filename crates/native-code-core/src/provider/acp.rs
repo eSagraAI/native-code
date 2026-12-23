@@ -49,6 +49,9 @@ pub(super) struct State {
 }
 
 pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), String> {
+    if request.custom_acp() {
+        return Ok(());
+    }
     let settings = &request.settings;
     match request.kind {
         Kind::Antigravity => {
@@ -293,9 +296,9 @@ impl Protocol {
         if self.request.kind == Kind::Cursor {
             params["clientCapabilities"]["_meta"] = json!({"parameterizedModelPicker":true});
         }
-        if self.request.kind == Kind::MistralVibe {
-            // Vibe disables ask_user_question unless the client advertises
-            // ACP form elicitation; its only form shape is the question tool.
+        if self.request.kind == Kind::MistralVibe || self.request.custom_acp() {
+            // Vibe (and custom ACP engines) can surface ask_user_question
+            // through ACP form elicitation.
             params["clientCapabilities"]["elicitation"] = json!({"form":{}});
         }
         self.acp_send(Stage::Initialize, "initialize", params, stdin)
@@ -408,80 +411,91 @@ impl Protocol {
         let kind = self.request.kind;
         let settings = &self.request.settings;
         let planning = settings.plan || settings.access == AccessMode::ReadOnly;
-        let mode = match kind {
-            Kind::Antigravity => {
-                if planning {
-                    "default"
-                } else {
-                    match settings.access {
-                        AccessMode::FullAccess => "yolo",
-                        AccessMode::AutoAcceptEdits => "auto_edit",
-                        _ => "default",
+        let mode = if self.request.custom_acp() {
+            // Custom ACP servers may not advertise modes; permission requests
+            // are still gated in the client below.
+            ""
+        } else {
+            match kind {
+                Kind::Antigravity => {
+                    if planning {
+                        "default"
+                    } else {
+                        match settings.access {
+                            AccessMode::FullAccess => "yolo",
+                            AccessMode::AutoAcceptEdits => "auto_edit",
+                            _ => "default",
+                        }
                     }
                 }
-            }
-            Kind::Hermes => {
-                if planning {
-                    "default"
-                } else {
-                    match settings.access {
-                        AccessMode::Supervised => "default",
-                        AccessMode::AutoAcceptEdits => "accept_edits",
-                        _ => "dont_ask",
+                Kind::Hermes => {
+                    if planning {
+                        "default"
+                    } else {
+                        match settings.access {
+                            AccessMode::Supervised => "default",
+                            AccessMode::AutoAcceptEdits => "accept_edits",
+                            _ => "dont_ask",
+                        }
                     }
                 }
-            }
-            Kind::Devin => {
-                if planning {
-                    "plan"
-                } else {
-                    match settings.access {
-                        AccessMode::FullAccess => "bypass",
-                        AccessMode::Auto => "smart",
-                        _ => "accept-edits",
+                Kind::Devin => {
+                    if planning {
+                        "plan"
+                    } else {
+                        match settings.access {
+                            AccessMode::FullAccess => "bypass",
+                            AccessMode::Auto => "smart",
+                            _ => "accept-edits",
+                        }
                     }
                 }
-            }
-            Kind::Fx => {
-                if planning {
-                    "ask"
-                } else {
-                    "code"
-                }
-            }
-            // Vibe's ACP modes are approval policies, not a plan mode. The
-            // permission gate below enforces planning/read-only by denying
-            // non-read requests, while Supervised always asks.
-            Kind::MistralVibe => {
-                if planning || settings.access == AccessMode::Supervised {
-                    "ask"
-                } else {
-                    match settings.access {
-                        AccessMode::AutoAcceptEdits => "accept-edits",
-                        AccessMode::Auto | AccessMode::FullAccess => "auto-approve",
-                        _ => "ask",
+                Kind::Fx => {
+                    if planning {
+                        "ask"
+                    } else {
+                        "code"
                     }
                 }
-            }
-            Kind::OpenCode => {
-                if planning {
-                    "plan"
-                } else {
-                    "build"
+                // Vibe's ACP modes are approval policies, not a plan mode. The
+                // permission gate below enforces planning/read-only by denying
+                // non-read requests, while Supervised always asks.
+                Kind::MistralVibe => {
+                    if planning || settings.access == AccessMode::Supervised {
+                        "ask"
+                    } else {
+                        match settings.access {
+                            AccessMode::AutoAcceptEdits => "accept-edits",
+                            AccessMode::Auto | AccessMode::FullAccess => "auto-approve",
+                            _ => "ask",
+                        }
+                    }
                 }
+                Kind::OpenCode => {
+                    if planning {
+                        "plan"
+                    } else {
+                        "build"
+                    }
+                }
+                // Cursor's Tauri adapter enforces planning in request_permission;
+                // it does not require or change the server's session mode.
+                Kind::Cursor => "",
+                _ => "",
             }
-            // Cursor's Tauri adapter enforces planning in request_permission;
-            // it does not require or change the server's session mode.
-            Kind::Cursor => "",
-            _ => "",
         };
         let modes = setup["modes"]["availableModes"].as_array();
         if !mode.is_empty()
             && (modes.is_some_and(|modes| modes.iter().any(|m| m["id"] == mode))
-                || matches!(
-                    kind,
-                    Kind::Antigravity | Kind::Hermes | Kind::Devin | Kind::Fx | Kind::MistralVibe
-                ))
+                || (!self.request.custom_acp()
+                    && matches!(
+                        kind,
+                        Kind::Antigravity
+                            | Kind::Hermes
+                            | Kind::Devin
+                            | Kind::Fx
+                            | Kind::MistralVibe
+                    )))
         {
             self.acp.mode = Some(mode);
         }
@@ -501,7 +515,9 @@ impl Protocol {
         if let Some(model) = selected_model
             .as_ref()
             .filter(|model| {
-                !matches!(kind, Kind::Hermes | Kind::Devin) || model.as_str() != "default"
+                self.request.custom_acp()
+                    || !matches!(kind, Kind::Hermes | Kind::Devin)
+                    || model.as_str() != "default"
             })
             .filter(|model| match kind {
                 Kind::MistralVibe => {
@@ -584,7 +600,7 @@ impl Protocol {
                     .or_insert_with(|| thinking.to_string());
             }
         }
-        if kind == Kind::Hermes {
+        if kind == Kind::Hermes && !self.request.custom_acp() {
             selected.retain(|id, _| id == "effort");
         }
         if kind == Kind::Grok {
@@ -743,7 +759,7 @@ impl Protocol {
             _ => {}
         }
         // A JSON-RPC failure is not evidence that the user needs to log in.
-        Err(format!("{}: {detail}", kind.label()))
+        Err(format!("{}: {detail}", self.request.display_label()))
     }
     pub(super) fn acp_frame(
         &mut self,
@@ -769,7 +785,7 @@ impl Protocol {
                         stdin,
                     )?;
                 } else if method == "elicitation/create" {
-                    if self.request.kind == Kind::MistralVibe {
+                    if self.request.kind == Kind::MistralVibe || self.request.custom_acp() {
                         self.question(
                             v["id"].clone(),
                             "acp-elicit",
@@ -1028,7 +1044,7 @@ impl Protocol {
                     events.push(Event::SessionId(self.acp.session.clone()));
                     if let Some(model) = result["models"]["currentModelId"].as_str() {
                         events.push(Event::Model(model.into()));
-                    } else if self.request.kind == Kind::MistralVibe {
+                    } else if self.request.kind == Kind::MistralVibe || self.request.custom_acp() {
                         if let Some(model) = result["configOptions"]
                             .as_array()
                             .into_iter()
@@ -1046,7 +1062,7 @@ impl Protocol {
             Stage::Configure => {
                 if result["configOptions"].is_array() {
                     self.acp.setup["configOptions"] = result["configOptions"].clone();
-                    if self.request.kind == Kind::MistralVibe {
+                    if self.request.kind == Kind::MistralVibe || self.request.custom_acp() {
                         if let Some(model) = result["configOptions"]
                             .as_array()
                             .into_iter()
@@ -1073,6 +1089,7 @@ impl Protocol {
                     ));
                 }
                 if self.request.kind == Kind::Hermes
+                    && !self.request.custom_acp()
                     && !self.acp.background.is_empty()
                     && !self.acp.cancelling
                 {
@@ -1097,7 +1114,7 @@ impl Protocol {
         Ok(events)
     }
     fn acp_update(&mut self, update: &Value, events: &mut Vec<Event>) {
-        if self.request.kind == Kind::Hermes {
+        if self.request.kind == Kind::Hermes && !self.request.custom_acp() {
             if let Some(dispatch) = background_dispatch(update) {
                 self.acp
                     .background
@@ -1214,7 +1231,7 @@ impl Protocol {
                 };
                 if let Some(options) = options {
                     self.acp.setup["configOptions"] = options.clone();
-                    if self.request.kind == Kind::MistralVibe {
+                    if self.request.kind == Kind::MistralVibe || self.request.custom_acp() {
                         if let Some(model) = options
                             .as_array()
                             .into_iter()
@@ -1652,6 +1669,114 @@ mod tests {
             assert!(p.done);
         }
     }
+    fn custom_engine() -> crate::engines::Engine {
+        crate::engines::Engine {
+            id: "mock".into(),
+            name: "Mock ACP".into(),
+            kind: crate::engines::EngineType::Acp,
+            command: Some("mock".into()),
+            args: Vec::new(),
+            env: Default::default(),
+            base_url: None,
+            model: None,
+            api_key_ref: None,
+        }
+    }
+
+    #[test]
+    fn custom_acp_engines_use_generic_options_and_client_permissions() {
+        let mut p = protocol(Kind::Hermes);
+        p.request.settings.engine = Some(Arc::new(custom_engine()));
+        let mut out = Vec::new();
+        p.acp_start(&mut out).unwrap();
+        let init = last(&mut out);
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(
+            init["params"]["clientCapabilities"]["elicitation"]["form"],
+            json!({})
+        );
+
+        p.acp.session = "s".into();
+        p.acp_options(&json!({
+            "modes":{"availableModes":[{"id":"default"},{"id":"accept_edits"}]},
+            "configOptions":[
+                {"id":"model","category":"model","currentValue":"m1","options":[{"value":"m1"},{"value":"m2"}]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(p.acp.mode, None);
+        p.request.model = Some("m2".into());
+        p.acp.options.clear();
+        p.acp_options(&json!({
+            "modes":{"availableModes":[{"id":"default"}]},
+            "configOptions":[
+                {"id":"model","category":"model","currentValue":"m1","options":[{"value":"m1"},{"value":"m2"}]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            p.acp.options.front().map(|(method, _)| *method),
+            Some("session/set_config_option")
+        );
+
+        p.request.settings.access = AccessMode::Supervised;
+        p.acp.stage = Stage::Prompt;
+        let events = p
+            .frame(
+                json!({
+                    "id":7,
+                    "method":"session/request_permission",
+                    "params":{
+                        "sessionId":"s",
+                        "toolCall":{"toolCallId":"c","title":"Run command","kind":"execute"},
+                        "options":[
+                            {"kind":"allow_once","optionId":"allow"},
+                            {"kind":"allow_always","optionId":"always"},
+                            {"kind":"reject_once","optionId":"deny"}
+                        ]
+                    }
+                }),
+                &mut out,
+            )
+            .unwrap();
+        let Event::Approval(approval) = &events[0] else {
+            panic!("expected an approval request");
+        };
+        assert_eq!(approval.title, "Allow this command?");
+        assert!(approval.can_remember);
+        p.respond(
+            Control {
+                id: approval.id.clone(),
+                decision: Decision::Allow,
+            },
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(last(&mut out)["result"]["outcome"]["optionId"], "allow");
+
+        p.approvals.clear();
+        p.request.settings.access = AccessMode::Auto;
+        let events = p
+            .frame(
+                json!({
+                    "id":8,
+                    "method":"session/request_permission",
+                    "params":{
+                        "sessionId":"s",
+                        "toolCall":{"toolCallId":"d","title":"Write","kind":"edit"},
+                        "options":[
+                            {"kind":"allow_once","optionId":"allow"},
+                            {"kind":"reject_once","optionId":"deny"}
+                        ]
+                    }
+                }),
+                &mut out,
+            )
+            .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(last(&mut out)["id"], 8);
+    }
+
     #[test]
     fn control_layer_injects_mcp_servers_and_instructions_into_acp() {
         let mut p = protocol(Kind::Cursor);

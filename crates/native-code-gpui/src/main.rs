@@ -321,6 +321,12 @@ fn main() {
         }
         return;
     }
+    native_code_core::engines::initialize(
+        database
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .to_path_buf(),
+    );
     native_code_core::checkpoint::init(
         database
             .parent()

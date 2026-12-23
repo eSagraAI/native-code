@@ -63,7 +63,7 @@ impl Conversation {
         } else {
             format!("{count} tasks running in background")
         };
-        let agent = Kind::from_id(&self.summary.provider).label();
+        let agent = native_code_core::engines::harness_label(&self.summary.provider);
         let header = div()
             .id("background-tasks-header")
             .debug_selector(|| "background-tasks-header".into())

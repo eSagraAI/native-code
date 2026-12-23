@@ -131,6 +131,33 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     de automatizaciones; el runner reprograma, salta con motivo visible o usa el
     fallback del Bot (`queue`/`skip`/`fallback`).
 
+- **Motores personalizados: ACP y OpenAI-compatible sin tocar código
+  (2026-12-23)** (`crates/native-code-core/src/engines.rs`,
+  `provider/openai.rs`, `provider/acp.rs`, `catalog.rs`, `app_access.rs`,
+  `crates/native-code-gpui/src/settings/pages/providers.rs`,
+  `pickers.rs`, `runtime.rs`):
+  - `<datos>/engines.json` versionado (`version: 1`) con motores ACP
+    (`command`/`args`/`env`, resolución de binario como los proveedores fijos)
+    y OpenAI-compatible (`base_url` + `model` + `api_key` opcional). Validación
+    estricta sin secretos literales: `api_key` y variables sensibles deben ser
+    referencias `vault:<entrada>`.
+  - Harness `custom:<slug>` en `models.list`, `sessions.start`, model picker y
+    Settings → Providers. ACP reutiliza `provider/acp.rs` (streaming, tool
+    calls, permisos, preguntas, MCP); OpenAI-compatible usa un cliente mínimo
+    con streaming SSE de texto/razonamiento y uso, sin herramientas/MCP.
+  - Detección local en segundo plano de Ollama (`127.0.0.1:11434`) y LM Studio
+    (`127.0.0.1:1234`) con timeout corto y acción «Add local engine»/«Configure».
+  - Sección **Custom engines** en Settings → Providers con lista, Add/Edit/Test/
+    Remove (confirmación inline), estados `Testing…`/`Connected…`/error, test
+    ACP (`initialize`+`session/new`) o `/v1/models`, y escaneo local.
+  - Tests de core con servidor HTTP local y fixture ACP mínimo, validación,
+    resolución de modelos, detección local, más tests GPUI del formulario y del
+    picker custom.
+  - Docs actualizadas en `docs/PROVIDERS.md`, `docs/ARCHITECTURE.md`,
+    `docs/VERIFICATION.md`. Límites documentados: sin remoto/móvil/
+    automatizaciones/subsessions, sin compact/rewind/btw para custom, y
+    OpenAI-compatible es solo chat.
+
 - **Settings → MCP: rediseño premium, agrupado de CLIs y feedback transitorio
   (2026-12-23)** (`crates/native-code-gpui/src/settings/pages/mcp.rs`,
   `settings/widgets.rs`, `settings/mod.rs`, `settings/layout_tests.rs`,

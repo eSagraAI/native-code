@@ -1,10 +1,7 @@
 //! Hover cards for unopened sessions do not construct conversation entities.
-use crate::{pickers::cached_model_name, theme::*};
+use crate::{pickers::cached_model_name_for, theme::*};
 use gpui::{AnyElement, FontWeight, div, prelude::*, px};
-use native_code_core::{
-    provider::Kind,
-    store::{Session, SessionPreviewData},
-};
+use native_code_core::store::{Session, SessionPreviewData};
 use std::path::Path;
 
 pub(super) fn render(
@@ -15,7 +12,7 @@ pub(super) fn render(
     let model = data
         .and_then(|data| data.model.as_deref())
         .and_then(|model| native_code_core::store::native_model(model, &summary.provider));
-    let name = cached_model_name(Kind::from_id(&summary.provider), model.as_deref());
+    let name = cached_model_name_for(&summary.provider, model.as_deref());
     let worktree = data.and_then(|data| data.worktree_cwd.as_deref());
     let cwd = worktree.unwrap_or(&summary.cwd);
     let directory = std::env::var_os("HOME")

@@ -364,7 +364,13 @@ impl Shell {
                     .collect();
                 self.app_background(
                     call,
-                    move |_| Ok((app::models_catalog(profiles)?, Effect::None)),
+                    move |_| {
+                        let engines = native_code_core::engines::catalog().unwrap_or_default();
+                        Ok((
+                            app::models_catalog_with_engines(profiles, &engines)?,
+                            Effect::None,
+                        ))
+                    },
                     cx,
                 );
                 return;
@@ -372,18 +378,23 @@ impl Shell {
             "sessions.start" => {
                 let parsed = (|| {
                     let prompt = app::prompt(&input)?;
-                    let kind = Kind::parse(input["harness"].as_str().unwrap_or(&provider))
-                        .ok_or("Unknown harness")?;
+                    let harness = input["harness"].as_str().unwrap_or(&provider).to_owned();
+                    if !native_code_core::engines::provider_known(&harness) {
+                        return Err("Unknown harness".into());
+                    }
                     let placement = self.app_placement(&input, call.session, &project, cx)?;
                     let mut settings = inherited;
-                    if kind.id() != provider {
-                        settings.account = crate::accounts::get(cx)
-                            .map(|center| center.read(cx).selected(kind, &project))
+                    if harness != provider {
+                        settings.account = Kind::parse(&harness)
+                            .and_then(|kind| {
+                                crate::accounts::get(cx)
+                                    .map(|center| center.read(cx).selected(kind, &project))
+                            })
                             .unwrap_or_default();
                     }
-                    Ok::<_, String>((prompt, kind, placement, settings))
+                    Ok::<_, String>((prompt, harness, placement, settings))
                 })();
-                let (prompt, kind, placement, settings) = match parsed {
+                let (prompt, harness, placement, settings) = match parsed {
                     Ok(p) => p,
                     Err(e) => {
                         self.finish_app_call(call, Err(e), cx);
@@ -393,25 +404,25 @@ impl Shell {
                 let caller = call.session;
                 let request = call.request_id.clone();
                 let fingerprint = app::fingerprint(&action, &input);
+                let source_provider = provider;
                 self.app_background(call,move|store| {
-                    let models=if input.get("model").is_some() || input.get("modelSettings").is_some() || input.get("effort").is_some() {
-                        native_code_core::catalog::models_for(kind,&settings.account)?
-                    }else{native_code_core::catalog::cached_models_for(kind,&settings.account).unwrap_or_default()};
-                    let mut settings=app::launch_settings(&input,&provider,settings,kind,&models)?;
+                    let explicit = input.get("model").is_some() || input.get("modelSettings").is_some() || input.get("effort").is_some();
+                    let models = native_code_core::catalog::launch_models_for(&harness, &settings.account, explicit)?;
+                    let mut settings=app::launch_settings_for(&input,&source_provider,settings,&harness,&models)?;
                     settings.revision=0;
                     let title=app::optional_text(&input,"title",160)?.unwrap_or_else(||prompt.chars().take(160).collect());
                     let mut store=locked(&store)?;
-                    let (mut summary,fresh)=store.create_app_session(caller,&request,&fingerprint,kind.id(),&project)?;
+                    let (mut summary,fresh)=store.create_app_session(caller,&request,&fingerprint,&harness,&project)?;
                     if fresh {
                         if let Err(error)=app::launch_checkout(&input,&project,summary.id,&mut settings) {let _=store.delete(summary.id);return Err(error);}
                         store.title(summary.id,&title)?;summary.title=title;
-                        store.configure_agent(summary.id,kind.id(),&settings)?;
+                        store.configure_agent(summary.id,&harness,&settings)?;
                         store.save_started_link(summary.id,caller)?;
                         store.prepare_app_prompt(summary.id,&request,&prompt)?;
                         summary.has_messages=true;
                     }
                     let draft=input["draft"].as_bool().unwrap_or(false);let reveal=input["reveal"].as_bool().unwrap_or(false);
-                    let value=json!({"id":summary.id,"sessionId":summary.id,"cwd":project,"harness":kind.id(),"model":settings.model,"submitted":!draft,"draft":draft,"accepted":true});
+                    let value=json!({"id":summary.id,"sessionId":summary.id,"cwd":project,"harness":harness,"model":settings.model,"submitted":!draft,"draft":draft,"accepted":true});
                     Ok((value,if fresh {Effect::Start(Box::new((summary,settings,draft,reveal,placement)))}else{Effect::None}))
                 },cx);
                 return;

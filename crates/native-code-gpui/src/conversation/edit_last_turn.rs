@@ -61,7 +61,7 @@ impl Conversation {
             && !self.editing_last_turn.pending()
             && self.settings.mono.is_none()
             && !self.settings.worktree_removed
-            && provider::supports_rewind(Kind::from_id(&self.summary.provider))
+            && Kind::parse(&self.summary.provider).is_some_and(provider::supports_rewind)
             && !self.account_switching
             && !self.preparing_worktree
             && !self.attaching
@@ -224,7 +224,11 @@ impl Conversation {
             cx.notify();
             return true;
         }
-        let kind = Kind::from_id(&self.summary.provider);
+        let Some(kind) = Kind::parse(&self.summary.provider) else {
+            self.status = "Editing the last turn is not supported for custom engines.".into();
+            cx.notify();
+            return true;
+        };
         let Some(binary) = provider::resolve(kind) else {
             self.status = format!(
                 "{} executable was not found; edited prompt preserved",

@@ -327,7 +327,7 @@ impl Conversation {
             };
             let mut option = MenuAction::new(
                 target(None),
-                model_display_name(provider, &model.id, &model.name),
+                model_display_name_for(provider.id(), &model.id, &model.name),
             );
             if !model.efforts.is_empty() {
                 let mut efforts = vec![MenuAction::new(target(None), "Default")];

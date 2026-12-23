@@ -1,7 +1,8 @@
 use crate::{
+    input::Input,
     provider_runtimes::{InstallMessage, RuntimePhase},
     settings::{
-        ModelChoice, SettingsView,
+        ModelChoice, Section, SettingsView,
         widgets::{
             accent, note, primary_button, secondary_button, secondary_button_with_leading,
             secondary_icon_button, status_badge,
@@ -9,12 +10,1138 @@ use crate::{
     },
     theme::*,
 };
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
 use native_code_core::{
+    engines::{self, Engine, EngineType, LOCAL_PROBE_TIMEOUT, LocalServer},
     provider::{Kind, RuntimeSource},
     runtimes::{self as cli_runtimes, Entry},
 };
+use std::collections::{BTreeMap, HashMap};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EngineTest {
+    Testing,
+    Ok(String),
+    Error(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EngineForm {
+    pub original: Option<String>,
+    pub id: String,
+    pub name: String,
+    pub kind: EngineType,
+    pub command: String,
+    pub args: String,
+    pub env: String,
+    pub base_url: String,
+    pub model: String,
+    pub api_key_ref: String,
+}
+
+fn quote_arg(arg: &str) -> String {
+    if arg.is_empty()
+        || arg.chars().any(char::is_whitespace)
+        || arg.contains('"')
+        || arg.contains('\'')
+    {
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    } else {
+        arg.to_owned()
+    }
+}
+
+impl EngineForm {
+    fn from_engine(engine: &Engine) -> Self {
+        Self {
+            original: Some(engine.id.clone()),
+            id: engine.id.clone(),
+            name: engine.name.clone(),
+            kind: engine.kind,
+            command: engine.command.clone().unwrap_or_default(),
+            args: engine
+                .args
+                .iter()
+                .map(|arg| quote_arg(arg))
+                .collect::<Vec<_>>()
+                .join(" "),
+            env: engine
+                .env
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+            base_url: engine.base_url.clone().unwrap_or_default(),
+            model: engine.model.clone().unwrap_or_default(),
+            api_key_ref: engine.api_key_ref.clone().unwrap_or_default(),
+        }
+    }
+
+    fn to_engine(&self) -> Result<Engine, String> {
+        let optional = |value: &str| {
+            let value = value.trim();
+            (!value.is_empty()).then(|| value.to_owned())
+        };
+        let args = if self.kind == EngineType::Acp {
+            engines::split_args(&self.args)?
+        } else {
+            Vec::new()
+        };
+        let env = if self.kind == EngineType::Acp {
+            let mut map = BTreeMap::new();
+            for entry in self.env.split(';') {
+                let entry = entry.trim();
+                if entry.is_empty() {
+                    continue;
+                }
+                let (key, value) = entry
+                    .split_once('=')
+                    .ok_or("Environment entries must be KEY=value pairs separated by ';'.")?;
+                map.insert(key.trim().to_owned(), value.trim().to_owned());
+            }
+            map
+        } else {
+            BTreeMap::new()
+        };
+        let engine = Engine {
+            id: self.id.trim().to_owned(),
+            name: self.name.trim().to_owned(),
+            kind: self.kind,
+            command: (self.kind == EngineType::Acp)
+                .then(|| optional(&self.command))
+                .flatten(),
+            args,
+            env,
+            base_url: (self.kind == EngineType::OpenAi)
+                .then(|| optional(&self.base_url))
+                .flatten(),
+            model: (self.kind == EngineType::OpenAi)
+                .then(|| optional(&self.model))
+                .flatten(),
+            api_key_ref: (self.kind == EngineType::OpenAi)
+                .then(|| optional(&self.api_key_ref))
+                .flatten(),
+        };
+        engine.validate()?;
+        Ok(engine)
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CustomEnginesState {
+    pub loaded: bool,
+    pub load_error: Option<String>,
+    pub engines: Vec<Engine>,
+    pub form: Option<EngineForm>,
+    pub form_error: Option<String>,
+    pub tests: HashMap<String, EngineTest>,
+    pub confirm_remove: Option<String>,
+    pub detecting: bool,
+    pub scan_done: bool,
+    pub local: Vec<LocalServer>,
+}
+
+fn engine_field_spec(key: &str) -> (&'static str, &'static str) {
+    match key {
+        "engine-id" => ("Engine id (slug)", "e.g. vibe-local"),
+        "engine-name" => ("Display name", "e.g. Vibe local"),
+        "engine-command" => (
+            "Command",
+            "e.g. vibe-acp, or an absolute path to the executable",
+        ),
+        "engine-args" => ("Arguments", "Space-separated; quote arguments with spaces"),
+        "engine-env" => (
+            "Environment",
+            "KEY=value; KEY2=value2 (secrets: vault:<entry>)",
+        ),
+        "engine-base-url" => ("Base URL", "http://127.0.0.1:11434/v1"),
+        "engine-model" => ("Model", "e.g. qwen2.5-coder"),
+        "engine-api-key" => ("API key (Vault reference)", "vault:<entry>"),
+        _ => ("Value", "Value"),
+    }
+}
+
+impl SettingsView {
+    fn engine_root(&self) -> Result<std::path::PathBuf, String> {
+        self.ctx
+            .data_dir
+            .clone()
+            .ok_or_else(|| "The settings data folder is unavailable on this machine.".to_string())
+    }
+
+    fn engine_input(&mut self, key: &'static str, cx: &mut Context<Self>) -> Entity<Input> {
+        if let Some(input) = self.fields.get(key) {
+            return input.clone();
+        }
+        let (label, placeholder) = engine_field_spec(key);
+        let input = cx.new(|cx| {
+            let mut input = Input::field(label, placeholder, content(0.35), cx);
+            input.set_font_size(12.);
+            input
+        });
+        self.fields.insert(key.to_owned(), input.clone());
+        input
+    }
+
+    fn engine_field(
+        &mut self,
+        key: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let input = self.engine_input(key, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .text_size(px(12.))
+            .text_color(content(0.65))
+            .child(label)
+            .child(
+                div()
+                    .min_h(px(34.))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(content(0.12))
+                    .bg(content(0.03))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .child(input),
+            )
+    }
+
+    fn engine_set_field(&mut self, key: &'static str, value: &str, cx: &mut Context<Self>) {
+        let input = self.engine_input(key, cx);
+        input.update(cx, |input, cx| input.set_text(value.to_owned(), cx));
+    }
+
+    fn engine_text(&mut self, key: &'static str, cx: &mut Context<Self>) -> String {
+        let input = self.engine_input(key, cx);
+        input.read(cx).content.to_string()
+    }
+
+    fn seed_engine_fields(&mut self, form: &EngineForm, cx: &mut Context<Self>) {
+        let values = [
+            ("engine-id", form.id.clone()),
+            ("engine-name", form.name.clone()),
+            ("engine-command", form.command.clone()),
+            ("engine-args", form.args.clone()),
+            ("engine-env", form.env.clone()),
+            ("engine-base-url", form.base_url.clone()),
+            ("engine-model", form.model.clone()),
+            ("engine-api-key", form.api_key_ref.clone()),
+        ];
+        for (key, value) in values {
+            self.engine_set_field(key, &value, cx);
+        }
+    }
+
+    fn current_engine_form(&mut self, cx: &mut Context<Self>) -> EngineForm {
+        let mut form = self.engines.form.clone().unwrap_or_default();
+        form.id = self.engine_text("engine-id", cx).trim().to_owned();
+        form.name = self.engine_text("engine-name", cx).trim().to_owned();
+        form.command = self.engine_text("engine-command", cx).trim().to_owned();
+        form.args = self.engine_text("engine-args", cx).trim().to_owned();
+        form.env = self.engine_text("engine-env", cx).trim().to_owned();
+        form.base_url = self.engine_text("engine-base-url", cx).trim().to_owned();
+        form.model = self.engine_text("engine-model", cx).trim().to_owned();
+        form.api_key_ref = self.engine_text("engine-api-key", cx).trim().to_owned();
+        form
+    }
+
+    pub(crate) fn leave_engines(&mut self, cx: &mut Context<Self>) {
+        self.engines = CustomEnginesState::default();
+        let keys: Vec<String> = self
+            .fields
+            .keys()
+            .filter(|key| key.starts_with("engine-"))
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(input) = self.fields.get(&key) {
+                input.update(cx, |input, cx| input.set_text(String::new(), cx));
+            }
+        }
+    }
+
+    pub(crate) fn watch_engines(&mut self, cx: &mut Context<Self>) {
+        if self.section != Section::Providers {
+            return;
+        }
+        if !self.engines.loaded {
+            self.engines.loaded = true;
+            self.engines.load_error = None;
+            match self.engine_root().and_then(|root| engines::load_at(&root)) {
+                Ok(list) => self.engines.engines = list,
+                Err(error) => self.engines.load_error = Some(error),
+            }
+        }
+        if !cfg!(test) && !self.engines.scan_done && !self.engines.detecting {
+            self.scan_local_engines(cx);
+        }
+        cx.notify();
+    }
+
+    fn scan_local_engines(&mut self, cx: &mut Context<Self>) {
+        if self.engines.detecting {
+            return;
+        }
+        self.engines.detecting = true;
+        self.engines.scan_done = true;
+        self.engines.local.clear();
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { engines::detect_local(LOCAL_PROBE_TIMEOUT) });
+        cx.spawn(async move |this, cx| {
+            let found = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.engines.local = found;
+                this.engines.detecting = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_engine_form(&mut self, form: EngineForm, cx: &mut Context<Self>) {
+        self.engines.form_error = None;
+        self.seed_engine_fields(&form, cx);
+        self.engines.form = Some(form);
+        self.engines.confirm_remove = None;
+        cx.notify();
+    }
+
+    fn open_add_engine_form(&mut self, cx: &mut Context<Self>) {
+        self.open_engine_form(EngineForm::default(), cx);
+    }
+
+    fn open_edit_engine_form(&mut self, engine: &Engine, cx: &mut Context<Self>) {
+        self.open_engine_form(EngineForm::from_engine(engine), cx);
+    }
+
+    fn close_engine_form(&mut self, cx: &mut Context<Self>) {
+        self.engines.form = None;
+        self.engines.form_error = None;
+        self.engines.tests.remove("__form__");
+        cx.notify();
+    }
+
+    fn save_engine_form(&mut self, cx: &mut Context<Self>) {
+        let form = self.current_engine_form(cx);
+        let engine = match form.to_engine() {
+            Ok(engine) => engine,
+            Err(error) => {
+                self.engines.form_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let root = match self.engine_root() {
+            Ok(root) => root,
+            Err(error) => {
+                self.engines.form_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let mut list = match engines::load_at(&root) {
+            Ok(list) => list,
+            Err(error) => {
+                self.engines.form_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(original) = form.original.as_deref() {
+            if let Some(index) = list.iter().position(|entry| entry.id == original) {
+                if engine.id != original
+                    && list
+                        .iter()
+                        .enumerate()
+                        .any(|(other, entry)| other != index && entry.id == engine.id)
+                {
+                    self.engines.form_error = Some(format!(
+                        "An engine with id \"{}\" already exists.",
+                        engine.id
+                    ));
+                    cx.notify();
+                    return;
+                }
+                list[index] = engine.clone();
+            } else {
+                if list.iter().any(|entry| entry.id == engine.id) {
+                    self.engines.form_error = Some(format!(
+                        "An engine with id \"{}\" already exists.",
+                        engine.id
+                    ));
+                    cx.notify();
+                    return;
+                }
+                list.push(engine.clone());
+            }
+        } else {
+            if list.iter().any(|entry| entry.id == engine.id) {
+                self.engines.form_error = Some(format!(
+                    "An engine with id \"{}\" already exists.",
+                    engine.id
+                ));
+                cx.notify();
+                return;
+            }
+            list.push(engine.clone());
+        }
+        if let Err(error) = engines::save_at(&root, &list) {
+            self.engines.form_error = Some(error);
+            cx.notify();
+            return;
+        }
+        if let Some(original) = form.original.as_deref() {
+            self.engines.tests.remove(original);
+        }
+        self.engines.tests.remove(&engine.id);
+        self.engines.tests.remove("__form__");
+        self.engines.engines = list;
+        self.engines.form = None;
+        self.engines.form_error = None;
+        self.engines.load_error = None;
+        cx.notify();
+    }
+
+    fn start_engine_test(&mut self, key: String, engine: Engine, cx: &mut Context<Self>) {
+        self.engines.tests.insert(key.clone(), EngineTest::Testing);
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { engine.test_connection() });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.engines.tests.insert(
+                    key.clone(),
+                    match result {
+                        Ok(message) => EngineTest::Ok(message),
+                        Err(error) => EngineTest::Error(error),
+                    },
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn test_saved_engine(&mut self, slug: String, cx: &mut Context<Self>) {
+        let Some(engine) = self
+            .engines
+            .engines
+            .iter()
+            .find(|engine| engine.id == slug)
+            .cloned()
+        else {
+            return;
+        };
+        self.start_engine_test(engine.id.clone(), engine, cx);
+    }
+
+    fn test_engine_form(&mut self, cx: &mut Context<Self>) {
+        let form = self.current_engine_form(cx);
+        match form.to_engine() {
+            Ok(engine) => {
+                self.engines.form = Some(form);
+                self.engines.form_error = None;
+                self.start_engine_test("__form__".into(), engine, cx);
+            }
+            Err(error) => {
+                self.engines.form = Some(form);
+                self.engines.form_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn remove_engine(&mut self, slug: String, cx: &mut Context<Self>) {
+        let Ok(root) = self.engine_root() else {
+            return;
+        };
+        let mut list = match engines::load_at(&root) {
+            Ok(list) => list,
+            Err(error) => {
+                self.engines.load_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        list.retain(|entry| entry.id != slug);
+        match engines::save_at(&root, &list) {
+            Ok(()) => {
+                self.engines.engines = list;
+                self.engines.tests.remove(&slug);
+                self.engines.confirm_remove = None;
+                if self
+                    .engines
+                    .form
+                    .as_ref()
+                    .and_then(|form| form.original.as_deref())
+                    == Some(slug.as_str())
+                {
+                    self.engines.form = None;
+                    self.engines.form_error = None;
+                }
+            }
+            Err(error) => self.engines.load_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn add_local_engine(&mut self, server: LocalServer, cx: &mut Context<Self>) {
+        let Ok(root) = self.engine_root() else {
+            return;
+        };
+        let mut list = match engines::load_at(&root) {
+            Ok(list) => list,
+            Err(error) => {
+                self.engines.load_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let slug = engines::unique_slug(&server.id, &list);
+        let Some(model) = server.models.first().cloned() else {
+            let form = EngineForm {
+                original: None,
+                id: slug,
+                name: server.name,
+                kind: EngineType::OpenAi,
+                base_url: server.base_url,
+                ..Default::default()
+            };
+            self.open_engine_form(form, cx);
+            return;
+        };
+        let engine = Engine {
+            id: slug,
+            name: server.name,
+            kind: EngineType::OpenAi,
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            base_url: Some(server.base_url.clone()),
+            model: Some(model),
+            api_key_ref: None,
+        };
+        if let Err(error) = engine.validate() {
+            self.engines.load_error = Some(error);
+            cx.notify();
+            return;
+        }
+        if !list.iter().any(|entry| entry.base_url == engine.base_url) {
+            list.push(engine);
+        }
+        match engines::save_at(&root, &list) {
+            Ok(()) => {
+                self.engines.engines = list;
+                self.engines.load_error = None;
+                self.engines
+                    .local
+                    .retain(|local| local.base_url != server.base_url);
+            }
+            Err(error) => self.engines.load_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn custom_engines_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut cards: Vec<AnyElement> = Vec::new();
+        if let Some(error) = self.engines.load_error.clone() {
+            cards.push(
+                div()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(content(0.12))
+                    .bg(content(0.03))
+                    .p(px(11.))
+                    .text_size(px(12.))
+                    .text_color(status_fail())
+                    .child(error)
+                    .into_any_element(),
+            );
+        }
+        if self.engines.engines.is_empty() && self.engines.load_error.is_none() {
+            cards.push(
+                div()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(content(0.1))
+                    .bg(content(0.03))
+                    .child(note("No custom engines yet. Add an ACP server or an OpenAI-compatible endpoint; API keys stay in Vault."))
+                    .into_any_element(),
+            );
+        }
+        let engine_list = self.engines.engines.clone();
+        for engine in engine_list {
+            let slug = engine.id.clone();
+            let harness = engine.harness();
+            let detail = match engine.kind {
+                EngineType::Acp => {
+                    let command = engine.command.clone().unwrap_or_default();
+                    let args = if engine.args.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", engine.args.join(" "))
+                    };
+                    format!("{command}{args}")
+                }
+                EngineType::OpenAi => format!(
+                    "{} · {}",
+                    engine.base_url.clone().unwrap_or_default(),
+                    engine.model.clone().unwrap_or_default()
+                ),
+            };
+            let testing = matches!(self.engines.tests.get(&slug), Some(EngineTest::Testing));
+            let test_state = self.engines.tests.get(&slug).cloned();
+            let test_badge = match &test_state {
+                Some(EngineTest::Testing) => Some(status_badge("Testing…", content(0.55), false)),
+                Some(EngineTest::Ok(message)) => {
+                    Some(status_badge(message.clone(), status_ok(), true))
+                }
+                Some(EngineTest::Error(_)) => {
+                    Some(status_badge("Connection failed", status_fail(), true))
+                }
+                None => None,
+            };
+            let confirming = self.engines.confirm_remove.as_deref() == Some(slug.as_str());
+            let mut controls: Vec<AnyElement> = Vec::new();
+            let test_id = SharedString::from(format!("engine-test-{slug}"));
+            controls.push(
+                secondary_button(
+                    test_id,
+                    if testing { "Testing…" } else { "Test" },
+                    false,
+                    testing,
+                )
+                .when(!testing, |d| {
+                    let slug = slug.clone();
+                    d.on_click(
+                        cx.listener(move |this, _, _, cx| this.test_saved_engine(slug.clone(), cx)),
+                    )
+                })
+                .into_any_element(),
+            );
+            let edit_slug = slug.clone();
+            controls.push(
+                secondary_button(
+                    SharedString::from(format!("engine-edit-{slug}")),
+                    "Edit",
+                    false,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(engine) = this
+                        .engines
+                        .engines
+                        .iter()
+                        .find(|engine| engine.id == edit_slug)
+                        .cloned()
+                    {
+                        this.open_edit_engine_form(&engine, cx);
+                    }
+                }))
+                .into_any_element(),
+            );
+            if confirming {
+                let confirm_slug = slug.clone();
+                controls.push(
+                    secondary_button(
+                        SharedString::from(format!("engine-remove-confirm-{slug}")),
+                        "Confirm remove",
+                        true,
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove_engine(confirm_slug.clone(), cx)
+                    }))
+                    .into_any_element(),
+                );
+                controls.push(
+                    secondary_button(
+                        SharedString::from(format!("engine-remove-cancel-{slug}")),
+                        "Cancel",
+                        false,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.engines.confirm_remove = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+            } else {
+                let remove_slug = slug.clone();
+                controls.push(
+                    secondary_button(
+                        SharedString::from(format!("engine-remove-{slug}")),
+                        "Remove",
+                        true,
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.engines.confirm_remove = Some(remove_slug.clone());
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+            }
+            let header = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .size(px(34.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(content(0.12))
+                        .bg(content(0.05))
+                        .child(provider_icon(&harness, 18.)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .line_height(px(19.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(content(1.))
+                                        .child(engine.name.clone()),
+                                )
+                                .child(status_badge(engine.kind.label(), content(0.55), false))
+                                .child(status_badge(harness.clone(), content(0.45), false))
+                                .when_some(test_badge, |d, badge| d.child(badge)),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_size(px(12.))
+                                .line_height(px(19.))
+                                .text_color(content(0.45))
+                                .child(detail),
+                        ),
+                );
+            let card_slug = slug.clone();
+            let card_probe = move || format!("custom-engine-{card_slug}");
+            if let Some(EngineTest::Error(error)) = &test_state {
+                cards.push(
+                    div()
+                        .debug_selector(card_probe.clone())
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(content(0.1))
+                        .bg(content(0.03))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .px_4()
+                        .py(px(11.))
+                        .child(header)
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(17.))
+                                .text_color(status_fail())
+                                .child(error.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .children(controls),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                cards.push(
+                    div()
+                        .debug_selector(card_probe)
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(content(0.1))
+                        .bg(content(0.03))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .px_4()
+                        .py(px(11.))
+                        .child(header)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .children(controls),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        // Local detection: only shown while/after scanning; never blocks startup.
+        if self.engines.detecting {
+            cards.push(
+                div()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(content(0.1))
+                    .bg(content(0.03))
+                    .child(note(
+                        "Scanning local ports 127.0.0.1:11434 and 127.0.0.1:1234…",
+                    ))
+                    .into_any_element(),
+            );
+        } else if !self.engines.local.is_empty() {
+            let local = self.engines.local.clone();
+            cards.push(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.55))
+                    .pt_1()
+                    .child("Local servers detected")
+                    .into_any_element(),
+            );
+            for server in local {
+                let already = self
+                    .engines
+                    .engines
+                    .iter()
+                    .any(|engine| engine.base_url.as_deref() == Some(server.base_url.as_str()));
+                let models = if server.models.is_empty() {
+                    "No models advertised".to_owned()
+                } else {
+                    server
+                        .models
+                        .iter()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let label = if already {
+                    "Added"
+                } else if server.models.is_empty() {
+                    "Configure"
+                } else {
+                    "Add local engine"
+                };
+                let id = SharedString::from(format!("local-engine-add-{}", server.id));
+                let server_for_click = server.clone();
+                cards.push(
+                    div()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(content(0.1))
+                        .bg(content(0.03))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py(px(11.))
+                        .child(
+                            div()
+                                .size(px(34.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(9.))
+                                .border_1()
+                                .border_color(content(0.12))
+                                .bg(content(0.05))
+                                .child(icon("terminal", 18.)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(content(1.))
+                                        .child(server.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(11.5))
+                                        .text_color(content(0.45))
+                                        .child(format!("{} · {}", server.base_url, models)),
+                                ),
+                        )
+                        .child(
+                            secondary_button(id, label, false, already).when(!already, |d| {
+                                d.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.add_local_engine(server_for_click.clone(), cx)
+                                }))
+                            }),
+                        )
+                        .into_any_element(),
+                );
+            }
+        } else if self.engines.scan_done {
+            cards.push(
+                div()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(content(0.1))
+                    .bg(content(0.03))
+                    .child(note("No local servers detected on 127.0.0.1:11434 (Ollama) or 127.0.0.1:1234 (LM Studio)."))
+                    .into_any_element(),
+            );
+        }
+
+        // Add/Edit form.
+        if let Some(form) = self.engines.form.clone() {
+            let editing = form.original.is_some();
+            let mut fields: Vec<AnyElement> = Vec::new();
+            let kind_segmented = self.segmented(
+                "engine-kind",
+                "Engine type",
+                form.kind.id(),
+                &[("acp", "ACP"), ("openai", "OpenAI-compatible")],
+                cx,
+                |this, value, cx| {
+                    if let Some(form) = &mut this.engines.form {
+                        form.kind = if value == "openai" {
+                            EngineType::OpenAi
+                        } else {
+                            EngineType::Acp
+                        };
+                        this.engines.form_error = None;
+                        this.engines.tests.remove("__form__");
+                    }
+                    cx.notify();
+                },
+            );
+            fields.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .text_size(px(12.))
+                    .text_color(content(0.65))
+                    .child("Engine type")
+                    .child(kind_segmented)
+                    .into_any_element(),
+            );
+            fields.push(
+                self.engine_field("engine-id", "Engine id (slug)", cx)
+                    .into_any_element(),
+            );
+            fields.push(
+                self.engine_field("engine-name", "Display name", cx)
+                    .into_any_element(),
+            );
+            if form.kind == EngineType::Acp {
+                fields.push(
+                    self.engine_field("engine-command", "Command", cx)
+                        .into_any_element(),
+                );
+                fields.push(
+                    self.engine_field("engine-args", "Arguments", cx)
+                        .into_any_element(),
+                );
+                fields.push(
+                    self.engine_field("engine-env", "Environment", cx)
+                        .into_any_element(),
+                );
+            } else {
+                fields.push(
+                    self.engine_field("engine-base-url", "Base URL", cx)
+                        .into_any_element(),
+                );
+                fields.push(
+                    self.engine_field("engine-model", "Model", cx)
+                        .into_any_element(),
+                );
+                fields.push(
+                    self.engine_field("engine-api-key", "API key (Vault reference)", cx)
+                        .into_any_element(),
+                );
+            }
+            let form_test = self.engines.tests.get("__form__").cloned();
+            let testing = matches!(form_test, Some(EngineTest::Testing));
+            let mut form_controls: Vec<AnyElement> = Vec::new();
+            form_controls.push(
+                primary_button("engine-save", "Save", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_engine_form(cx)))
+                    .into_any_element(),
+            );
+            form_controls.push(
+                secondary_button(
+                    "engine-form-test",
+                    if testing {
+                        "Testing…"
+                    } else {
+                        "Test connection"
+                    },
+                    false,
+                    testing,
+                )
+                .when(!testing, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.test_engine_form(cx)))
+                })
+                .into_any_element(),
+            );
+            form_controls.push(
+                secondary_button("engine-cancel", "Cancel", false, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.close_engine_form(cx)))
+                    .into_any_element(),
+            );
+            let mut form_card = div()
+                .rounded_xl()
+                .border_1()
+                .border_color(accent(0.35))
+                .bg(content(0.04))
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p(px(14.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(content(1.))
+                        .child(if editing {
+                            "Edit custom engine"
+                        } else {
+                            "Add custom engine"
+                        }),
+                )
+                .child(div().flex().flex_col().gap(px(10.)).children(fields));
+            if let Some(error) = self.engines.form_error.clone() {
+                form_card = form_card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(px(17.))
+                        .text_color(status_fail())
+                        .child(error),
+                );
+            }
+            if let Some(EngineTest::Ok(message)) = &form_test {
+                form_card = form_card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(status_ok())
+                        .child(message.clone()),
+                );
+            }
+            if let Some(EngineTest::Error(error)) = &form_test {
+                form_card = form_card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(status_fail())
+                        .child(error.clone()),
+                );
+            }
+            form_card = form_card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .children(form_controls),
+            );
+            cards.push(form_card.into_any_element());
+        }
+
+        let mut header_actions: Vec<AnyElement> = Vec::new();
+        header_actions.push(
+            secondary_button(
+                "engine-scan-local",
+                if self.engines.detecting {
+                    "Scanning…"
+                } else {
+                    "Scan local"
+                },
+                false,
+                self.engines.detecting,
+            )
+            .when(!self.engines.detecting, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.scan_local_engines(cx)))
+            })
+            .into_any_element(),
+        );
+        header_actions.push(
+            primary_button("engine-add", "Add engine", false)
+                .on_click(cx.listener(|this, _, _, cx| this.open_add_engine_form(cx)))
+                .into_any_element(),
+        );
+        div()
+            .relative()
+            .pt_6()
+            .debug_selector(|| "custom-engines-section".into())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .pb(px(7.))
+                    .px(px(2.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(content(0.55))
+                                    .child("Custom engines"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .line_height(px(16.))
+                                    .text_color(content(0.4))
+                                    .child("ACP servers and OpenAI-compatible endpoints from engines.json. API keys and secret environment values must be vault:<entry> references."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .children(header_actions),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(cards),
+            )
+            .into_any_element()
+    }
+}
 impl SettingsView {
     fn runtime_root_data_dir(&self) -> Option<std::path::PathBuf> {
         self.runtime_data_dir
@@ -568,7 +1695,7 @@ impl SettingsView {
                 background_value.clone(),
                 SharedString::from(format!(
                     "{} · {}",
-                    Kind::from_id(&choice.provider).label(),
+                    native_code_core::engines::harness_label(&choice.provider),
                     choice.model.as_deref().unwrap_or("Default model")
                 )),
                 Some(provider_icon(&choice.provider, 14.).into_any_element()),
@@ -745,6 +1872,7 @@ impl SettingsView {
             .gap_3()
             .children(clis)
             .into_any_element();
+        let custom_engines = self.custom_engines_section(cx);
         vec![
             self.group(
                 Some("provider-accounts"),
@@ -757,6 +1885,7 @@ impl SettingsView {
             self.group(None, false, "Usage and privacy", None, None, usage),
             clis_header,
             clis_cards,
+            custom_engines,
             self.group(None, false, "Background tasks", None, None, background),
             self.disclosure("providers-advanced", "Advanced", None, advanced, cx),
         ]
@@ -832,5 +1961,148 @@ fn runtime_feedback_row(kind: Kind, phase: &RuntimePhase) -> AnyElement {
                 .child(format!("{} installed v{version}", kind.label()))
                 .into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod engine_form_tests {
+    use super::*;
+    use crate::settings::{Preferences, SettingsContext};
+    use gpui::{
+        Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, point, px, size,
+    };
+
+    #[gpui::test]
+    fn custom_engines_section_lists_and_saves_engines(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!(
+            "nc-engines-ui-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        engines::save_at(
+            &dir,
+            &[Engine {
+                id: "mock-acp".into(),
+                name: "Mock ACP".into(),
+                kind: EngineType::Acp,
+                command: Some("mock-engine".into()),
+                args: vec!["--stdio".into()],
+                env: BTreeMap::new(),
+                base_url: None,
+                model: None,
+                api_key_ref: None,
+            }],
+        )
+        .unwrap();
+        let context = SettingsContext {
+            data_dir: Some(dir.clone()),
+            ..Default::default()
+        };
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(1200.), px(3200.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    cx.new(|cx| {
+                        let mut view = SettingsView::new(
+                            Section::Providers,
+                            Preferences::default(),
+                            context.clone(),
+                            cx,
+                        );
+                        view.discovery_task = None;
+                        view.discovery_loading = false;
+                        view
+                    })
+                },
+            )
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("custom-engines-section").is_some());
+        assert!(visual.debug_bounds("custom-engine-mock-acp").is_some());
+        assert!(
+            visual
+                .debug_bounds("settings-button-label-Add engine")
+                .is_some()
+        );
+        window
+            .update(visual, |view, _, cx| {
+                view.open_add_engine_form(cx);
+                view.engine_set_field("engine-id", "new-engine", cx);
+                view.engine_set_field("engine-name", "New engine", cx);
+                view.engine_set_field("engine-command", "mock-engine", cx);
+                view.engine_set_field("engine-args", "--stdio --flag", cx);
+                view.save_engine_form(cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let saved = engines::load_at(&dir).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[1].id, "new-engine");
+        assert_eq!(saved[1].args, vec!["--stdio", "--flag"]);
+        assert!(visual.debug_bounds("custom-engine-new-engine").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn form_round_trips_arguments_environment_and_vault_references() {
+        let form = EngineForm {
+            original: None,
+            id: "vibe-local".into(),
+            name: "Vibe local".into(),
+            kind: EngineType::Acp,
+            command: "vibe-acp".into(),
+            args: r#"--stdio --label "two words""#.into(),
+            env: "MISTRAL_HOME=/work; MISTRAL_API_KEY=vault:vibe-key".into(),
+            base_url: "ignored".into(),
+            model: "ignored".into(),
+            api_key_ref: "ignored".into(),
+        };
+        let engine = form.to_engine().unwrap();
+        assert_eq!(engine.kind, EngineType::Acp);
+        assert_eq!(engine.args, vec!["--stdio", "--label", "two words"]);
+        assert_eq!(engine.env["MISTRAL_HOME"], "/work");
+        assert_eq!(engine.env["MISTRAL_API_KEY"], "vault:vibe-key");
+        assert!(engine.base_url.is_none() && engine.api_key_ref.is_none());
+        let round_trip = EngineForm::from_engine(&engine);
+        assert_eq!(round_trip.to_engine().unwrap(), engine);
+    }
+
+    #[test]
+    fn form_rejects_literal_secrets_and_cross_fields_are_dropped() {
+        let form = EngineForm {
+            id: "local-llm".into(),
+            name: "Local LLM".into(),
+            kind: EngineType::OpenAi,
+            command: "ignored".into(),
+            args: "ignored".into(),
+            env: "TOKEN=ignored".into(),
+            base_url: "http://127.0.0.1:1234/v1".into(),
+            model: "qwen".into(),
+            api_key_ref: "sk-literal".into(),
+            ..Default::default()
+        };
+        assert!(form.to_engine().unwrap_err().contains("vault:"));
+        let mut safe = form;
+        safe.api_key_ref = "vault:local-llm".into();
+        let engine = safe.to_engine().unwrap();
+        assert_eq!(engine.kind, EngineType::OpenAi);
+        assert!(engine.command.is_none());
+        assert!(engine.args.is_empty());
+        assert!(engine.env.is_empty());
+        assert_eq!(engine.api_key_ref.as_deref(), Some("vault:local-llm"));
     }
 }

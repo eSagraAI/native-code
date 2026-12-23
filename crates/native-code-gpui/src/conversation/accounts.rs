@@ -18,7 +18,7 @@ impl Conversation {
     }
 
     pub(super) fn auth_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let kind = Kind::from_id(&self.summary.provider);
+        let kind = Kind::parse(&self.summary.provider)?;
         let action = native_code_core::accounts::AuthAction::SignIn;
         if self.busy || native_code_core::accounts::login_arguments(kind, action).is_none() {
             return None;

@@ -539,8 +539,8 @@ impl Shell {
                     .map(|session| session.mono_model_label().to_string())
                     .filter(|model| !model.trim().is_empty())
                     .unwrap_or_else(|| {
-                        crate::pickers::cached_model_name(
-                            Kind::from_id(&summary.provider),
+                        crate::pickers::cached_model_name_for(
+                            &summary.provider,
                             model_id.as_deref(),
                         )
                         .to_string()

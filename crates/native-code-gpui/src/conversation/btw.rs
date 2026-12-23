@@ -689,7 +689,11 @@ impl Btw {
             return;
         };
         let id = thread.id.clone();
-        let provider = Kind::from_id(&thread.provider);
+        let Some(provider) = Kind::parse(&thread.provider) else {
+            thread.error = Some("Side questions are not supported for custom engines.".into());
+            thread.status = "error".into();
+            return;
+        };
         let model = thread.model.clone();
         let prompt = Self::prompt(thread);
         let cwd = thread.cwd.clone();
