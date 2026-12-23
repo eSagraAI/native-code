@@ -4,6 +4,7 @@
 use crate::{
     modal,
     primitives::{action_button, focus_ring},
+    provider_runtimes::{self, InstallMessage, RuntimePhase},
     settings::Preferences,
     theme::*,
 };
@@ -11,7 +12,13 @@ use gpui::{
     AnyElement, Context, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton, Role,
     SharedString, Task, Window, div, prelude::*, px,
 };
-use native_code_core::{accounts::Profile, catalog, provider::Kind};
+use native_code_core::{
+    accounts::Profile,
+    catalog,
+    provider::{self, Kind, RuntimeSource},
+    runtimes::{self as cli_runtimes, Entry, UpdateCache},
+};
+use std::{collections::HashMap, path::PathBuf};
 
 /// Store setting written once onboarding is skipped, completed or leads to a
 /// destination. Its presence is the single source of truth across launches.
@@ -68,6 +75,7 @@ pub(crate) enum Event {
     NewBot,
     ProviderChanged(String),
     ModelChanged(String, String),
+    ProviderInstalled(Kind),
 }
 
 #[derive(Clone)]
@@ -95,6 +103,14 @@ pub(crate) struct Onboarding {
     _models_task: Option<Task<()>>,
     preferences: Preferences,
     cwd: String,
+    runtime_data_dir: Option<PathBuf>,
+    runtimes: HashMap<Kind, provider::ProviderRuntimeStatus>,
+    runtime_phases: HashMap<Kind, RuntimePhase>,
+    runtime_updates: UpdateCache,
+    runtimes_loading: bool,
+    runtime_checking: bool,
+    runtime_generation: u64,
+    _runtime_task: Option<Task<()>>,
     focus: FocusHandle,
     focus_pending: bool,
 }
@@ -127,11 +143,16 @@ fn selected_account(kind: Kind, cwd: &str, cx: &gpui::App) -> Profile {
 }
 
 impl Onboarding {
-    pub(crate) fn new(preferences: Preferences, cwd: String, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        preferences: Preferences,
+        cwd: String,
+        runtime_data_dir: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let provider = initial_provider(&preferences);
         let model = preferences.default_models.get(provider.id()).cloned();
         let models = model_options(&preferences, provider, &cwd, 12, cx);
-        Self {
+        let mut this = Self {
             step: Step::Provider,
             provider,
             model,
@@ -142,8 +163,146 @@ impl Onboarding {
             _models_task: None,
             preferences,
             cwd,
+            runtime_data_dir,
+            runtimes: HashMap::new(),
+            runtime_phases: HashMap::new(),
+            runtime_updates: UpdateCache::default(),
+            runtimes_loading: false,
+            runtime_checking: false,
+            runtime_generation: 0,
+            _runtime_task: None,
             focus: cx.focus_handle(),
             focus_pending: true,
+        };
+        if !cx.is_test() && this.runtime_data_dir.is_some() {
+            this.refresh_runtimes(cx);
+            this.check_runtime_updates(false, cx);
+        }
+        this
+    }
+
+    fn refresh_runtimes(&mut self, cx: &mut Context<Self>) {
+        let Some(data_dir) = self.runtime_data_dir.clone() else {
+            return;
+        };
+        self.runtimes_loading = true;
+        self.runtime_generation += 1;
+        let generation = self.runtime_generation;
+        let work = cx
+            .background_executor()
+            .spawn(async move { provider_runtimes::snapshot(Some(&data_dir)) });
+        self._runtime_task = Some(cx.spawn(async move |this, cx| {
+            let (runtimes, updates) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.runtime_generation != generation {
+                    return;
+                }
+                this.runtimes = runtimes;
+                this.runtime_updates = updates;
+                this.runtimes_loading = false;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn check_runtime_updates(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.runtime_checking {
+            return;
+        }
+        let Some(data_dir) = self.runtime_data_dir.clone() else {
+            return;
+        };
+        self.runtime_checking = true;
+        provider_runtimes::check_in_background(cx, data_dir, force, |this, cx, cache| {
+            this.runtime_checking = false;
+            this.runtime_updates = cache;
+            cx.notify();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn install_runtime(&mut self, kind: Kind, entry: Entry, cx: &mut Context<Self>) {
+        if self
+            .runtime_phases
+            .get(&kind)
+            .is_some_and(RuntimePhase::busy)
+        {
+            return;
+        }
+        let Some(data_dir) = self.runtime_data_dir.clone() else {
+            self.runtime_phases.insert(
+                kind,
+                RuntimePhase::Failed {
+                    error: "The app data folder is unavailable.".into(),
+                },
+            );
+            cx.notify();
+            return;
+        };
+        self.runtime_phases.insert(
+            kind,
+            RuntimePhase::Downloading {
+                downloaded: 0,
+                total: Some(entry.size),
+            },
+        );
+        provider_runtimes::install_in_background(
+            cx,
+            data_dir,
+            kind,
+            entry,
+            move |this, cx, message| match message {
+                InstallMessage::Phase(phase) => {
+                    this.runtime_phases.insert(kind, phase);
+                }
+                InstallMessage::Done(Ok(installed)) => {
+                    this.runtime_phases.insert(
+                        kind,
+                        RuntimePhase::Installed {
+                            version: installed.version.clone(),
+                        },
+                    );
+                    let status = this
+                        .runtimes
+                        .entry(kind)
+                        .or_insert_with(|| provider::runtime_status(kind));
+                    let locked = status.locked.clone();
+                    let update_available = locked
+                        .as_ref()
+                        .is_some_and(|entry| cli_runtimes::update_available(&installed, entry));
+                    status.resolved = provider::ResolvedRuntime {
+                        path: Some(installed.path.clone()),
+                        source: RuntimeSource::Managed {
+                            version: installed.version.clone(),
+                        },
+                    };
+                    status.managed = Some(installed);
+                    status.update_available = update_available;
+                    cx.emit(Event::ProviderInstalled(kind));
+                    if this.provider == kind && this.models_state != ModelsState::Loading {
+                        this.load_models(cx);
+                    }
+                }
+                InstallMessage::Done(Err(error)) => {
+                    this.runtime_phases
+                        .insert(kind, RuntimePhase::Failed { error });
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_runtime_for_test(
+        &mut self,
+        kind: Kind,
+        status: provider::ProviderRuntimeStatus,
+        phase: Option<RuntimePhase>,
+    ) {
+        self.runtimes.insert(kind, status);
+        if let Some(phase) = phase {
+            self.runtime_phases.insert(kind, phase);
         }
     }
 
@@ -245,6 +404,205 @@ impl Onboarding {
             window.focus(&self.focus, cx);
             cx.notify();
         }
+    }
+
+    fn runtime_panel(&self, kind: Kind, cx: &mut Context<Self>) -> AnyElement {
+        let status = self.runtimes.get(&kind);
+        let locked = status.and_then(|status| status.locked.clone());
+        let update_available = status.is_some_and(|status| status.update_available);
+        let phase = self.runtime_phases.get(&kind).cloned();
+        let busy = phase.as_ref().is_some_and(RuntimePhase::busy);
+        let installed = status.is_some_and(|status| status.resolved.path.is_some());
+        let source = status
+            .map(|status| status.resolved.source.clone())
+            .unwrap_or(RuntimeSource::Missing);
+        let status_text = if self.runtimes_loading && status.is_none() {
+            "Checking installed CLIs…".to_owned()
+        } else if installed {
+            match &source {
+                RuntimeSource::Managed { version } => format!("CLI ready · Managed v{version}"),
+                RuntimeSource::Configured => "CLI ready · Custom path".to_owned(),
+                RuntimeSource::Environment => "CLI ready · Environment override".to_owned(),
+                RuntimeSource::System => "CLI ready · System".to_owned(),
+                RuntimeSource::Missing => "CLI ready".to_owned(),
+            }
+        } else if let Some(entry) = &locked {
+            format!(
+                "CLI not installed · verified download v{} available",
+                entry.version
+            )
+        } else {
+            "CLI not installed · use the provider guide to install it".to_owned()
+        };
+        let phase_failed = matches!(&phase, Some(RuntimePhase::Failed { .. }));
+        let phase_installed = matches!(&phase, Some(RuntimePhase::Installed { .. }));
+        let mut actions = Vec::new();
+        if !busy
+            && !phase_installed
+            && let Some(entry) = locked.clone()
+            && (update_available || !installed)
+        {
+            let label = if phase_failed {
+                "Retry"
+            } else if update_available {
+                "Update"
+            } else {
+                "Install"
+            };
+            let kind_id = kind.id();
+            actions.push(
+                action_button(
+                    SharedString::from(format!("onboarding-runtime-action-{}", kind.id())),
+                    label,
+                    true,
+                    cx.listener(move |this, _, _, cx| {
+                        this.install_runtime(kind, entry.clone(), cx);
+                    }),
+                )
+                .debug_selector(move || format!("onboarding-runtime-action-{kind_id}"))
+                .into_any_element(),
+            );
+        }
+        actions.push(
+            action_button(
+                "onboarding-runtime-check",
+                if self.runtime_checking {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                },
+                false,
+                cx.listener(|this, _, _, cx| this.check_runtime_updates(true, cx)),
+            )
+            .debug_selector(|| "onboarding-runtime-check".into())
+            .into_any_element(),
+        );
+        let mut detail = Vec::new();
+        if let Some(phase) = &phase {
+            match phase {
+                RuntimePhase::Downloading { .. }
+                | RuntimePhase::Verifying
+                | RuntimePhase::Extracting => {
+                    let label = phase.label();
+                    let width = phase
+                        .percent()
+                        .map(|pct| (pct / 100.0).clamp(0.02, 1.0))
+                        .unwrap_or(0.35);
+                    let kind_id = kind.id();
+                    detail.push(
+                        div()
+                            .debug_selector(move || {
+                                format!("onboarding-runtime-progress-{kind_id}")
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .w_full()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon("loader", 12.).text_color(content(0.55)))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .line_height(px(15.))
+                                            .text_color(content(0.55))
+                                            .child(label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .h(px(3.))
+                                    .w_full()
+                                    .rounded_full()
+                                    .bg(content(0.08))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .rounded_full()
+                                            .bg(content(0.6))
+                                            .w(gpui::relative(width)),
+                                    ),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                RuntimePhase::Failed { error } => {
+                    let kind_id = kind.id();
+                    detail.push(
+                        div()
+                            .debug_selector(move || format!("onboarding-runtime-error-{kind_id}"))
+                            .text_size(px(11.))
+                            .line_height(px(15.))
+                            .text_color(status_fail())
+                            .child(format!("Couldn’t install {}: {error}", kind.label()))
+                            .into_any_element(),
+                    );
+                }
+                RuntimePhase::Installed { .. } => {}
+            }
+        }
+        if let Some(entry) = &locked
+            && let Some(latest) = self.runtime_updates.latest(kind)
+            && cli_runtimes::upstream_newer(Some(latest), entry)
+        {
+            detail.push(
+                div()
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .text_color(content(0.42))
+                    .child(format!(
+                        "Upstream v{latest} released; pinned v{} remains the verified build.",
+                        entry.version
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if self.runtime_updates.offline() && !self.runtimes.is_empty() {
+            detail.push(
+                div()
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .text_color(status_warn())
+                    .child("Offline · showing cached release info")
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.025))
+            .px(px(11.))
+            .py(px(9.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(icon("terminal", 14.).text_color(content(0.5)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(if installed {
+                                content(0.72)
+                            } else {
+                                content(0.5)
+                            })
+                            .child(status_text),
+                    )
+                    .children(actions),
+            )
+            .children(detail)
+            .into_any_element()
     }
 
     fn provider_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -416,6 +774,7 @@ impl Onboarding {
                     .gap(px(6.))
                     .children(providers),
             )
+            .child(self.runtime_panel(selected_provider, cx))
             .child(
                 div()
                     .text_size(px(10.5))

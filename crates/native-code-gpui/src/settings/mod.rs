@@ -169,6 +169,8 @@ pub(crate) enum SettingsEvent {
     /// Webhook definitions, secrets or receiver settings changed: the shell
     /// re-applies the local receiver lifecycle.
     WebhooksChanged,
+    /// A managed provider CLI finished installing or updating.
+    RuntimeInstalled(native_code_core::provider::Kind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -308,6 +310,10 @@ pub(crate) struct SettingsView {
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
     pub(super) webhooks: pages::WebhooksState,
+    runtime_data_dir: Option<std::path::PathBuf>,
+    runtime_phases:
+        HashMap<native_code_core::provider::Kind, crate::provider_runtimes::RuntimePhase>,
+    runtime_checking: bool,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -400,6 +406,10 @@ impl SettingsView {
             });
         }));
         let selected_project = ctx.cwd.clone();
+        let runtime_data_dir = ctx
+            .data_dir
+            .clone()
+            .or_else(|| (!cx.is_test()).then(crate::data_dir));
         let mut this = Self {
             section,
             prefs,
@@ -460,6 +470,9 @@ impl SettingsView {
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
             webhooks: pages::WebhooksState::default(),
+            runtime_data_dir,
+            runtime_phases: HashMap::new(),
+            runtime_checking: false,
             _subscriptions: subscriptions,
         };
         this.watch_mobile(cx);
@@ -473,6 +486,9 @@ impl SettingsView {
         }
         this.notification_deadline(cx);
         this.refresh(cx);
+        if this.section == Section::Providers {
+            this.check_runtime_updates(false, cx);
+        }
         this
     }
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -487,10 +503,11 @@ impl SettingsView {
         }
         let cwd = self.selected_project.clone();
         let library_root = self.skill_library_root();
+        let data_dir = self.runtime_data_dir.clone();
         self.discovery_loading = true;
         let work = cx
             .background_executor()
-            .spawn(async move { data::discover(&cwd, library_root) });
+            .spawn(async move { data::discover(&cwd, library_root, data_dir.as_deref()) });
         self.discovery_task = Some(cx.spawn(async move |this, cx| {
             let data = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -552,8 +569,11 @@ impl SettingsView {
             if section == Section::Mcp {
                 self.refresh_mcp_registry(cx);
             }
-            if section == Section::Skills {
+            if section == Section::Skills || section == Section::Providers {
                 self.refresh(cx);
+            }
+            if section == Section::Providers {
+                self.check_runtime_updates(false, cx);
             }
             self.select_open = None;
             self.recording = None;

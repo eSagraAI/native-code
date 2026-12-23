@@ -1,15 +1,100 @@
 use crate::{
+    provider_runtimes::{InstallMessage, RuntimePhase},
     settings::{
         ModelChoice, SettingsView,
-        widgets::{accent, note, secondary_button, secondary_icon_button, status_badge},
+        widgets::{
+            accent, note, primary_button, secondary_button, secondary_button_with_leading,
+            secondary_icon_button, status_badge,
+        },
     },
     theme::*,
 };
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
-use native_code_core::provider::Kind;
+use native_code_core::{
+    provider::{Kind, RuntimeSource},
+    runtimes::{self as cli_runtimes, Entry},
+};
+
 impl SettingsView {
+    fn runtime_root_data_dir(&self) -> Option<std::path::PathBuf> {
+        self.runtime_data_dir
+            .clone()
+            .or_else(|| self.ctx.data_dir.clone())
+    }
+
+    pub(crate) fn check_runtime_updates(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.runtime_checking {
+            return;
+        }
+        let Some(data_dir) = self.runtime_root_data_dir() else {
+            return;
+        };
+        self.runtime_checking = true;
+        crate::provider_runtimes::check_in_background(cx, data_dir, force, |this, cx, cache| {
+            this.runtime_checking = false;
+            this.discovery.updates = cache;
+            cx.notify();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn install_runtime(&mut self, kind: Kind, entry: Entry, cx: &mut Context<Self>) {
+        if self
+            .runtime_phases
+            .get(&kind)
+            .is_some_and(RuntimePhase::busy)
+        {
+            return;
+        }
+        let Some(data_dir) = self.runtime_root_data_dir() else {
+            self.runtime_phases.insert(
+                kind,
+                RuntimePhase::Failed {
+                    error: "The app data folder is unavailable.".into(),
+                },
+            );
+            cx.notify();
+            return;
+        };
+        self.runtime_phases.insert(
+            kind,
+            RuntimePhase::Downloading {
+                downloaded: 0,
+                total: Some(entry.size),
+            },
+        );
+        crate::provider_runtimes::install_in_background(
+            cx,
+            data_dir,
+            kind,
+            entry,
+            move |this, cx, message| match message {
+                InstallMessage::Phase(phase) => {
+                    this.runtime_phases.insert(kind, phase);
+                }
+                InstallMessage::Done(Ok(installed)) => {
+                    this.runtime_phases.insert(
+                        kind,
+                        RuntimePhase::Installed {
+                            version: installed.version,
+                        },
+                    );
+                    this.refresh(cx);
+                    cx.emit(crate::settings::SettingsEvent::RuntimeInstalled(kind));
+                }
+                InstallMessage::Done(Err(error)) => {
+                    this.runtime_phases
+                        .insert(kind, RuntimePhase::Failed { error });
+                }
+            },
+        );
+        cx.notify();
+    }
     pub(super) fn providers_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
+        let updates = self.discovery.updates.clone();
+        let runtime_checking = self.runtime_checking;
         let accounts = if let Some(center) = crate::accounts::get(cx) {
             center.update(cx, |center, cx| {
                 center.mask_emails = p.mask_emails;
@@ -78,14 +163,32 @@ impl SettingsView {
             },
         );
         let binaries = self.discovery.binaries.clone();
+        let runtime_statuses = self.discovery.runtimes.clone();
         let flash = self.flashing(Some("agent-clis"));
         let mut clis = Vec::new();
         for kind in Kind::ALL {
-            let installed = binaries
-                .iter()
-                .find(|(k, _)| *k == kind)
-                .and_then(|(_, p)| p.as_ref());
+            let runtime_status = runtime_statuses.get(&kind).cloned();
+            let installed = runtime_status
+                .as_ref()
+                .and_then(|status| status.resolved.path.as_ref())
+                .or_else(|| {
+                    binaries
+                        .iter()
+                        .find(|(k, _)| *k == kind)
+                        .and_then(|(_, p)| p.as_ref())
+                });
             let is_installed = installed.is_some();
+            let locked_entry = runtime_status
+                .as_ref()
+                .and_then(|status| status.locked.clone());
+            let update_available = runtime_status
+                .as_ref()
+                .is_some_and(|status| status.update_available);
+            let resolved_source = runtime_status
+                .as_ref()
+                .map(|status| status.resolved.source.clone())
+                .unwrap_or(RuntimeSource::Missing);
+            let phase = self.runtime_phases.get(&kind).cloned();
             let project = if scope == "global" {
                 None
             } else {
@@ -116,14 +219,37 @@ impl SettingsView {
                     models.len(),
                     if models.len() == 1 { "model" } else { "models" }
                 );
+                let source = match &resolved_source {
+                    RuntimeSource::Managed { version } => format!("Managed CLI v{version}"),
+                    RuntimeSource::Configured => "Custom path".into(),
+                    RuntimeSource::Environment => "Environment override".into(),
+                    RuntimeSource::System | RuntimeSource::Missing => "System CLI".into(),
+                };
                 if kind == Kind::MistralVibe {
-                    format!("{base} · sign-in via `vibe --setup`").into()
+                    format!("{source} · {base} · sign-in via `vibe --setup`").into()
+                } else if update_available && let Some(entry) = &locked_entry {
+                    format!("{source} · update to v{} verified · {base}", entry.version).into()
                 } else {
-                    base.into()
+                    format!("{source} · {base}").into()
                 }
+            } else if let Some(entry) = &locked_entry {
+                format!(
+                    "Not installed · verified download v{} available, installed under Native Code data",
+                    entry.version
+                )
+                .into()
             } else {
                 kind.unavailable_hint().into()
             };
+            let upstream_note: Option<SharedString> = locked_entry.as_ref().and_then(|entry| {
+                let latest = updates.latest(kind)?;
+                cli_runtimes::upstream_newer(Some(latest), entry).then(|| {
+                    SharedString::from(format!(
+                        "Upstream v{latest} released; pinned v{} remains the verified build.",
+                        entry.version
+                    ))
+                })
+            });
             // (a) The provider's mark on a tile: brand-tinted while the CLI
             // is installed, neutral and dimmed when it is not.
             let brand = provider_tile(kind.id()).filter(|_| is_installed);
@@ -178,7 +304,10 @@ impl SettingsView {
                                         content(0.5)
                                     },
                                     is_installed,
-                                )),
+                                ))
+                                .when(update_available, |d| {
+                                    d.child(status_badge("Update available", status_warn(), true))
+                                }),
                         )
                         .child(
                             div()
@@ -187,7 +316,17 @@ impl SettingsView {
                                 .line_height(px(19.5))
                                 .text_color(content(0.45))
                                 .child(description),
-                        ),
+                        )
+                        .when_some(upstream_note, |d, note| {
+                            d.child(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(content(0.38))
+                                    .child(note),
+                            )
+                        }),
                 )
                 .child({
                     let slot = self
@@ -316,10 +455,42 @@ impl SettingsView {
                         .into_any_element(),
                 );
             }
+            let busy_phase = phase.as_ref().is_some_and(RuntimePhase::busy);
+            let finished_phase = matches!(&phase, Some(RuntimePhase::Installed { .. }));
+            if !busy_phase
+                && !finished_phase
+                && let Some(entry) = locked_entry.clone()
+                && (update_available || !is_installed)
+            {
+                let label = if matches!(&phase, Some(RuntimePhase::Failed { .. })) {
+                    "Retry"
+                } else if update_available {
+                    "Update"
+                } else {
+                    "Install"
+                };
+                let kind_id = kind.id();
+                controls.push(
+                    primary_button(
+                        SharedString::from(format!("runtime-action-{}", kind.id())),
+                        label,
+                        false,
+                    )
+                    .debug_selector(move || format!("runtime-action-{kind_id}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.install_runtime(kind, entry.clone(), cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
+            let mut runtime_feedback = Vec::new();
+            if let Some(phase) = &phase {
+                runtime_feedback.push(runtime_feedback_row(kind, phase));
+            }
             // (d) The existing controls, unchanged, in a wrapping row under
             // the header. The card itself is not clickable, so the hover
             // affordance stays on the controls.
-            let card = div()
+            let mut card = div()
                 .rounded_xl()
                 .border_1()
                 .border_color(if flash { accent(0.6) } else { content(0.1) })
@@ -337,9 +508,11 @@ impl SettingsView {
                         .items_center()
                         .gap_2()
                         .children(controls),
-                )
-                .into_any_element();
-            clis.push(card);
+                );
+            if !runtime_feedback.is_empty() {
+                card = card.child(div().flex().flex_col().gap_2().children(runtime_feedback));
+            }
+            clis.push(card.into_any_element());
         }
         if self.discovery_loading {
             clis.insert(
@@ -482,6 +655,43 @@ impl SettingsView {
         // cards sit as siblings under the same title block `group` draws,
         // each card keeping the group card's metrics (rounded_xl, hairline
         // border, content(0.03) fill) and the row's inner padding.
+        let check_label = if runtime_checking {
+            "Checking…"
+        } else {
+            "Check for updates"
+        };
+        let check_button = secondary_button_with_leading(
+            "runtime-check-updates",
+            check_label,
+            icon(
+                if runtime_checking {
+                    "loader"
+                } else {
+                    "refresh-cw"
+                },
+                14.,
+            )
+            .text_color(content(0.7)),
+            false,
+            runtime_checking,
+        )
+        .debug_selector(|| "runtime-check-updates".into())
+        .aria_label("Check for verified CLI updates")
+        .on_click(cx.listener(|this, _, _, cx| this.check_runtime_updates(true, cx)));
+        let checked_status = if runtime_checking {
+            Some(("Checking upstream releases…".to_owned(), content(0.42)))
+        } else {
+            crate::provider_runtimes::human_checked(&updates, native_code_core::time::now_ms()).map(
+                |text| {
+                    let tint = if updates.offline() {
+                        status_warn()
+                    } else {
+                        content(0.38)
+                    };
+                    (text, tint)
+                },
+            )
+        };
         let clis_header = div()
             .relative()
             .pt_6()
@@ -494,16 +704,39 @@ impl SettingsView {
                     .pb(px(7.))
                     .px(px(2.))
                     .child(
-                        div().min_w_0().flex_1().child(
-                            div()
-                                .text_size(px(11.5))
-                                .line_height(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(content(0.55))
-                                .child("Agent CLIs"),
-                        ),
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(content(0.55))
+                                    .child("Agent CLIs"),
+                            )
+                            .when_some(checked_status, |d, (text, tint)| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
+                                        .text_color(tint)
+                                        .child(text),
+                                )
+                            }),
                     )
-                    .child(div().flex_shrink_0().child(action)),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(check_button)
+                            .child(action),
+                    ),
             )
             .into_any_element();
         let clis_cards = div()
@@ -527,5 +760,77 @@ impl SettingsView {
             self.group(None, false, "Background tasks", None, None, background),
             self.disclosure("providers-advanced", "Advanced", None, advanced, cx),
         ]
+    }
+}
+
+fn runtime_feedback_row(kind: Kind, phase: &RuntimePhase) -> AnyElement {
+    match phase {
+        RuntimePhase::Downloading { .. } | RuntimePhase::Verifying | RuntimePhase::Extracting => {
+            let selector = format!("runtime-progress-{}", kind.id());
+            let label = phase.label();
+            let width = phase
+                .percent()
+                .map(|pct| (pct / 100.0).clamp(0.02, 1.0))
+                .unwrap_or(0.35);
+            div()
+                .debug_selector(move || selector)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .w_full()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon("loader", 12.).text_color(content(0.55)))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(16.))
+                                .text_color(content(0.55))
+                                .child(label),
+                        ),
+                )
+                .child(
+                    div()
+                        .h(px(3.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(content(0.08))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(content(0.6))
+                                .w(gpui::relative(width)),
+                        ),
+                )
+                .into_any_element()
+        }
+        RuntimePhase::Failed { error } => {
+            let selector = format!("runtime-error-{}", kind.id());
+            div()
+                .debug_selector(move || selector)
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .text_color(status_fail())
+                .child(format!("Couldn’t install {}: {error}", kind.label()))
+                .into_any_element()
+        }
+        RuntimePhase::Installed { version } => {
+            let selector = format!("runtime-ok-{}", kind.id());
+            div()
+                .debug_selector(move || selector)
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .text_color(status_ok())
+                .child(icon("check", 12.).text_color(status_ok()))
+                .child(format!("{} installed v{version}", kind.label()))
+                .into_any_element()
+        }
     }
 }
