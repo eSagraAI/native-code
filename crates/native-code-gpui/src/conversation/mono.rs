@@ -895,6 +895,7 @@ impl Conversation {
                 )
             })
             .children(self.model_list_popover(cx))
+            .child(self.thread_notes_card(window, cx))
             .child(body)
             .child(
                 div()

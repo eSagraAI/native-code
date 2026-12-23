@@ -183,6 +183,47 @@ Se abre desde el botón de gráfico del popover (modal accesible por teclado,
 - estados vacíos (`No token data yet`) y notas dinámicas de proveedores sin
   datos y modelos sin precio.
 
+## Memoria del Bot: historial, diff y revert
+
+Cada escritura de la memoria de un Bot (`memory.add/replace/remove/pin/fit`,
+ediciones de temas y `memory.revert`) guarda antes una revisión inmutable en
+`<datos>/monos/<id>/memory/revisions.sqlite3` con id, timestamp, acción, origen
+(`agent`/`user`/`api`), archivo/tema, entrada afectada, snapshots `before` y
+`after` y sus hashes. Se conservan las 200 revisiones más recientes; la rotación
+nunca pierde ni modifica `MEMORY.md` ni los temas vivos.
+
+- `memory.history {topic?, limit?}` devuelve las revisiones más recientes
+  primero con fecha, acción y diff simple (`added`/`removed`); sin `topic`
+  incluye todos los archivos, `main`/`MEMORY.md` filtra el archivo principal y
+  un nombre de tema filtra ese tema.
+- `memory.show_revision {id}` devuelve el contenido completo (`before`/`after`),
+  `memory.diff {id}` el diff simple y `memory.revert {id}` restaura el snapshot
+  previo de forma atómica y registra una revisión nueva `revert` (repetirlo una
+  vez restaurado es un no-op con `reverted: false`).
+- En el panel de Memoria del Bot, la pestaña **History** lista las revisiones
+  con fecha, acción y diff y ofrece **Revert** con confirmación modal.
+- Las escrituras y reversiones se serializan con un lock de proceso y
+  comprobación de hash con reintentos; una escritura concurrente con un revert
+  no deja el archivo a medias.
+
+## Notas por hilo
+
+Las notas del hilo son decisiones o hechos cortos fijados por el usuario para
+una sesión concreta, independientes de la memoria del Bot (`MEMORY.md`):
+
+- Acciones `sessions.notes.list/add/update/delete {sessionId, ...}` (también
+  para hilos `/operator`, la app CLI/MCP del Bot y el grant externo).
+- Tool MCP `thread_notes_list {sessionId}` / `thread_notes_add {sessionId, text}`
+  y CLI `native-code thread-notes list|add|update|delete <session> ...`.
+- En el chat, el panel monocromo plegable **Thread notes** permite listar,
+  añadir, editar y eliminar notas.
+- Límites: 1–500 caracteres por nota, máximo 50 notas por hilo, dedupe por
+  texto normalizado; secretos redactados y etiquetas de contexto neutralizadas.
+  Las notas se guardan por sesión (`thread-notes:<sessionId>`) y se eliminan con
+  el hilo.
+- Si un hilo tiene notas, cada turno recibe un bloque compacto
+  `<thread_notes>` (presupuesto acotado) también al retomar el hilo.
+
 ## Límites conocidos
 
 - El ledger empieza a registrar turnos **a partir de esta versión**; no se

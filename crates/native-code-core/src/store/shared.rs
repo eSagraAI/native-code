@@ -1544,6 +1544,16 @@ impl Store {
         sql(self
             .conn
             .execute("DELETE FROM sessions WHERE id=?1", [original]))?;
+        let notes_key = format!("thread-notes:{id}");
+        if let Some(conn) = &self.shared.as_ref().unwrap().extras_db {
+            sql(conn.execute("DELETE FROM settings WHERE key=?1", [&notes_key]))?;
+        }
+        self.shared
+            .as_ref()
+            .unwrap()
+            .extras
+            .borrow_mut()
+            .remove(&notes_key);
         sql(tx.commit())?;
         self.shared
             .as_ref()

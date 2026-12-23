@@ -52,6 +52,7 @@ pub mod session_plan;
 pub mod session_title;
 pub mod store;
 pub mod theme_file;
+pub mod thread_notes;
 pub mod time;
 pub mod todos;
 pub mod tool;

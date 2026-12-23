@@ -28,6 +28,7 @@ viven fuera de los repositorios, en `<datos>/monos/<id>/`:
 | `habits.json` | Hábitos programados, historial de las últimas 20 ejecuciones, estado de ejecución y error. |
 | `heartbeat.json` | Cursor del último heartbeat, propuestas recientes y racha silenciosa para el backoff. |
 | `memory/<tema>.md` | Notas temáticas bajo demanda (`memory.read`/`memory.add` con `topic`); `memory/archive.md` es el archivo. |
+| `memory/revisions.sqlite3` | Journal inmutable de escrituras de memoria (hasta 200 revisiones): snapshots antes/después, acción, origen, tema y entrada afectada. La rotación nunca toca `MEMORY.md` ni los temas vivos. |
 | `workspace/` | Directorio de trabajo propio del Bot (cwd de su chat nuevo y proyecto por defecto sin proyectos asignados). Se crea on-demand. |
 
 Campos relevantes de `Mono`:
@@ -126,10 +127,12 @@ Acciones disponibles:
 - `sessions.start {prompt, project?, harness?, model?, modelSettings?, effort?, runtimeMode?, title?, draft?, reveal?, workspaceMode?, worktreeBase?, worktreeCwd?, placement?, besideSessionId?, notifyOnComplete?}`
 - `sessions.send` / `sessions.draft` `{sessionId, prompt, project?, notifyOnComplete?}`
 - `sessions.stop` / `sessions.archive` / `sessions.delete` `{sessionId, project?}`
+- `sessions.notes.list {sessionId, project?}` / `sessions.notes.add {sessionId, text, project?}` / `sessions.notes.update {sessionId, id, text, project?}` / `sessions.notes.delete {sessionId, id, project?}` (notas fijadas de un hilo, independientes de la memoria del Bot)
 - `worktrees.list` / `worktrees.create`, `folders.list` / `folders.move`
 - `todos.*` (tablero de trabajo accionable), `notes.*` (compatibilidad)
 - `artifacts.list/read/write` (documentos y visuales)
-- `soul.read/update`, `memory.read/search/add/replace/remove`
+- `soul.read/update`, `memory.read/search/add/replace/remove/pin/fit`
+- `memory.history {topic?, limit?}`, `memory.show_revision {id}`, `memory.diff {id}`, `memory.revert {id}`
 - `diary.read {limit?}` / `diary.add {text}` (continuidad diaria, secretos redactados)
 - `habits.list/add/update/run/remove`
 - `automations.list/read/create/update/pause/resume/run/delete/undo`
@@ -316,6 +319,53 @@ transcript y aparecen en el chat y en la app móvil. `cards.list` devuelve el
 catálogo actual (más reciente primero, con `answered` en `choices` y `started`
 en `habit`); `cards.dismiss` marca la tarjeta como retirada y el chat deja de
 mostrarla sin borrar la fila histórica.
+
+## Revisiones de memoria, historial y revert
+
+Cada escritura de memoria (`memory.add/replace/remove/pin/fit`, ediciones de
+temas y `memory.revert`) deja una revisión inmutable en
+`<datos>/monos/<id>/memory/revisions.sqlite3`:
+
+- **Contenido**: id (`rev-…`), timestamp en ms, acción (`add`, `replace`,
+  `remove`, `pin`, `revert`, `fit`, `edit`), origen (`agent`, `user`, `api`),
+  tema/archivo (`MEMORY.md` o `memory/<tema>.md`), entrada afectada, snapshot
+  completo `before` y `after`, sus hashes y, en reversiones,
+  `reverted_from`.
+- **Rotación**: se conservan las **200** revisiones más recientes. Las más
+  antiguas se eliminan del journal; los archivos vivos (`MEMORY.md` y temas)
+  nunca se modifican por rotar.
+- **Concurrencia e idempotencia**: las escrituras se serializan con un lock de
+  proceso y las lecturas/escrituras de archivo siguen comprobando hash con
+  reintentos (`files::CONFLICT`), por lo que un `revert` concurrente con una
+  escritura no deja archivos parciales ni corrompe el journal. `revert`
+  restaura el snapshot `before` de la revisión de forma atómica, registra una
+  revisión nueva con acción `revert` y `reverted_from`, y si el archivo ya
+  coincide con ese snapshot responde `reverted: false` sin crear otra revisión.
+  Repetir la petición con el mismo `requestId` reutiliza el recibo idempotente.
+- **APIs**:
+  - `memory.history {topic?, limit?}`: lista más reciente primero con fecha,
+    acción, origen, entrada y diff simple (`added`/`removed`). Sin `topic` (o
+    vacío/`*`) devuelve todos los archivos; `main` o `MEMORY.md` filtra
+    `MEMORY.md`; un nombre de tema filtra ese tema (`archive` no se revisa).
+    `limit` se acota a 1–200.
+  - `memory.show_revision {id}`: revisión completa con `before`/`after` y
+    hashes.
+  - `memory.diff {id}`: diff simple de líneas (`added`/`removed`), sin
+    snapshots.
+  - `memory.revert {id}`: restaura `before` y devuelve `{hash, reverted,
+    revision?, revertedRevision, file, topic?}`.
+- **UI**: el panel de Memoria del Bot tiene pestañas **Facts** e **History**.
+  History muestra fecha, acción, origen, archivo, entrada y líneas `-`/`+` de
+  cada revisión, con botón **Revert** y confirmación modal antes de revertir.
+- **Notas por hilo**: independientes de esta memoria del Bot. Viven por
+  sesión (`thread-notes:<sessionId>` en los ajustes del store), se gestionan
+  con `sessions.notes.list/add/update/delete` (1–500 caracteres, máximo 50
+  notas, dedupe por texto normalizado, secretos redactados y tags de contexto
+  neutralizados), por la tool MCP `thread_notes_list`/`thread_notes_add` y por
+  `native-code thread-notes list|add|update|delete`. En el chat se muestran en
+  el panel monocromo plegable **Thread notes** (añadir/editar/eliminar) y, si
+  hay notas, viajan como bloque compacto `<thread_notes>` en cada turno del
+  hilo (también al retomarlo) con presupuesto acotado.
 
 ## Límites y costes
 
