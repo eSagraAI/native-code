@@ -4,8 +4,9 @@
 use super::*;
 use crate::popover::{Menu, MenuAction, MenuEvent, MenuItem, Popover, menu_popover};
 
-const CATEGORIES: [(&str, &str, &str); 7] = [
+const CATEGORIES: [(&str, &str, &str); 8] = [
     ("time", "Scheduled", "clock"),
+    ("app_event", "App event", "zap"),
     ("webhook", "Webhook", "zap"),
     ("github", "GitHub", "inbox-github"),
     ("linear", "Linear", "inbox-linear"),
@@ -39,6 +40,7 @@ pub(super) struct TriggerMenu {
     search: Entity<SearchHeader>,
     menu: Entity<Menu>,
     connected: HashMap<String, bool>,
+    apps: Vec<CatalogAppView>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<MenuEvent> for TriggerMenu {}
@@ -46,6 +48,7 @@ impl TriggerMenu {
     fn items(
         search: &Entity<SearchHeader>,
         connected: &HashMap<String, bool>,
+        apps: &[CatalogAppView],
         cx: &App,
     ) -> Vec<MenuItem> {
         let header = search.read(cx);
@@ -60,6 +63,7 @@ impl TriggerMenu {
             }
             let ready = kind == "time"
                 || kind == "webhook"
+                || kind == "app_event"
                 || connected.get(kind).copied().unwrap_or(false);
             let color = match kind {
                 "jira" => rgb(0x2684ff).into(),
@@ -72,7 +76,20 @@ impl TriggerMenu {
             } else {
                 action
             };
-            let action = if ready {
+            let action = if kind == "app_event" {
+                if apps.is_empty() {
+                    action.disabled(true).value("No apps available")
+                } else {
+                    action.submenu(
+                        apps.iter()
+                            .take(60)
+                            .map(|app| {
+                                MenuAction::new(format!("app_event:{}", app.id), app.name.clone())
+                            })
+                            .collect(),
+                    )
+                }
+            } else if ready {
                 action.submenu(
                     editor::events(kind)
                         .into_iter()
@@ -91,6 +108,7 @@ impl TriggerMenu {
     }
     pub(super) fn new(
         connected: HashMap<String, bool>,
+        apps: Vec<CatalogAppView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -99,7 +117,7 @@ impl TriggerMenu {
         let search = cx.new(|_| SearchHeader {
             input: input.clone(),
         });
-        let items = Self::items(&search, &connected, cx);
+        let items = Self::items(&search, &connected, &apps, cx);
         let menu = cx.new(|cx| {
             Menu::new("Choose automation trigger", items, window, cx)
                 .width(250.)
@@ -118,11 +136,12 @@ impl TriggerMenu {
             search,
             menu,
             connected,
+            apps,
             _subscriptions: vec![changed, picked],
         }
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let items = Self::items(&self.search, &self.connected, cx);
+        let items = Self::items(&self.search, &self.connected, &self.apps, cx);
         self.menu
             .update(cx, |menu, cx| menu.replace_items(items, cx));
         cx.notify();
@@ -148,6 +167,7 @@ impl Automations {
         connected: HashMap<String, bool>,
         cx: &mut Context<Self>,
     ) {
+        self.connector_apps = catalog_apps_snapshot();
         if let Some(menu) = &self.trigger_menu {
             menu.update(cx, |menu, cx| menu.set_connections(connected.clone(), cx));
         }
@@ -169,7 +189,9 @@ impl Automations {
             return;
         }
         let connected = self.trigger_connections.clone();
-        let menu = cx.new(|cx| TriggerMenu::new(connected, window, cx));
+        let apps = catalog_apps_snapshot();
+        self.connector_apps = apps.clone();
+        let menu = cx.new(|cx| TriggerMenu::new(connected, apps, window, cx));
         self.trigger_subscription = Some(cx.subscribe(&menu, |this, _, event: &MenuEvent, cx| {
             match event {
                 MenuEvent::Picked(id, _) => {

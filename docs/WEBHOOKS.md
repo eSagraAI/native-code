@@ -29,6 +29,14 @@ Datos en disco:
   guarda en SQLite, logs, listados, transcripts ni respuestas de tools.**
 - Ajustes del receptor en la tabla `webhook_settings` del mismo SQLite.
 
+> **No confundir con `trigger_kind: "app_event"`**: los disparadores de apps
+> conectadas por Composio (GitHub, Gmail, Slack…) se gestionan en
+> [`AUTOMATIONS.md`](AUTOMATIONS.md). Composio entrega eventos a un webhook
+> HTTPS público del proyecto; el receptor local de esta página escucha en
+> loopback, así que `app_event` usa polling de trigger logs de Composio y una
+> tarjeta `app_event` en el chat del Bot. Los webhooks entrantes de esta página
+> son independientes y usan `trigger_kind: "webhook"` con `event` propio.
+
 ## Modelo
 
 - **Webhook**: `id`, `publicId` (path opaca `/webhooks/whk_<hex>`),

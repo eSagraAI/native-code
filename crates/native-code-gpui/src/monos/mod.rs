@@ -823,6 +823,45 @@ impl Monos {
         self.enqueue(id, text, attachments, false, cx);
         Ok(())
     }
+    /// Posts an app-event delivery card in a Bot's chat without starting a turn.
+    /// The automation run itself is launched separately by the shell, so this
+    /// notification is informational and respects the Bot's archived state.
+    pub(crate) fn deliver_app_event_card(
+        &mut self,
+        mono_id: &str,
+        card: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(mono) = self.roster.get(mono_id).cloned() else {
+            return Err("The Bot that owns this automation no longer exists.".into());
+        };
+        if mono.archived {
+            return Err(
+                "The Bot that owns this automation is archived; restore it to receive event cards."
+                    .into(),
+            );
+        }
+        let card_id = card["id"].as_str().unwrap_or_default().to_string();
+        self.ensure_chat(mono_id, cx);
+        let report = format!("mono-card:{card}");
+        if let Some(mono) = self.roster.get_mut(mono_id) {
+            let previous = mono.pending_reports.iter_mut().find(|report| {
+                report
+                    .strip_prefix("mono-card:")
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                    .is_some_and(|value| value["id"].as_str() == Some(card_id.as_str()))
+            });
+            if let Some(previous) = previous {
+                *previous = report;
+            } else {
+                mono.pending_reports.push(report);
+            }
+        }
+        self.save(cx);
+        self.dispatch(mono_id, cx);
+        Ok(())
+    }
+
     /// Delivers a verified incoming webhook to a Bot: queues an internal turn
     /// carrying the untrusted-data envelope and a visible delivery card in the
     /// Bot's chat. The turn runs with the Bot chat's own permissions, produces

@@ -808,6 +808,18 @@ impl Monos {
                             &automation_action,
                             &automation_input,
                         )?;
+                        if !matches!(
+                            automation_action.as_str(),
+                            "automations.list" | "automations.read"
+                        ) && let Some(connectors) = native_code_core::connectors::global()
+                        {
+                            let _ = native_code_core::app_events::sync_service(
+                                &mut service,
+                                &*connectors,
+                                now_ms() as i64,
+                                false,
+                            );
+                        }
                         let effect = Effect::Automation {
                             card: result.card,
                             launch: result.launch.map(Box::new),
@@ -2202,12 +2214,23 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                 new_id: "",
                 now: now_ms() as i64,
             };
-            native_code_core::mono::automations::card_action(
+            let result = native_code_core::mono::automations::card_action(
                 &mut service,
                 &context,
                 &action,
                 &automation_id,
-            )
+            )?;
+            if matches!(action.as_str(), "toggle" | "pause" | "resume" | "delete")
+                && let Some(connectors) = native_code_core::connectors::global()
+            {
+                let _ = native_code_core::app_events::sync_service(
+                    &mut service,
+                    &*connectors,
+                    now_ms() as i64,
+                    false,
+                );
+            }
+            Ok::<_, String>(result)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;

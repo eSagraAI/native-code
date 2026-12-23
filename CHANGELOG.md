@@ -87,6 +87,38 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     Las tools copiadas son contexto histórico y no se reejecutan; en chats de
     Bot el hilo nuevo recibe el transcript/contexto como hilo normal. El Shell
     abre la rama y `Monos` reenvía el evento cuando nace desde un chat de Bot.
+- **Automatizaciones: disparadores de eventos de apps conectadas (Composio
+  Triggers v3.1) (2026-12-23)** (`crates/native-code-core/src/app_events.rs`,
+  `automations.rs`, `connectors/{composio,service,trigger_cache,types}.rs`,
+  `mono/automations.rs`,
+  `crates/native-code-gpui/src/{shell/automation_runs.rs,monos/{mod,cards,host}.rs,automations/{editor,trigger_menu}.rs}`,
+  `docs/{AUTOMATIONS,CONNECTORS,WEBHOOKS,ARCHITECTURE,VERIFICATION}.md`):
+  - **Trigger `app_event`**: `AutomationTrigger` admite `app`, `event` (slug
+    Composio), `triggerConfig` (objeto ≤ 16 KiB), `account` (cuenta
+    multi-etiqueta), `filter` (`ruta=valor`, `!=`, `&&` o texto) y `notifyBot`,
+    con validación retrocompatible; `claim_event`/`automation_event_claims`
+    deduplican por `app_event:<instancia>:<deliveryId>` y envuelven el payload
+    como datos no confiables.
+  - **Suscripción idempotente**: reconcilia instancias Composio al
+    crear/activar/pausar/eliminar (`POST /trigger_instances/{slug}/upsert`,
+    `PATCH`/`DELETE /trigger_instances/manage/{id}` con 404/409/410 tolerados),
+    resuelve la cuenta conectada, detecta cambios de configuración para
+    reemplazar la instancia anterior, persiste errores con backoff y encola
+    borrados durables (`app_event_cleanup`).
+  - **Entrega**: polling cada 30 s de `POST /internal/trigger/logs` (endpoint
+    del CLI oficial) como fallback viable ante un receptor local no público,
+    con solapamiento y dedupe por `eventKey`, log de últimas 50 entregas
+    redactadas (`app_event_deliveries`) y tarjeta `app_event` en el chat del
+    Bot cuando `notifyBot` + `monoId` (respeta `onLimit` y permisos
+    existentes).
+  - **UI y catálogo**: selector de app/tipo/cuenta usando catálogo cacheado de
+    conectores y `trigger-cache.json` (TTL 24 h), config y filtro editables,
+    badge/errores de suscripción, «Test» con evento sintético local, «Retry» y
+    últimas entregas; trigger «App event» en el menú de triggers.
+  - **Docs y verificación**: `docs/AUTOMATIONS.md` nuevo; endpoints reales,
+    payload V3 y límites documentados en `CONNECTORS.md`; notas cruzadas en
+    `WEBHOOKS.md`/`ARCHITECTURE.md`; tests core con `MockTransport`/backend
+    falso y test GPUI del editor.
 
 ## [0.6.0] - 2026-12-23
 

@@ -5088,6 +5088,62 @@ fn incoming_webhook_wakes_the_bot_chat_with_an_untrusted_card(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn app_event_delivery_posts_an_untrusted_card_in_the_bot_chat(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let card = json!({
+        "id": "app-event-evt-1",
+        "type": "app_event",
+        "automationId": "auto-1",
+        "automationName": "Watch commits",
+        "app": "github",
+        "trigger": "GITHUB_COMMIT_EVENT",
+        "deliveryId": "evt-1",
+        "receivedAt": 1_000,
+        "status": "received",
+        "preview": "{\"action\":\"opened\"}",
+        "runId": "run-1",
+        "untrusted": true,
+    });
+    cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            m.deliver_app_event_card(&s.id, card.clone(), cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let m = s.manager.read(cx);
+        let rows = m.chats[&s.id].read(cx).mono_rows(cx);
+        let posted = rows
+            .iter()
+            .filter(|row| row.role == "mono-card")
+            .filter_map(|row| serde_json::from_str::<Value>(&row.text).ok())
+            .find(|value| value["type"] == "app_event")
+            .expect("the app-event card is posted in the Bot chat");
+        assert_eq!(posted["trigger"], "GITHUB_COMMIT_EVENT");
+        assert_eq!(posted["automationName"], "Watch commits");
+        assert_eq!(posted["preview"], "{\"action\":\"opened\"}");
+        // Informational only: no extra Bot turn is queued.
+        assert!(m.roster.get(&s.id).unwrap().outbox.is_empty());
+    });
+    let missing = cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            m.deliver_app_event_card("missing-bot", card.clone(), cx)
+        })
+    });
+    assert!(missing.unwrap_err().contains("no longer exists"));
+    let archived = cx.update(|cx| {
+        s.manager.update(cx, |m, cx| {
+            if let Some(mono) = m.roster.get_mut(&s.id) {
+                mono.archived = true;
+            }
+            m.deliver_app_event_card(&s.id, card, cx)
+        })
+    });
+    assert!(archived.unwrap_err().contains("archived"));
+}
+
+#[gpui::test]
 fn a_bots_work_never_counts_as_a_plain_working_thread(cx: &mut TestAppContext) {
     let s = setup(cx);
     // A session the Bot launched, installed in the shell as sessions.start does.

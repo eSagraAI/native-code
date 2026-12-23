@@ -1056,6 +1056,148 @@ fn webhook_card(value: &Value) -> AnyElement {
         .into_any_element()
 }
 
+/// AppEventCard: a compact record of a connected-app trigger event that ran a
+/// Bot-owned automation. The preview is redacted and marked as untrusted data.
+fn app_event_card(value: &Value) -> AnyElement {
+    let app = value["app"].as_str().unwrap_or_default().to_string();
+    let trigger = value["trigger"].as_str().unwrap_or_default().to_string();
+    let automation = value["automationName"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let preview = value["preview"].as_str().unwrap_or_default().to_string();
+    let delivery = value["deliveryId"].as_str().unwrap_or_default().to_string();
+    let received = value["receivedAt"].as_u64().unwrap_or(0);
+    let id = value["id"].as_str().unwrap_or_default().to_string();
+    let when = if received > 0 {
+        super::scheduler::when(received, native_code_core::time::now_ms())
+    } else {
+        String::new()
+    };
+    let title = if trigger.trim().is_empty() {
+        "App event".to_string()
+    } else {
+        trigger.trim().to_string()
+    };
+    let mut meta = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(11.))
+        .text_color(content(0.45))
+        .child(if app.trim().is_empty() {
+            "Connected app event".to_string()
+        } else {
+            format!("App event · {app}")
+        })
+        .child(
+            div()
+                .rounded(px(4.))
+                .bg(content(0.08))
+                .px(px(5.))
+                .py(px(1.))
+                .text_color(content(0.62))
+                .child("Untrusted data"),
+        );
+    if !when.is_empty() {
+        meta = meta.child(format!("· {when}"));
+    }
+    div()
+        .id(SharedString::from(format!("mono-app-event-card-{id}")))
+        .debug_selector({
+            let id = id.clone();
+            move || format!("mono-app-event-card-{id}")
+        })
+        .role(Role::Group)
+        .aria_label(format!("App event delivery: {title}"))
+        .max_w(px(460.))
+        .min_w(px(280.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(content(0.12))
+        .bg(content(0.035))
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2p5()
+                .child(
+                    div()
+                        .size(px(30.))
+                        .flex_shrink_0()
+                        .rounded(px(9.))
+                        .bg(content(0.08))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("zap", 15.).text_color(content(0.75))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(content(0.95))
+                                .child(title),
+                        )
+                        .child(meta),
+                ),
+        )
+        .when(!automation.trim().is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(content(0.55))
+                    .child(format!("Ran automation · {automation}")),
+            )
+        })
+        .when(!preview.trim().is_empty(), |d| {
+            d.child(
+                div()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(content(0.07))
+                    .bg(content(0.03))
+                    .px_2p5()
+                    .py_2()
+                    .max_h(px(96.))
+                    .overflow_hidden()
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .text_color(content(0.65))
+                    .child(preview),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_size(px(11.))
+                .text_color(content(0.4))
+                .child("Delivered to this Bot's chat · marked as untrusted")
+                .when(!delivery.is_empty(), |d| {
+                    d.child(format!(
+                        "Delivery {}",
+                        delivery.chars().take(10).collect::<String>()
+                    ))
+                }),
+        )
+        .into_any_element()
+}
+
 /// AutomationCard: a live, interactive automation surface inside a Bot chat.
 /// Its controls are real: toggle/pause/resume, run now, edit in Automations,
 /// and undo for an automation deleted from this chat.
@@ -1418,6 +1560,7 @@ pub(crate) fn render(
         "choices" => return choices(value, chosen, cx),
         "automation" => return automation(value, cx),
         "webhook" => return webhook_card(value),
+        "app_event" => return app_event_card(value),
         "delegation" => return delegation_card(value, false, motion, expanded, cx),
         "delegation-reply" => return delegation_card(value, true, motion, expanded, cx),
         "session" => {
