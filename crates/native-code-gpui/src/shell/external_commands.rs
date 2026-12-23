@@ -468,10 +468,16 @@ impl Shell {
                         .map(str::to_owned)
                         .or_else(|| self.workspace.preferences.default_provider.clone())
                         .unwrap_or_else(|| "codex".into());
-                    let kind = Kind::parse(&provider)
-                        .ok_or("Unknown harness; check the app's model list for exact IDs")?;
-                    let account = crate::accounts::get(cx)
-                        .map(|center| center.read(cx).selected(kind, &project))
+                    if !native_code_core::engines::provider_known(&provider) {
+                        return Err(
+                            "Unknown harness; check the app's model list for exact IDs".into()
+                        );
+                    }
+                    let account = Kind::parse(&provider)
+                        .and_then(|kind| {
+                            crate::accounts::get(cx)
+                                .map(|center| center.read(cx).selected(kind, &project))
+                        })
                         .unwrap_or_default();
                     let settings = Settings {
                         account,
@@ -479,13 +485,13 @@ impl Shell {
                             .workspace
                             .preferences
                             .default_models
-                            .get(kind.id())
+                            .get(&provider)
                             .cloned(),
                         ..Default::default()
                     };
-                    Ok::<_, String>((prompt, project, kind, settings))
+                    Ok::<_, String>((prompt, project, provider, settings))
                 })();
-                let (prompt, project, kind, settings) = match parsed {
+                let (prompt, project, provider, settings) = match parsed {
                     Ok(parsed) => parsed,
                     Err(error) => {
                         self.finish_external_call(call, Err(error), cx);
@@ -498,17 +504,17 @@ impl Shell {
                 self.external_background(
                     call,
                     move |store| {
-                        let models = if input.get("model").is_some()
+                        let explicit = input.get("model").is_some()
                             || input.get("modelSettings").is_some()
-                            || input.get("effort").is_some()
-                        {
-                            native_code_core::catalog::models_for(kind, &settings.account)?
-                        } else {
-                            native_code_core::catalog::cached_models_for(kind, &settings.account)
-                                .unwrap_or_default()
-                        };
-                        let mut settings =
-                            app::launch_settings(&input, kind.id(), settings, kind, &models)?;
+                            || input.get("effort").is_some();
+                        let models = native_code_core::catalog::launch_models_for(
+                            &provider,
+                            &settings.account,
+                            explicit,
+                        )?;
+                        let mut settings = app::launch_settings_for(
+                            &input, &provider, settings, &provider, &models,
+                        )?;
                         settings.revision = 0;
                         let title = app::optional_text(&input, "title", 160)?
                             .unwrap_or_else(|| prompt.chars().take(160).collect());
@@ -516,7 +522,7 @@ impl Shell {
                         let (mut summary, fresh) = store.create_external_session(
                             &request,
                             &fingerprint,
-                            kind.id(),
+                            &provider,
                             &project,
                         )?;
                         if fresh {
@@ -528,7 +534,7 @@ impl Shell {
                             }
                             store.title(summary.id, &title)?;
                             summary.title = title;
-                            store.configure_agent(summary.id, kind.id(), &settings)?;
+                            store.configure_agent(summary.id, &provider, &settings)?;
                             store.prepare_app_prompt(summary.id, &request, &prompt)?;
                             summary.has_messages = true;
                         }
@@ -536,7 +542,7 @@ impl Shell {
                             "id":summary.id,
                             "sessionId":summary.id,
                             "cwd":project,
-                            "harness":kind.id(),
+                            "harness":provider,
                             "model":settings.model,
                             "title":summary.title,
                             "submitted":!draft,

@@ -16,6 +16,63 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-23**.
 
+## Motores personalizados ACP/OpenAI-compatible y detección local (2026-12-23)
+
+Rama `nc/native-8128971126136201-1798042863449` sobre `dev` (`98f78bb`),
+worktree `NativeCode-worktrees/nc-native-8128971126136201-1798042863449`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de core (`native-code-core --lib`):
+  - `engines::tests::`: **8/8** (validación estricta, rechazo de secretos
+    literales, round-trip atómico de `engines.json`, resolución de binario y
+    sondeo local de Ollama/LM Studio con mocks HTTP).
+  - `provider::openai::tests::`: **3/3** (SSE con texto/razonamiento/uso,
+    respuestas JSON, errores HTTP sin cabeceras, `tool_calls` rechazado y
+    cancelación).
+  - `provider::acp::tests::custom_acp_engines_use_generic_options_and_client_permissions`:
+    **1/1** (opciones ACP genéricas y permisos de cliente).
+  - `catalog::tests::custom_*`: **2/2** (catálogo OpenAI local y sesión ACP
+    mock con streaming).
+  - `app_access::tests::` y tests de `store::app_access` incluidos por el
+    filtro: **15/15**.
+  - Ejecución completa `native-code-core --lib`: **1172 pasan, 3 ignorados**;
+    un fallo intermitente ajeno a este cambio en
+    `browser::integration_tests::cli_bridge_drives_the_shared_browser_like_a_provider_turn`
+    (`Invalid browser tool reply`) pasó al repetirlo aislado (**1/1**).
+- Tests dirigidos de GPUI (`cargo test ... -p native-code-gpui --bin
+  native-code -- <filtro> --test-threads=1`):
+  - `pickers::`: **9/9**, incluido
+    `model_label_tests::custom_engine_models_are_listed_favorited_and_picked_by_harness`.
+  - `settings::pages::providers::engine_form_tests`: **3/3**, incluido
+    `custom_engines_section_lists_and_saves_engines` (render real de la sección
+    Custom engines, formulario y guardado en `engines.json`).
+- `node scripts/check-repo.mjs`: **OK** (6/6).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Limitaciones de verificación.**
+- No se ejecutó una prueba real con `vibe-acp` ni contra Ollama/LM Studio:
+  en esta máquina no estaban instalados `vibe-acp`/`vibe` ni había puertos
+  `127.0.0.1:11434`/`127.0.0.1:1234` escuchando. Los transportes ACP y
+  OpenAI-compatible se verificaron con fixtures/mocks locales (Python ACP y
+  servidor HTTP en `127.0.0.1:0`).
+- No se ejecutó prueba manual interactiva de la ventana; la UI se verificó con
+  los tests GPUI sobre el árbol renderizado y selectores `debug_selector`.
+- Los motores custom no cubren remoto, móvil, automatizaciones/subsessions ni
+  compactación/rewind/btw; el transporte OpenAI-compatible es solo chat sin
+  herramientas/MCP. Documentado en `docs/PROVIDERS.md`.
+
+
+
 
 ## Conectores: catálogo completo y multi-cuenta (2026-12-23)
 

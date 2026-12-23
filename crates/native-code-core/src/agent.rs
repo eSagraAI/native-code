@@ -115,6 +115,10 @@ pub struct Settings {
     /// unified skills and instructions). Transport-only; never persisted.
     #[serde(skip)]
     pub control: Option<crate::control::TurnControl>,
+    /// Custom engine configuration for this turn (transport-only; loaded from
+    /// `engines.json` by the caller, never persisted with conversation settings).
+    #[serde(skip)]
+    pub engine: Option<std::sync::Arc<crate::engines::Engine>>,
     #[serde(skip)]
     pub mono_message_id: Option<String>,
     #[serde(skip)]

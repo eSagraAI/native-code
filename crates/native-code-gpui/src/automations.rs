@@ -710,16 +710,23 @@ impl Automations {
         let Some(editor) = &self.editor else {
             return;
         };
-        let kind = Kind::from_id(&editor.draft.harness);
-        let model =
-            native_code_core::store::native_model(&editor.draft.model, &editor.draft.harness)
-                .unwrap_or_default();
-        let profile = crate::accounts::get(cx)
-            .map(|a| a.read(cx).selected(kind, &editor.draft.cwd))
+        let harness = editor.draft.harness.clone();
+        let model = native_code_core::store::native_model(&editor.draft.model, &harness)
             .unwrap_or_default();
-        let work = cx
-            .background_executor()
-            .spawn(async move { native_code_core::catalog::models_for(kind, &profile) });
+        let profile = Kind::parse(&harness)
+            .and_then(|kind| {
+                crate::accounts::get(cx).map(|a| a.read(cx).selected(kind, &editor.draft.cwd))
+            })
+            .unwrap_or_default();
+        let work = cx.background_executor().spawn(async move {
+            if native_code_core::engines::is_custom_harness(&harness) {
+                native_code_core::engines::find_checked(&harness)
+                    .and_then(|engine| native_code_core::catalog::models_for_engine(&engine))
+            } else {
+                let kind = Kind::parse(&harness).ok_or("Unknown provider")?;
+                native_code_core::catalog::models_for(kind, &profile)
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -782,13 +789,15 @@ impl Automations {
         let Some(editor) = &self.editor else {
             return;
         };
-        let kind = Kind::from_id(&editor.draft.harness);
-        let profile = crate::accounts::get(cx)
-            .map(|a| a.read(cx).selected(kind, &editor.draft.cwd))
+        let provider = editor.draft.harness.clone();
+        let profile = Kind::parse(&provider)
+            .and_then(|kind| {
+                crate::accounts::get(cx).map(|a| a.read(cx).selected(kind, &editor.draft.cwd))
+            })
             .unwrap_or_default();
         let picker = cx.new(|cx| {
             ModelList::new_for(
-                kind,
+                provider,
                 native_code_core::store::native_model(&editor.draft.model, &editor.draft.harness),
                 &editor.draft.cwd,
                 profile,
@@ -804,15 +813,16 @@ impl Automations {
                         &editor.draft.model,
                         &editor.draft.harness,
                     );
-                    let picked_model = picked.1.as_deref().and_then(|model| {
-                        native_code_core::store::native_model(model, picked.0.id())
-                    });
-                    if Kind::from_id(&editor.draft.harness) != picked.0 || current != picked_model {
-                        editor.draft.harness = picked.0.id().into();
+                    let picked_model = picked
+                        .1
+                        .as_deref()
+                        .and_then(|model| native_code_core::store::native_model(model, &picked.0));
+                    if editor.draft.harness != picked.0 || current != picked_model {
+                        editor.draft.harness = picked.0.clone();
                         editor.draft.model = picked.1.clone().unwrap_or_default();
-                        editor.completion.update(cx, |completion, cx| {
-                            completion.set_provider(picked.0.id(), cx)
-                        });
+                        editor
+                            .completion
+                            .update(cx, |completion, cx| completion.set_provider(&picked.0, cx));
                         editor.dirty = true;
                     }
                 }

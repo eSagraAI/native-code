@@ -250,7 +250,12 @@ impl Completion {
         self.sync(cx);
     }
     pub(crate) fn set_provider(&mut self, provider: &str, cx: &mut Context<Self>) {
-        let provider = native_code_core::provider::Kind::from_id(provider);
+        let provider = native_code_core::provider::Kind::parse(provider)
+            .or_else(|| {
+                native_code_core::engines::is_custom_harness(provider)
+                    .then_some(native_code_core::provider::Kind::Hermes)
+            })
+            .unwrap_or(native_code_core::provider::Kind::Codex);
         if self.provider != provider {
             for command in &self.native_commands {
                 self.known.remove(&format!("/{}", command.invocation));

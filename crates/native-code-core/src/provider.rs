@@ -29,6 +29,7 @@ mod follow_up;
 mod kind;
 mod lifecycle;
 mod limits;
+mod openai;
 mod opencode;
 mod parked;
 mod pi;
@@ -73,6 +74,21 @@ pub struct Request {
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub settings: Settings,
+}
+impl Request {
+    pub(crate) fn engine(&self) -> Option<&crate::engines::Engine> {
+        self.settings.engine.as_deref()
+    }
+    pub(crate) fn custom_acp(&self) -> bool {
+        self.engine()
+            .is_some_and(|engine| engine.kind == crate::engines::EngineType::Acp)
+    }
+    /// Human label for errors; custom engines use their configured name.
+    pub(crate) fn display_label(&self) -> &str {
+        self.engine()
+            .map(|engine| engine.name.as_str())
+            .unwrap_or_else(|| self.kind.label())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1539,6 +1555,7 @@ pub fn run_text(mut request: Request, cancel: Arc<AtomicBool>) -> Result<String,
     request.provider_id = None;
     request.settings = Settings {
         account: request.settings.account.clone(),
+        engine: request.settings.engine.clone(),
         text_only: true,
         access: AccessMode::ReadOnly,
         effort: (request.kind == Kind::Codex).then(|| "low".into()),
@@ -1594,6 +1611,39 @@ pub(crate) fn catalog_for(kind: Kind, account: crate::accounts::Profile) -> Resu
     .ok_or_else(|| format!("{} returned no model catalog", kind.label()))
 }
 
+/// Runs the ACP initialize/session probe for a custom engine through the same
+/// state machine as built-in ACP providers.
+pub fn probe_acp_engine(engine: &crate::engines::Engine) -> Result<Value, String> {
+    if engine.kind != crate::engines::EngineType::Acp {
+        return Err(format!("Engine \"{}\" is not an ACP engine.", engine.name));
+    }
+    let binary = engine.resolve_binary()?;
+    let cwd = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?);
+    run_process(
+        Request {
+            kind: engine.transport_kind(),
+            binary,
+            cwd,
+            prompt: String::new(),
+            provider_id: None,
+            model: None,
+            settings: Settings {
+                engine: Some(Arc::new(engine.clone())),
+                access: AccessMode::ReadOnly,
+                ..Default::default()
+            },
+        },
+        Arc::new(AtomicBool::new(false)),
+        None,
+        true,
+        |_| Ok(()),
+    )?
+    .ok_or_else(|| format!("{} returned no ACP handshake result", engine.name))
+}
+
 fn run_process(
     request: Request,
     cancel: Arc<AtomicBool>,
@@ -1616,287 +1666,314 @@ fn launch_command(
     let mut command = Command::new(&request.binary);
     crate::scm::shell::apply_gui_env(&mut command);
     command.envs(&request.settings.environment);
-    request.settings.account.apply(request.kind, &mut command)?;
-    match request.kind {
-        Kind::Codex => {
-            command.arg("app-server");
-            crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::interact::configure_codex(&mut command, &request.settings.environment);
-            crate::browser_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::computer_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::sandbox_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::vault_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::email_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::connectors_bridge::configure_codex(&mut command, &request.settings.environment);
-            crate::mono::bridge::configure_codex(
-                &mut command,
-                request.settings.mono.as_ref(),
-                &request.settings.environment,
-            );
-            if let Some(control) = request
-                .settings
-                .control
-                .as_ref()
-                .filter(|_| !request.settings.text_only)
-            {
-                crate::control::configure_codex(&mut command, &control.mcp);
-            }
-            if let Some(mono) = &request.settings.mono {
-                if let Some(home) =
-                    crate::mono::codex_home(&mono.root, &request.settings.account.id)?
-                {
-                    let sqlite_home = serde_json::to_string(&home).map_err(|e| e.to_string())?;
-                    command
-                        .env("CODEX_HOME", &home)
-                        .env("CODEX_SQLITE_HOME", &home)
-                        .args(["-c", &format!("sqlite_home={sqlite_home}")]);
-                }
-            }
+    if let Some(engine) = request.engine() {
+        command.args(&engine.args);
+        for (key, value) in engine.resolved_env()? {
+            command.env(&key, &value);
         }
-        Kind::Claude => {
-            command.args([
-                "--verbose",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-                "--permission-prompt-tool",
-                "stdio",
-            ]);
-            let settings = &request.settings;
-            let mode = if settings.plan {
-                "plan"
-            } else {
-                settings.access.claude()
-            };
-            command.args(["--permission-mode", mode]);
-            if settings.text_only {
+    } else {
+        request.settings.account.apply(request.kind, &mut command)?;
+    }
+    if request.engine().is_some() {
+        // Configured arguments/env fully define a custom engine launch.
+    } else {
+        match request.kind {
+            Kind::Codex => {
+                command.arg("app-server");
+                crate::visual_bridge::configure_codex(&mut command, &request.settings.environment);
+                crate::interact::configure_codex(&mut command, &request.settings.environment);
+                crate::browser_bridge::configure_codex(&mut command, &request.settings.environment);
+                crate::computer_bridge::configure_codex(
+                    &mut command,
+                    &request.settings.environment,
+                );
+                crate::sandbox_bridge::configure_codex(&mut command, &request.settings.environment);
+                crate::vault_bridge::configure_codex(&mut command, &request.settings.environment);
+                crate::email_bridge::configure_codex(&mut command, &request.settings.environment);
+                crate::connectors_bridge::configure_codex(
+                    &mut command,
+                    &request.settings.environment,
+                );
+                crate::mono::bridge::configure_codex(
+                    &mut command,
+                    request.settings.mono.as_ref(),
+                    &request.settings.environment,
+                );
+                if let Some(control) = request
+                    .settings
+                    .control
+                    .as_ref()
+                    .filter(|_| !request.settings.text_only)
+                {
+                    crate::control::configure_codex(&mut command, &control.mcp);
+                }
+                if let Some(mono) = &request.settings.mono {
+                    if let Some(home) =
+                        crate::mono::codex_home(&mono.root, &request.settings.account.id)?
+                    {
+                        let sqlite_home =
+                            serde_json::to_string(&home).map_err(|e| e.to_string())?;
+                        command
+                            .env("CODEX_HOME", &home)
+                            .env("CODEX_SQLITE_HOME", &home)
+                            .args(["-c", &format!("sqlite_home={sqlite_home}")]);
+                    }
+                }
+            }
+            Kind::Claude => {
                 command.args([
-                    "--tools",
-                    "",
-                    "--max-turns",
-                    "1",
-                    "--no-session-persistence",
-                    "--strict-mcp-config",
-                    "--mcp-config",
-                    "{\"mcpServers\":{}}",
+                    "--verbose",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--include-partial-messages",
+                    "--permission-prompt-tool",
+                    "stdio",
                 ]);
-            }
-            let visual_server = (!settings.text_only)
-                .then(|| crate::visual_bridge::mcp_server(&settings.environment))
-                .flatten();
-            let mut allowed: Vec<String> = Vec::new();
-            if !settings.text_only && settings.access == AccessMode::ReadOnly {
-                command.args(["--tools", "Read,Glob,Grep,Bash"]);
-                allowed.push("Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)".into());
-            }
-            let app_server = (!settings.text_only)
-                .then(|| {
-                    crate::mono::bridge::mcp_server(settings.mono.as_ref(), &settings.environment)
-                })
-                .flatten();
-            let mut servers = serde_json::Map::new();
-            if let Some(server) = app_server {
-                servers.insert(crate::mono::bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
-            }
-            let mut system = Vec::new();
-            if let Some(mono) = settings.mono.as_ref().filter(|_| !settings.text_only) {
-                system.push(crate::mono::instructions(
-                    &mono.mono,
-                    &mono.root,
-                    &mono.executable,
-                ));
-            }
-            if let Some(server) = visual_server {
-                servers.insert("native_code_visual".into(), server);
-                allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
-                if let Some(instructions) =
-                    crate::visual_bridge::instructions(&settings.environment, true)
-                {
-                    system.push(instructions);
+                let settings = &request.settings;
+                let mode = if settings.plan {
+                    "plan"
+                } else {
+                    settings.access.claude()
+                };
+                command.args(["--permission-mode", mode]);
+                if settings.text_only {
+                    command.args([
+                        "--tools",
+                        "",
+                        "--max-turns",
+                        "1",
+                        "--no-session-persistence",
+                        "--strict-mcp-config",
+                        "--mcp-config",
+                        "{\"mcpServers\":{}}",
+                    ]);
                 }
-            }
-            if let Some(server) = crate::interact::mcp_server(&settings.environment) {
-                servers.insert(crate::interact::MCP_SERVER.into(), server);
-                allowed.push(crate::interact::CLAUDE_ALLOWED_TOOLS.to_owned());
-                if let Some(instructions) =
-                    crate::interact::instructions(&settings.environment, true)
-                {
-                    system.push(instructions);
+                let visual_server = (!settings.text_only)
+                    .then(|| crate::visual_bridge::mcp_server(&settings.environment))
+                    .flatten();
+                let mut allowed: Vec<String> = Vec::new();
+                if !settings.text_only && settings.access == AccessMode::ReadOnly {
+                    command.args(["--tools", "Read,Glob,Grep,Bash"]);
+                    allowed.push("Read,Glob,Grep,Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *),Bash(pwd),Bash(ls *),Bash(rg *)".into());
                 }
-            }
-            if let Some(server) = crate::browser_bridge::mcp_server(&settings.environment) {
-                servers.insert(crate::browser_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::browser_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
-                if let Some(instructions) =
-                    crate::browser_bridge::instructions(&settings.environment, true)
-                {
-                    system.push(instructions);
-                }
-            }
-            if let Some(server) = crate::computer_bridge::mcp_server(&settings.environment) {
-                servers.insert(crate::computer_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::computer_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
-                if let Some(instructions) =
-                    crate::computer_bridge::instructions(&settings.environment, true)
-                {
-                    system.push(instructions);
-                }
-            }
-            if let Some(server) = crate::sandbox_bridge::mcp_server(&settings.environment) {
-                servers.insert(crate::sandbox_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::sandbox_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
-                if let Some(instructions) =
-                    crate::sandbox_bridge::instructions(&settings.environment, true)
-                {
-                    system.push(instructions);
-                }
-            }
-            if let Some(server) = crate::vault_bridge::mcp_server(&settings.environment) {
-                servers.insert(crate::vault_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::vault_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
-                if let Some(instructions) =
-                    crate::vault_bridge::instructions(&settings.environment, true)
-                {
-                    system.push(instructions);
-                }
-            }
-            if let Some(server) = crate::email_bridge::mcp_server(&settings.environment) {
-                servers.insert(crate::email_bridge::MCP_SERVER.into(), server);
-                allowed.push(crate::email_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
-                if let Some(instructions) =
-                    crate::email_bridge::instructions(&settings.environment, true)
-                {
-                    system.push(instructions);
-                }
-            }
-            for (name, server) in crate::connectors_bridge::claude_servers(&settings.environment) {
-                servers.insert(name, server);
-            }
-            if let Some(instructions) =
-                crate::connectors_bridge::instructions(&settings.environment, true)
-            {
-                system.push(instructions);
-            }
-            allowed.extend(crate::connectors_bridge::claude_allowed_tools(
-                &settings.environment,
-            ));
-            let control_active = !settings.text_only
-                && settings.control.as_ref().is_some_and(|control| {
-                    !control.mcp.is_empty()
-                        || !control.skills.is_empty()
-                        || !control.instructions.trim().is_empty()
-                });
-            if control_active {
-                let control = settings.control.as_ref().unwrap();
-                for server in &control.mcp {
-                    if servers.contains_key(&server.name) {
-                        continue;
-                    }
-                    let bindings = crate::control::apply_bindings(&mut command, server);
-                    servers.insert(
-                        server.name.clone(),
-                        crate::control::claude_server(server, &bindings),
-                    );
-                }
-                // Claude's own configs are replaced by --strict-mcp-config;
-                // merge its pre-existing servers (Native Code wins by name).
-                for raw in crate::mcp::discover_raw(&request.cwd.to_string_lossy()) {
-                    if raw.provider != "claude" || !raw.enabled {
-                        continue;
-                    }
-                    servers.entry(raw.name).or_insert(raw.config);
-                }
-                if !control.instructions.trim().is_empty() {
-                    system.push(control.instructions.clone());
-                }
-            }
-            if !system.is_empty() {
-                command.args(["--append-system-prompt", &system.join("\n\n")]);
-            }
-            if control_active {
-                command.arg("--strict-mcp-config");
-                command.args(["--mcp-config", &json!({"mcpServers":servers}).to_string()]);
-            } else if !servers.is_empty() {
-                command.args(["--mcp-config", &json!({"mcpServers":servers}).to_string()]);
-            }
-            if !allowed.is_empty() {
-                command.args(["--allowedTools", &allowed.join(",")]);
-            }
-            if mode == "bypassPermissions" {
-                command.arg("--allow-dangerously-skip-permissions");
-            }
-            let mut config = json!({});
-            if settings.disable_claude_hooks || settings.text_only {
-                config["disableAllHooks"] = true.into();
-            }
-            if settings.fast {
-                config["fastMode"] = true.into();
-            }
-            if settings.thinking == Some(true) {
-                config["alwaysThinkingEnabled"] = true.into();
-            }
-            if let Some(effort) = settings.effort.as_deref().filter(|e| *e != "ultrathink") {
-                let effort = if effort == "ultracode" {
-                    config["ultracode"] = true.into();
-                    "xhigh"
-                } else if effort == "xhigh"
-                    && request.model.as_deref().is_some_and(|m| {
-                        matches!(
-                            m,
-                            "claude-opus-4-6"
-                                | "claude-sonnet-4-6"
-                                | "claude-opus-4-5"
-                                | "claude-haiku-4-5"
-                                | "claude-opus-4-1"
-                                | "claude-opus-4-0"
-                                | "claude-sonnet-4-0"
-                                | "claude-sonnet-4-5"
+                let app_server = (!settings.text_only)
+                    .then(|| {
+                        crate::mono::bridge::mcp_server(
+                            settings.mono.as_ref(),
+                            &settings.environment,
                         )
                     })
+                    .flatten();
+                let mut servers = serde_json::Map::new();
+                if let Some(server) = app_server {
+                    servers.insert(crate::mono::bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                }
+                let mut system = Vec::new();
+                if let Some(mono) = settings.mono.as_ref().filter(|_| !settings.text_only) {
+                    system.push(crate::mono::instructions(
+                        &mono.mono,
+                        &mono.root,
+                        &mono.executable,
+                    ));
+                }
+                if let Some(server) = visual_server {
+                    servers.insert("native_code_visual".into(), server);
+                    allowed.push(crate::visual_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::visual_bridge::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                if let Some(server) = crate::interact::mcp_server(&settings.environment) {
+                    servers.insert(crate::interact::MCP_SERVER.into(), server);
+                    allowed.push(crate::interact::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::interact::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                if let Some(server) = crate::browser_bridge::mcp_server(&settings.environment) {
+                    servers.insert(crate::browser_bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::browser_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::browser_bridge::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                if let Some(server) = crate::computer_bridge::mcp_server(&settings.environment) {
+                    servers.insert(crate::computer_bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::computer_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::computer_bridge::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                if let Some(server) = crate::sandbox_bridge::mcp_server(&settings.environment) {
+                    servers.insert(crate::sandbox_bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::sandbox_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::sandbox_bridge::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                if let Some(server) = crate::vault_bridge::mcp_server(&settings.environment) {
+                    servers.insert(crate::vault_bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::vault_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::vault_bridge::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                if let Some(server) = crate::email_bridge::mcp_server(&settings.environment) {
+                    servers.insert(crate::email_bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::email_bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    if let Some(instructions) =
+                        crate::email_bridge::instructions(&settings.environment, true)
+                    {
+                        system.push(instructions);
+                    }
+                }
+                for (name, server) in
+                    crate::connectors_bridge::claude_servers(&settings.environment)
                 {
-                    "max"
-                } else if effort == "max" && request.model.as_deref() == Some("claude-sonnet-4-6") {
-                    "high"
-                } else {
-                    effort
-                };
-                command.args(["--effort", effort]);
-            }
-            command.args(["--settings", &config.to_string()]);
-            if !settings.text_only {
-                command.arg("--setting-sources=user,project,local");
-            }
-            if let Some(id) = &request.provider_id {
-                command.args(["--resume", id]);
-            } else if let Some(id) = claude_new_session {
-                command.args(["--session-id", id]);
-            }
-            if let Some(model) = &request.model {
-                let model = if settings
-                    .model_settings
-                    .get("context")
-                    .is_some_and(|value| value == "1m")
-                    && !model.ends_with("[1m]")
+                    servers.insert(name, server);
+                }
+                if let Some(instructions) =
+                    crate::connectors_bridge::instructions(&settings.environment, true)
                 {
-                    format!("{model}[1m]")
-                } else {
-                    model.clone()
-                };
-                command.args(["--model", &model]);
+                    system.push(instructions);
+                }
+                allowed.extend(crate::connectors_bridge::claude_allowed_tools(
+                    &settings.environment,
+                ));
+                let control_active = !settings.text_only
+                    && settings.control.as_ref().is_some_and(|control| {
+                        !control.mcp.is_empty()
+                            || !control.skills.is_empty()
+                            || !control.instructions.trim().is_empty()
+                    });
+                if control_active {
+                    let control = settings.control.as_ref().unwrap();
+                    for server in &control.mcp {
+                        if servers.contains_key(&server.name) {
+                            continue;
+                        }
+                        let bindings = crate::control::apply_bindings(&mut command, server);
+                        servers.insert(
+                            server.name.clone(),
+                            crate::control::claude_server(server, &bindings),
+                        );
+                    }
+                    // Claude's own configs are replaced by --strict-mcp-config;
+                    // merge its pre-existing servers (Native Code wins by name).
+                    for raw in crate::mcp::discover_raw(&request.cwd.to_string_lossy()) {
+                        if raw.provider != "claude" || !raw.enabled {
+                            continue;
+                        }
+                        servers.entry(raw.name).or_insert(raw.config);
+                    }
+                    if !control.instructions.trim().is_empty() {
+                        system.push(control.instructions.clone());
+                    }
+                }
+                if !system.is_empty() {
+                    command.args(["--append-system-prompt", &system.join("\n\n")]);
+                }
+                if control_active {
+                    command.arg("--strict-mcp-config");
+                    command.args(["--mcp-config", &json!({"mcpServers":servers}).to_string()]);
+                } else if !servers.is_empty() {
+                    command.args(["--mcp-config", &json!({"mcpServers":servers}).to_string()]);
+                }
+                if !allowed.is_empty() {
+                    command.args(["--allowedTools", &allowed.join(",")]);
+                }
+                if mode == "bypassPermissions" {
+                    command.arg("--allow-dangerously-skip-permissions");
+                }
+                let mut config = json!({});
+                if settings.disable_claude_hooks || settings.text_only {
+                    config["disableAllHooks"] = true.into();
+                }
+                if settings.fast {
+                    config["fastMode"] = true.into();
+                }
+                if settings.thinking == Some(true) {
+                    config["alwaysThinkingEnabled"] = true.into();
+                }
+                if let Some(effort) = settings.effort.as_deref().filter(|e| *e != "ultrathink") {
+                    let effort = if effort == "ultracode" {
+                        config["ultracode"] = true.into();
+                        "xhigh"
+                    } else if effort == "xhigh"
+                        && request.model.as_deref().is_some_and(|m| {
+                            matches!(
+                                m,
+                                "claude-opus-4-6"
+                                    | "claude-sonnet-4-6"
+                                    | "claude-opus-4-5"
+                                    | "claude-haiku-4-5"
+                                    | "claude-opus-4-1"
+                                    | "claude-opus-4-0"
+                                    | "claude-sonnet-4-0"
+                                    | "claude-sonnet-4-5"
+                            )
+                        })
+                    {
+                        "max"
+                    } else if effort == "max"
+                        && request.model.as_deref() == Some("claude-sonnet-4-6")
+                    {
+                        "high"
+                    } else {
+                        effort
+                    };
+                    command.args(["--effort", effort]);
+                }
+                command.args(["--settings", &config.to_string()]);
+                if !settings.text_only {
+                    command.arg("--setting-sources=user,project,local");
+                }
+                if let Some(id) = &request.provider_id {
+                    command.args(["--resume", id]);
+                } else if let Some(id) = claude_new_session {
+                    command.args(["--session-id", id]);
+                }
+                if let Some(model) = &request.model {
+                    let model = if settings
+                        .model_settings
+                        .get("context")
+                        .is_some_and(|value| value == "1m")
+                        && !model.ends_with("[1m]")
+                    {
+                        format!("{model}[1m]")
+                    } else {
+                        model.clone()
+                    };
+                    command.args(["--model", &model]);
+                }
             }
+            kind if kind.is_pi() => pi::configure(&mut command, request, probe || command_probe),
+            _ => acp::configure(&mut command, request)?,
         }
-        kind if kind.is_pi() => pi::configure(&mut command, request, probe || command_probe),
-        _ => acp::configure(&mut command, request)?,
     }
     command
-        .current_dir(if request.kind == Kind::Antigravity {
-            request.binary.parent().unwrap_or(&request.cwd)
-        } else {
-            &request.cwd
-        })
+        .current_dir(
+            if request.kind == Kind::Antigravity && request.engine().is_none() {
+                request.binary.parent().unwrap_or(&request.cwd)
+            } else {
+                &request.cwd
+            },
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1915,6 +1992,17 @@ fn run_operation(
 ) -> Result<Option<Value>, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
+    }
+    if let Some(engine) = request.engine().cloned() {
+        if engine.kind == crate::engines::EngineType::OpenAi {
+            if compact {
+                return Err(format!(
+                    "Context compaction is not supported by OpenAI-compatible engine \"{}\".",
+                    engine.name
+                ));
+            }
+            return openai::run(request, cancel, controls, emit).map(|_| None);
+        }
     }
     if request.kind == Kind::OpenCode {
         return opencode::run(request, cancel, controls, probe, compact, emit);

@@ -48,7 +48,7 @@ impl Conversation {
             || self.summary.title
                 != format!(
                     "New {} session",
-                    Kind::from_id(&self.summary.provider).label()
+                    native_code_core::engines::harness_label(&self.summary.provider)
                 )
         {
             return;
@@ -66,6 +66,18 @@ impl Conversation {
             return;
         }
         self.summary.title = seed.clone();
+        if Kind::parse(&self.summary.provider).is_none() {
+            let id = self.summary.id;
+            let store = self.store.clone();
+            let expected = seed.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    let _ =
+                        locked(&store).and_then(|s| s.replace_title(id, &placeholder, &expected));
+                })
+                .detach();
+            return;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.title_cancel = Some(cancel.clone());
         let text = self.background_text_model(cx);

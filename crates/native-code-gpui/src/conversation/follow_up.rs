@@ -110,7 +110,7 @@ impl Conversation {
         // may never end (a dev server), queuing would park the message behind
         // it, so hand it to the agent now.
         (prefers_steer != invert || !self.background.tasks.is_empty())
-            && Kind::from_id(&self.summary.provider).can_steer()
+            && native_code_core::engines::can_steer_harness(&self.summary.provider)
     }
     /// `invert` flips the follow-up preference for this message (Cmd+Enter).
     pub(super) fn enqueue_follow_up_inverted(
@@ -218,7 +218,7 @@ impl Conversation {
             message.steer = cx
                 .try_global::<crate::settings::Preferences>()
                 .is_none_or(|prefs| prefs.follow_up == "steer")
-                && Kind::from_id(&self.summary.provider).can_steer();
+                && native_code_core::engines::can_steer_harness(&self.summary.provider);
             if !self.busy {
                 self.follow_ups.requested = Some(message.id.clone());
             }
@@ -339,7 +339,7 @@ impl Conversation {
                 return;
             }
             if !message.steer
-                || !Kind::from_id(&self.summary.provider).can_steer()
+                || !native_code_core::engines::can_steer_harness(&self.summary.provider)
                 || !message.can_steer()
                 || !self.follow_ups.ready
                 || (!requested
@@ -535,7 +535,7 @@ impl Conversation {
                     } else {
                         let (steer, edit, remove) = (id.clone(), id.clone(), id);
                         row.child(div().flex_1().min_w_0().py_1().child(div().id("queued-message-text").role(Role::Label).aria_label(message.label()).truncate().text_color(content(0.75)).child(message.label())).when_some(message.error.clone(), |d, error| d.child(div().id("queue-error").role(Role::Alert).text_color(gpui::rgb(0xf87171)).child(error))))
-                            .when(Kind::from_id(&self.summary.provider).can_steer(), |d| d.child(queue_button("queue-steer", "Steer queued message", "queue-steer").w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. }).child("Steer").on_click(cx.listener(move |this, _, _, cx| {
+                            .when(native_code_core::engines::can_steer_harness(&self.summary.provider), |d| d.child(queue_button("queue-steer", "Steer queued message", "queue-steer").w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. }).child("Steer").on_click(cx.listener(move |this, _, _, cx| {
                                 if !sending && let Some(message) = this.follow_ups.state.messages.iter_mut().find(|m| m.id == steer) {
                                     if !message.can_steer() && this.busy { return; }
                                     message.steer = true;

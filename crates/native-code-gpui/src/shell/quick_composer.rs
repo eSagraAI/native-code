@@ -136,13 +136,15 @@ impl Shell {
         let mut choice = launch.clone();
         let attachments = std::mem::take(&mut choice.attachments);
         crate::conversation::remember_access(choice.access, cx);
-        crate::pickers::remember_model(choice.kind, choice.model.clone(), cx);
-        let account = crate::accounts::get(cx)
-            .map(|a| a.read(cx).selected(launch.kind, &launch.cwd))
+        crate::pickers::remember_model_for(&choice.kind, choice.model.clone(), cx);
+        let account = Kind::parse(&launch.kind)
+            .and_then(|kind| {
+                crate::accounts::get(cx).map(|a| a.read(cx).selected(kind, &launch.cwd))
+            })
             .unwrap_or_default();
         let work = cx.background_executor().spawn(async move {
             let store = locked(&store)?;
-            let summary = store.create(choice.kind.id(), &choice.cwd)?;
+            let summary = store.create(&choice.kind, &choice.cwd)?;
             let settings = native_code_core::agent::Settings {
                 account,
                 model: choice.model,

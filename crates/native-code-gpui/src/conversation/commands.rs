@@ -127,7 +127,11 @@ impl Conversation {
             cx.notify();
             return;
         }
-        let kind = Kind::from_id(&self.summary.provider);
+        let Some(kind) = Kind::parse(&self.summary.provider) else {
+            self.status = "Context compaction is not supported by custom engines.".into();
+            cx.notify();
+            return;
+        };
         if !provider::supports_compact(kind) {
             self.status = format!(
                 "Context compaction is not supported by the native {} transport.",

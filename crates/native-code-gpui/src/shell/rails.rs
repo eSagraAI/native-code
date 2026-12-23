@@ -322,8 +322,8 @@ impl Shell {
             .and_then(|view| view.read(cx).sidebar_details())
             .unwrap_or_else(|| {
                 (
-                    crate::pickers::cached_model_name(
-                        Kind::from_id(&session.summary.provider),
+                    crate::pickers::cached_model_name_for(
+                        &session.summary.provider,
                         saved.and_then(|details| details.model.as_deref()),
                     ),
                     None,
@@ -508,7 +508,7 @@ impl Shell {
             .aria_selected(selected || active)
             .aria_description(format!(
                 "{} conversation",
-                Kind::from_id(&session.summary.provider).label()
+                native_code_core::engines::harness_label(&session.summary.provider)
             ))
             .cursor_pointer()
             .relative()
@@ -621,8 +621,8 @@ impl Shell {
             .as_ref()
             .map(|(model, _)| model.to_string())
             .unwrap_or_else(|| {
-                crate::pickers::cached_model_name(
-                    Kind::from_id(&session.summary.provider),
+                crate::pickers::cached_model_name_for(
+                    &session.summary.provider,
                     saved.and_then(|details| details.model.as_deref()),
                 )
                 .to_string()
@@ -784,11 +784,9 @@ impl Shell {
                         } else {
                             content(0.45)
                         };
-                        let model = crate::pickers::model_name(
-                            Kind::from_id(&task.provider),
-                            task.model.as_deref(),
-                        )
-                        .to_string();
+                        let model =
+                            crate::pickers::model_name_for(&task.provider, task.model.as_deref())
+                                .to_string();
                         let group: SharedString = format!("rail-agent-{lead}-{ix}").into();
                         let header = div()
                             .id(("rail-agent", (lead as usize) << 8 | ix))

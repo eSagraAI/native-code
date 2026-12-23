@@ -278,10 +278,9 @@ struct SubAgent<'a> {
 /// A sub-agent the Mono started: who it is (model and provider) first, then
 /// what it was asked to do and where.
 fn sub_agent_card(agent: SubAgent) -> Stateful<Div> {
-    let kind = Kind::from_id(agent.harness);
     let model = agent
         .model
-        .unwrap_or_else(|| crate::pickers::cached_model_name(kind, agent.model_id));
+        .unwrap_or_else(|| crate::pickers::cached_model_name_for(agent.harness, agent.model_id));
     // Claude models already say who made them.
     let model: SharedString = model
         .strip_prefix("Claude ")
@@ -2480,7 +2479,7 @@ impl Monos {
                         .h(px(28.)).px_1p5().mx(px(-6.)).rounded_md().flex().items_center().gap_2()
                         .text_size(px(12.)).text_color(content(0.85)).hover(|s|s.bg(content(0.06)))
                         .child(self.subsession_model_anchor.probe())
-                        .when_some(sub.provider,|d,kind|d.child(provider_icon(kind.id(),14.))).child(sub.model_label.clone())
+                        .when_some(sub.provider,|d,kind|d.child(provider_icon(&kind,14.))).child(sub.model_label.clone())
                         .on_click(cx.listener(|this,_,w,cx|this.open_subsession_model_picker(w,cx))).into_any_element())
                     .border_t_1().border_color(content(0.04)))
                 .when(!sub.efforts.is_empty(),|d|d.child(setting("Effort",None,
@@ -2864,7 +2863,7 @@ impl Monos {
             return;
         };
         let view = chat.read(cx);
-        let provider = Kind::from_id(&view.summary.provider);
+        let provider = view.summary.provider.clone();
         let model = view.mono_model();
         let project = view.summary.cwd.clone();
         let account = view.settings.account.clone();
@@ -2873,7 +2872,7 @@ impl Monos {
         let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
             if let Some(view) = this.chat()
                 && let Err(e) = view.update(cx, |v, cx| {
-                    v.mono_config(picked.0, picked.1.clone(), HashMap::new(), cx)
+                    v.mono_config(picked.0.clone(), picked.1.clone(), HashMap::new(), cx)
                 })
             {
                 this.error = Some(e);
@@ -2932,58 +2931,66 @@ impl Monos {
             .as_ref()
             .map(|view| view.read(cx).summary.cwd.clone())
             .unwrap_or_default();
-        let own_kind = chat
+        let own_harness = chat
             .as_ref()
-            .map(|view| Kind::from_id(&view.read(cx).summary.provider))
-            .unwrap_or(Kind::Codex);
+            .map(|view| view.read(cx).summary.provider.clone())
+            .unwrap_or_else(|| Kind::Codex.id().to_owned());
         let existing = mono.fallback.clone();
-        let kind = existing
+        let harness = existing
             .as_ref()
-            .and_then(|target| Kind::parse(&target.harness))
-            .unwrap_or(own_kind);
+            .map(|target| target.harness.clone())
+            .unwrap_or_else(|| own_harness.clone());
         let current = existing
             .as_ref()
-            .filter(|target| Kind::parse(&target.harness) == Some(kind))
+            .filter(|target| target.harness == harness)
             .map(|target| target.model.clone());
-        let profile = if kind == own_kind {
+        let profile = if harness == own_harness {
             chat.as_ref()
                 .map(|view| view.read(cx).settings.account.clone())
                 .unwrap_or_default()
-        } else {
+        } else if let Some(kind) = Kind::parse(&harness) {
             crate::accounts::get(cx)
                 .map(|center| center.read(cx).selected(kind, &project))
                 .unwrap_or_default()
+        } else {
+            Default::default()
         };
-        let list = cx.new(|cx| ModelList::new_for(kind, current, &project, profile, cx));
+        let list = cx.new(|cx| ModelList::new_for(harness, current, &project, profile, cx));
         let focus = list.read(cx).search_focus(cx);
         let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
             let profile = if let Some(chat) = this.chat()
-                && Kind::from_id(&chat.read(cx).summary.provider) == picked.0
+                && chat.read(cx).summary.provider == picked.0
             {
                 chat.read(cx).settings.account.clone()
             } else {
                 Default::default()
             };
             let model = picked.1.clone().or_else(|| {
-                native_code_core::catalog::cached_models_for(picked.0, &profile).and_then(
-                    |models| {
-                        models
-                            .iter()
-                            .find(|model| model.default)
-                            .or_else(|| models.first())
-                            .map(|model| model.id.clone())
-                    },
-                )
+                if let Some(kind) = Kind::parse(&picked.0) {
+                    native_code_core::catalog::cached_models_for(kind, &profile).and_then(
+                        |models| {
+                            models
+                                .iter()
+                                .find(|model| model.default)
+                                .or_else(|| models.first())
+                                .map(|model| model.id.clone())
+                        },
+                    )
+                } else {
+                    native_code_core::engines::find_checked(&picked.0)
+                        .ok()
+                        .and_then(|engine| engine.model)
+                }
             });
             if let Some(model) = model {
                 this.set_bot_fallback(
                     |fallback| {
                         let same = fallback.as_ref().is_some_and(|target| {
-                            target.harness == picked.0.id() && target.model == model
+                            target.harness == picked.0 && target.model == model
                         });
                         let previous = fallback.clone();
                         *fallback = Some(native_code_core::agent::FallbackTarget {
-                            harness: picked.0.id().to_owned(),
+                            harness: picked.0.clone(),
                             model,
                             model_settings: if same {
                                 previous
@@ -3039,7 +3046,6 @@ impl Monos {
         let Some(target) = mono.fallback.clone() else {
             return;
         };
-        let kind = Kind::parse(&target.harness).unwrap_or(Kind::Codex);
         let chat = self.chat();
         let project = chat
             .as_ref()
@@ -3047,19 +3053,24 @@ impl Monos {
             .unwrap_or_default();
         let profile = if chat
             .as_ref()
-            .is_some_and(|view| Kind::from_id(&view.read(cx).summary.provider) == kind)
+            .is_some_and(|view| view.read(cx).summary.provider == target.harness)
         {
             chat.as_ref()
                 .map(|view| view.read(cx).settings.account.clone())
                 .unwrap_or_default()
-        } else {
+        } else if let Some(kind) = Kind::parse(&target.harness) {
             crate::accounts::get(cx)
                 .map(|center| center.read(cx).selected(kind, &project))
                 .unwrap_or_default()
+        } else {
+            Default::default()
         };
-        let efforts = native_code_core::catalog::cached_models_for(kind, &profile)
-            .and_then(|models| models.into_iter().find(|model| model.id == target.model))
-            .map(|model| native_code_core::app_access::effort_choices(kind, &model))
+        let efforts = Kind::parse(&target.harness)
+            .and_then(|kind| {
+                native_code_core::catalog::cached_models_for(kind, &profile)
+                    .and_then(|models| models.into_iter().find(|model| model.id == target.model))
+                    .map(|model| native_code_core::app_access::effort_choices(kind, &model))
+            })
             .unwrap_or_default();
         let mut items: Vec<MenuItem> = vec![
             MenuAction::new("fallback-effort:", "Model default")
@@ -3109,18 +3120,21 @@ impl Monos {
             .as_ref()
             .map(|v| v.read(cx).summary.provider.clone())
             .unwrap_or_else(|| "codex".into());
-        let kind = Kind::from_id(set.harness.as_deref().unwrap_or(&own));
+        let harness = set.harness.clone().unwrap_or(own);
+        let kind = Kind::parse(&harness);
         let profile = chat
             .as_ref()
-            .filter(|v| v.read(cx).summary.provider == kind.id())
+            .filter(|v| v.read(cx).summary.provider == harness)
             .map(|v| v.read(cx).settings.account.clone())
             .or_else(|| {
+                let kind = Kind::parse(&harness)?;
                 let project = chat.as_ref().map(|v| v.read(cx).summary.cwd.clone())?;
                 crate::accounts::get(cx).map(|c| c.read(cx).selected(kind, &project))
             })
             .unwrap_or_default();
-        let models =
-            native_code_core::catalog::cached_models_for(kind, &profile).unwrap_or_default();
+        let models = kind
+            .and_then(|kind| native_code_core::catalog::cached_models_for(kind, &profile))
+            .unwrap_or_default();
         // Inherited, its effort levels are those of the Mono's own model.
         let model = if set.harness.is_some() {
             set.model.clone()
@@ -3141,10 +3155,10 @@ impl Monos {
             Some(_) => entry
                 .map(|m| m.name.clone())
                 .or(set.model.clone())
-                .unwrap_or_else(|| kind.label().into()),
+                .unwrap_or_else(|| native_code_core::engines::harness_label(&harness)),
         };
         let efforts = entry
-            .map(|m| native_code_core::app_access::effort_choices(kind, m))
+            .map(|m| native_code_core::app_access::effort_choices_for(&harness, m))
             .unwrap_or_default();
         let effort_label = match &set.effort {
             Some(effort) => efforts
@@ -3156,8 +3170,8 @@ impl Monos {
             None => "Model default".into(),
         };
         SubsessionChoice {
-            provider: set.harness.is_some().then_some(kind),
-            kind,
+            provider: set.harness.is_some().then_some(harness.clone()),
+            kind: harness,
             profile,
             current_model: entry.map(|m| m.id.clone()),
             model_label: model_label.into(),
@@ -3194,11 +3208,12 @@ impl Monos {
             .map(|v| v.read(cx).summary.cwd.clone())
             .unwrap_or_default();
         let current = (!inherited).then_some(choice.current_model).flatten();
-        let list =
-            cx.new(|cx| ModelList::new_for(choice.kind, current, &project, choice.profile, cx));
+        let list = cx.new(|cx| {
+            ModelList::new_for(choice.kind.clone(), current, &project, choice.profile, cx)
+        });
         let focus = list.read(cx).search_focus(cx);
         let picked = cx.subscribe(&list, |this, _, picked: &ModelPicked, cx| {
-            let harness = picked.0.id().to_owned();
+            let harness = picked.0.clone();
             let model = picked.1.clone();
             this.set_subsessions(
                 |s| {
@@ -3499,8 +3514,8 @@ impl Monos {
 /// The model and effort for sessions a Mono starts, as its settings show it.
 struct SubsessionChoice {
     /// Set only when a provider is picked; inherited shows no logo.
-    provider: Option<Kind>,
-    kind: Kind,
+    provider: Option<String>,
+    kind: String,
     profile: native_code_core::accounts::Profile,
     current_model: Option<String>,
     model_label: SharedString,

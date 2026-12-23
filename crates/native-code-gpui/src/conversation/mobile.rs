@@ -151,9 +151,9 @@ impl Conversation {
         if let Some((kind, model)) = model
             && (self.summary.provider != kind.id() || self.model != model)
         {
-            let picked = ModelPicked(kind, model);
+            let picked = ModelPicked(kind.id().to_owned(), model);
             if self.apply_model_pick(&picked, cx) {
-                remember_model(kind, picked.1, cx);
+                crate::pickers::remember_model_for(&picked.0, picked.1, cx);
             }
         }
         for (key, value) in model_settings {

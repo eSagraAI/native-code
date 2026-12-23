@@ -12,7 +12,13 @@ pub(super) fn prepare(
     root: Option<std::path::PathBuf>,
     user_cancel: Arc<AtomicBool>,
 ) -> Handoff {
-    let kind = Kind::from_id(&source.from);
+    let Some(kind) = Kind::parse(&source.from) else {
+        return Handoff {
+            from: source.from.clone(),
+            brief: native_code_core::response::choose_handoff_brief("", rows),
+            attachments: Vec::new(),
+        };
+    };
     let cwd = if source.cwd.is_empty() {
         cwd
     } else {

@@ -224,10 +224,11 @@ fn run_turn_using(
         if settings.worktree_removed {
             return Err("Select a branch or worktree to continue this conversation.".into());
         }
-        if settings.account.id != native_code_core::accounts::DEFAULT
+        if let Some(kind) = Kind::parse(&summary.provider)
+            && settings.account.id != native_code_core::accounts::DEFAULT
             && !locked(&store)?
                 .provider_accounts()?
-                .exists(Kind::from_id(&summary.provider), &settings.account.id)
+                .exists(kind, &settings.account.id)
         {
             return Err(
                 "This provider account was removed. Choose another account to continue.".into(),
@@ -389,10 +390,10 @@ fn run_turn_using(
                 "provider-handoff",
                 native_code_core::tool::HANDOFF,
             );
-            let from = if source.model_label.is_empty() {
-                Kind::from_id(&source.from).label()
+            let from: String = if source.model_label.is_empty() {
+                native_code_core::engines::harness_label(&source.from)
             } else {
-                source.model_label.as_str()
+                source.model_label.clone()
             };
             transfer.input = serde_json::json!({ "from": from }).to_string();
             let transfer_row = transcript.begin("tool");
@@ -514,20 +515,42 @@ fn run_turn_using(
             let mut settings = fallback_settings
                 .take()
                 .unwrap_or_else(|| base_settings.clone());
-            let kind = if is_fallback {
-                Kind::parse(&fallback_target.as_ref().unwrap().harness)
-                    .ok_or_else(|| "Unknown fallback provider".to_string())?
+            let attempt_provider = if is_fallback {
+                fallback_target.as_ref().unwrap().harness.clone()
             } else {
-                Kind::parse(&summary.provider)
-                    .ok_or_else(|| format!("Unknown provider: {}", summary.provider))?
+                summary.provider.clone()
             };
-            let binary = resolve_binary(kind).ok_or_else(|| {
-                format!(
-                    "{} Set NATIVE_CODE_{}_BINARY to choose a different path.",
-                    kind.unavailable_hint(),
-                    kind.env_id()
-                )
-            })?;
+            let custom_engine = if native_code_core::engines::is_custom_harness(&attempt_provider) {
+                Some(native_code_core::engines::find_checked(&attempt_provider)?)
+            } else {
+                None
+            };
+            let kind = custom_engine
+                .as_ref()
+                .map(native_code_core::engines::Engine::transport_kind)
+                .or_else(|| Kind::parse(&attempt_provider))
+                .ok_or_else(|| {
+                    if is_fallback {
+                        "Unknown fallback provider".to_string()
+                    } else {
+                        format!("Unknown provider: {}", summary.provider)
+                    }
+                })?;
+            let binary = if let Some(engine) = &custom_engine {
+                if engine.kind == native_code_core::engines::EngineType::Acp {
+                    engine.resolve_binary()?
+                } else {
+                    PathBuf::new()
+                }
+            } else {
+                resolve_binary(kind).ok_or_else(|| {
+                    format!(
+                        "{} Set NATIVE_CODE_{}_BINARY to choose a different path.",
+                        kind.unavailable_hint(),
+                        kind.env_id()
+                    )
+                })?
+            };
             let mut attempt_provider_id = if is_fallback
                 && (kind.id() != summary.provider || settings.account.id != source_account)
             {
@@ -541,7 +564,8 @@ fn run_turn_using(
                 .prepared_prompt
                 .take()
                 .unwrap_or_else(|| base_prompt.clone());
-            let raw_native_command = matches!(kind, Kind::Omp | Kind::Devin | Kind::MistralVibe)
+            let raw_native_command = custom_engine.is_none()
+                && matches!(kind, Kind::Omp | Kind::Devin | Kind::MistralVibe)
                 && provider::native_prompt(kind, &prompt)
                     .trim_start()
                     .starts_with('/');
@@ -653,7 +677,10 @@ fn run_turn_using(
             // Native Code's control layer (MCP registry, unified skills and
             // instructions) is prepared per turn for every harness, normal threads
             // and Bot chats alike. It is transport-only: never saved.
-            if !raw_native_command {
+            let custom_openai = custom_engine
+                .as_ref()
+                .is_some_and(|engine| engine.kind == native_code_core::engines::EngineType::OpenAi);
+            if !raw_native_command && !custom_openai {
                 settings.control = Some(native_code_core::control::prepare_turn(
                     kind,
                     cwd,
@@ -661,13 +688,22 @@ fn run_turn_using(
                     settings.text_only,
                 ));
             }
-            let mut prompt = provider::prepare_prompt_for(
-                kind,
-                &prompt,
-                cwd,
-                &settings.attachments,
-                disabled_skills,
-            )?;
+            let mut prompt = if custom_engine.is_some() {
+                native_code_core::composer::prepare_prompt_for(
+                    &prompt,
+                    cwd,
+                    &settings.attachments,
+                    disabled_skills,
+                )?
+            } else {
+                provider::prepare_prompt_for(
+                    kind,
+                    &prompt,
+                    cwd,
+                    &settings.attachments,
+                    disabled_skills,
+                )?
+            };
             if !raw_native_command && prompt.contains("@note:") {
                 let notes = locked(&store)?.notes()?;
                 for note in notes {
@@ -924,6 +960,7 @@ fn run_turn_using(
                 };
             let _connectors_bridge = &connectors_bridge;
             turn_attachments = settings.attachments.clone();
+            settings.engine = custom_engine.map(Arc::new);
             let request = Request {
                 kind,
                 binary,

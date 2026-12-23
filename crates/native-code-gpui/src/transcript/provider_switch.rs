@@ -29,7 +29,7 @@ impl TranscriptView {
         if self.prompt_provider(previous)? == provider {
             return None;
         }
-        let label = native_code_core::provider::Kind::from_id(provider).label();
+        let label = native_code_core::engines::harness_label(provider);
         let rule = || div().h(px(1.)).min_w(px(16.)).flex_1().bg(content(0.12));
         Some(
             div()

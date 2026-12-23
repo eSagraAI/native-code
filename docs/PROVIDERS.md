@@ -208,6 +208,138 @@ del turno se atribuye al modelo que respondió.
   Apache-2.0), en blanco sobre tesela neutra como el resto de marcas
   monocromas.
 
+## Motores personalizados (`engines.json`)
+
+Además de los proveedores fijos, Native Code puede ejecutar **motores definidos
+por el usuario** sin tocar código: servidores/agentes **ACP** (por ejemplo
+`vibe-acp`, Hermes o cualquier agente que hable ACP por stdio) y endpoints
+**OpenAI-compatible** (Ollama, LM Studio, vLLM, servidores remotos…). La
+configuración vive en `<datos>/engines.json` (el mismo directorio que
+`native-code.db`; en desarrollo `%LOCALAPPDATA%\Native Code Development` o
+`$NATIVE_CODE_DATA_DIR`).
+
+```json
+{
+  "version": 1,
+  "engines": [
+    {
+      "id": "vibe-local",
+      "name": "Vibe local",
+      "type": "acp",
+      "command": "vibe-acp",
+      "args": [],
+      "env": { "MISTRAL_API_KEY": "vault:vibe-key" }
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama",
+      "type": "openai",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "model": "qwen2.5-coder:7b"
+    },
+    {
+      "id": "lm-studio",
+      "name": "LM Studio",
+      "type": "openai",
+      "base_url": "http://127.0.0.1:1234/v1",
+      "model": "local-model",
+      "api_key": "vault:lm-studio-key"
+    }
+  ]
+}
+```
+
+### Campos y validación
+
+- `version` debe ser `1`; se rechazan campos desconocidos, versiones futuras,
+  ids duplicados y archivos mayores de 512 KiB.
+- `id` (slug) debe empezar por letra minúscula o dígito, usar solo
+  `[a-z0-9._-]` y no superar 48 caracteres. Los ids de proveedores fijos
+  (`codex`, `claude`, `cursor`, …) están reservados. El harness expuesto es
+  `custom:<id>`.
+- `name` es obligatorio (1–80 bytes, sin controles ni saltos de línea).
+- `type` es `acp` u `openai`; los campos del otro transporte se rechazan.
+- **ACP**: `command` es un nombre resoluble en `PATH` (con los mismos
+  directorios de instalación habituales que los proveedores fijos) o una ruta
+  absoluta; no se admiten rutas relativas ni `..`. `args` es una lista de hasta
+  64 argumentos (cada uno ≤1024 bytes) y `env` un mapa de hasta 64 variables
+  (`[A-Za-z_][A-Za-z0-9_]*`). Los argumentos se pasan tal cual, sin añadir
+  `acp` automáticamente.
+- **OpenAI-compatible**: `base_url` debe ser `http`/`https`, con host, sin
+  usuario/contraseña, query ni fragmento, y apuntar a la raíz de la API (no a
+  `/models` ni `/chat/completions`). `model` es obligatorio (1–200 bytes).
+  `api_key` es opcional y, si existe, **debe** ser una referencia
+  `vault:<entrada>` (id de entrada o nombre único en el Vault).
+- **Sin secretos literales**: las variables de entorno cuyo nombre contiene
+  `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL` o `AUTH`, y los
+  valores con prefijos de clave conocidos (`sk-`, `ghp_`, `AKIA`, JWT…), se
+  rechazan salvo que sean `vault:<entrada>`. Los valores `vault:` de `env` se
+  resuelven en el momento del lanzamiento con `vault::global()`; nunca se
+  escriben en logs, errores ni `engines.json`.
+
+### Integración con el runtime
+
+- `models.list` incluye un harness por motor con `id` `custom:<slug>`,
+  `available`, `models` y `error`. Los modelos salen de `/v1/models` (OpenAI) o
+  del `session/new` del sondeo ACP (`configOptions.model` o
+  `models.availableModels`). El modelo configurado de un motor OpenAI siempre
+  aparece como opción por defecto aunque el servidor no lo anuncie.
+- `sessions.start` acepta `harness: "custom:<slug>"` y modelo/effort igual que
+  los proveedores fijos. El model picker y Settings → Providers muestran los
+  motores disponibles; el picker permite cambiar a un motor custom entre turnos
+  y recuerda favoritos/recientes con su harness id.
+- **ACP**: reutiliza la máquina de estados de `provider/acp.rs` y el pool de
+  procesos en reposo. Hace `initialize` → `session/new` (o `session/load` con
+  fallback a nueva) → `session/prompt`, inyecta MCP/instrucciones de Native
+  Code, y respeta permisos ACP (`session/request_permission`): Supervisado pide
+  aprobación, Auto-aceptar ediciones permite ediciones y pide el resto, Auto y
+  Acceso completo permiten, y Solo lectura/Plan deniegan permisos no de lectura.
+  Se anuncia elicitación en formulario y se traduce al panel de preguntas
+  común. Los modos propios de un vendedor concreto (`plan`, `yolo`, etc.) no se
+  envían a motores custom: solo se usan si el servidor los anuncia y el cliente
+  aplica el control de permisos.
+- **OpenAI-compatible**: transporte mínimo sobre `POST /v1/chat/completions`
+  con `stream: true`. Soporta streaming de texto, razonamiento
+  (`reasoning_content`/`reasoning`) y métricas de uso; también acepta respuestas
+  JSON completas. **No soporta herramientas, MCP, permisos ni edición de
+  archivos**: si el servidor pide `tool_calls`, el turno falla con un error
+  explícito; los adjuntos se describen solo por ruta y el historial se conserva
+  mediante el resumen que el runtime añade al prompt en cada turno (el
+  transporte es stateless). La generación de título de sesión cae al texto
+  inicial del usuario; no se invoca un CLI fijo.
+- **Límites conocidos**: los motores custom no están disponibles en proyectos
+  remotos, en el selector móvil ni en automatizaciones/subsessions de Bots
+  (siguen usando proveedores fijos). Compactar contexto, editar el último turno,
+  rewinds y «side questions» (`/btw`) solo están soportados por los transportes
+  fijos y muestran un error claro si se intentan en un motor custom. Un motor
+  custom que no anuncie modelos ACP puede usarse con «Default» (modelo del
+  servidor) pero no ofrece modelos seleccionables.
+
+### UI: Settings → Providers → Custom engines
+
+La sección **Custom engines** lista los motores de `engines.json` con acciones
+`Add engine`, `Edit`, `Remove` (con confirmación inline) y `Test` (handshake ACP
+o `GET /v1/models`), mostrando estado `Testing…`, `Connected…` o
+`Connection failed` con el detalle del error. El formulario valida antes de
+guardar: los argumentos se escriben separados por espacios con comillas y el
+entorno como pares `KEY=value` separados por `;`.
+
+Al abrir la página se escanean en segundo plano, con timeouts cortos (450 ms),
+`127.0.0.1:11434` (Ollama) y `127.0.0.1:1234` (LM Studio), sin bloquear el
+arranque. Si un servidor responde se ofrece **Add local engine** (crea un motor
+OpenAI con el primer modelo anunciado) o **Configure** si no anuncia ninguno.
+`Scan local` repite el escaneo.
+
+### Test de conexión
+
+- ACP: `initialize` + `session/new` mediante `provider::probe_acp_engine`; un
+  fallo de proceso, JSON-RPC o timeout devuelve el error sin exponer secretos.
+- OpenAI-compatible: `GET {base_url}/models` con timeout de 12 s; los errores
+  HTTP incluyen estado y mensaje del servidor, nunca cabeceras de autorización.
+
+Para probar sin red externa, los tests de `native-code-core` usan un servidor
+HTTP local (`127.0.0.1:0`) y un fixture ACP mínimo en Python.
+
 ## Uso compartido con otros clientes
 
 Native Code puede abrir conversaciones creadas por el propio CLI o por la app

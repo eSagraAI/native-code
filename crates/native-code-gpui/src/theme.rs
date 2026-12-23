@@ -758,6 +758,15 @@ pub(crate) fn provider_glyph(provider: &str, side: f32) -> AnyElement {
 }
 
 pub(crate) fn provider_icon(provider: &str, side: f32) -> Div {
+    if provider.starts_with("custom:") {
+        return div()
+            .size(px(side))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon("terminal", side));
+    }
     let (path, monochrome, scale) = match provider {
         "claude" => ("claude.svg", false, 1.),
         "cursor" => ("cursor.svg", true, 1.),

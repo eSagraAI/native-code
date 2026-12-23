@@ -1857,9 +1857,10 @@ impl Shell {
         };
         let navigation_revision = self.navigation_revision;
         let store = self.store.clone();
-        let target_kind = Kind::from_id(&transfer.target.provider);
-        let account = crate::accounts::get(cx)
-            .map(|center| center.read(cx).selected(target_kind, &transfer.cwd))
+        let account = Kind::parse(&transfer.target.provider)
+            .and_then(|kind| {
+                crate::accounts::get(cx).map(|center| center.read(cx).selected(kind, &transfer.cwd))
+            })
             .unwrap_or_default();
         let work = cx.background_executor().spawn(async move {
             let mut settings = Settings {
@@ -7104,8 +7105,8 @@ impl Shell {
                 .and_then(|view| view.read(cx).sidebar_details());
             let (model, branch) = live.unwrap_or_else(|| {
                 (
-                    crate::pickers::cached_model_name(
-                        Kind::from_id(&session.summary.provider),
+                    crate::pickers::cached_model_name_for(
+                        &session.summary.provider,
                         saved.and_then(|data| data.model.as_deref()),
                     ),
                     None,
@@ -7318,7 +7319,7 @@ impl Shell {
             .aria_label(session.display_title())
             .aria_description(format!(
                 "{} conversation",
-                Kind::from_id(&session.summary.provider).label()
+                native_code_core::engines::harness_label(&session.summary.provider)
             ))
             .cursor_pointer()
             // A nested row's `h-5` line and `px-1.5`, inside the card border.

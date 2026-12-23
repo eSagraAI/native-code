@@ -22,6 +22,7 @@ pub mod desktop_preferences;
 pub mod diff;
 pub mod email;
 pub mod email_bridge;
+pub mod engines;
 pub mod external_bridge;
 pub mod external_editor;
 pub mod files;

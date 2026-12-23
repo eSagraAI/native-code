@@ -3,6 +3,7 @@
 use crate::{
     agent::{AccessMode, Settings},
     catalog::{Model, ModelControl},
+    engines::Engine,
     provider::Kind,
     store::Store,
 };
@@ -89,12 +90,13 @@ pub fn receipt_key(caller: i64, request: &str) -> String {
     )
 }
 
-/// Advertise precisely the IDs and values accepted by launch_settings.
-pub fn model_controls(kind: Kind, model: &Model) -> Vec<ModelControl> {
+/// Advertise precisely the IDs and values accepted by launch_settings for any
+/// harness id (built-in or `custom:<slug>`).
+pub fn model_controls_for(harness: &str, model: &Model) -> Vec<ModelControl> {
     let mut controls = model.controls.clone();
     if !model.efforts.is_empty() && !controls.iter().any(|c| is_effort(&c.id)) {
         controls.push(ModelControl {
-            id: if kind == Kind::Codex {
+            id: if harness == Kind::Codex.id() {
                 "reasoningEffort"
             } else {
                 "effort"
@@ -134,13 +136,20 @@ pub fn model_controls(kind: Kind, model: &Model) -> Vec<ModelControl> {
     }
     controls
 }
+/// Advertise precisely the IDs and values accepted by launch_settings.
+pub fn model_controls(kind: Kind, model: &Model) -> Vec<ModelControl> {
+    model_controls_for(kind.id(), model)
+}
 /// A model's effort levels as `sessions.start` accepts them, value and name.
-pub fn effort_choices(kind: Kind, model: &Model) -> Vec<(String, String)> {
-    model_controls(kind, model)
+pub fn effort_choices_for(harness: &str, model: &Model) -> Vec<(String, String)> {
+    model_controls_for(harness, model)
         .into_iter()
         .find(|c| is_effort(&c.id))
         .map(|c| c.choices)
         .unwrap_or_default()
+}
+pub fn effort_choices(kind: Kind, model: &Model) -> Vec<(String, String)> {
+    effort_choices_for(kind.id(), model)
 }
 fn is_effort(key: &str) -> bool {
     matches!(
@@ -148,22 +157,64 @@ fn is_effort(key: &str) -> bool {
         "effort" | "reasoning" | "reasoningEffort" | "reasoning_effort" | "variant"
     )
 }
+pub fn model_description_for(harness: &str, model: &Model) -> Value {
+    json!({"id":model.id,"name":model.name,"settings":model_controls_for(harness,model).iter().map(|c| json!({"id":c.id,"label":c.name,"defaultValue":c.current,"options":c.choices.iter().map(|(value,label)|json!({"value":value,"label":label})).collect::<Vec<_>>()})).collect::<Vec<_>>()})
+}
 pub fn model_description(kind: Kind, model: &Model) -> Value {
-    json!({"id":model.id,"name":model.name,"settings":model_controls(kind,model).iter().map(|c| json!({"id":c.id,"label":c.name,"defaultValue":c.current,"options":c.choices.iter().map(|(value,label)|json!({"value":value,"label":label})).collect::<Vec<_>>()})).collect::<Vec<_>>()})
+    model_description_for(kind.id(), model)
 }
 
 /// Discovery runs on workers, independently of which provider views are open.
 pub fn models_catalog(profiles: Vec<(Kind, crate::accounts::Profile)>) -> Result<Value, String> {
+    models_catalog_with_engines(profiles, &[])
+}
+
+pub fn models_catalog_with_engines(
+    profiles: Vec<(Kind, crate::accounts::Profile)>,
+    engines: &[Engine],
+) -> Result<Value, String> {
     let jobs:Vec<_>=profiles.into_iter().map(|(kind,profile)|std::thread::spawn(move|| {
         let available=crate::provider::resolve(kind).is_some();
         let result=if available {crate::catalog::models_for(kind,&profile)}else{Ok(Vec::new())};
         let (models,error)=match result {Ok(models)=>(models,None),Err(error)=>(Vec::new(),Some(error))};
         json!({"id":kind.id(),"available":available,"models":models.iter().map(|m|model_description(kind,m)).collect::<Vec<_>>(),"error":error})
     })).collect();
-    let harnesses = jobs
+    let mut harnesses = jobs
         .into_iter()
         .map(|j| j.join().map_err(|_| "Model discovery failed".to_owned()))
         .collect::<Result<Vec<_>, _>>()?;
+    let engine_jobs: Vec<_> = engines
+        .iter()
+        .cloned()
+        .map(|engine| {
+            std::thread::spawn(move || {
+                let harness = engine.harness();
+                let available = engine.is_available();
+                let result = if available {
+                    crate::catalog::models_for_engine(&engine)
+                } else {
+                    Ok(Vec::new())
+                };
+                let (models, error) = match result {
+                    Ok(models) => (models, None),
+                    Err(error) => (Vec::new(), Some(error)),
+                };
+                json!({
+                    "id": harness,
+                    "label": engine.name,
+                    "available": available,
+                    "models": models.iter().map(|m| model_description_for(&harness, m)).collect::<Vec<_>>(),
+                    "error": error
+                })
+            })
+        })
+        .collect();
+    harnesses.extend(
+        engine_jobs
+            .into_iter()
+            .map(|j| j.join().map_err(|_| "Model discovery failed".to_owned()))
+            .collect::<Result<Vec<_>, _>>()?,
+    );
     Ok(json!({"harnesses":harnesses,"runtimeModes":[
         {"id":"read-only","label":"Read-only","description":"Inspect without changing files"},
         {"id":"supervised","label":"Supervised","description":"Ask before changes requiring approval"},
@@ -178,14 +229,25 @@ pub fn models_catalog(profiles: Vec<(Kind, crate::accounts::Profile)>) -> Result
 pub fn launch_settings(
     input: &Value,
     source_provider: &str,
-    mut settings: Settings,
+    settings: Settings,
     kind: Kind,
+    models: &[Model],
+) -> Result<Settings, String> {
+    launch_settings_for(input, source_provider, settings, kind.id(), models)
+}
+
+/// Harness-id variant of [`launch_settings`] used for custom engines as well.
+pub fn launch_settings_for(
+    input: &Value,
+    source_provider: &str,
+    mut settings: Settings,
+    harness: &str,
     models: &[Model],
 ) -> Result<Settings, String> {
     crate::mono::api::validate("sessions.start", input)?;
     let requested =
-        optional_text(input, "model", 512)?.and_then(|m| crate::store::native_model(&m, kind.id()));
-    let changing = source_provider != kind.id()
+        optional_text(input, "model", 512)?.and_then(|m| crate::store::native_model(&m, harness));
+    let changing = source_provider != harness
         || requested
             .as_ref()
             .is_some_and(|m| settings.model.as_ref() != Some(m));
@@ -223,15 +285,15 @@ pub fn launch_settings(
         .unwrap_or_default();
     if let Some(effort) = optional_text(input, "effort", 128)? {
         let model = selected.ok_or("No model settings available; run models.list first")?;
-        let control = model_controls(kind, model)
+        let control = model_controls_for(harness, model)
             .into_iter()
             .find(|c| is_effort(&c.id))
             .ok_or("This model does not expose an effort setting")?;
         values.insert(control.id, effort);
     }
     if !values.is_empty() {
-        let controls = model_controls(
-            kind,
+        let controls = model_controls_for(
+            harness,
             selected.ok_or("No model settings available; run models.list first")?,
         );
         for (key, value) in &values {
@@ -285,10 +347,11 @@ pub fn launch_settings(
         .fallback
         .take()
         .and_then(crate::agent::FallbackTarget::normalized)
-        .filter(|fallback| fallback.harness == kind.id());
+        .filter(|fallback| fallback.harness == harness);
     settings.remote_action = None;
     settings.prepared_prompt = None;
     settings.turn_model = None;
+    settings.engine = None;
     settings.text_only = false;
     settings.worktree_removed = false;
     settings.new_worktree = false;

@@ -257,7 +257,7 @@ impl Conversation {
         if self.busy {
             if self.mono_ui.sending.is_some()
                 || !self.follow_ups.ready
-                || !Kind::from_id(&self.summary.provider).can_steer()
+                || !native_code_core::engines::can_steer_harness(&self.summary.provider)
                 || self
                     .questions
                     .iter()
@@ -502,7 +502,7 @@ impl Conversation {
         Ok(())
     }
     pub(crate) fn mono_access_options(&self) -> Vec<MenuItem> {
-        let provider = Kind::from_id(&self.summary.provider);
+        let provider = Kind::parse(&self.summary.provider).unwrap_or(Kind::Hermes);
         let mut items = vec![
             MenuAction::new("access:read-only", "Read-only")
                 .icon("square-lock")
@@ -683,7 +683,7 @@ impl Conversation {
     }
     pub(crate) fn mono_config(
         &mut self,
-        provider: Kind,
+        provider: String,
         model: Option<String>,
         values: std::collections::HashMap<String, String>,
         cx: &mut Context<Self>,
@@ -691,13 +691,16 @@ impl Conversation {
         if self.busy || self.stopping {
             return Err("Wait for the current reply before changing models".into());
         }
-        if self.summary.provider != provider.id() {
-            self.summary.provider = provider.id().into();
+        if self.summary.provider != provider {
+            self.summary.provider = provider.clone();
             self.summary.provider_id = None;
             self.catalog.clear();
+            if native_code_core::engines::is_custom_harness(&provider) {
+                self.settings.account = Default::default();
+            }
         }
         self.model = model;
-        self.settings.effort = super::preferred_effort(provider.id(), cx);
+        self.settings.effort = super::preferred_effort(&provider, cx);
         self.settings.fast = false;
         self.settings.thinking = None;
         self.settings.service_tier = None;
@@ -1062,7 +1065,7 @@ impl Conversation {
             .update(cx, |completion, cx| completion.dismiss(cx));
         self.git_picker = None;
         self.git_events = None;
-        let provider = Kind::from_id(&self.summary.provider);
+        let provider = self.summary.provider.clone();
         let list = cx.new(|cx| {
             let hidden = cx
                 .try_global::<crate::settings::Preferences>()
@@ -1203,7 +1206,6 @@ impl Conversation {
         let models_open = self.menu_is(ComposerMenu::Model)
             || self.menu_is(ComposerMenu::Recent)
             || self.mono_ui.models.is_some();
-        let kind = Kind::from_id(&self.summary.provider);
         let focused = self.input.focus_handle(cx).is_focused(window);
         let look = self
             .settings
@@ -1397,7 +1399,9 @@ impl Conversation {
                                     .flex_shrink(1.)
                                     .aria_label(format!(
                                         "{}, {}{}",
-                                        kind.label(),
+                                        native_code_core::engines::harness_label(
+                                            &self.summary.provider
+                                        ),
                                         self.model_label(),
                                         trigger_effort
                                             .as_ref()
