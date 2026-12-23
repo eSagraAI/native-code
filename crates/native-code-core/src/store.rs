@@ -1,6 +1,7 @@
 //! Session storage. Desktop launches use the desktop schema directly.
 mod app_access;
 mod artifacts;
+mod chat;
 mod contributions;
 mod legacy_import;
 mod managed_sessions;
@@ -26,6 +27,7 @@ mod thread_notes;
 mod todos;
 mod usage_ledger;
 use crate::transcript::{Row, Transcript};
+pub use chat::Branch;
 pub use edit::EditSnapshot;
 pub use legacy_import::native_model;
 pub use legacy_import::{desktop_database, legacy_desktop_database, ImportReport};

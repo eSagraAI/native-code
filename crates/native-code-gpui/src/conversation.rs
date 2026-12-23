@@ -143,6 +143,30 @@ pub(crate) struct SessionChanged;
 pub(crate) struct ChooseFolder(pub(crate) AnchorSlot);
 /// The review card asked to open the session's recorded changes.
 pub(crate) struct OpenSessionChanges(pub(crate) crate::review::ReviewTab);
+/// A branched conversation was created in the store; the shell owns opening it.
+#[derive(Clone)]
+pub(crate) struct BranchCreated {
+    pub(crate) summary: Session,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExportFormat {
+    Markdown,
+    Json,
+}
+impl ExportFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Markdown => "md",
+            Self::Json => "json",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Markdown => "Markdown",
+            Self::Json => "JSON",
+        }
+    }
+}
 pub(crate) struct Conversation {
     editing_last_turn: edit_last_turn::State,
     btw: Option<Entity<btw::Btw>>,
@@ -155,6 +179,8 @@ pub(crate) struct Conversation {
     remote_plans: remote_plans::State,
     store: Database,
     pub(crate) transcript: Entity<TranscriptView>,
+    chat_meta: native_code_core::transcript::ChatMeta,
+    _chat_meta_changed: Subscription,
     pub(crate) review: Entity<crate::session_review::SessionReview>,
     artifacts: Entity<crate::artifacts::Artifacts>,
     artifact_count: usize,
@@ -699,6 +725,21 @@ impl Conversation {
                 this.refresh_artifacts(cx);
             },
         );
+        let chat_meta_changed = cx.subscribe(
+            &transcript,
+            |this: &mut Conversation, _, event: &crate::transcript::ChatMetaChanged, cx| {
+                this.chat_meta = event.0.clone();
+                let store = this.store.clone();
+                let id = this.summary.id;
+                let meta = event.0.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = locked(&store).and_then(|s| s.save_chat_meta(id, &meta));
+                    })
+                    .detach();
+                cx.notify();
+            },
+        );
         let account = crate::accounts::get(cx)
             .map(|center| {
                 Kind::parse(&summary.provider)
@@ -798,6 +839,8 @@ impl Conversation {
             submission_generation: 0,
             mono_ui: mono::ChatState::default(),
             transcript,
+            chat_meta: Default::default(),
+            _chat_meta_changed: chat_meta_changed,
             review,
             artifacts,
             artifact_count: 0,
@@ -1004,6 +1047,9 @@ impl Conversation {
                 locked(&store)
                     .and_then(|s| s.session_backdrop(id))
                     .unwrap_or_default(),
+                locked(&store)
+                    .and_then(|s| s.chat_meta(id))
+                    .unwrap_or_default(),
             )
         });
         cx.spawn(async move |this, cx| {
@@ -1016,12 +1062,16 @@ impl Conversation {
                 sandbox_offer,
                 sandbox_capable,
                 backdrop,
+                meta,
             ) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.loading = false;
                 this.sandbox_offer = sandbox_offer;
                 this.sandbox_capable = sandbox_capable;
                 this.backdrop_override = backdrop;
+                this.chat_meta = meta.clone();
+                this.transcript
+                    .update(cx, |view, cx| view.set_chat_meta(meta, cx));
                 this.context = context.ok().flatten();
                 match follow_ups {
                     Ok(state) => {
@@ -1938,6 +1988,7 @@ impl Conversation {
 impl EventEmitter<SessionChanged> for Conversation {}
 impl EventEmitter<ChooseFolder> for Conversation {}
 impl EventEmitter<OpenSessionChanges> for Conversation {}
+impl EventEmitter<BranchCreated> for Conversation {}
 impl EventEmitter<Transfer> for Conversation {}
 impl EventEmitter<composer_features::StartOrchestration> for Conversation {}
 impl EventEmitter<composer_features::StopOrchestration> for Conversation {}
@@ -2007,6 +2058,9 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         match request {
+            ResponseRequest::Branch { message, through } => {
+                self.branch_conversation(*message, *through, cx)
+            }
             ResponseRequest::RemotePlan { id, text, build } => {
                 self.remote_plan_request(id, text, *build, cx)
             }
@@ -2087,6 +2141,221 @@ impl Conversation {
             }
         }
     }
+    fn branch_conversation(&mut self, message: usize, through: usize, cx: &mut Context<Self>) {
+        if self.is_remote() {
+            self.status = "Branching remote conversations is not supported yet.".into();
+            cx.notify();
+            return;
+        }
+        let store = self.store.clone();
+        let source = self.summary.id;
+        let work = cx.background_executor().spawn(async move {
+            let mut store = locked(&store)?;
+            store.branch_session(source, message, through)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(branch) => {
+                    this.status = "Branched conversation".into();
+                    cx.emit(BranchCreated {
+                        summary: branch.summary,
+                    });
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.status = format!("Could not branch conversation: {error}");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn export_conversation(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        let directory = {
+            let cwd = std::path::PathBuf::from(&self.summary.cwd);
+            if cwd.is_dir() { cwd } else { crate::data_dir() }
+        };
+        let filename = native_code_core::transcript::export::suggested_filename(
+            &self.summary.title,
+            self.summary.id,
+            format.extension(),
+        );
+        let prompt = cx.prompt_for_new_path(&directory, Some(&filename));
+        let store = self.store.clone();
+        let id = self.summary.id;
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = prompt.await else {
+                return;
+            };
+            let work = cx.background_executor().spawn(async move {
+                let export = locked(&store)?.export_conversation(id)?;
+                let content = match format {
+                    ExportFormat::Markdown => export.to_markdown(),
+                    ExportFormat::Json => export.to_json_pretty()?,
+                };
+                std::fs::write(&path, content).map_err(|error| error.to_string())
+            });
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.status = format!(
+                        "Could not export conversation as {}: {error}",
+                        format.label()
+                    );
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn copy_conversation(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let id = self.summary.id;
+        let work = cx.background_executor().spawn(async move {
+            let export = locked(&store)?.export_conversation(id)?;
+            match format {
+                ExportFormat::Markdown => Ok::<_, String>(export.to_markdown()),
+                ExportFormat::Json => export.to_json_pretty(),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(text) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    this.status = format!("Copied conversation as {}", format.label());
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.status =
+                        format!("Could not copy conversation as {}: {error}", format.label());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn conversation_action(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        match id {
+            "export-markdown" => self.export_conversation(ExportFormat::Markdown, cx),
+            "export-json" => self.export_conversation(ExportFormat::Json, cx),
+            "copy-markdown" => self.copy_conversation(ExportFormat::Markdown, cx),
+            "copy-json" => self.copy_conversation(ExportFormat::Json, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The pinned strip above the transcript: one jump button per pinned message.
+    fn pinned_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.chat_meta.pinned.is_empty() {
+            return None;
+        }
+        let rows = self.transcript.read(cx).history_rows();
+        let entries: Vec<(usize, String)> = self
+            .chat_meta
+            .pinned
+            .iter()
+            .map(|&start| {
+                let end = rows
+                    .get(start + 1..)
+                    .and_then(|tail| tail.iter().position(|row| row.first))
+                    .map_or(rows.len(), |offset| start + 1 + offset);
+                let text: String = rows
+                    .get(start..end)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|row| {
+                        row.role != native_code_core::transcript::attachments::ROLE
+                            && row.role != "mono-system"
+                    })
+                    .map(|row| row.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let label = if text.is_empty() {
+                    "Pinned message".to_owned()
+                } else {
+                    let mut preview: String = text.chars().take(64).collect();
+                    if text.chars().count() > 64 {
+                        preview.push('…');
+                    }
+                    preview
+                };
+                (start, label)
+            })
+            .collect();
+        let transcript = self.transcript.clone();
+        Some(
+            div()
+                .id("pinned-messages-bar")
+                .debug_selector(|| "pinned-messages-bar".into())
+                .w_full()
+                .flex()
+                .justify_center()
+                .pb(px(6.))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(COMPOSER_COLUMN))
+                        .mx(px(16.))
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(content(0.1))
+                        .bg(content(0.045))
+                        .px_2()
+                        .py_1p5()
+                        .text_size(px(12.))
+                        .text_color(content(0.72))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .text_color(content(0.55))
+                                .child(icon("pin", 12.))
+                                .child("Pinned"),
+                        )
+                        .children(entries.into_iter().map(|(start, label)| {
+                            let selector = format!("pinned-message-{start}");
+                            let transcript = transcript.clone();
+                            div()
+                                .id(("pinned-message", start))
+                                .debug_selector(move || selector.clone())
+                                .role(Role::Button)
+                                .aria_label(format!("Jump to pinned message: {label}"))
+                                .cursor_pointer()
+                                .max_w(px(220.))
+                                .truncate()
+                                .px(px(7.))
+                                .h(px(24.))
+                                .rounded(px(8.))
+                                .flex()
+                                .items_center()
+                                .bg(content(0.06))
+                                .text_color(content(0.85))
+                                .hover(|style| style.bg(content(0.14)).text_color(content(1.)))
+                                .focus_visible(|style| style.border_2().border_color(content(0.65)))
+                                .child(label)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    transcript
+                                        .update(cx, |view, cx| view.jump_to_message(start, cx));
+                                }))
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn finish_response_target(
         &mut self,
         turn: usize,
@@ -2406,6 +2675,9 @@ impl Conversation {
     }
     fn menu_choice(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.git_action_choice(id, cx) {
+            return;
+        }
+        if self.conversation_action(id, cx) {
             return;
         }
         if let Some(rest) = id.strip_prefix("capability:") {
@@ -3600,6 +3872,28 @@ impl Conversation {
                     .into(),
             );
         }
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::Header("Conversation".into()));
+        items.push(
+            MenuAction::new("export-markdown", "Export as Markdown…")
+                .icon("share")
+                .into(),
+        );
+        items.push(
+            MenuAction::new("export-json", "Export as JSON…")
+                .icon("share")
+                .into(),
+        );
+        items.push(
+            MenuAction::new("copy-markdown", "Copy as Markdown")
+                .icon("response-copy")
+                .into(),
+        );
+        items.push(
+            MenuAction::new("copy-json", "Copy as JSON")
+                .icon("response-copy")
+                .into(),
+        );
         items.extend(note);
         items
     }
@@ -5055,6 +5349,7 @@ impl Render for Conversation {
                         .fold(panel, |panel, region| panel.ignore(region.clone())),
                 )
             })
+            .children(self.pinned_bar(cx))
             .child({
                 let git = self.git_action_pill(cx);
                 let changes = self.changes_pill(cx);
@@ -6275,9 +6570,16 @@ mod menu_tests {
                         matches!(item, MenuItem::Header(label) if label.as_ref() == "Chat backdrop")
                     })
                     .expect("the backdrop section header");
+                let conversation_header = items
+                    .iter()
+                    .position(|item| {
+                        matches!(item, MenuItem::Header(label) if label.as_ref() == "Conversation")
+                    })
+                    .expect("the conversation section header");
                 assert!(backdrop_header > 1, "capabilities come first");
+                assert!(conversation_header > backdrop_header);
                 assert!(matches!(items[items.len() - 1], MenuItem::Note(_)));
-                let rows: Vec<_> = items[backdrop_header + 1..items.len() - 1]
+                let rows: Vec<_> = items[backdrop_header + 1..conversation_header]
                     .iter()
                     .filter_map(|item| match item {
                         MenuItem::Action(action) => Some(action.id.to_string()),
@@ -6293,6 +6595,22 @@ mod menu_tests {
                         "backdrop:thread:topography".to_string(),
                         "backdrop:thread:halftone".to_string(),
                         "backdrop:thread:mesh".to_string(),
+                    ]
+                );
+                let conversation_rows: Vec<_> = items[conversation_header + 1..items.len() - 1]
+                    .iter()
+                    .filter_map(|item| match item {
+                        MenuItem::Action(action) => Some(action.id.to_string()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    conversation_rows,
+                    vec![
+                        "export-markdown".to_string(),
+                        "export-json".to_string(),
+                        "copy-markdown".to_string(),
+                        "copy-json".to_string(),
                     ]
                 );
                 // Inherit is checked while the thread has no override.
@@ -6423,6 +6741,265 @@ mod menu_tests {
             })
             .unwrap();
         cx.run_until_parked();
+    }
+
+    fn seeded_conversation(cx: &mut TestAppContext) -> WindowHandle<Conversation> {
+        use native_code_core::transcript::{ChatMeta, LOCAL_AUTHOR, Row};
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let mut summary = store.create("claude", "/work/native-code").unwrap();
+        summary.title = "Seeded chat".into();
+        summary.has_messages = true;
+        store.title(summary.id, "Seeded chat").unwrap();
+        store
+            .save_agent_settings(
+                summary.id,
+                &native_code_core::agent::Settings {
+                    model: Some("claude-sonnet-5".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .write_rows(
+                summary.id,
+                0,
+                &[
+                    Row {
+                        role: "user".into(),
+                        text: "First question".into(),
+                        first: true,
+                        sent_at: Some(1_700_000_000_000),
+                    },
+                    Row {
+                        role: "assistant".into(),
+                        text: "First answer".into(),
+                        first: true,
+                        sent_at: Some(1_700_000_010_000),
+                    },
+                    Row {
+                        role: "user".into(),
+                        text: "Second question".into(),
+                        first: true,
+                        sent_at: Some(1_700_000_020_000),
+                    },
+                    Row {
+                        role: native_code_core::transcript::attachments::ROLE.into(),
+                        text: serde_json::json!([
+                            {"path":"/tmp/brief.pdf","name":"brief.pdf","mimeType":"application/pdf","kind":"file"}
+                        ])
+                        .to_string(),
+                        first: true,
+                        sent_at: None,
+                    },
+                    Row {
+                        role: "assistant".into(),
+                        text: "Second answer".into(),
+                        first: true,
+                        sent_at: Some(1_700_000_030_000),
+                    },
+                ],
+            )
+            .unwrap();
+        let mut meta = ChatMeta::default();
+        assert!(meta.toggle_reaction(0, "👍", LOCAL_AUTHOR));
+        assert!(meta.toggle_pin(1));
+        store.save_chat_meta(summary.id, &meta).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| Conversation::new(summary, store, cx))
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |c, w, cx| {
+                w.focus(&c.input.focus_handle(cx), cx);
+                c.load(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.run_until_parked();
+        window
+    }
+
+    #[gpui::test]
+    fn message_reactions_and_pins_toggle_visibly_and_persist(cx: &mut TestAppContext) {
+        let window = seeded_conversation(cx);
+        window
+            .update(cx, |c, _, _| assert!(c.loaded, "seeded history loads"))
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("reaction-chip-0-0").is_some());
+        assert!(visual.debug_bounds("message-pinned-1").is_some());
+        assert!(visual.debug_bounds("pinned-messages-bar").is_some());
+
+        // Clicking the chip removes the local author's reaction and persists it.
+        let chip = visual.debug_bounds("reaction-chip-0-0").unwrap();
+        visual.simulate_click(chip.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |c, _, _| {
+                let meta = crate::runtime::locked(&c.store)
+                    .unwrap()
+                    .chat_meta(c.summary.id)
+                    .unwrap();
+                assert!(!meta.has_reaction(0, "👍", "user"));
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("reaction-chip-0-0").is_none());
+
+        // The reaction trigger opens the palette; picking 🎉 adds and persists it.
+        let add = visual.debug_bounds("message-reaction-add-0").unwrap();
+        visual.simulate_click(add.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("message-reaction-palette").is_some());
+        let option = visual.debug_bounds("message-react-option-🎉").unwrap();
+        visual.simulate_click(option.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |c, _, _| {
+                let meta = crate::runtime::locked(&c.store)
+                    .unwrap()
+                    .chat_meta(c.summary.id)
+                    .unwrap();
+                assert!(meta.has_reaction(0, "🎉", "user"));
+            })
+            .unwrap();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("reaction-chip-0-0").is_some());
+
+        // Pin a second message and jump to it from the pinned bar.
+        let pin = visual.debug_bounds("message-pin-toggle-0").unwrap();
+        visual.simulate_click(pin.center(), Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("pinned-message-0").is_some());
+        let jump = visual.debug_bounds("pinned-message-0").unwrap();
+        visual.simulate_click(jump.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |c, _, cx| {
+                assert_eq!(
+                    c.transcript.read(cx).highlighted_message(),
+                    Some(0),
+                    "pinned messages jump to and highlight their message"
+                );
+                let meta = crate::runtime::locked(&c.store)
+                    .unwrap()
+                    .chat_meta(c.summary.id)
+                    .unwrap();
+                assert!(meta.is_pinned(0));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn conversation_export_menu_copies_markdown_and_writes_json_and_markdown(
+        cx: &mut TestAppContext,
+    ) {
+        let window = seeded_conversation(cx);
+        window
+            .update(cx, |c, _, cx| c.menu_choice("copy-markdown", cx))
+            .unwrap();
+        cx.run_until_parked();
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("copy-markdown writes to the clipboard");
+        assert!(copied.contains("**Model:** claude-sonnet-5"));
+        assert!(copied.contains("`brief.pdf` — `/tmp/brief.pdf`"));
+        assert!(copied.contains("👍 ×1 (user)"));
+        assert!(copied.contains("**Pinned:** yes"));
+
+        let directory = std::env::temp_dir();
+        let json_path = directory.join(format!("native-code-export-{}.json", std::process::id()));
+        let markdown_path = directory.join(format!("native-code-export-{}.md", std::process::id()));
+        let _ = std::fs::remove_file(&json_path);
+        let _ = std::fs::remove_file(&markdown_path);
+
+        window
+            .update(cx, |c, _, cx| c.menu_choice("export-json", cx))
+            .unwrap();
+        cx.simulate_new_path_selection(|_| Some(json_path.clone()));
+        cx.run_until_parked();
+        cx.run_until_parked();
+        let json = std::fs::read_to_string(&json_path).expect("JSON export is written");
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["session"]["model"], "claude-sonnet-5");
+        assert_eq!(value["session"]["title"], "Seeded chat");
+        assert_eq!(value["messages"][0]["reactions"][0]["emoji"], "👍");
+        assert_eq!(value["messages"][1]["pinned"], true);
+        assert_eq!(
+            value["messages"][2]["attachments"][0]["path"],
+            "/tmp/brief.pdf"
+        );
+
+        window
+            .update(cx, |c, _, cx| {
+                c.export_conversation(ExportFormat::Markdown, cx)
+            })
+            .unwrap();
+        cx.simulate_new_path_selection(|_| Some(markdown_path.clone()));
+        cx.run_until_parked();
+        cx.run_until_parked();
+        let markdown = std::fs::read_to_string(&markdown_path).expect("Markdown export is written");
+        assert!(markdown.contains("# Seeded chat"));
+        assert!(markdown.contains("**Pinned:** yes"));
+        assert!(markdown.contains("/tmp/brief.pdf"));
+
+        let _ = std::fs::remove_file(&json_path);
+        let _ = std::fs::remove_file(&markdown_path);
+    }
+
+    #[gpui::test]
+    fn message_context_menu_branches_from_the_selected_message(cx: &mut TestAppContext) {
+        let window = seeded_conversation(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        let row = visual.debug_bounds("message-row-0").unwrap();
+        visual.simulate_event(gpui::MouseDownEvent {
+            position: row.center(),
+            button: MouseButton::Right,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let branch = visual
+            .debug_bounds("menu-action-branch")
+            .expect("message menu offers branch conversation from here");
+        visual.simulate_click(branch.center(), Default::default());
+        visual.run_until_parked();
+        visual.run_until_parked();
+        window
+            .update(visual, |c, _, _| {
+                let store = crate::runtime::locked(&c.store).unwrap();
+                let branch = store
+                    .sessions()
+                    .unwrap()
+                    .into_iter()
+                    .find(|summary| summary.id != c.summary.id)
+                    .expect("branch session was created");
+                assert_eq!(branch.title, "(branch) Seeded chat");
+                assert_eq!(branch.provider, c.summary.provider);
+                assert_eq!(branch.cwd, c.summary.cwd);
+                let rows = store.load(branch.id).unwrap().rows;
+                assert_eq!(rows.len(), 2, "origin notice plus the selected prompt");
+                assert_eq!(rows[0].role, "interjection");
+                assert_eq!(rows[1].text, "First question");
+                let settings = store.agent_settings(branch.id).unwrap().unwrap();
+                assert_eq!(settings.model.as_deref(), Some("claude-sonnet-5"));
+                assert!(branch.provider_id.is_none());
+            })
+            .unwrap();
     }
 
     #[gpui::test]

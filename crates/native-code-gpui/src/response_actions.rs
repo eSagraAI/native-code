@@ -36,6 +36,12 @@ pub(crate) enum Request {
         kind: TransferKind,
         anchor: AnchorSlot,
     },
+    /// Create a new thread from the messages through `through`, stopping after
+    /// the message whose first row is `message`.
+    Branch {
+        message: usize,
+        through: usize,
+    },
 }
 #[derive(Clone)]
 pub(crate) struct Transfer {
