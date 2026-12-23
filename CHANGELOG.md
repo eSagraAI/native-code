@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Añadido
 
 - **Conectores: catálogo completo de Composio cacheado y multi-cuenta
