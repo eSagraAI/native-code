@@ -109,6 +109,22 @@ shell 以及尚未适配的遗留组件（移动应用和远程主机）**不**
 - **打磨与性能**：三步首次启动引导、全应用可操作的空状态、模态框和
   浮层中一致的焦点与键盘处理，以及在侧栏、Markdown、transcript 和
   存储查询上用前后对比探针测量的性能重构。
+- **MCP、skills 与指令控制层**：Native Code 维护自己的 MCP 服务器
+  注册表（stdio/HTTP，密钥仅以 `vault:` 引用形式存在），并按轮次注入
+  Claude Code、Codex、OpenCode、Pi、omp 和 ACP，不写入任何 CLI 的
+  配置；skills 与指令在库、项目和 harness 之间统一去重。Settings →
+  MCP 重新设计：干净的行、每个服务器的健康状态与延迟、分组的 CLI
+  发现。
+- **托管 CLI 与自定义引擎**：Claude Code、Codex、OpenCode、Pi 和 omp
+  可下载固定版本并经 SHA-256 校验，不触碰你的 PATH；还可无需改代码
+  添加任意 ACP 或 OpenAI 兼容引擎，带 Ollama 与 LM Studio 本地检测，
+  密钥仅以 vault 引用形式存在。
+- **完整连接器、配额回退与无头 CLI**：整个 Composio 目录本地缓存，
+  可在 Marketplace 中搜索，每个应用支持多个账户；模型配额耗尽时，
+  本轮会用你选定的备用 harness 和模型重试一次（自动化新增
+  `onLimit` 策略）；新的无头 CLI（`run`、`wait`、`status`、`stop`、
+  `export`、`automations run`）让脚本和其他智能体以稳定的 JSON
+  输出驱动 Native Code。
 - **安装程序与自动更新**：按用户安装的 NSIS 安装程序，无需
   管理员权限；通过签名 feed（Ed25519/Minisign）自动更新，
   安装前验证哈希和签名。见 [`docs/RELEASES.md`](docs/RELEASES.md)。

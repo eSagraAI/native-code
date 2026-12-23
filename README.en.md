@@ -117,6 +117,25 @@ and license obligations are documented in
   modals and overlays, and a measured performance refactor with
   before/after probes across the sidebar, Markdown, transcript and store
   queries.
+- **MCP, skills and instructions control layer**: Native Code keeps its
+  own MCP server registry (stdio/HTTP, secrets only as `vault:`
+  references) and injects servers per turn into Claude Code, Codex,
+  OpenCode, Pi, omp and ACP without writing into any CLI's config;
+  skills and instructions are unified and deduplicated across library,
+  project and harness. Settings → MCP is redesigned with clean rows,
+  per-server health and latency, and grouped CLI discovery.
+- **Managed CLIs and custom engines**: Claude Code, Codex, OpenCode, Pi
+  and omp can be downloaded pinned to known versions and verified by
+  SHA-256, without touching your PATH; and you can add any ACP or
+  OpenAI-compatible engine without code changes, with local Ollama and
+  LM Studio detection and secrets only as vault references.
+- **Full connectors, quota fallback and headless CLI**: the entire
+  Composio catalog is cached locally and searchable from the
+  Marketplace, with multiple accounts per app; when a model runs out of
+  quota, the turn retries once on your chosen backup harness and model
+  (and automations gain an `onLimit` policy); and the new headless CLI
+  (`run`, `wait`, `status`, `stop`, `export`, `automations run`) lets
+  scripts and other agents drive Native Code with stable JSON output.
 - **Installer and auto-update**: per-user NSIS installer, no administrator
   needed, and automatic updates from a signed feed (Ed25519/Minisign) with
   hash and signature verification before installing. See
