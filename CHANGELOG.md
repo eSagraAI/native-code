@@ -63,6 +63,28 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     de `automations.*` en `external_bridge/tests.rs`, dispatch de Automations y
     `busy` de Bots en la app, y documentación en `docs/CLI.md` enlazada desde
     `docs/MCP.md` y `docs/ARCHITECTURE.md`.
+- **Fallback de modelo/cuenta al agotar cuota y política `onLimit`
+  (2026-12-23)** (`crates/native-code-core/src/{agent,usage,automations}.rs`,
+  `mono.rs`, `mono/{template,automations,api}.rs`, `mono/bridge.rs`,
+  `external_bridge.rs`, `app_access.rs`,
+  `crates/native-code-gpui/src/{runtime.rs,conversation.rs,automations.rs,
+  automations/editor.rs,shell/automation_runs.rs,monos/*.rs}`,
+  `docs/{USAGE,PROVIDERS,BOTS,VERIFICATION}.md`):
+  - `FallbackTarget { harness, model, model_settings, effort }` persistente en
+    `Settings` de hilo y en `Mono` de Bot, con normalización, validación contra
+    catálogo y export/import en plantillas de Bots.
+  - Clasificación ampliada de errores de cuota (`insufficient_balance`, `usage
+    limit`, `quota`, límites de plan) sin confundir HTTP 429 transitorios.
+  - Reintento único por turno con target de respaldo, aviso discreto en el
+    transcript (`Usage limit reached on X; using Y as fallback for this turn.`),
+    sin bucle y sin modificar el modelo seleccionado del hilo; la contabilidad
+    del turno se atribuye al modelo que respondió.
+  - Selector `Fallback on quota limit` (harness+modelo+effort) en el menú de
+    modelo del hilo y en el panel/perfil del Bot.
+  - `Automation.onLimit: "queue" | "skip" | "fallback"` (default `skip`, que
+    conserva el comportamiento previo), validado en APIs y editable en el editor
+    de automatizaciones; el runner reprograma, salta con motivo visible o usa el
+    fallback del Bot (`queue`/`skip`/`fallback`).
 
 - **Settings → MCP: rediseño premium, agrupado de CLIs y feedback transitorio
   (2026-12-23)** (`crates/native-code-gpui/src/settings/pages/mcp.rs`,

@@ -588,6 +588,9 @@ impl Shell {
                     if let Some(subsessions) = &mono.subsessions {
                         value["subsessions"] = json!(subsessions);
                     }
+                    if let Some(fallback) = &mono.fallback {
+                        value["fallback"] = json!(fallback);
+                    }
                     if let Some(preview) = mono.session_id.and_then(|id| previews.get(&id)) {
                         value["lastMessage"] = preview.text.clone();
                         value["lastActiveAt"] = json!(preview.updated_at);

@@ -13,6 +13,7 @@ use super::{
     files, habits, memory, new_id, Mono, Roster, Subsessions, COLORS_MONO,
     DEFAULT_MAX_ACTIVE_SESSIONS, DEFAULT_SOUL, MAX_ACTIVE_SESSIONS, MAX_ROLE_CHARS,
 };
+use crate::agent::FallbackTarget;
 use crate::capabilities::CapabilityOverrides;
 use crate::project_appearance::resolve_mascot_id;
 use crate::skills::library::{self, SkillDefinition};
@@ -102,6 +103,8 @@ pub struct TemplateSettings {
     pub use_sidebar_folders: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsessions: Option<Subsessions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<FallbackTarget>,
     #[serde(skip_serializing_if = "CapabilityOverrides::is_inherit")]
     pub capabilities: CapabilityOverrides,
 }
@@ -114,6 +117,7 @@ impl Default for TemplateSettings {
             show_started_sessions_in_sidebar: false,
             use_sidebar_folders: false,
             subsessions: None,
+            fallback: None,
             capabilities: CapabilityOverrides::default(),
         }
     }
@@ -197,6 +201,37 @@ fn valid_skill_ref(name: &str) -> bool {
     name.bytes().all(|b| {
         b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b':' | b'.')
     })
+}
+
+fn validate_fallback(fallback: &Option<FallbackTarget>, index: usize) -> Result<(), TemplateError> {
+    let Some(fallback) = fallback else {
+        return Ok(());
+    };
+    let normalized = fallback.clone().normalized().ok_or_else(|| {
+        invalid(format!(
+            "bots[{index}].settings.fallback needs a known harness and a model"
+        ))
+    })?;
+    if normalized.model_settings.len() > 32 {
+        return Err(invalid(format!(
+            "bots[{index}].settings.fallback.model_settings can contain at most 32 entries"
+        )));
+    }
+    for (key, value) in &normalized.model_settings {
+        if has_control(key) || has_control(value) {
+            return Err(invalid(format!(
+                "bots[{index}].settings.fallback.model_settings must be single-line text"
+            )));
+        }
+    }
+    if let Some(value) = &normalized.effort {
+        if value.len() > 64 || has_control(value) {
+            return Err(invalid(format!(
+                "bots[{index}].settings.fallback.effort must be single-line text up to 64 characters"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_subsessions(
@@ -345,6 +380,18 @@ impl BotTemplate {
                     format!("every {} min", bot.settings.heartbeat_minutes)
                 }
             ));
+            if let Some(fallback) = &bot.settings.fallback {
+                out.push_str(&format!(
+                    "- Fallback on quota limit: {} · {}{}\n",
+                    fallback.harness,
+                    fallback.model,
+                    fallback
+                        .effort
+                        .as_deref()
+                        .map(|effort| format!(" · {effort}"))
+                        .unwrap_or_default()
+                ));
+            }
             if !bot.soul.trim().is_empty() {
                 let fence = "~".repeat(longest_fence(&bot.soul).max(3));
                 out.push_str(&format!(
@@ -450,6 +497,7 @@ impl TemplateBot {
             )));
         }
         validate_subsessions(&self.settings.subsessions, index)?;
+        validate_fallback(&self.settings.fallback, index)?;
         if self.soul.len() > MAX_SOUL_BYTES {
             return Err(invalid(format!(
                 "bots[{index}].soul exceeds {} KB",
@@ -747,6 +795,7 @@ fn template_from_mono(
             show_started_sessions_in_sidebar: mono.show_started_sessions_in_sidebar,
             use_sidebar_folders: mono.use_sidebar_folders,
             subsessions: mono.subsessions.clone().and_then(Subsessions::normalized),
+            fallback: mono.fallback.clone().and_then(FallbackTarget::normalized),
             capabilities: mono.capabilities,
         },
         soul,
@@ -1266,6 +1315,11 @@ pub fn apply_import(
             .subsessions
             .clone()
             .and_then(Subsessions::normalized);
+        mono.fallback = bot
+            .settings
+            .fallback
+            .clone()
+            .and_then(FallbackTarget::normalized);
         mono.capabilities = bot.settings.capabilities;
         mono.disabled_skills = clean_skill_refs(
             bot.disabled_skills.iter().cloned().chain(
@@ -1427,6 +1481,15 @@ mod tests {
             model: Some("gpt-5".into()),
             effort: Some("low".into()),
         });
+        mono.fallback = Some(FallbackTarget {
+            harness: "claude".into(),
+            model: "claude-sonnet-5".into(),
+            model_settings: std::collections::HashMap::from([(
+                "fast".to_string(),
+                "true".to_string(),
+            )]),
+            effort: Some("high".into()),
+        });
         mono.capabilities.browser = crate::capabilities::CapabilityOverride::Off;
         mono.projects = vec!["C:/private/client-repo".into()];
         mono.session_id = Some(42);
@@ -1509,6 +1572,15 @@ mod tests {
                 .as_deref(),
             Some("codex")
         );
+        assert_eq!(bot.settings.fallback.as_ref().unwrap().harness, "claude");
+        assert_eq!(
+            bot.settings.fallback.as_ref().unwrap().model,
+            "claude-sonnet-5"
+        );
+        assert_eq!(
+            bot.settings.fallback.as_ref().unwrap().effort.as_deref(),
+            Some("high")
+        );
         assert_eq!(
             bot.settings.capabilities.browser,
             crate::capabilities::CapabilityOverride::Off
@@ -1582,6 +1654,11 @@ mod tests {
         assert_eq!(
             imported.subsessions.as_ref().unwrap().model.as_deref(),
             Some("gpt-5")
+        );
+        assert_eq!(imported.fallback.as_ref().unwrap().model, "claude-sonnet-5");
+        assert_eq!(
+            imported.fallback.as_ref().unwrap().effort.as_deref(),
+            Some("high")
         );
         // Files: soul redacted, memory seeds dated, habits stored but paused.
         let files = files::load(&target_root, &imported.id, None).unwrap();

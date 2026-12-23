@@ -178,6 +178,7 @@ impl Automations {
             Choice::Conversation => editor.draft.reuse_session = value == "reuse",
             Choice::Folder => editor.draft.session_folder_id = value,
             Choice::Grace => editor.draft.missed_run_grace_minutes = value.parse().unwrap_or(720),
+            Choice::Limit => editor.draft.on_limit = value,
             Choice::ModelSetting(key) => {
                 set_control_value(&mut editor.draft, key, value);
             }
@@ -954,6 +955,26 @@ impl Automations {
                     "New chat, or continue the last run",
                     conversation,
                 ))
+                .child(settings_row(
+                    "On quota limit",
+                    "Queue a retry, skip the run, or use the Bot's fallback",
+                    self.select_control(
+                        "automation-on-limit",
+                        match draft.on_limit.as_str() {
+                            "queue" => "Queue retry",
+                            "fallback" => "Use Bot fallback",
+                            _ => "Skip run",
+                        }
+                        .into(),
+                        Choice::Limit,
+                        options(&[
+                            ("queue", "Queue retry"),
+                            ("skip", "Skip run"),
+                            ("fallback", "Use Bot fallback"),
+                        ]),
+                        cx,
+                    ),
+                ))
                 .child(
                     settings_row(
                         "Session folder",
@@ -1114,6 +1135,11 @@ impl Automations {
                 };
                 let (label, color, fill): (&str, gpui::Hsla, gpui::Hsla) = match run.status.as_str()
                 {
+                    "queued" => (
+                        "Queued",
+                        rgb(0xfbbf24).into(),
+                        rgb(0xf59e0b).alpha(0.12).into(),
+                    ),
                     "succeeded" => (
                         "Succeeded",
                         rgb(0x34d399).into(),

@@ -197,6 +197,7 @@ pub(super) fn project_turns(
                             .and_then(|at| at.checked_add(duration.unwrap_or(0))),
                         metrics,
                         stopped: block["nativeStopped"] == true,
+                        responder_changed: block["responderChanged"] == true,
                     },
                 );
             }
@@ -922,6 +923,9 @@ impl Store {
             if info.stopped {
                 fields.push(("nativeStopped", json!(true)));
             }
+            if info.responder_changed {
+                fields.push(("responderChanged", json!(true)));
+            }
             if let Some(at) = info.started_at {
                 // A native root prompt is written with its send time before
                 // its turn receipt arrives; the desktop schema calls it startedAt.
@@ -951,7 +955,10 @@ impl Store {
                     block[key] = value;
                     changed = true;
                 } else if key == "turnModel" {
-                    if let (Some(saved), Some(incoming)) =
+                    if info.responder_changed {
+                        block[key] = value;
+                        changed = true;
+                    } else if let (Some(saved), Some(incoming)) =
                         (block[key].as_object_mut(), value.as_object())
                     {
                         for (name, value) in incoming {

@@ -123,6 +123,75 @@ Windows x64.
 
 
 
+## Fallback al agotar cuota y política `onLimit` (2026-12-23)
+
+Rama `nc/native-2235750231080521-1798042858058` sobre `dev` (`1bfc4ae`,
+rebasada desde `98f78bb`), worktree
+`NativeCode-worktrees/nc-native-2235750231080521-1798042858058`, Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos (se corrigió un `cloned_ref_to_slice_refs` en el
+  test nuevo de `agent.rs`).
+- Tests dirigidos de core (`cargo test --locked -p native-code-core --profile
+  native-dev --lib <filtro>`):
+  - `agent::fallback_tests::`: **2/2** (normalización/validación contra
+    catálogo y JSON snake/camel con rechazo de claves desconocidas).
+  - `usage::tests::exhausted_accounts_wait_for_all_windows_and_resume_only_when_armed`:
+    **1/1** (patrones nuevos `insufficient_balance`/`quota`/límites de plan y
+    no-regresión de HTTP 429 transitorios).
+  - `mono::template::tests::single_bot_roundtrip_redacts_secrets_drops_private_state_and_pauses_habits`:
+    **1/1** (fallback exportado/importado en plantillas).
+  - `mono::api::tests::`: **4/4** (validación de `fallback` y `onLimit` en APIs
+    de Bots y automatizaciones).
+  - `automations::tests::quota_policy_validates_defaults_and_reprograms_queued_runs`:
+    **1/1** (default legacy `skip`, decisiones `skip`/`queue`/`fallback`, y
+    reprogramación `next_run_at`/estado `queued` en el servicio).
+  - `store::shared::tests::fresh_native_turn_receipts_persist_source_fields_without_changing_saved_provenance`
+    y `store::shared::tests::desktop_turn_receipts_restore_exact_model_timing_metrics_and_projected_offsets`:
+    **1/1** cada uno (proveniencia desktop intacta; el recibo del respaldo se
+    actualiza con `responder_changed`).
+  - `external_bridge::tests::`: **11/11** (validación combinada tras rebasar
+    sobre #97, incluidas las tools de automations del CLI headless).
+- Tests dirigidos de GPUI (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev
+  --bin native-code fallback -- --test-threads=1`): **6/6**, incluidos:
+  - `runtime::fallback_tests::quota_fallback_retries_once_notes_the_transcript_and_attributes_the_reply`:
+    dos intentos exactos (primario + respaldo), aviso `Interjection` en el
+    transcript, modelo seleccionado intacto en store, recibo y ledger
+    (`by_model = fallback-model`, tokens 3/2) atribuidos al respaldo.
+  - `runtime::fallback_tests::fallback_also_failing_returns_the_normal_error_without_looping`:
+    dos intentos y un solo aviso, error normal sin bucle.
+  - `conversation::menu_tests::model_menu_saves_switches_and_clears_the_quota_fallback`:
+    guardado/limpieza del fallback del hilo y persistencia en `agent_settings`.
+  - `monos::tests::bot_quota_fallback_persists_from_settings_and_renders_its_controls`:
+    persistencia en el roster y render del control en el panel del Bot.
+  - El filtro también ejecutó dos tests preexistentes con `fallback` en el
+    nombre (`mobile::transcript::tests::...` y
+    `runtime::visual_discovery::tests::existing_fallback_contexts_...`), ambos
+    OK.
+  - Regresión tras el rebase sobre #97: `cli::tests` **4/4** y
+    `shell::external_commands::tests` **7/7**.
+- `node scripts/check-repo.mjs`: **OK** (6/6).
+- `npm run check:fast`: **OK** (higiene, bundles, fork GPUI y 25 tests de
+  scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Limitaciones de verificación.**
+- No se ejecutó prueba interactiva manual de los pickers ni captura de ventana;
+  la UI se verificó con los tests GPUI de estado/render anteriores.
+- No se ejecutó la suite completa de Rust; se corrieron los filtros dirigidos
+  listados arriba. No se probó un proveedor real con cuota agotada: los dos
+  reintentos se cubrieron con fixtures locales de Codex (Python) sin red.
+- La política `fallback` de automatizaciones se apoya en el mismo runtime ya
+  cubierto y en la decisión pura `automations::limit_decision`; el runner GPUI
+  no tiene un test de integración con proveedor mock en este cambio.
+
 ## Settings → MCP premium y botones con label (2026-12-23)
 
 Rama `nc/native-7717162957592894-1798027477487` sobre `dev` (`c1c0436`),

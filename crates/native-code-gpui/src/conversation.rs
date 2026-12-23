@@ -1636,6 +1636,19 @@ impl Conversation {
                             }
                             this.save_settings(cx);
                         }
+                        if let Some((provider, label, model_id)) = update.turn_identity {
+                            turn_model_id = model_id.clone();
+                            this.transcript.update(cx, |view, _| {
+                                view.identity(&provider, &label);
+                                if let Some(turn) = view.active_turn()
+                                    && let Some(info) = view.turns.get_mut(&turn)
+                                {
+                                    info.provider = provider;
+                                    info.model = label;
+                                    info.model_id = model_id;
+                                }
+                            });
+                        }
                         if let Some(model) = update.model {
                             turn_model_id = Some(model.clone());
                             let name: SharedString = this
@@ -2463,6 +2476,23 @@ impl Conversation {
             }
             return;
         }
+        if id == "fallback-clear" {
+            if self.settings.fallback.take().is_some() {
+                self.save_settings(cx);
+                cx.emit(SessionChanged);
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(effort) = id.strip_prefix("fallback-effort:") {
+            if let Some(target) = &mut self.settings.fallback {
+                target.effort = (!effort.is_empty()).then(|| effort.to_owned());
+                self.save_settings(cx);
+                cx.emit(SessionChanged);
+                cx.notify();
+            }
+            return;
+        }
         if std::env::var_os("NATIVE_CODE_NATIVE_TRACE").is_some() {
             eprintln!("native settings session={} action={id}", self.summary.id);
         }
@@ -2792,6 +2822,60 @@ impl Conversation {
         cx.emit(SessionChanged);
         true
     }
+    /// Applies a fallback model from the existing harness+model picker. The
+    /// effort resets when the target changes.
+    fn set_fallback_model(&mut self, picked: &ModelPicked, cx: &mut Context<Self>) -> bool {
+        let profile = if picked.0.id() == self.summary.provider {
+            self.settings.account.clone()
+        } else {
+            Default::default()
+        };
+        let model = picked.1.clone().or_else(|| {
+            native_code_core::catalog::cached_models_for(picked.0, &profile).and_then(|models| {
+                models
+                    .iter()
+                    .find(|model| model.default)
+                    .or_else(|| models.first())
+                    .map(|model| model.id.clone())
+            })
+        });
+        let Some(model) = model else {
+            self.status = "Choose a specific model for the fallback.".into();
+            cx.notify();
+            return false;
+        };
+        let previous = self.settings.fallback.clone();
+        let same = previous
+            .as_ref()
+            .is_some_and(|target| target.harness == picked.0.id() && target.model == model);
+        let next = native_code_core::agent::FallbackTarget {
+            harness: picked.0.id().to_owned(),
+            model,
+            model_settings: if same {
+                previous
+                    .as_ref()
+                    .map(|target| target.model_settings.clone())
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            },
+            effort: if same {
+                previous.as_ref().and_then(|target| target.effort.clone())
+            } else {
+                None
+            },
+        }
+        .normalized();
+        if let Some(target) = next {
+            self.settings.fallback = Some(target);
+            self.save_settings(cx);
+            cx.emit(SessionChanged);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
     fn menu_is(&self, kind: ComposerMenu) -> bool {
         self.menu.as_ref().is_some_and(|open| open.kind == kind)
     }
@@ -3089,6 +3173,117 @@ impl Conversation {
                         })
                         .into(),
                 );
+                if self.settings.mono.is_none() {
+                    // Thread fallback: harness + model in the existing ModelList,
+                    // effort in a submenu. Bot fallback lives on the Bot panel.
+                    let fallback = self.settings.fallback.clone();
+                    let fallback_kind = fallback
+                        .as_ref()
+                        .and_then(|target| Kind::parse(&target.harness))
+                        .unwrap_or(provider);
+                    let fallback_profile = if fallback
+                        .as_ref()
+                        .is_some_and(|target| target.harness == provider.id())
+                    {
+                        self.settings.account.clone()
+                    } else {
+                        Default::default()
+                    };
+                    let list = cx.new(|cx| {
+                        let hidden = cx
+                            .try_global::<crate::settings::Preferences>()
+                            .map(|p| p.hidden_for(&self.summary.cwd))
+                            .unwrap_or_default();
+                        ModelList::new_for(
+                            fallback_kind,
+                            fallback.as_ref().map(|target| target.model.clone()),
+                            &self.summary.cwd,
+                            fallback_profile.clone(),
+                            cx,
+                        )
+                        .hide_providers(hidden)
+                        .allow_provider_switch(true)
+                    });
+                    events.push(cx.subscribe_in(
+                        &list,
+                        window,
+                        |this, _, picked: &ModelPicked, window, cx| {
+                            if this.set_fallback_model(picked, cx) {
+                                this.close_menu(window, cx);
+                            }
+                        },
+                    ));
+                    let focus = list.read(cx).search_focus(cx);
+                    let summary = fallback
+                        .as_ref()
+                        .map(|target| {
+                            let kind = Kind::parse(&target.harness).unwrap_or(provider);
+                            let name = cached_model_name(kind, Some(&target.model));
+                            let mut label = format!("{} · {name}", kind.label());
+                            if let Some(effort) = target.effort.as_deref() {
+                                label.push_str(" · ");
+                                label.push_str(&effort_name(effort));
+                            }
+                            label
+                        })
+                        .unwrap_or_else(|| "Off".into());
+                    items.push(
+                        MenuAction::new("fallback", "Fallback on quota limit")
+                            .value(summary)
+                            .flyout(Flyout {
+                                view: list.into(),
+                                width: 310.,
+                                padding: 0.,
+                                height: Some(442.),
+                                max_height: None,
+                                focus: Some(focus),
+                                surface: None,
+                            })
+                            .into(),
+                    );
+                    if let Some(target) = &fallback {
+                        let kind = Kind::parse(&target.harness).unwrap_or(provider);
+                        let profile = if target.harness == provider.id() {
+                            self.settings.account.clone()
+                        } else {
+                            Default::default()
+                        };
+                        let efforts = native_code_core::catalog::cached_models_for(kind, &profile)
+                            .and_then(|models| models.into_iter().find(|m| m.id == target.model))
+                            .map(|model| native_code_core::app_access::effort_choices(kind, &model))
+                            .unwrap_or_default();
+                        if !efforts.is_empty() {
+                            let mut choices = vec![
+                                MenuAction::new("fallback-effort:", "Model default")
+                                    .checked(target.effort.is_none()),
+                            ];
+                            choices.extend(efforts.iter().map(|(value, _)| {
+                                MenuAction::new(
+                                    format!("fallback-effort:{value}"),
+                                    effort_name(value),
+                                )
+                                .checked(target.effort.as_deref() == Some(value.as_str()))
+                            }));
+                            items.push(
+                                MenuAction::new("fallback-effort", "Fallback effort")
+                                    .value(
+                                        target
+                                            .effort
+                                            .as_deref()
+                                            .map(effort_name)
+                                            .unwrap_or_else(|| "Model default".into()),
+                                    )
+                                    .submenu(choices)
+                                    .into(),
+                            );
+                        }
+                        items.push(MenuAction::new("fallback-clear", "Remove fallback").into());
+                    } else {
+                        items.push(MenuItem::Note(
+                            "Retries this turn once with another model when quota runs out.".into(),
+                        ));
+                    }
+                }
                 ("Model and settings", items, 250., MenuStyle::Settings)
             }
             ComposerMenu::Recent => (
@@ -5136,6 +5331,76 @@ mod menu_tests {
                     view.mono_ui.setting_anchors[0].get().is_some(),
                     "beside mode paints its effort control"
                 );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn model_menu_saves_switches_and_clears_the_quota_fallback(cx: &mut TestAppContext) {
+        let window = conversation(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.summary.provider = "codex".into();
+                assert!(view.set_fallback_model(
+                    &ModelPicked(Kind::Claude, Some("claude-opus-5".into())),
+                    cx
+                ));
+                let target = view.settings.fallback.clone().unwrap();
+                assert_eq!(target.harness, "claude");
+                assert_eq!(target.model, "claude-opus-5");
+                assert_eq!(target.effort, None);
+                view.menu_choice("fallback-effort:high", cx);
+                assert_eq!(
+                    view.settings.fallback.as_ref().unwrap().effort.as_deref(),
+                    Some("high")
+                );
+                // Re-picking the same target preserves its effort; another
+                // target starts without a stale effort.
+                assert!(view.set_fallback_model(
+                    &ModelPicked(Kind::Claude, Some("claude-opus-5".into())),
+                    cx
+                ));
+                assert_eq!(
+                    view.settings.fallback.as_ref().unwrap().effort.as_deref(),
+                    Some("high")
+                );
+                assert!(
+                    view.set_fallback_model(
+                        &ModelPicked(Kind::Codex, Some("gpt-6.1-sol".into())),
+                        cx
+                    )
+                );
+                assert_eq!(view.settings.fallback.as_ref().unwrap().effort, None);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                let saved = locked(&view.store)
+                    .unwrap()
+                    .agent_settings(view.summary.id)
+                    .unwrap()
+                    .unwrap();
+                let fallback = saved.fallback.expect("fallback persisted with the thread");
+                assert_eq!(fallback.harness, "codex");
+                assert_eq!(fallback.model, "gpt-6.1-sol");
+            })
+            .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                view.menu_choice("fallback-clear", cx);
+                assert!(view.settings.fallback.is_none());
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, _| {
+                let saved = locked(&view.store)
+                    .unwrap()
+                    .agent_settings(view.summary.id)
+                    .unwrap()
+                    .unwrap();
+                assert!(saved.fallback.is_none());
             })
             .unwrap();
     }

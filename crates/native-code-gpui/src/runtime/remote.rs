@@ -24,6 +24,7 @@ fn update(status: impl Into<String>, finished: bool) -> Update {
         rows: vec![],
         provider_id: None,
         model: None,
+        turn_identity: None,
         config_model: None,
         config_settings: None,
         title: None,

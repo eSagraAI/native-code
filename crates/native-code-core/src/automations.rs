@@ -31,6 +31,49 @@ const MAX_NAME: usize = 200;
 const MAX_PROMPT: usize = 1_000_000;
 const MAX_TRIGGERS: usize = 20;
 const MAX_RUNS_PER_AUTOMATION: i64 = 100;
+pub const ON_LIMIT_QUEUE: &str = "queue";
+pub const ON_LIMIT_SKIP: &str = "skip";
+pub const ON_LIMIT_FALLBACK: &str = "fallback";
+/// Default keeps the pre-existing behavior on quota exhaustion: the run is
+/// recorded as skipped with a visible reason and the schedule is untouched.
+pub const DEFAULT_ON_LIMIT: &str = ON_LIMIT_SKIP;
+/// Retry delay when the provider does not report a reset timestamp.
+pub const LIMIT_RETRY_MS: i64 = 15 * 60_000;
+fn default_on_limit() -> String {
+    DEFAULT_ON_LIMIT.into()
+}
+/// What the runner does when a turn ends because the provider exhausted quota.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LimitDecision {
+    /// `fallback`: the runtime already retries with the Bot's fallback; a final
+    /// failure is recorded normally.
+    Fallback,
+    Skip {
+        reason: String,
+    },
+    Queue {
+        retry_at: i64,
+        reason: String,
+    },
+}
+/// Applies `onLimit` deterministically. `now` and `reset_at` are Unix ms.
+pub fn limit_decision(on_limit: &str, reset_at: Option<i64>, now: i64) -> LimitDecision {
+    match on_limit {
+        ON_LIMIT_FALLBACK => LimitDecision::Fallback,
+        ON_LIMIT_QUEUE => {
+            let retry_at = reset_at
+                .filter(|at| *at > now)
+                .unwrap_or(now.saturating_add(LIMIT_RETRY_MS));
+            LimitDecision::Queue {
+                retry_at,
+                reason: "Usage limit reached; queued for a retry after the quota resets.".into(),
+            }
+        }
+        _ => LimitDecision::Skip {
+            reason: "Usage limit reached; skipped by the automation's onLimit policy.".into(),
+        },
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +104,12 @@ pub struct Automation {
     #[serde(default)]
     pub triggers: Option<Vec<AutomationTrigger>>,
     pub missed_run_grace_minutes: i64,
+    /// `queue`, `skip` or `fallback` when the provider reports exhausted quota.
+    #[serde(default = "default_on_limit")]
+    pub on_limit: String,
+    /// Bot that created or owns this automation, used to resolve its fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mono_id: Option<String>,
     pub enabled: bool,
     pub next_run_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -105,6 +154,10 @@ pub struct AutomationUpsert {
     #[serde(default)]
     pub triggers: Option<Vec<AutomationTrigger>>,
     pub missed_run_grace_minutes: i64,
+    #[serde(default = "default_on_limit")]
+    pub on_limit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mono_id: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub next_run_at: i64,
@@ -328,6 +381,12 @@ fn validate_upsert(input: &AutomationUpsert, now: i64) -> Result<(), String> {
     }
     if !(0..=43_200).contains(&input.missed_run_grace_minutes) {
         return Err("Invalid missed-run grace period.".into());
+    }
+    if !matches!(
+        input.on_limit.as_str(),
+        ON_LIMIT_QUEUE | ON_LIMIT_SKIP | ON_LIMIT_FALLBACK
+    ) {
+        return Err("Invalid automation onLimit; use queue, skip or fallback.".into());
     }
     if input.next_run_at <= now {
         return Err("The next automation run must be in the future.".into());
@@ -757,6 +816,10 @@ impl Service {
             day_of_week: automation.day_of_week,
             triggers,
             missed_run_grace_minutes: automation.missed_run_grace_minutes,
+            on_limit: automation.on_limit.clone(),
+            mono_id: automation
+                .mono_id
+                .or_else(|| previous.as_ref().and_then(|value| value.mono_id.clone())),
             enabled: automation.enabled,
             next_run_at: automation.next_run_at,
             last_run_at: previous.as_ref().and_then(|value| value.last_run_at),
@@ -1058,7 +1121,7 @@ impl Service {
         }
         if !matches!(
             status,
-            "pending" | "running" | "succeeded" | "failed" | "skipped" | "cancelled"
+            "pending" | "running" | "succeeded" | "failed" | "skipped" | "cancelled" | "queued"
         ) {
             return Err("Invalid automation run status.".into());
         }
@@ -1081,7 +1144,7 @@ impl Service {
         }
         if matches!(
             run.status.as_str(),
-            "succeeded" | "failed" | "skipped" | "cancelled"
+            "succeeded" | "failed" | "skipped" | "cancelled" | "queued"
         ) {
             run.completed_at = Some(now);
         }
@@ -1091,6 +1154,46 @@ impl Service {
         run.error = error.filter(|value| !value.trim().is_empty());
         let mut automation =
             get(&tx, &run.automation_id)?.ok_or_else(|| "Automation not found.".to_string())?;
+        apply_run_summary(&mut automation, &run);
+        write_run(&tx, &run)?;
+        write_automation(&tx, &automation)?;
+        trim_history(&tx, &run.automation_id)?;
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(run)
+    }
+    /// Records a quota-exhausted run under the `queue` policy. Scheduled
+    /// automations reprogram their next occurrence to `retry_at`; other
+    /// triggers record `skipped` because they have no occurrence to requeue.
+    pub fn queue_after_limit(
+        &mut self,
+        run_id: &str,
+        retry_at: i64,
+        reason: &str,
+        now: i64,
+    ) -> Result<AutomationRun, String> {
+        validate_id(run_id, "automation run")?;
+        let conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let raw = tx
+            .query_row(
+                "SELECT run_json FROM automation_runs WHERE id = ?1",
+                [&run_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Automation run not found.".to_string())?;
+        let mut run: AutomationRun =
+            serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let mut automation =
+            get(&tx, &run.automation_id)?.ok_or_else(|| "Automation not found.".to_string())?;
+        let scheduled = automation.enabled && has_time_trigger(&automation);
+        run.status = if scheduled { "queued" } else { "skipped" }.into();
+        run.completed_at = Some(now);
+        run.error = Some(reason.to_string());
+        if scheduled {
+            automation.next_run_at = retry_at.max(now.saturating_add(1));
+        }
         apply_run_summary(&mut automation, &run);
         write_run(&tx, &run)?;
         write_automation(&tx, &automation)?;
@@ -1268,6 +1371,8 @@ impl AutomationUpsert {
             day_of_week: 1,
             triggers: Some(Vec::new()),
             missed_run_grace_minutes: 720,
+            on_limit: DEFAULT_ON_LIMIT.into(),
+            mono_id: None,
             enabled: true,
             next_run_at: now_millis().saturating_add(365 * 86_400_000),
         }
@@ -1294,6 +1399,8 @@ impl AutomationUpsert {
             day_of_week: automation.day_of_week,
             triggers: Some(automation.triggers()),
             missed_run_grace_minutes: automation.missed_run_grace_minutes,
+            on_limit: automation.on_limit.clone(),
+            mono_id: automation.mono_id.clone(),
             enabled: automation.enabled,
             next_run_at: automation.next_run_at,
         }
@@ -1570,6 +1677,79 @@ mod tests {
             created_at: "2026-09-19T10:00:00Z".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn quota_policy_validates_defaults_and_reprograms_queued_runs() {
+        // Legacy definitions without onLimit keep the pre-existing skip policy.
+        let legacy: Automation = serde_json::from_value(serde_json::json!({
+            "id": "legacy",
+            "name": "Legacy",
+            "prompt": "Check the repo",
+            "harness": "codex",
+            "model": "m",
+            "cwd": "/repo",
+            "workspaceMode": "current",
+            "reuseSession": false,
+            "runtimeMode": "auto",
+            "scheduleKind": "weekdays",
+            "minute": 0,
+            "time": "09:00",
+            "dayOfWeek": 1,
+            "missedRunGraceMinutes": 720,
+            "enabled": true,
+            "nextRunAt": 1,
+            "createdAt": 0,
+            "updatedAt": 0
+        }))
+        .unwrap();
+        assert_eq!(legacy.on_limit, DEFAULT_ON_LIMIT);
+        assert_eq!(
+            limit_decision(ON_LIMIT_SKIP, Some(5_000), 1_000),
+            LimitDecision::Skip {
+                reason: "Usage limit reached; skipped by the automation's onLimit policy.".into()
+            }
+        );
+        assert_eq!(
+            limit_decision(ON_LIMIT_FALLBACK, Some(5_000), 1_000),
+            LimitDecision::Fallback
+        );
+        assert_eq!(
+            limit_decision(ON_LIMIT_QUEUE, Some(5_000), 1_000),
+            LimitDecision::Queue {
+                retry_at: 5_000,
+                reason: "Usage limit reached; queued for a retry after the quota resets.".into()
+            }
+        );
+        assert_eq!(
+            limit_decision(ON_LIMIT_QUEUE, None, 1_000),
+            LimitDecision::Queue {
+                retry_at: 1_000 + LIMIT_RETRY_MS,
+                reason: "Usage limit reached; queued for a retry after the quota resets.".into()
+            }
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = Service::open(&directory.path().join("automations.sqlite")).unwrap();
+        let mut draft = AutomationUpsert::new("/repo".into(), "codex".into(), "model".into());
+        draft.name = "Queued".into();
+        draft.prompt = "Check the repo".into();
+        draft.on_limit = "bogus".into();
+        assert!(service.upsert(draft.clone()).is_err());
+        draft.on_limit = ON_LIMIT_QUEUE.into();
+        draft.triggers = Some(vec![AutomationTrigger::new("time", "daily")]);
+        draft.sync_triggers(now_millis());
+        let saved = service.upsert(draft).unwrap();
+        assert_eq!(saved.on_limit, ON_LIMIT_QUEUE);
+        let run = service.run_now(&saved.id, now_millis()).unwrap();
+        let retry_at = now_millis() + 120_000;
+        let queued = service
+            .queue_after_limit(&run.id, retry_at, "quota", now_millis())
+            .unwrap();
+        assert_eq!(queued.status, "queued");
+        assert_eq!(queued.error.as_deref(), Some("quota"));
+        let updated = service.get(&saved.id).unwrap().unwrap();
+        assert_eq!(updated.next_run_at, retry_at);
+        assert_eq!(updated.last_run_status.as_deref(), Some("queued"));
     }
 
     #[test]
