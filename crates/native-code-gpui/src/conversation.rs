@@ -6019,14 +6019,12 @@ mod menu_tests {
                     let expected = format!("capability:thread:{}:toggle", capability.id());
                     assert_eq!(action.id.as_ref(), expected.as_str());
                     assert!(action.switch && action.keep_open);
-                    // Global defaults: Browser and Cloud Sandboxes on; Computer
-                    // Use, Vault, Email and Connectors off.
+                    // Global defaults: Browser and Cloud Sandboxes on; Vault,
+                    // Email and Connectors off. Computer Use is global-only and
+                    // never appears as a per-thread switch.
                     let on = !matches!(
                         capability,
-                        Capability::Computer
-                            | Capability::Vault
-                            | Capability::Email
-                            | Capability::Connectors
+                        Capability::Vault | Capability::Email | Capability::Connectors
                     );
                     assert_eq!(
                         action.checked, on,
@@ -6074,9 +6072,10 @@ mod menu_tests {
                 };
                 assert!(action.checked);
                 assert_eq!(action.value.as_deref(), Some("On · thread"));
-                // Computer Use defaults off: one flip turns it on for this thread.
+                // Computer Use is global-only: a legacy thread switch id is ignored.
+                let before_computer = saved(c);
                 c.menu_choice("capability:thread:computer:toggle", cx);
-                assert_eq!(saved(c).get(Capability::Computer), CapabilityOverride::On);
+                assert_eq!(saved(c), before_computer);
                 // The sandbox pill follows the override without reopening the thread.
                 c.menu_choice("capability:thread:sandbox:toggle", cx);
                 assert!(!c.sandbox_capable);
@@ -6108,7 +6107,6 @@ mod menu_tests {
         visual.run_until_parked();
         for selector in [
             "menu-action-capability:thread:browser:toggle",
-            "menu-action-capability:thread:computer:toggle",
             "menu-action-capability:thread:sandbox:toggle",
         ] {
             assert!(
@@ -6121,6 +6119,12 @@ mod menu_tests {
                 .debug_bounds("menu-action-capability:bot:browser:on")
                 .is_none(),
             "the Bot default block is gone"
+        );
+        assert!(
+            visual
+                .debug_bounds("menu-action-capability:thread:computer:toggle")
+                .is_none(),
+            "Computer Use has no per-thread switch"
         );
         let browser = visual
             .debug_bounds("menu-action-capability:thread:browser:toggle")

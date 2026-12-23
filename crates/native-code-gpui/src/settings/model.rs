@@ -12,6 +12,7 @@ pub(crate) enum Section {
     Keybindings,
     Vault,
     Chat,
+    Instructions,
     ComputerUse,
     Providers,
     Sandbox,
@@ -40,6 +41,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         "Agents",
         &[
             Section::Chat,
+            Section::Instructions,
             Section::ComputerUse,
             Section::Providers,
             Section::Sandbox,
@@ -61,13 +63,14 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 17] = [
+    pub(crate) const ALL: [Section; 18] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
         Section::Keybindings,
         Section::Vault,
         Section::Chat,
+        Section::Instructions,
         Section::ComputerUse,
         Section::Providers,
         Section::Sandbox,
@@ -88,6 +91,7 @@ impl Section {
             Section::Keybindings => "keybindings",
             Section::Vault => "vault",
             Section::Chat => "chat",
+            Section::Instructions => "instructions",
             Section::ComputerUse => "computer-use",
             Section::Providers => "providers",
             Section::Sandbox => "sandbox",
@@ -109,6 +113,7 @@ impl Section {
             Section::Keybindings => "Keybindings",
             Section::Vault => "Vault",
             Section::Chat => "Chat",
+            Section::Instructions => "Agent instructions",
             Section::ComputerUse => "Computer Use",
             Section::Providers => "Providers",
             Section::Sandbox => "Sandbox Providers",
@@ -130,7 +135,8 @@ impl Section {
             Section::Keybindings => "Shortcuts for every action.",
             Section::Vault => "Secrets ready at startup, encrypted with Windows DPAPI.",
             Section::Chat => "Transcript, composer, editor and review.",
-            Section::ComputerUse => "Computer Use, browser and agent capabilities.",
+            Section::Instructions => "Global and project instructions injected into every harness.",
+            Section::ComputerUse => "Computer Use, browser and global capability switches.",
             Section::Providers => "Accounts, CLIs and default models.",
             Section::Sandbox => "Cloud sandboxes and provider keys.",
             Section::Mcp => "MCP servers and connections.",
@@ -157,8 +163,11 @@ impl Section {
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
             }
+            Section::Instructions => {
+                "agents.md claude.md cursorrules instructions system prompt global project skills control layer"
+            }
             Section::ComputerUse => {
-                "computer use cua driver desktop screen accessibility click type screenshot browser capabilities tools threads bots permissions doctor"
+                "computer use cua driver desktop screen accessibility click type screenshot browser capabilities tools permissions doctor"
             }
             Section::Providers => {
                 "account sign in login model harness claude codex gemini cli default hooks"
@@ -193,6 +202,7 @@ impl Section {
             Section::Keybindings => "keyboard",
             Section::Vault => "square-lock",
             Section::Chat => "message-square",
+            Section::Instructions => "file-text",
             Section::ComputerUse => "cursor-magic",
             Section::Providers => "bot",
             Section::Sandbox => "cloud-upload",
@@ -494,6 +504,18 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "ink dither trails ripple games pacman snake arcade fun",
     ),
     (
+        "agent-instructions",
+        Section::Instructions,
+        "Global instructions",
+        "agent instructions global system prompt agents.md claude.md control layer",
+    ),
+    (
+        "project-instructions",
+        Section::Instructions,
+        "Project instructions",
+        "agents.md claude.md cursorrules project instructions dedupe preview",
+    ),
+    (
         "computer-use-enabled",
         Section::ComputerUse,
         "Enable Computer Use",
@@ -516,12 +538,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::ComputerUse,
         "Integrated browser",
         "browser tools hub sidebar toggle per thread bot",
-    ),
-    (
-        "capability-overrides",
-        Section::ComputerUse,
-        "Thread and Bot access",
-        "browser computer use capabilities per thread bot inherit on off",
     ),
     (
         "sandbox-enabled",

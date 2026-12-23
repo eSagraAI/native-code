@@ -981,6 +981,10 @@ impl Shell {
             native_code_core::skills::library::init_global(
                 native_code_core::skills::library::root_for_data(&remote_dir),
             );
+            native_code_core::control::init_global(&remote_dir);
+            native_code_core::control::prune_staging(std::time::Duration::from_secs(
+                7 * 24 * 60 * 60,
+            ));
         }
         // The integrated browser lives beside the app data (isolated profile,
         // downloads, history and bookmarks) and is shared by every window.

@@ -12,21 +12,10 @@ pub(super) struct Skill {
     pub scope: String,
     pub provider: String,
 }
-#[derive(Clone, Debug)]
-pub(super) struct McpServer {
-    pub name: String,
-    pub provider: String,
-    pub scope: String,
-    pub path: PathBuf,
-    pub transport: String,
-    pub status: String,
-}
 #[derive(Default)]
 pub(super) struct Discovery {
     pub binaries: Vec<(Kind, Option<PathBuf>)>,
     pub skills: Vec<Skill>,
-    pub mcp: Vec<McpServer>,
-    pub mcp_error: Option<String>,
     pub worktrees: ResultTrees,
 }
 #[derive(Clone, Debug)]
@@ -73,22 +62,6 @@ pub(super) fn discover(cwd: &str, library_root: Option<std::path::PathBuf>) -> D
             }
         })
         .collect();
-    match native_code_core::mcp::mcp_discover(cwd.into()) {
-        Ok(servers) => {
-            data.mcp = servers
-                .into_iter()
-                .map(|s| McpServer {
-                    name: s.name,
-                    provider: s.provider,
-                    scope: s.scope,
-                    path: s.config_path.into(),
-                    transport: s.transport,
-                    status: if s.enabled { "Configured" } else { "Disabled" }.into(),
-                })
-                .collect()
-        }
-        Err(e) => data.mcp_error = Some(e),
-    }
     if !cwd.is_empty() {
         match git::snapshot(Path::new(cwd)) {
             Ok(s) => {

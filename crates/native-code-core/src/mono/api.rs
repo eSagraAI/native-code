@@ -56,6 +56,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "skills.preview" | "skills.install" => "definition",
         "skills.remove" => "name",
         "skills.assign" => "bot skill enabled",
+        "mcp.list" => "",
+        "mcp.add" | "mcp.update" => "name server enabled",
+        "mcp.remove" | "mcp.test" => "name",
+        "mcp.import" => "provider name",
         "automations.list" => "project limit offset",
         "automations.read" | "automations.pause" | "automations.resume" | "automations.run"
         | "automations.delete" | "automations.undo" => "id",
@@ -177,6 +181,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "ids",
             "template",
             "definition",
+            "server",
         ]
         .contains(&key.as_str())
             && !value.is_string()
@@ -481,6 +486,29 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
                 .is_none_or(|skill| skill.trim().is_empty() || skill.len() > 96))
     {
         return Err("skills.assign needs bot and skill".into());
+    }
+    if matches!(action, "mcp.add" | "mcp.update") {
+        let name = input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.trim().is_empty());
+        let server = input.get("server").is_some_and(Value::is_object);
+        if !name || !server {
+            return Err(format!("{action} needs name and a server object"));
+        }
+        if let Some(server) = input.get("server") {
+            if !server.get("name").is_some_and(Value::is_string) {
+                return Err(format!("{action} server needs a name"));
+            }
+        }
+    }
+    if matches!(action, "mcp.remove" | "mcp.test")
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err(format!("{action} needs name"));
     }
     if action == "monos.import_template" && input.get("template").is_none() {
         return Err("monos.import_template needs a template".into());
@@ -931,6 +959,35 @@ mod tests {
             &json!({"bot": "m1", "skill": "review-pr", "enabled": "no"})
         )
         .is_err());
+        // Native Code MCP registry actions.
+        assert!(validate("mcp.list", &json!({})).is_ok());
+        let server = json!({
+            "name": "searxng",
+            "transport": {"type": "stdio", "command": "docker"}
+        });
+        assert!(validate("mcp.add", &json!({"name": "searxng", "server": server})).is_ok());
+        assert!(validate(
+            "mcp.update",
+            &json!({"name": "searxng", "server": server, "enabled": false})
+        )
+        .is_ok());
+        assert!(validate("mcp.add", &json!({"name": "searxng"})).is_err());
+        assert!(validate("mcp.add", &json!({"name": "searxng", "server": "text"})).is_err());
+        assert!(validate(
+            "mcp.add",
+            &json!({"name": "searxng", "server": {"command": "x"}})
+        )
+        .is_err());
+        assert!(validate("mcp.remove", &json!({"name": "searxng"})).is_ok());
+        assert!(validate("mcp.remove", &json!({})).is_err());
+        assert!(validate("mcp.test", &json!({"name": "searxng"})).is_ok());
+        assert!(validate("mcp.test", &json!({})).is_err());
+        assert!(validate(
+            "mcp.import",
+            &json!({"provider": "claude", "name": "searxng"})
+        )
+        .is_ok());
+        assert!(validate("mcp.import", &json!({"provider": 3})).is_err());
     }
 
     #[test]

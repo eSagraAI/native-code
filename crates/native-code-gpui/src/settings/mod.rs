@@ -73,18 +73,6 @@ pub(crate) struct SettingsContext {
     pub mobile: Option<native_code_core::mobile::Status>,
     /// The pairing code on show.
     pub mobile_invite: Option<native_code_core::mobile::Invite>,
-    /// Browser/Computer Use access per thread (open and recent threads).
-    pub threads: Vec<CapabilityTarget>,
-}
-
-/// One row in the per-thread / per-Bot capability editor.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct CapabilityTarget {
-    pub key: String,
-    pub label: String,
-    pub detail: String,
-    pub overrides: native_code_core::capabilities::CapabilityOverrides,
-    pub effective: native_code_core::capabilities::EffectiveCapabilities,
 }
 impl PartialEq for SettingsContext {
     fn eq(&self, other: &Self) -> bool {
@@ -114,7 +102,6 @@ impl PartialEq for SettingsContext {
             && self.inbox_connections == other.inbox_connections
             && self.mobile == other.mobile
             && self.mobile_invite == other.mobile_invite
-            && self.threads == other.threads
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -129,8 +116,6 @@ pub(crate) struct MonoSetting {
     pub archived: bool,
     pub heartbeat_minutes: u32,
     pub max_active_sessions: u32,
-    pub overrides: native_code_core::capabilities::CapabilityOverrides,
-    pub effective: native_code_core::capabilities::EffectiveCapabilities,
 }
 
 pub(crate) enum SettingsEvent {
@@ -181,18 +166,6 @@ pub(crate) enum SettingsEvent {
     MobilePair,
     MobileCancelInvite,
     MobileRevoke(String),
-    /// Persist a Browser/Computer Use override for one thread.
-    SetSessionCapability {
-        session: i64,
-        capability: native_code_core::capabilities::Capability,
-        value: native_code_core::capabilities::CapabilityOverride,
-    },
-    /// Persist a Browser/Computer Use override for one Bot.
-    SetMonoCapability {
-        mono: String,
-        capability: native_code_core::capabilities::Capability,
-        value: native_code_core::capabilities::CapabilityOverride,
-    },
     /// Webhook definitions, secrets or receiver settings changed: the shell
     /// re-applies the local receiver lifecycle.
     WebhooksChanged,
@@ -308,16 +281,12 @@ pub(crate) struct SettingsView {
     management: Option<management::Editor>,
     management_generation: u64,
     binary_anchors: RefCell<HashMap<native_code_core::provider::Kind, AnchorSlot>>,
-    mcp_show_all: bool,
-    mcp_remove_scopes: HashMap<String, String>,
-    mcp_busy: bool,
-    mcp_health: Option<Task<()>>,
+    mcp: pages::McpState,
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
     selected_project: String,
     provider_scope: String,
-    mcp_filter: String,
     fields: HashMap<String, Entity<Input>>,
     connections: pages::ConnectionsState,
     skill_preview: Option<std::path::PathBuf>,
@@ -465,16 +434,12 @@ impl SettingsView {
             management: None,
             management_generation: 0,
             binary_anchors: RefCell::default(),
-            mcp_show_all: false,
-            mcp_remove_scopes: HashMap::new(),
-            mcp_busy: false,
-            mcp_health: None,
+            mcp: pages::McpState::default(),
             discovery: data::Discovery::default(),
             discovery_loading: false,
             discovery_task: None,
             selected_project,
             provider_scope: "global".into(),
-            mcp_filter: "all".into(),
             fields: HashMap::new(),
             connections: pages::ConnectionsState::default(),
             skill_preview: None,
@@ -533,7 +498,7 @@ impl SettingsView {
                 this.discovery = data;
                 this.discovery_loading = false;
                 if this.section == Section::Mcp {
-                    this.refresh_mcp_health(cx);
+                    this.refresh_mcp_registry(cx);
                 }
                 cx.notify();
             });
@@ -584,7 +549,7 @@ impl SettingsView {
             self.watch_vault(cx);
             self.watch_webhooks(cx);
             if section == Section::Mcp {
-                self.refresh_mcp_health(cx);
+                self.refresh_mcp_registry(cx);
             }
             if section == Section::Skills {
                 self.refresh(cx);

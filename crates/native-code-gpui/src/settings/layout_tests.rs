@@ -337,12 +337,6 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
                 archived: false,
                 heartbeat_minutes: 30,
                 max_active_sessions: 6,
-                overrides: Default::default(),
-                effective: native_code_core::capabilities::resolve(
-                    native_code_core::capabilities::GlobalCapabilities::default(),
-                    Default::default(),
-                    None,
-                ),
             }];
             cx.notify();
         })
@@ -422,11 +416,6 @@ fn sandbox_page_lists_every_provider_with_its_connection_form(cx: &mut TestAppCo
 #[gpui::test]
 fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppContext) {
     let window = window(Section::Monos, cx);
-    let effective = native_code_core::capabilities::resolve(
-        native_code_core::capabilities::GlobalCapabilities::default(),
-        Default::default(),
-        None,
-    );
     window
         .update(cx, |view, _, cx| {
             view.ctx.monos = vec![
@@ -441,8 +430,6 @@ fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppC
                     archived: false,
                     heartbeat_minutes: 30,
                     max_active_sessions: 6,
-                    overrides: Default::default(),
-                    effective,
                 },
                 MonoSetting {
                     id: "archived-mono".into(),
@@ -455,8 +442,6 @@ fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppC
                     archived: true,
                     heartbeat_minutes: 0,
                     max_active_sessions: 4,
-                    overrides: Default::default(),
-                    effective,
                 },
             ];
             cx.notify();
@@ -560,26 +545,13 @@ fn appearance_advanced_hides_color_and_theme_file_controls(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn connector_capability_and_overrides_stay_in_settings(cx: &mut TestAppContext) {
+fn connector_capability_stays_in_settings_without_thread_lists(cx: &mut TestAppContext) {
     let window = tall_window(Section::ComputerUse, cx);
-    window
-        .update(cx, |view, _, cx| {
-            view.ctx.threads = vec![CapabilityTarget {
-                key: "7".into(),
-                label: "Refactor thread".into(),
-                detail: "codex · repo".into(),
-                overrides: Default::default(),
-                effective: native_code_core::capabilities::resolve(
-                    native_code_core::capabilities::GlobalCapabilities::default(),
-                    Default::default(),
-                    None,
-                ),
-            }];
-            cx.notify();
-        })
-        .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
+    // Settings → Computer Use no longer enumerates threads or Bots.
+    assert!(visual.debug_bounds("capability-threads").is_none());
+    assert!(visual.debug_bounds("capability-bots").is_none());
     // Connectors is a capability: its global toggle and the link to the
     // Marketplace live with the other capability controls.
     assert!(
@@ -609,12 +581,13 @@ fn connector_capability_and_overrides_stay_in_settings(cx: &mut TestAppContext) 
             assert!(!view.prefs.connectors_enabled);
         })
         .unwrap();
-    // The capability overrides are not behind a disclosure.
+    // Per-thread/Bot overrides are gone; only global capability controls live here.
     assert!(
         visual
             .debug_bounds("settings-cap-thread-7-connectors-inherit")
-            .is_some()
+            .is_none()
     );
+    assert!(visual.debug_bounds("settings-cap-bot-").is_none());
 }
 
 #[gpui::test]
@@ -748,4 +721,114 @@ fn skills_library_shows_installed_metadata_install_preview_and_cancel(cx: &mut T
         .unwrap();
     assert!(visual.debug_bounds("skill-uninstall-confirm").is_some());
     assert!(visual.debug_bounds("skill-uninstall-warning").is_some());
+}
+
+#[gpui::test]
+fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAppContext) {
+    let data = std::env::temp_dir().join(format!("native-code-mcp-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let mut registry = native_code_core::mcp_registry::McpRegistry::default();
+    let def: native_code_core::mcp_registry::McpServerDef =
+        serde_json::from_value(serde_json::json!({
+            "name": "searxng",
+            "description": "Local search",
+            "transport": {
+                "type": "stdio",
+                "command": "docker",
+                "args": ["run", "-i", "--rm", "searxng"],
+                "env": {"API_TOKEN": "vault:search-token"}
+            }
+        }))
+        .unwrap();
+    registry.add(def).unwrap();
+    native_code_core::mcp_registry::save_at(
+        &native_code_core::mcp_registry::path_for_data(&data),
+        &registry,
+    )
+    .unwrap();
+    let window = tall_window(Section::Mcp, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.ctx.data_dir = Some(data.clone());
+            view.selected_project = data.to_string_lossy().into_owned();
+            view.refresh_mcp_registry(cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("settings-page-header").is_some());
+    assert!(visual.debug_bounds("settings-group-mcp-registry").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-group-mcp-discovered")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("settings-toggle-mcp-enabled").is_some());
+    assert!(visual.debug_bounds("settings-mcp-test-searxng").is_some());
+    assert!(visual.debug_bounds("settings-mcp-edit-searxng").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-mcp-toggle-server-searxng")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("settings-add-mcp").is_some());
+    assert!(visual.debug_bounds("settings-mcp-import-all").is_some());
+    // The registry list is compact: no per-thread or per-Bot capability rows.
+    assert!(visual.debug_bounds("capability-threads").is_none());
+    // Opening the form renders the stdio fields and the Docker help note.
+    click_selector(visual, "settings-mcp-edit-searxng");
+    for selector in [
+        "settings-mcp-form-name",
+        "settings-mcp-form-command",
+        "settings-mcp-form-args",
+        "settings-mcp-form-env",
+        "settings-mcp-save",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should appear in the MCP form"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[gpui::test]
+fn agent_instructions_page_has_global_field_toggle_and_project_preview(cx: &mut TestAppContext) {
+    let project = std::env::temp_dir().join(format!(
+        "native-code-instructions-ui-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&project);
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("AGENTS.md"), "Project rule from AGENTS.md\n").unwrap();
+    let window = tall_window(Section::Instructions, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.selected_project = project.to_string_lossy().into_owned();
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("settings-agent-instructions").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-toggle-project-instructions")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-instructions-preview")
+            .is_some()
+    );
+    click_selector(visual, "settings-toggle-project-instructions");
+    window
+        .update(visual, |view, _, _| {
+            assert!(!view.prefs.project_instructions);
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&project);
 }

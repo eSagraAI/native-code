@@ -7,6 +7,7 @@ mod connections;
 mod email;
 mod general;
 mod inbox;
+mod instructions;
 mod keybindings;
 mod mcp;
 mod mobile;
@@ -14,6 +15,7 @@ mod monos;
 mod providers;
 mod sandbox;
 mod skills;
+pub(crate) use mcp::McpState;
 pub(super) use skills::SkillsLibraryState;
 mod vault;
 mod webhooks;
@@ -47,6 +49,7 @@ impl SettingsView {
             Section::Keybindings => self.keybindings_page(cx),
             Section::Vault => self.vault_page(window, cx),
             Section::Chat => self.chat_page(cx),
+            Section::Instructions => self.instructions_page(cx),
             Section::ComputerUse => self.computer_page(cx),
             Section::Providers => self.providers_page(cx),
             Section::Sandbox => self.sandbox_page(cx),

@@ -45,6 +45,12 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
             | "webhooks.rotate_secret"
             | "webhooks.test"
             | "webhooks.deliveries"
+            | "mcp.list"
+            | "mcp.add"
+            | "mcp.update"
+            | "mcp.remove"
+            | "mcp.test"
+            | "mcp.import"
     ) {
         return Err("Unknown Operator action. Run app help for project actions; To-dos use todos.*, documents use artifacts, and memory, habits, chat cards and Bot documents require a Bot.".into());
     }
