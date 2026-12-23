@@ -46,6 +46,7 @@ fn mono_messages_steer_the_ready_provider_once_and_keep_their_send_time(cx: &mut
                 error: None,
                 attachments: vec!["/tmp/image.png".into()],
                 delegation: None,
+                room: None,
             };
             assert!(
                 !view.mono_dispatch(&message, cx),
@@ -429,6 +430,7 @@ fn bot_turns_keep_their_own_images_and_leave_composer_attachments_alone(cx: &mut
                 error: None,
                 attachments: vec![bot_image.to_string_lossy().into_owned()],
                 delegation: None,
+                room: None,
             };
             assert!(
                 view.mono_dispatch(&message, cx),

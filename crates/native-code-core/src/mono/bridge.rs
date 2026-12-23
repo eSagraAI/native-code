@@ -52,11 +52,15 @@ monos.categories.list {}
 monos.categories.create {name}; monos.categories.rename {id|name, newName}; monos.categories.delete {id|name}; monos.categories.reorder {order:[id|name,...]}
 monos.archive {id}; monos.restore {id}
 monos.send {id|name, text, threadId?}   (send a message to another Bot as a visible delegation)
+monos.groups.list {}; monos.groups.read {id|name}
+monos.groups.create {name, botIds, leadBotId?, instructions?, mascot?, color?}
+monos.groups.update {id|name, name?, botIds?, leadBotId?, instructions?, mascot?, color?}
+monos.groups.delete {id|name}   (deletes the room and its transcript; never deletes Bots)
 monos.export_template {id?|ids?, name?, description?, markdown?} -> validated portable Bot/team template (no projects, chats, keys or tokens; seeds redacted)
 monos.import_template {template, preview?, overwrite?, importSkills?} -> detailed preview by default; preview:false applies (renames conflicts unless overwrite:true, habits imported paused)
 skills.list {}; skills.preview {definition}; skills.install {definition}; skills.remove {name}; skills.assign {bot, skill, enabled?}
 mcp.list {}; mcp.add {name, server, enabled?}; mcp.update {name, server, enabled?}; mcp.remove {name}; mcp.test {name}; mcp.import {provider?, name?}
-monos.list/read include pinned and category/categoryId. pinned is true/false; category is a category id or name, or null to move a Bot to Uncategorized. monos.categories.list returns ordered categories with their Bot counts; deleting a category never deletes Bots (they become uncategorized).
+monos.list/read include pinned and category/categoryId. pinned is true/false; category is a category id or name, or null to move a Bot to Uncategorized. monos.categories.list returns ordered categories with their Bot counts; deleting a category never deletes Bots (they become uncategorized). monos.groups.* manage Bot rooms: shared conversations with up to 8 non-archived Bots and the user. botIds are Bot IDs; leadBotId may be an id, name or @handle among members (null clears it). instructions are shared by every member and injected as context into each room turn. A room message without @mentions goes to the room leader; @Name or @slug addresses the mentioned members.
 Ordinary Operator sessions are visible in project history. Bot launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
 sessions.start workspaceMode is current or worktree; continue an existing session with sessions.send instead of starting duplicates.
 cards.list returns the Bot's saved chat cards newest first; cards.dismiss retires a stale choice or suggestion from the chat.

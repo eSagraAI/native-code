@@ -55,6 +55,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "monos.categories.rename" => "id name newName",
         "monos.categories.delete" => "id name",
         "monos.categories.reorder" => "order",
+        "monos.groups.list" => "",
+        "monos.groups.read" | "monos.groups.delete" => "id name",
+        "monos.groups.create" => "name mascot color botIds leadBotId instructions",
+        "monos.groups.update" => "id name mascot color botIds leadBotId instructions",
         "monos.send" => "id name text threadId",
         "monos.export_template" => "id ids name description markdown",
         "monos.import_template" => "template preview overwrite importSkills",
@@ -210,6 +214,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "template",
             "definition",
             "server",
+            "botIds",
+            "leadBotId",
+            "instructions",
         ]
         .contains(&key.as_str())
             && !value.is_string()
@@ -232,6 +239,28 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             && value.as_str().is_none_or(|target| target.len() > 256)
         {
             return Err("category must be null or a category id or name".into());
+        }
+        if key == "botIds"
+            && value.as_array().is_none_or(|items| {
+                items.len() > crate::mono::room::MAX_GROUP_MEMBERS
+                    || items.iter().any(|item| {
+                        item.as_str()
+                            .is_none_or(|id| id.trim().is_empty() || id.len() > 128)
+                    })
+            })
+        {
+            return Err(format!(
+                "botIds must be an array of up to {} Bot IDs",
+                crate::mono::room::MAX_GROUP_MEMBERS
+            ));
+        }
+        if key == "leadBotId"
+            && !value.is_null()
+            && value
+                .as_str()
+                .is_none_or(|lead| lead.trim().is_empty() || lead.len() > 128)
+        {
+            return Err("leadBotId must be null or a Bot ID, name or @handle".into());
         }
         if key == "order"
             && value.as_array().is_none_or(|items| {
@@ -289,6 +318,46 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             return Err(format!(
                 "newName must contain 1–{} characters",
                 crate::mono::MAX_CATEGORY_NAME_CHARS
+            ));
+        }
+    }
+    if matches!(
+        action,
+        "monos.groups.read" | "monos.groups.delete" | "monos.groups.update"
+    ) && input
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.trim().is_empty())
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err(format!("{action} needs id or name"));
+    }
+    if action == "monos.groups.create"
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("monos.groups.create needs a room name".into());
+    }
+    if action == "monos.groups.create"
+        && input
+            .get("botIds")
+            .and_then(Value::as_array)
+            .is_none_or(|ids| ids.is_empty())
+    {
+        return Err("monos.groups.create needs botIds".into());
+    }
+    if let Some(instructions) = input.get("instructions") {
+        if instructions.as_str().is_none_or(|text| {
+            text.chars().count() > crate::mono::room::MAX_GROUP_INSTRUCTIONS_CHARS
+        }) {
+            return Err(format!(
+                "instructions must be at most {} characters",
+                crate::mono::room::MAX_GROUP_INSTRUCTIONS_CHARS
             ));
         }
     }

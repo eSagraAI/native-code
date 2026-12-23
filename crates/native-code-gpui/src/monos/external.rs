@@ -426,6 +426,85 @@ impl Monos {
                 );
                 return;
             }
+            "bots.groups.list" => Ok(json!({
+                "count": self.roster.groups.len(),
+                "groups": super::rooms::groups_view(&self.roster),
+            })),
+            "bots.groups.read" => {
+                let target = input
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .or_else(|| input.get("name").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned();
+                self.roster
+                    .group(&target)
+                    .map(|group| super::rooms::group_view(&self.roster, group))
+                    .ok_or_else(|| "Room not found".into())
+            }
+            "bots.groups.create" => {
+                let result = super::rooms::create_group_from_input(&mut self.roster, &input)
+                    .map(|group| super::rooms::group_view(&self.roster, &group));
+                if result.is_ok() {
+                    self.save(cx);
+                    self.changed(cx);
+                }
+                self.finish_call(call, result, cx);
+                return;
+            }
+            "bots.groups.update" => {
+                let result = super::rooms::update_group_from_input(&mut self.roster, &input)
+                    .map(|group| super::rooms::group_view(&self.roster, &group));
+                if result.is_ok() {
+                    if let Some(active) = self.active_room.clone()
+                        && self.roster.group(&active).is_some()
+                    {
+                        self.sync_room_cards(&active, cx);
+                    }
+                    self.save(cx);
+                    self.changed(cx);
+                }
+                self.finish_call(call, result, cx);
+                return;
+            }
+            "bots.groups.delete" => {
+                let target = input
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+                    .or_else(|| input.get("name").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned();
+                match self.roster.delete_group(&target) {
+                    Ok(group) => {
+                        super::rooms::purge_room_outbox(&mut self.roster, &group.id);
+                        if let Some(session) = group.session_id {
+                            self.roster.hidden_sessions.retain(|id| *id != session);
+                            if let Ok(mut db) = locked(&self.store) {
+                                let _ = db.delete(session);
+                            }
+                        }
+                        if self.active_room.as_deref() == Some(group.id.as_str()) {
+                            self.active_room = None;
+                            self.room_rows = None;
+                            self.room_editor = None;
+                            self.room_delete = None;
+                        }
+                        let view = json!({
+                            "deleted": true,
+                            "id": group.id,
+                            "name": group.name,
+                            "groups": super::rooms::groups_view(&self.roster),
+                        });
+                        self.save(cx);
+                        self.changed(cx);
+                        self.finish_call(call, Ok(view), cx);
+                    }
+                    Err(error) => self.finish_call(call, Err(error), cx),
+                }
+                return;
+            }
             "bots.diary.read" => {
                 let id = bot_id();
                 if self.roster.get(&id).is_none() {

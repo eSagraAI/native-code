@@ -804,7 +804,7 @@ impl Shell {
                             // Native Code; this is empty only while one is created.
                             .child({
                                 if let Some(monos) =
-                                    self.monos.clone().filter(|m| m.read(cx).active.is_some())
+                                    self.monos.clone().filter(|m| m.read(cx).showing_view())
                                 {
                                     let session = monos.read(cx).active_notification_session(cx);
                                     let linked = session.and_then(|id| self.linked_notice(id, cx));

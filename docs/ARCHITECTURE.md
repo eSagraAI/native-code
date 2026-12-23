@@ -226,6 +226,35 @@
   acotan a `MAX_DELEGATION_HOPS = 4` y `Monos::sync_delegation_cards` reconcilia
   las tarjetas desde la libreta persistida sin entrar en bucles de dispatch
   (`dispatch_guard`).
+- **Salas de Bots (Rooms)** (`crates/native-code-core/src/mono/room.rs`,
+  `monos/rooms.rs`, `monos/mod.rs`, `monos/host.rs`, `monos/external.rs`):
+  `MonoGroup` se persiste en `Roster.groups` (id, nombre, avatar Bloub,
+  `bot_ids` de 1–8 miembros no archivados, `lead_bot_id` opcional,
+  `instructions` compartidas ≤4000 caracteres, `session_id` de transcript
+  oculto, `created_at` y libreta `requests`). `Roster::normalize_groups`
+  limpia miembros borrados/archivados y líderes huérfanos; las APIs
+  `monos.groups.list/read/create/update/delete` (alias externo `bots.groups.*`
+  y tools MCP `bots_groups_*`) validan y persisten con recibos idempotentes.
+  `room::route_message` envía un mensaje sin `@` al líder (si no hay líder,
+  aviso y el composer conserva el texto) y con `@Nombre`/`@slug`/id solo a los
+  miembros mencionados, sin caer al líder ante menciones desconocidas. Cada
+  destinatario recibe en su outbox un `Message` interno con `MessageRoom`
+  (sala, miembros, instrucciones, `hop`); `Conversation::mono_dispatch` inyecta
+  el prefijo `[Bot room: …]` y las instrucciones compartidas como contexto del
+  turno, con los permisos/capas propios del Bot y su cola. El transcript de la
+  sala vive en una sesión oculta (filas `user` + tarjetas `mono-card` tipo
+  `room-message` con avatar/nombre/color del Bot, estado y respuesta);
+  `Monos::finish_room_turn` atribuye la respuesta final sin disparar a otros
+  Bots (`MAX_ROOM_HOPS = 4` acota cualquier hop y `reject_room_hop` rechaza
+  los fuera de rango), `sync_room_cards` reconcilia tarjetas tras recargas y
+  `stop_room_bot` detiene solo al Bot elegido. La vista de sala
+  (`Monos::render_room`, `room-view`) comparte tokens monocromos con el chat,
+  muestra streaming/estado por Bot leyendo su chat vivo, Stop por Bot, estado
+  vacío con chips `@`, composer «Message room» y editor modal
+  (`room-editor`) para crear/editar/eliminar con confirmación. El sidebar
+  (`Monos::rooms_section`) pinta la sección **Rooms** junto a Pinned y las
+  categorías, con filas focusables y teclado (`Enter`/`Space` abre,
+  `F10`/clic derecho edita).
 - La sección Bots usa `Monos::sidebar_rail` (`monos/mod.rs`), que lista el
   roster completo (no archivados) sin depender del proyecto activo; la
   asignación de proyectos de cada Bot sigue siendo dato interno de gestión.

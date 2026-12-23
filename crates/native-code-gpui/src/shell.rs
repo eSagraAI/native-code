@@ -2610,7 +2610,7 @@ impl Shell {
             return;
         }
         let details_focus =
-            if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some()) {
+            if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).showing_view()) {
                 Some(monos.read(cx).details.focus_handle(cx))
             } else {
                 self.right_panel.as_ref().map(|p| p.focus_handle(cx))
@@ -5101,7 +5101,7 @@ impl Shell {
         if self.focus_app_view(window, cx) {
             return;
         }
-        if let Some(monos) = self.monos.clone().filter(|m| m.read(cx).active.is_some()) {
+        if let Some(monos) = self.monos.clone().filter(|m| m.read(cx).showing_view()) {
             monos.update(cx, |m, cx| m.focus_active(window, cx));
             return;
         }
@@ -5729,30 +5729,30 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content =
-            if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some()) {
-                let manager = monos.read(cx);
-                let details = manager.details.clone();
-                let html = manager.native_detail_content(cx);
-                // Native artifact views must update their frames and clipping
-                // on every paint; replaying cached GPU quads skips that work.
-                if html {
-                    details.into_any_element()
-                } else {
-                    details
-                        .cached(StyleRefinement::default().size_full())
-                        .into_any_element()
-                }
-            } else if self.terminal_in_panel(cx)
-                && !panel.read(cx).hub_active()
-                && panel.read(cx).tab() == crate::right_panel::RightTab::Terminal
-            {
-                self.panel_terminal(window, cx)
+        let content = if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).showing_view())
+        {
+            let manager = monos.read(cx);
+            let details = manager.details.clone();
+            let html = manager.native_detail_content(cx);
+            // Native artifact views must update their frames and clipping
+            // on every paint; replaying cached GPU quads skips that work.
+            if html {
+                details.into_any_element()
             } else {
-                panel
+                details
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element()
-            };
+            }
+        } else if self.terminal_in_panel(cx)
+            && !panel.read(cx).hub_active()
+            && panel.read(cx).tab() == crate::right_panel::RightTab::Terminal
+        {
+            self.panel_terminal(window, cx)
+        } else {
+            panel
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element()
+        };
         div()
             .id("right-panel-frame")
             .debug_selector(|| "right-panel-frame".into())

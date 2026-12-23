@@ -380,7 +380,7 @@ fn mcp_protocol_serves_initialize_tools_and_calls() {
         .reply(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
         .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 27);
+    assert_eq!(tools.len(), 32);
     assert!(tools
         .iter()
         .any(|tool| tool["name"].as_str() == Some("bots_categories_reorder")));
@@ -390,6 +390,9 @@ fn mcp_protocol_serves_initialize_tools_and_calls() {
     assert!(tools
         .iter()
         .any(|tool| tool["name"].as_str() == Some("thread_notes_add")));
+    assert!(tools
+        .iter()
+        .any(|tool| tool["name"].as_str() == Some("bots_groups_update")));
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
         assert!(

@@ -24,6 +24,10 @@ worktree `NativeCode-worktrees/nc-native-860668815117602-1798053179314`,
 
 Rama `nc/native-6391997558206514-1798053176578` sobre `dev` (`ea17873`),
 worktree `NativeCode-worktrees/nc-native-6391997558206514-1798053176578`,
+## Salas de Bots / Rooms (2026-12-23)
+
+Rama `nc/native-2266751281766120-1798053165256` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-2266751281766120-1798053165256`,
 Windows 11 x64.
 
 **Comprobaciones ejecutadas (worktree de la rama).**
@@ -172,6 +176,55 @@ Windows 11 x64.
   local es loopback y la app usa el fallback documentado de polling de
   `/internal/trigger/logs` (endpoint `x-internal` del CLI oficial). Un túnel
   HTTPS público y la suscripción del proyecto quedan fuera de esta pasada.
+- Tests dirigidos de core (`native-code-core --lib`):
+  - `mono::`: **85/85** (incluye los 6 tests nuevos de `mono::room::tests`:
+    modelo/validación de salas, límite de 8 miembros, rechazo de archivados,
+    limpieza de borrados/líder huérfano, enrutado con/sin `@`, instrucciones
+    compartidas, `hop_allowed`/anti-bucle, tarjeta de request y round-trip de
+    `Roster.groups` + validación `monos.groups.*`).
+  - `external_bridge::`: **11/11** (whitelist de `bots.groups.*`, tools MCP
+    `bots_groups_*` — 30 tools — y mapeo de acciones).
+- Tests dirigidos de GPUI (`native-code-gpui --bin native-code monos::tests::room
+  -- --test-threads=1`): **4/4**:
+  - `rooms_are_created_validated_persisted_and_deleted_through_the_api`:
+    `monos.groups.list/read/create/update/delete`, validación de archivados,
+    líder fuera de miembros, duplicados y bots inexistentes, persistencia en el
+    roster y limpieza al borrar sin tocar Bots.
+  - `rooms_route_without_mentions_to_the_leader_and_with_mentions_to_members`:
+    mensaje sin `@` al líder; `@Marea`/`@marea`/`@Nube` solo a mencionados;
+    `Message.room` con instrucciones compartidas y prompt `[Bot room: …]`;
+    transcripción única con filas `user` y tarjetas por Bot; sala sin líder
+    avisa sin encolar y conserva el composer.
+  - `room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped`:
+    respuestas de líder y miembro atribuidas en tarjetas `room-message`
+    (`replied`), sin mensajes nuevos en outbox (anti-bucle), Stop por Bot sobre
+    mensaje en cola (`stopped`), rechazo `hop > MAX_ROOM_HOPS = 4` como
+    `failed` antes de despachar, y render visual (`room-view`, `room-transcript`,
+    `room-message-user`, tarjetas de ambos Bots, `room-composer`, miembros).
+  - `room_editor_sidebar_and_delete_flow_render_and_persist`: editor modal
+    (`room-editor`) crea la sala con miembros/líder/instrucciones, vista de sala
+    y estado vacío, sección **Rooms** del sidebar (`mono-room-row-<id>`,
+    `mono-room-new`), clic en la fila reabre la sala, edición desde la cabecera
+    persiste el nombre, y borrado con confirmación elimina sala, transcript y
+    sesión oculta conservando los Bots.
+- Tests GPUI de regresión relacionados: `monos::tests::delegation`: **2/2**,
+  `monos::tests::sidebar_pins_and_categories_persist_and_offer_bot_and_category_actions`:
+  **1/1**, `shell::classic_surface_tests`: **18/18** y
+  `shell::unified_nav_tests`: **4/4** (sin cambios de comportamiento en
+  delegación, sidebar/Bots y superficies clásicas).
+- `node scripts/check-repo.mjs`: **OK** (6 comprobaciones de higiene; enlaces y
+  versión 0.6.0 sin cambios).
+- `npm run check:fast`: **OK** (higiene, bundles del editor y fork GPUI sin
+  deriva, 23 tests de scripts OK y 2 skip esperados).
+
+**Límites / no ejecutado.**
+- No se ejecuta la suite GPUI completa ni pruebas manuales con proveedores
+  reales: los tests de sala bloquean los Bots con `usage_limit` y simulan el
+  turno/respuesta, como el resto de tests de delegación. El streaming en vivo
+  de la sala se alimenta de las filas del chat del Bot (verificado por
+  compilación y render con tarjetas/estados; el texto incremental depende del
+  provider real).
+- Las plantillas portables no exportan salas (documentado en `docs/BOTS.md`).
 
 ## Motores personalizados ACP/OpenAI-compatible y detección local (2026-12-23)
 

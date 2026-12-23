@@ -293,16 +293,23 @@ impl Conversation {
         self.settings.mono_sent_at = message.sent_at;
         self.settings.internal_message = message.internal;
         self.settings.attachments = message.attachments.iter().map(PathBuf::from).collect();
-        let prompt = match &message.delegation {
-            Some(delegation) if delegation.is_reply => format!(
+        let bot_name = self
+            .settings
+            .mono
+            .as_ref()
+            .map(|context| context.mono.label())
+            .unwrap_or_else(|| "Bot".into());
+        let prompt = match (&message.room, &message.delegation) {
+            (Some(room), _) => room.prompt(&bot_name, &message.text),
+            (None, Some(delegation)) if delegation.is_reply => format!(
                 "[Bot delegation reply from {}]\n{} answered the message you delegated through Native Code. Integrate this reply for the user; do not relay it back automatically.\n\n{}",
                 delegation.from.name, delegation.from.name, message.text
             ),
-            Some(delegation) => format!(
+            (None, Some(delegation)) => format!(
                 "[Bot delegation from {}]\n{} (another Bot) sent you this message through Native Code's monos.send. Answer it directly and concisely; your final reply is delivered back to {} automatically. Delegate back only if the work truly needs it.\n\n{}",
                 delegation.from.name, delegation.from.name, delegation.from.name, message.text
             ),
-            None => message.text.clone(),
+            (None, None) => message.text.clone(),
         };
         // A Bot turn owns only its queued message. The user's unsent composer
         // attachments stay in the composer, and the transport-only snapshot is
@@ -965,6 +972,11 @@ impl Conversation {
                                                             .delegation
                                                             .as_ref()
                                                             .map(|delegation| delegation.label())
+                                                            .or_else(|| {
+                                                                message.room.as_ref().map(|room| {
+                                                                    format!("Room: {}", room.room_name)
+                                                                })
+                                                            })
                                                             .unwrap_or_else(|| "Completion update".into())
                                                     } else {
                                                         message.text.clone()
