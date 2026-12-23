@@ -11,9 +11,11 @@ pub mod files;
 pub mod habits;
 pub mod heartbeat;
 pub mod memory;
+pub mod room;
 pub mod template;
 pub mod work;
 pub(crate) use desktop::codex_home;
+pub use room::{MessageRoom, MonoGroup, RoomRequest, RoomRequestStatus};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -386,6 +388,9 @@ pub struct Message {
     /// Present when another Bot queued this message as a delegation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<delegation::MessageDelegation>,
+    /// Present when this queued message was sent from a Bot room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<room::MessageRoom>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -395,6 +400,9 @@ pub struct Roster {
     /// User-defined Bot categories, in display order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<BotCategory>,
+    /// Bot rooms: shared conversations with several Bots and the user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<room::MonoGroup>,
     /// Last observed desktop identities, for reconciling later desktop edits
     /// without discarding deliberate native edits or resurrecting deletions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -468,6 +476,72 @@ impl Roster {
                 mono.category = None;
             }
         }
+        self.normalize_groups();
+    }
+    /// Normalizes rooms against the current roster: drops deleted or archived
+    /// members, caps membership, clears leaders no longer present and trims
+    /// names/instructions. Used after every roster mutation and when loading.
+    pub fn normalize_groups(&mut self) {
+        let active: HashSet<String> = self
+            .monos
+            .iter()
+            .filter(|mono| !mono.archived)
+            .map(|mono| mono.id.clone())
+            .collect();
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        self.groups.retain_mut(|group| {
+            group.name = group.name.split_whitespace().collect::<Vec<_>>().join(" ");
+            group.name = group
+                .name
+                .chars()
+                .take(room::MAX_GROUP_NAME_CHARS)
+                .collect();
+            if group.name.is_empty() || !names.insert(group.name.to_lowercase()) {
+                return false;
+            }
+            let valid_id = !group.id.is_empty()
+                && group
+                    .id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && ids.insert(group.id.clone());
+            if !valid_id {
+                group.id = new_id();
+                ids.insert(group.id.clone());
+            }
+            group.mascot = crate::project_appearance::resolve_mascot_id(&group.mascot)
+                .unwrap_or_else(|| MASCOTS[0].into());
+            if group.color > 0xffffff {
+                group.color = COLORS_MONO[0];
+            }
+            let mut members = HashSet::new();
+            group
+                .bot_ids
+                .retain(|id| active.contains(id) && members.insert(id.clone()));
+            group.bot_ids.truncate(room::MAX_GROUP_MEMBERS);
+            if group
+                .lead_bot_id
+                .as_ref()
+                .is_some_and(|lead| !group.bot_ids.contains(lead))
+            {
+                group.lead_bot_id = None;
+            }
+            group.instructions = group
+                .instructions
+                .trim()
+                .chars()
+                .take(room::MAX_GROUP_INSTRUCTIONS_CHARS)
+                .collect();
+            for request in &mut group.requests {
+                request.room_id = group.id.clone();
+                if request.from.id.is_empty() {
+                    request.from.id = request.bot_id.clone();
+                }
+            }
+            room::trim_group_requests(group);
+            true
+        });
     }
     pub fn create(&mut self, projects: Vec<String>) -> &Mono {
         let mut mono = Mono {
@@ -675,6 +749,198 @@ impl Roster {
             }
         }
     }
+    /// Resolves a room by id or by unique case-insensitive name.
+    pub fn group(&self, target: &str) -> Option<&room::MonoGroup> {
+        self.group_index(target).map(|index| &self.groups[index])
+    }
+    pub fn group_mut(&mut self, target: &str) -> Option<&mut room::MonoGroup> {
+        self.group_index(target)
+            .map(|index| &mut self.groups[index])
+    }
+    pub fn group_index(&self, target: &str) -> Option<usize> {
+        let target = target.trim();
+        if target.is_empty() {
+            return None;
+        }
+        self.groups
+            .iter()
+            .position(|group| group.id == target)
+            .or_else(|| {
+                self.groups
+                    .iter()
+                    .position(|group| group.name.eq_ignore_ascii_case(target))
+            })
+    }
+    /// Validates and canonicalizes room membership and leader.
+    fn clean_group_members(
+        &self,
+        bot_ids: &[String],
+        lead: Option<&str>,
+    ) -> Result<(Vec<String>, Option<String>), String> {
+        if bot_ids.is_empty() {
+            return Err("Choose at least one Bot for the room".into());
+        }
+        let mut cleaned = Vec::new();
+        for id in bot_ids {
+            let id = id.trim();
+            if id.is_empty() {
+                return Err("botIds must contain Bot IDs".into());
+            }
+            if cleaned.iter().any(|existing| existing == id) {
+                continue;
+            }
+            let Some(mono) = self.get(id) else {
+                return Err(format!("Bot not found: {id}"));
+            };
+            if mono.archived {
+                return Err(format!(
+                    "{} is archived; restore it before adding it to a room",
+                    mono.label()
+                ));
+            }
+            cleaned.push(id.to_owned());
+        }
+        if cleaned.len() > room::MAX_GROUP_MEMBERS {
+            return Err(format!(
+                "A room can have at most {} Bots",
+                room::MAX_GROUP_MEMBERS
+            ));
+        }
+        let lead = match lead.map(str::trim).filter(|lead| !lead.is_empty()) {
+            Some(lead) => Some(room::resolve_lead(self, &cleaned, lead)?),
+            None => None,
+        };
+        Ok((cleaned, lead))
+    }
+    fn check_group_name(&self, name: &str, exclude: Option<&str>) -> Result<String, String> {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let count = name.chars().count();
+        if count == 0 {
+            return Err("Room name cannot be empty".into());
+        }
+        if count > room::MAX_GROUP_NAME_CHARS {
+            return Err(format!(
+                "Room name must be at most {} characters",
+                room::MAX_GROUP_NAME_CHARS
+            ));
+        }
+        if self.groups.iter().any(|group| {
+            group.name.eq_ignore_ascii_case(&name) && exclude != Some(group.id.as_str())
+        }) {
+            return Err(format!("A room named {name} already exists"));
+        }
+        Ok(name)
+    }
+    /// Creates a room with validated members, optional leader and shared
+    /// instructions, at the end of the rooms list.
+    pub fn create_group(
+        &mut self,
+        name: &str,
+        bot_ids: &[String],
+        lead: Option<&str>,
+        instructions: &str,
+        mascot: Option<&str>,
+        color: Option<u32>,
+    ) -> Result<room::MonoGroup, String> {
+        let name = self.check_group_name(name, None)?;
+        let (bot_ids, lead) = self.clean_group_members(bot_ids, lead)?;
+        let instructions = instructions.trim();
+        if instructions.chars().count() > room::MAX_GROUP_INSTRUCTIONS_CHARS {
+            return Err(format!(
+                "Room instructions must be at most {} characters",
+                room::MAX_GROUP_INSTRUCTIONS_CHARS
+            ));
+        }
+        let group = room::MonoGroup {
+            id: new_id(),
+            name,
+            mascot: match mascot {
+                Some(value) => crate::project_appearance::resolve_mascot(value)
+                    .ok_or("Unknown mascot")?
+                    .to_owned(),
+                None => MASCOTS[0].to_owned(),
+            },
+            color: color.unwrap_or(COLORS_MONO[0]),
+            bot_ids,
+            lead_bot_id: lead,
+            instructions: instructions.to_owned(),
+            session_id: None,
+            created_at: crate::time::now_ms(),
+            requests: Vec::new(),
+        };
+        self.groups.push(group.clone());
+        Ok(group)
+    }
+    /// Updates a room addressed by id or name. `None` fields stay unchanged;
+    /// `lead` is `Some(None)` to clear the leader.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_group(
+        &mut self,
+        target: &str,
+        name: Option<&str>,
+        bot_ids: Option<&[String]>,
+        lead: Option<Option<&str>>,
+        instructions: Option<&str>,
+        mascot: Option<&str>,
+        color: Option<u32>,
+    ) -> Result<room::MonoGroup, String> {
+        let index = self
+            .group_index(target)
+            .ok_or_else(|| format!("Room not found: {target}"))?;
+        let current_id = self.groups[index].id.clone();
+        let name = match name {
+            Some(name) => self.check_group_name(name, Some(&current_id))?,
+            None => self.groups[index].name.clone(),
+        };
+        if let Some(instructions) = instructions {
+            if instructions.trim().chars().count() > room::MAX_GROUP_INSTRUCTIONS_CHARS {
+                return Err(format!(
+                    "Room instructions must be at most {} characters",
+                    room::MAX_GROUP_INSTRUCTIONS_CHARS
+                ));
+            }
+        }
+        let members_input = match bot_ids {
+            Some(ids) => ids.to_vec(),
+            None => self.groups[index].bot_ids.clone(),
+        };
+        let lead_request = match lead {
+            Some(value) => value,
+            None => {
+                let old = self.groups[index].lead_bot_id.as_deref();
+                if old.is_some_and(|id| members_input.iter().any(|member| member == id)) {
+                    old
+                } else {
+                    None
+                }
+            }
+        };
+        let (cleaned, lead_id) = self.clean_group_members(&members_input, lead_request)?;
+        let group = &mut self.groups[index];
+        group.name = name;
+        group.bot_ids = cleaned;
+        group.lead_bot_id = lead_id;
+        if let Some(instructions) = instructions {
+            group.instructions = instructions.trim().to_owned();
+        }
+        if let Some(mascot) = mascot {
+            group.mascot = crate::project_appearance::resolve_mascot(mascot)
+                .ok_or("Unknown mascot")?
+                .to_owned();
+        }
+        if let Some(color) = color {
+            group.color = color;
+        }
+        Ok(group.clone())
+    }
+    /// Deletes a room addressed by id or name; returns it for transcript
+    /// cleanup. Never touches Bots.
+    pub fn delete_group(&mut self, target: &str) -> Result<room::MonoGroup, String> {
+        let index = self
+            .group_index(target)
+            .ok_or_else(|| format!("Room not found: {target}"))?;
+        Ok(self.groups.remove(index))
+    }
 }
 /// Normalizes a category name: trimmed, collapsed spaces, 1..=MAX characters.
 fn clean_category_name(name: &str) -> Result<String, String> {
@@ -767,7 +1033,7 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with monos.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
 ## Background sessions\n\
 Start one directly, without reading help first: the app tool with action sessions.start, or `{cli} sessions.start --json '{{\"project\":\"<assigned path>\",\"title\":\"<short title>\",\"prompt\":\"<complete instructions>\",\"notifyOnComplete\":true}}'`. Only prompt is required, plus project when you have several; the session inherits your harness and model. Choose another model only when it is clearly better for the work, avoid overlapping edits, and stay within your concurrent sub-agent limit. Prefer sessions.send to continue an existing session instead of starting duplicates. Once a launch is accepted, tell the user and end your turn; never poll delegated work. You will receive one completion report after every session in that turn's group stops: inspect and integrate the results, then reply with a brief summary, not the whole transcript. sessions.send supports notifyOnComplete:true. While sessions run, answer other messages and start other work if asked; the user can open the sessions you started from your details panel.\n\n\
 ## Soul, memory and habits\n\

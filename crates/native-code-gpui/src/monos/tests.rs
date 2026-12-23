@@ -1114,6 +1114,7 @@ fn failed_completion_focus_scrolls_after_moving_between_windows(cx: &mut TestApp
                         error: Some("Long failure. ".repeat(500)),
                         attachments: Vec::new(),
                         delegation: None,
+                        room: None,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1545,6 +1546,7 @@ fn internal_completion_queue_stays_hidden_until_delivery_fails(cx: &mut TestAppC
                     error: None,
                     attachments: Vec::new(),
                     delegation: None,
+                    room: None,
                 });
                 // Keep the notification queued without starting a provider.
                 m.configure_chat(&s.id, cx);
@@ -1590,6 +1592,7 @@ fn long_completion_error_keeps_composer_in_view(cx: &mut TestAppContext) {
                     error: Some("Long failure message. ".repeat(500)),
                     attachments: Vec::new(),
                     delegation: None,
+                    room: None,
                 });
                 m.configure_chat(&s.id, cx);
             });
@@ -1625,6 +1628,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
                         error: Some("Long failure. ".repeat(500)),
                         attachments: Vec::new(),
                         delegation: None,
+                        room: None,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1694,6 +1698,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             error: Some("new failure".into()),
             attachments: Vec::new(),
             delegation: None,
+            room: None,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -1826,6 +1831,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             error: Some("Long failure. ".repeat(500)),
             attachments: Vec::new(),
             delegation: None,
+            room: None,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -1937,6 +1943,7 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
                 error: Some("Retry required".into()),
                 attachments: Vec::new(),
                 delegation: None,
+                room: None,
             });
             m.save(cx);
             m.configure_chat(&s.id, cx);
@@ -6342,4 +6349,757 @@ fn memory_history_lists_revisions_and_reverts_with_confirmation(cx: &mut TestApp
         assert!(!revert.removed.is_empty());
     });
     assert!(visual.debug_bounds("mono-memory-revision-0").is_some());
+}
+fn room_cards(s: &Setup, room_id: &str, cx: &mut TestAppContext) -> Vec<Value> {
+    s.manager.read_with(cx, |m, _| {
+        let Some(session) = m.roster.group(room_id).and_then(|group| group.session_id) else {
+            return Vec::new();
+        };
+        let rows = locked(&s.store)
+            .ok()
+            .and_then(|db| db.load(session).ok())
+            .map(|transcript| transcript.rows)
+            .unwrap_or_default();
+        rows.iter()
+            .filter(|row| row.role == "mono-card")
+            .filter_map(|row| serde_json::from_str::<Value>(&row.text).ok())
+            .filter(|value| value["type"].as_str() == Some("room-message"))
+            .collect()
+    })
+}
+
+fn room_outbox(s: &Setup, bot: &str, cx: &mut TestAppContext) -> Vec<Message> {
+    s.manager.read_with(cx, |m, _| {
+        m.roster
+            .get(bot)
+            .map(|mono| {
+                mono.outbox
+                    .iter()
+                    .filter(|message| message.room.is_some())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn open_room_for_test(s: &Setup, room_id: &str, cx: &mut TestAppContext) {
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager
+                .update(cx, |m, cx| m.open_room(room_id, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn submit_room_text(s: &Setup, text: &str, cx: &mut TestAppContext) {
+    s.manager.update(cx, |m, cx| {
+        m.room_composer
+            .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+        m.submit_room_message(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn finish_room_bot_turn(s: &Setup, bot: &str, room_id: &str, reply: &str, cx: &mut TestAppContext) {
+    let delivered = s.manager.update(cx, |m, _| {
+        let outbox = &mut m.roster.get_mut(bot).unwrap().outbox;
+        let index = outbox
+            .iter()
+            .position(|message| {
+                message
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.room_id == room_id)
+            })
+            .expect("a queued room message");
+        outbox.remove(index)
+    });
+    let chat = s.manager.read_with(cx, |m, _| m.chats[bot].clone());
+    chat.update(cx, |view, cx| {
+        view.mono_post("assistant", reply.to_owned(), cx).unwrap()
+    });
+    s.manager.update(cx, |m, cx| {
+        let slot = m.roster.group_mut(room_id).unwrap();
+        let request = slot
+            .requests
+            .iter_mut()
+            .rev()
+            .find(|request| {
+                request.bot_id == bot
+                    && request.status != native_code_core::mono::RoomRequestStatus::Replied
+            })
+            .expect("an active room request");
+        request.status = native_code_core::mono::RoomRequestStatus::Working;
+        m.inflight.insert(bot.to_owned(), delivered);
+        m.chat_changed(bot, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn rooms_are_created_validated_persisted_and_deleted_through_the_api(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let marea = create_test_bot(&s, "room-api-marea", "Marea", cx);
+    let archived = create_test_bot(&s, "room-api-archived", "Zeta", cx);
+    call(
+        &s,
+        "room-api-archive",
+        "monos.archive",
+        json!({"id": archived}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let input = json!({
+        "name": "Equipo",
+        "botIds": [s.id, marea],
+        "leadBotId": "@Marea",
+        "instructions": "Responde en español y cita archivos.",
+        "mascot": "cat",
+        "color": "#4f8ef7",
+    });
+    let created = call(&s, "room-api-create", "monos.groups.create", input, cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(created["name"], "Equipo");
+    assert_eq!(created["leadBotId"], marea);
+    assert_eq!(created["botIds"], json!([s.id, marea]));
+    assert_eq!(created["mascot"], "cat");
+    assert_eq!(created["color"], "#4f8ef7");
+    assert_eq!(
+        created["instructions"],
+        "Responde en español y cita archivos."
+    );
+    assert_eq!(created["members"].as_array().unwrap().len(), 2);
+    assert_eq!(created["members"][0]["lead"], false);
+    assert_eq!(created["members"][1]["lead"], true);
+    let room_id = created["id"].as_str().unwrap().to_owned();
+
+    let listed = call(&s, "room-api-list", "monos.groups.list", json!({}), cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["groups"][0]["id"], room_id);
+    let read = call(
+        &s,
+        "room-api-read",
+        "monos.groups.read",
+        json!({"name": "Equipo"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(read["id"], room_id);
+
+    // Validation: archived members, unknown leaders, duplicate names.
+    let archived_err = call(
+        &s,
+        "room-api-archived-member",
+        "monos.groups.create",
+        json!({"name": "Archivada", "botIds": [archived]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap_err();
+    assert!(archived_err.contains("archived"), "{archived_err}");
+    let lead_err = call(
+        &s,
+        "room-api-lead",
+        "monos.groups.create",
+        json!({"name": "Sin líder", "botIds": [s.id], "leadBotId": marea}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap_err();
+    assert!(lead_err.contains("members"), "{lead_err}");
+    let duplicate_err = call(
+        &s,
+        "room-api-duplicate",
+        "monos.groups.create",
+        json!({"name": "equipo", "botIds": [s.id]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap_err();
+    assert!(duplicate_err.contains("already exists"), "{duplicate_err}");
+    let missing_err = call(
+        &s,
+        "room-api-missing",
+        "monos.groups.create",
+        json!({"name": "Fantasma", "botIds": ["no-such-bot"]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap_err();
+    assert!(missing_err.contains("Bot not found"), "{missing_err}");
+
+    // Update renames, edits instructions and clears the leader.
+    let updated = call(
+        &s,
+        "room-api-update",
+        "monos.groups.update",
+        json!({
+            "id": room_id,
+            "name": "Equipo Nuevo",
+            "instructions": "Nueva guía compartida.",
+            "leadBotId": null,
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(updated["name"], "Equipo Nuevo");
+    assert_eq!(updated["instructions"], "Nueva guía compartida.");
+    assert!(updated["leadBotId"].is_null());
+
+    cx.run_until_parked();
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    let persisted = saved.group(&room_id).unwrap();
+    assert_eq!(persisted.name, "Equipo Nuevo");
+    assert_eq!(persisted.instructions, "Nueva guía compartida.");
+    assert_eq!(persisted.lead_bot_id, None);
+
+    let deleted = call(
+        &s,
+        "room-api-delete",
+        "monos.groups.delete",
+        json!({"id": room_id}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["id"], room_id);
+    cx.run_until_parked();
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert!(saved.groups.is_empty());
+    assert!(
+        saved.get(&marea).is_some(),
+        "deleting a room keeps its Bots"
+    );
+}
+
+#[gpui::test]
+fn rooms_route_without_mentions_to_the_leader_and_with_mentions_to_members(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().name = "Atlas".into();
+        m.configure_chat(&s.id, cx);
+    });
+    block_bot(&s, &s.id, cx);
+    let marea = create_test_bot(&s, "room-route-marea", "Marea", cx);
+    block_bot(&s, &marea, cx);
+    let nube = create_test_bot(&s, "room-route-nube", "Nube", cx);
+    block_bot(&s, &nube, cx);
+    let created = call(
+        &s,
+        "room-route-create",
+        "monos.groups.create",
+        json!({
+            "name": "Equipo",
+            "botIds": [s.id, marea, nube],
+            "leadBotId": "Atlas",
+            "instructions": "Comparte solo el resultado final.",
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let room_id = created["id"].as_str().unwrap().to_owned();
+    open_room_for_test(&s, &room_id, cx);
+
+    // Without @mentions only the leader is addressed.
+    submit_room_text(&s, "¿Cómo va el PR?", cx);
+    let atlas_outbox = room_outbox(&s, &s.id, cx);
+    assert_eq!(atlas_outbox.len(), 1);
+    assert!(room_outbox(&s, &marea, cx).is_empty());
+    assert!(room_outbox(&s, &nube, cx).is_empty());
+    let message = &atlas_outbox[0];
+    assert!(message.internal);
+    assert_eq!(message.text, "¿Cómo va el PR?");
+    let meta = message.room.as_ref().unwrap();
+    assert_eq!(meta.room_id, room_id);
+    assert_eq!(meta.room_name, "Equipo");
+    assert_eq!(meta.hop, 1);
+    assert_eq!(meta.instructions, "Comparte solo el resultado final.");
+    assert_eq!(meta.members, vec!["Atlas", "Marea", "Nube"]);
+    let prompt = meta.prompt("Atlas", &message.text);
+    assert!(prompt.contains("[Bot room: Equipo]"));
+    assert!(prompt.contains("Comparte solo el resultado final."));
+
+    // @Name and @slug route to the mentioned members only.
+    submit_room_text(&s, "@Marea revisa el diff, por favor", cx);
+    assert_eq!(room_outbox(&s, &s.id, cx).len(), 1);
+    let marea_outbox = room_outbox(&s, &marea, cx);
+    assert_eq!(marea_outbox.len(), 1);
+    assert_eq!(marea_outbox[0].room.as_ref().unwrap().hop, 1);
+    assert!(
+        marea_outbox[0]
+            .room
+            .as_ref()
+            .unwrap()
+            .instructions
+            .contains("resultado final")
+    );
+    assert!(room_outbox(&s, &nube, cx).is_empty());
+
+    submit_room_text(&s, "@marea y @Nube comparad notas", cx);
+    assert_eq!(room_outbox(&s, &marea, cx).len(), 2);
+    assert_eq!(room_outbox(&s, &nube, cx).len(), 1);
+    assert_eq!(room_outbox(&s, &s.id, cx).len(), 1);
+
+    // The room transcript mixes the user's messages with one card per
+    // addressed Bot, attributed to each Bot even before they answer.
+    let rows = s.manager.read_with(cx, |m, _| {
+        let session = m.roster.group(&room_id).unwrap().session_id.unwrap();
+        locked(&s.store).unwrap().load(session).unwrap().rows
+    });
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.role == "user" && row.text.contains("PR"))
+            .count(),
+        1
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.role == "user" && row.text == "@marea y @Nube comparad notas")
+    );
+    let cards = room_cards(&s, &room_id, cx);
+    assert_eq!(cards.len(), 4);
+    assert_eq!(cards[0]["from"]["name"], "Atlas");
+    assert_eq!(cards[0]["status"], "queued");
+    assert!(
+        !cards
+            .iter()
+            .any(|card| card["from"]["name"] == "Nube" && card["text"] == "¿Cómo va el PR?")
+    );
+
+    // A room without a leader warns instead of guessing, and queues nothing.
+    let leaderless = call(
+        &s,
+        "room-route-leaderless",
+        "monos.groups.create",
+        json!({"name": "Sin líder", "botIds": [marea, nube]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let leaderless_id = leaderless["id"].as_str().unwrap().to_owned();
+    open_room_for_test(&s, &leaderless_id, cx);
+    let before = room_outbox(&s, &marea, cx).len();
+    submit_room_text(&s, "Hola a todos", cx);
+    let error = s.manager.read_with(cx, |m, _| m.room_error.clone());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|text| text.contains("no leader")),
+        "{error:?}"
+    );
+    assert_eq!(room_outbox(&s, &marea, cx).len(), before);
+    assert_eq!(
+        s.manager
+            .read_with(cx, |m, cx| m.room_composer.read(cx).content.to_string()),
+        "Hola a todos",
+        "the unsent message stays in the composer after a routing error"
+    );
+}
+
+#[gpui::test]
+fn room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped(cx: &mut TestAppContext) {
+    use native_code_core::mono::room::MAX_ROOM_HOPS;
+    use native_code_core::mono::{MessageRoom, RoomRequest, RoomRequestStatus};
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().name = "Atlas".into();
+        m.configure_chat(&s.id, cx);
+    });
+    block_bot(&s, &s.id, cx);
+    let marea = create_test_bot(&s, "room-reply-marea", "Marea", cx);
+    block_bot(&s, &marea, cx);
+    let created = call(
+        &s,
+        "room-reply-create",
+        "monos.groups.create",
+        json!({
+            "name": "Equipo",
+            "botIds": [s.id, marea],
+            "leadBotId": s.id,
+            "instructions": "Sé breve.",
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let room_id = created["id"].as_str().unwrap().to_owned();
+    open_room_for_test(&s, &room_id, cx);
+
+    // Leader answer stuffed into the shared transcript.
+    submit_room_text(&s, "Revisa el PR", cx);
+    finish_room_bot_turn(&s, &s.id, &room_id, "PR revisado: sin bloqueos.", cx);
+    let group = s
+        .manager
+        .read_with(cx, |m, _| m.roster.group(&room_id).unwrap().clone());
+    let request = &group.requests[0];
+    assert_eq!(request.status, RoomRequestStatus::Replied);
+    assert_eq!(request.reply.as_deref(), Some("PR revisado: sin bloqueos."));
+    assert_eq!(request.hop, 1);
+    assert!(
+        room_outbox(&s, &s.id, cx).is_empty() && room_outbox(&s, &marea, cx).is_empty(),
+        "a room reply never wakes or re-dispatches another Bot"
+    );
+    let cards = room_cards(&s, &room_id, cx);
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["status"], "replied");
+    assert_eq!(cards[0]["reply"], "PR revisado: sin bloqueos.");
+    assert_eq!(cards[0]["from"]["name"], "Atlas");
+    assert_eq!(
+        cards[0]["from"]["mascot"],
+        s.manager
+            .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().mascot.clone())
+    );
+
+    // A mentioned member answers too, attributed to its own Bloub identity.
+    submit_room_text(&s, "@Marea dame tu opinión", cx);
+    finish_room_bot_turn(&s, &marea, &room_id, "Coincido con Atlas.", cx);
+    let cards = room_cards(&s, &room_id, cx);
+    assert_eq!(cards.len(), 2);
+    assert_eq!(cards[1]["from"]["name"], "Marea");
+    assert_eq!(cards[1]["from"]["id"], marea);
+    assert_eq!(cards[1]["status"], "replied");
+    assert_eq!(cards[1]["reply"], "Coincido con Atlas.");
+    assert!(
+        room_outbox(&s, &s.id, cx).is_empty() && room_outbox(&s, &marea, cx).is_empty(),
+        "the second automatic reply also stops with no loop"
+    );
+
+    // Visual: the shared transcript renders the user bubble and each Bot's
+    // attributed reply card with its own status chip.
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("room-view").is_some());
+    assert!(visual.debug_bounds("room-transcript").is_some());
+    assert!(visual.debug_bounds("room-message-user").is_some());
+    let atlas_card: &'static str =
+        Box::leak(format!("room-card-{}", cards[0]["id"].as_str().unwrap()).into_boxed_str());
+    let marea_card: &'static str =
+        Box::leak(format!("room-card-{}", cards[1]["id"].as_str().unwrap()).into_boxed_str());
+    let atlas_status: &'static str = Box::leak(
+        format!(
+            "room-card-status-{}-replied",
+            cards[0]["id"].as_str().unwrap()
+        )
+        .into_boxed_str(),
+    );
+    let marea_status: &'static str = Box::leak(
+        format!(
+            "room-card-status-{}-replied",
+            cards[1]["id"].as_str().unwrap()
+        )
+        .into_boxed_str(),
+    );
+    for selector in [
+        atlas_card,
+        atlas_status,
+        marea_status,
+        marea_card,
+        "room-composer",
+        "room-edit",
+        "room-members",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "the room renders {selector}"
+        );
+    }
+    assert!(
+        visual
+            .debug_bounds(Box::leak(format!("room-member-{}", marea).into_boxed_str()))
+            .is_some()
+    );
+
+    // Stop per Bot: a queued room message for Marea is cancelled without
+    // touching Atlas or any other Bot.
+    submit_room_text(&s, "@Marea otra ronda", cx);
+    let queued = room_outbox(&s, &marea, cx);
+    assert_eq!(queued.len(), 1);
+    let queued_id = queued[0].id.clone();
+    s.manager.update(cx, |m, cx| {
+        m.stop_room_bot(&room_id, &marea, cx);
+    });
+    cx.run_until_parked();
+    let group = s
+        .manager
+        .read_with(cx, |m, _| m.roster.group(&room_id).unwrap().clone());
+    let stopped = group.requests.last().unwrap();
+    assert_eq!(stopped.bot_id, marea);
+    assert_eq!(stopped.status, RoomRequestStatus::Stopped);
+    assert!(
+        room_outbox(&s, &marea, cx).is_empty(),
+        "stopping removes the queued room message"
+    );
+    assert!(s.manager.read_with(cx, |m, _| {
+        !m.roster
+            .get(&marea)
+            .unwrap()
+            .outbox
+            .iter()
+            .any(|message| message.id == queued_id)
+    }));
+    let cards = room_cards(&s, &room_id, cx);
+    assert_eq!(cards.last().unwrap()["status"], "stopped");
+
+    // Anti-loop hop bound: an out-of-bound room message is rejected before
+    // it ever reaches the Bot's turn.
+    let hop_id = "room-hop-over-limit".to_string();
+    let marea_mono = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(&marea).unwrap().clone());
+    s.manager.update(cx, |m, cx| {
+        m.roster
+            .group_mut(&room_id)
+            .unwrap()
+            .requests
+            .push(RoomRequest {
+                room_id: room_id.clone(),
+                message_id: hop_id.clone(),
+                bot_id: marea.clone(),
+                from: native_code_core::mono::delegation::DelegationPeer::of(&marea_mono),
+                text: "loop".into(),
+                status: RoomRequestStatus::Queued,
+                reply: None,
+                error: None,
+                hop: MAX_ROOM_HOPS + 1,
+                ..Default::default()
+            });
+        m.roster.get_mut(&marea).unwrap().outbox.push(Message {
+            id: hop_id.clone(),
+            text: "loop".into(),
+            sent_at: Some(1),
+            internal: true,
+            error: None,
+            attachments: Vec::new(),
+            delegation: None,
+            room: Some(MessageRoom {
+                room_id: room_id.clone(),
+                room_name: "Equipo".into(),
+                message_id: hop_id.clone(),
+                hop: MAX_ROOM_HOPS + 1,
+                instructions: "Sé breve.".into(),
+                members: vec!["Atlas".into(), "Marea".into()],
+            }),
+        });
+        m.persisted_messages.insert(hop_id.clone());
+        m.dispatch(&marea, cx);
+    });
+    cx.run_until_parked();
+    let group = s
+        .manager
+        .read_with(cx, |m, _| m.roster.group(&room_id).unwrap().clone());
+    let rejected = group
+        .requests
+        .iter()
+        .find(|request| request.message_id == hop_id)
+        .unwrap();
+    assert_eq!(rejected.status, RoomRequestStatus::Failed);
+    assert!(
+        rejected
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("chain limit")),
+        "{:?}",
+        rejected.error
+    );
+    assert!(!s.manager.read_with(cx, |m, _| {
+        m.roster
+            .get(&marea)
+            .unwrap()
+            .outbox
+            .iter()
+            .any(|message| message.id == hop_id)
+    }));
+}
+
+#[gpui::test]
+fn room_editor_sidebar_and_delete_flow_render_and_persist(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let s = setup(cx);
+    let marea = create_test_bot(&s, "room-ui-marea", "Marea", cx);
+    let nube = create_test_bot(&s, "room-ui-nube", "Nube", cx);
+    block_bot(&s, &s.id, cx);
+    block_bot(&s, &marea, cx);
+    block_bot(&s, &nube, cx);
+
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager
+                .update(cx, |m, cx| m.open_room_editor(None, window, cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("room-editor").is_some());
+    assert!(
+        visual
+            .debug_bounds(Box::leak(
+                format!("room-editor-member-{marea}").into_boxed_str()
+            ))
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds(Box::leak(
+                format!("room-editor-member-{nube}").into_boxed_str()
+            ))
+            .is_some()
+    );
+    assert!(visual.debug_bounds("room-editor-save").is_some());
+
+    s.manager.update(cx, |m, cx| {
+        let editor = m.room_editor.as_ref().unwrap();
+        editor
+            .name
+            .update(cx, |input, cx| input.set_text("Equipo".into(), cx));
+        editor.instructions.update(cx, |input, cx| {
+            input.set_text("Contexto compartido para todos.".into(), cx)
+        });
+        m.toggle_room_editor_member(&s.id, cx);
+        m.toggle_room_editor_member(&marea, cx);
+        m.set_room_editor_lead(Some(&marea), cx);
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let save = visual.debug_bounds("room-editor-save").unwrap();
+    visual.simulate_click(save.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+
+    let group = s
+        .manager
+        .read_with(cx, |m, _| m.roster.groups.first().cloned())
+        .expect("the room was created from the editor");
+    let room_id = group.id.clone();
+    assert_eq!(group.name, "Equipo");
+    assert_eq!(group.bot_ids, vec![s.id.clone(), marea.clone()]);
+    assert_eq!(group.lead_bot_id.as_deref(), Some(marea.as_str()));
+    assert_eq!(group.instructions, "Contexto compartido para todos.");
+    let session = group.session_id.expect("the room session is created");
+    assert!(s.manager.read_with(cx, |m, _| m.active_room.as_deref()
+        == Some(room_id.as_str())));
+    for selector in [
+        "room-view",
+        "room-header",
+        "room-empty",
+        "room-composer",
+        "room-edit",
+        "room-delete-open",
+        "room-instructions-chip",
+        "room-send",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "the created room renders {selector}"
+        );
+    }
+    assert!(
+        visual
+            .debug_bounds(Box::leak(format!("room-member-{marea}").into_boxed_str()))
+            .is_some()
+    );
+
+    // Sidebar: the Rooms section lists the room, and clicking the row opens
+    // it again after switching to a Bot chat.
+    assert!(visual.debug_bounds("mono-rooms-header").is_some());
+    let row_selector: &'static str = Box::leak(format!("mono-room-row-{room_id}").into_boxed_str());
+    assert!(visual.debug_bounds(row_selector).is_some());
+    assert!(visual.debug_bounds("mono-room-new").is_some());
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| m.open(&s.id, window, cx));
+        })
+        .unwrap();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("room-view").is_none());
+    let row = visual.debug_bounds(row_selector).unwrap();
+    visual.simulate_click(row.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("room-view").is_some());
+
+    // Edit from the header: rename and persist.
+    let edit = visual.debug_bounds("room-edit").unwrap();
+    visual.simulate_click(edit.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("room-editor").is_some());
+    s.manager.update(cx, |m, cx| {
+        m.room_editor
+            .as_ref()
+            .unwrap()
+            .name
+            .update(cx, |input, cx| input.set_text("Equipo Dos".into(), cx));
+    });
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let save = visual.debug_bounds("room-editor-save").unwrap();
+    visual.simulate_click(save.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert_eq!(
+        s.manager
+            .read_with(cx, |m, _| m.roster.group(&room_id).unwrap().name.clone()),
+        "Equipo Dos"
+    );
+    assert!(visual.debug_bounds("room-view").is_some());
+
+    // Delete with confirmation: removes the room, its transcript and returns
+    // to the workspace; member Bots remain.
+    let delete = visual.debug_bounds("room-delete-open").unwrap();
+    visual.simulate_click(delete.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("room-delete-confirm").is_some());
+    let confirm = visual.debug_bounds("room-delete-confirm-button").unwrap();
+    visual.simulate_click(confirm.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("room-view").is_none());
+    s.manager.read_with(visual, |m, _| {
+        assert!(m.active_room.is_none());
+        assert!(m.roster.groups.is_empty());
+        assert!(m.roster.get(&marea).is_some());
+        assert!(m.roster.get(&nube).is_some());
+    });
+    assert!(
+        locked(&s.store)
+            .unwrap()
+            .mono_session(session)
+            .unwrap()
+            .is_none()
+    );
+    cx.run_until_parked();
+    let persisted = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    assert!(persisted.groups.is_empty());
 }

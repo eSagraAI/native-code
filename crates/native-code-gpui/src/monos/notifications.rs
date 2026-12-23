@@ -46,7 +46,7 @@ impl Monos {
             .find(|m| m.session_id == Some(id) || m.habit_sessions.contains(&id))
     }
     pub(crate) fn active_notification_session(&self, cx: &App) -> Option<i64> {
-        if self.settings.is_some() {
+        if self.settings.is_some() || self.active_room.is_some() {
             return None;
         }
         self.chat().map(|chat| chat.read(cx).summary.id)

@@ -140,6 +140,7 @@ Acciones disponibles:
 - `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
 - `monos.list {includeArchived?}`, `monos.read {id}`, `monos.create`, `monos.update`, `monos.archive`, `monos.restore`
 - `monos.send {id|name, text, threadId?}`: envía un mensaje visible a otro Bot como delegación
+- `monos.groups.list/read/create/update/delete`: gestiona Salas de Bots (miembros no archivados, líder, instrucciones compartidas, transcript y enrutado por `@`/líder)
 
 Notas de seguridad y alcance:
 
@@ -233,6 +234,107 @@ en otro Bot del roster:
   tarjetas son filas `mono-card` del transcript; ambas sobreviven a recargas y
   se reconcilian al cargar el chat (`Monos::sync_delegation_cards`). Los estados
   se reflejan en el dock/sidebar a través del estado normal del Bot.
+
+## Salas de Bots (Rooms)
+
+Una **sala** (`MonoGroup`, `crates/native-code-core/src/mono/room.rs`) es una
+conversación compartida entre el usuario y varios Bots. El roster guarda
+`Roster.groups`:
+
+- `id`, `name` (1–40 caracteres, único sin distinguir mayúsculas),
+  `mascot`/`color` (avatar Bloub propio de la sala; por defecto hereda el look
+  del primer miembro), `bot_ids` (1–8 miembros activos, en orden, sin
+  duplicados), `lead_bot_id` opcional (debe ser miembro), `instructions`
+  compartidas (≤4000 caracteres), `session_id` (sesión oculta que guarda el
+  transcript de la sala) y `created_at`.
+- `requests`: libreta persistente de cada mensaje del usuario enrutado a un
+  Bot (`room_id`, `message_id`, `bot_id`, identidad `from`, texto, estado
+  `queued`/`working`/`replied`/`failed`/`stopped`, `reply`, `error`, `hop` y
+  timestamps). Se recorta a 160 entradas conservando las 120 últimas y las
+  activas.
+- **Validación y limpieza**: `Roster::normalize_groups` y los métodos
+  `create_group`/`update_group`/`delete_group` rechazan salas vacías, nombres
+  duplicados, más de 8 miembros, Bots inexistentes o archivados, líderes que no
+  son miembros e instrucciones demasiado largas. Al archivar o eliminar un Bot
+  (`normalize_groups`) se limpia de todas las salas y, si era líder, la sala
+  queda sin líder. Borrar una sala nunca borra Bots; sí elimina su sesión de
+  transcript.
+
+### Enrutado e instrucciones compartidas
+
+- **Con `@menciones`**: `@Nombre`, `@slug` (nombre en minúsculas con guiones),
+  el `id` o un alias del Bot resuelven al miembro correspondiente; se admite
+  varios `@` en un mensaje (sin duplicados, en orden de mención). Un `@token`
+  desconocido produce un error/aviso en lugar de caer silenciosamente al
+  líder; un email (`equipo@example.com`) no cuenta como mención.
+- **Sin `@menciones`**: responde `lead_bot_id`. Si la sala no tiene líder
+  activo, el mensaje no se envía: la UI conserva el texto en el composer y
+  muestra un aviso para mencionar a un Bot o elegir líder en los ajustes de la
+  sala.
+- **Mecanismo real**: cada destinatario recibe una entrada en su outbox
+  (`Message.room: MessageRoom`) con `internal: true`, su propio chat,
+  permisos/capacidades y cola; se encola como turno interno (si el Bot está
+  ocupado espera en su outbox) y pasa por `Monos::dispatch` y
+  `Conversation::mono_dispatch`. Cada Bot participante recibe el prefijo
+  `[Bot room: <sala>]` con los miembros presentes y una nota con las
+  **instrucciones compartidas** de la sala inyectadas como contexto del turno
+  (`MessageRoom::prompt`). Las instrucciones no se guardan como SOUL ni memoria
+  del Bot: son contexto de la sala y viajan en cada mensaje de sala.
+- **Atribución y streaming**: el transcript de la sala es una única secuencia
+  de filas `user` y tarjetas `mono-card` tipo `room-message` (con `from`
+  `{id,name,mascot,color}`, estado, respuesta y error). Mientras un Bot
+  trabaja, la vista de sala lee su chat en vivo (texto en streaming y estado
+  `Thinking`/`Working`/`Needs you`/`Blocked`) y muestra el avatar Bloub,
+  nombre y color de cada Bot; al terminar el turno, `Monos::finish_room_turn`
+  fija la respuesta final en la tarjeta persistida
+  (`Monos::sync_room_cards` reconcilia tarjetas al abrir/recargar).
+- **Stop por Bot**: cada miembro/burbuja activa ofrece Stop; `stop_room_bot`
+  detiene solo el turno de ese Bot (o retira su mensaje aún en cola y marca
+  `stopped`) sin afectar a los demás.
+- **Anti-bucle**: las respuestas de un Bot en la sala nunca re-disparan
+  automáticamente a otro Bot (no se crea otro turno ni otro mensaje; solo se
+  actualiza la tarjeta). Además `MAX_ROOM_HOPS = 4`: cualquier mensaje de sala
+  con `hop` fuera de rango se rechaza antes de despacharse
+  (`Monos::reject_room_hop`) y queda `failed` con el motivo. Las delegaciones
+  privadas que un Bot decida hacer con `monos.send` siguen su propio límite
+  (`MAX_DELEGATION_HOPS`) y permisos.
+
+### UI y acciones
+
+- **Sidebar**: sección **Rooms** (`mono-rooms-header`, contador y botón `+`
+  `mono-room-new`) junto a Pinned/categorías/Bots, con filas focusables
+  (`mono-room-row-<id>`, avatar Bloub, nombre, miembros y punto de actividad);
+  `Enter`/`Space` abre la sala, `F10`/clic derecho/editar abre el editor.
+- **Panel principal**: vista de sala (`room-view`) con cabecera (avatar,
+  nombre, miembros, líder, chip de instrucciones compartidas, editar/eliminar),
+  tira de miembros con estado vivo y Stop por Bot, transcript único con
+  burbujas del usuario y tarjetas de cada Bot, estado vacío con chips `@` para
+  dirigir y composer «Message room — @name to direct a message» (Enter envía).
+  El editor (`room-editor`) permite crear/editar nombre, miembros (hasta 8, no
+  archivados), líder y instrucciones; eliminar exige confirmación
+  (`room-delete-confirm`). El tema es monocromo y reutiliza los tokens del chat.
+- **Acciones app/CLI** (`monos.groups.*`, exponen también la API externa
+  `bots.groups.*` y las tools MCP `bots_groups_*`):
+  `monos.groups.list {}`, `monos.groups.read {id|name}`,
+  `monos.groups.create {name, botIds, leadBotId?, instructions?, mascot?,
+  color?}`, `monos.groups.update {id|name, name?, botIds?, leadBotId?,
+  instructions?, mascot?, color?}` (con `leadBotId: null` se limpia el líder) y
+  `monos.groups.delete {id|name}`. Las mutaciones pasan por el flujo idempotente
+  de recibos de `monos.*`.
+
+```bash
+native-code app monos.groups.create --json '{"name":"Equipo","botIds":["<bot-1>","<bot-2>"],"leadBotId":"@Marea","instructions":"Responde en español y cita archivos."}'
+native-code app monos.groups.list --json '{}'
+native-code app monos.groups.update --json '{"id":"<room-id>","instructions":"Solo el resultado final."}'
+native-code app monos.groups.delete --json '{"id":"<room-id>"}'
+```
+
+Límites conocidos: una sala no ejecuta turnos propios ni usa el proveedor de
+la sesión oculta de transcript (solo guarda filas); los Bots participan con sus
+chats y permisos existentes, por lo que un Bot bloqueado por cuota o aprobación
+queda en `queued`/`Needs you` hasta que su chat lo resuelva. Las plantillas
+portables (`monos.export_template`/`import_template`) todavía exportan Bots y
+equipos por categoría, no salas.
 
 ## Hábitos y heartbeats
 

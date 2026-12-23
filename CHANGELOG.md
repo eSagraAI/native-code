@@ -119,6 +119,32 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     payload V3 y límites documentados en `CONNECTORS.md`; notas cruzadas en
     `WEBHOOKS.md`/`ARCHITECTURE.md`; tests core con `MockTransport`/backend
     falso y test GPUI del editor.
+- **Salas de Bots (Rooms)** (`crates/native-code-core/src/mono/room.rs`,
+  `crates/native-code-core/src/mono.rs`, `mono/api.rs`, `mono/bridge.rs`,
+  `external_bridge.rs`, `crates/native-code-gpui/src/monos/rooms.rs`,
+  `monos/mod.rs`, `monos/host.rs`, `monos/external.rs`,
+  `conversation/mono.rs`, `docs/{BOTS,ARCHITECTURE,VERIFICATION}.md`):
+  - `MonoGroup` persistido en `Roster.groups` (nombre, avatar Bloub, hasta 8
+    miembros no archivados, líder opcional, instrucciones compartidas ≤4000
+    caracteres, sesión de transcript oculto y libreta `requests`), con
+    validación y limpieza de miembros borrados/archivados/líderes huérfanos.
+  - APIs `monos.groups.list/read/create/update/delete` (alias CLI/externo
+    `bots.groups.*` y tools MCP `bots_groups_*`), idempotentes por recibo.
+  - Enrutado de sala: sin `@` responde el líder (si falta, aviso en el
+    composer); `@Nombre`/`@slug`/id envía a los mencionados con el mecanismo
+    real del Bot (`Message.room`, outbox, cola y permisos propios);
+    instrucciones compartidas inyectadas como prefijo de contexto en cada
+    turno participante; anti-bucle por atribución sin re-dispatch y
+    `MAX_ROOM_HOPS = 4`.
+  - Transcript único de sala con burbujas del usuario y tarjetas
+    `room-message` por Bot (avatar/nombre/color, streaming/estado vivo, Stop
+    por Bot, respuesta atribuida), vista de sala monocroma con estado vacío,
+    composer «Message room», sección **Rooms** en el sidebar (hover/teclado) y
+    editor modal para crear/editar/eliminar salas con confirmación.
+  - Tests core (modelo/validación/enrutado/anti-bucle/instrucciones) y GPUI
+    (APIs, enrutado sin/con `@`, respuestas atribuidas sin bucles, Stop,
+    hop fuera de rango, render de sala/mensajes de cada Bot, editor/sidebar y
+    borrado con confirmación).
 
 ## [0.6.0] - 2026-12-23
 

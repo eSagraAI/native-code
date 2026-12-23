@@ -1501,6 +1501,7 @@ mod tests {
             error: None,
             attachments: vec!["C:/secret/file".into()],
             delegation: None,
+            room: None,
         });
         files::save(
             root,

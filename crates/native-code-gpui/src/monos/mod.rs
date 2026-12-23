@@ -21,6 +21,7 @@ mod overview;
 mod panel_stack;
 mod panels;
 mod profile;
+mod rooms;
 mod scheduler;
 mod search;
 mod skills;
@@ -203,6 +204,15 @@ pub(crate) struct Monos {
     /// Seen-row boundaries captured for Bots whose chat was not loaded yet;
     /// applied once the conversation exists so the NEW divider survives.
     pending_unread: HashMap<String, usize>,
+    /// Room currently shown in the main pane, if any.
+    pub(crate) active_room: Option<String>,
+    /// Cached transcript rows of the active room.
+    room_rows: Option<(String, Vec<native_code_core::transcript::Row>)>,
+    room_composer: Entity<Input>,
+    room_scroll: gpui::ScrollHandle,
+    room_editor: Option<rooms::RoomEditor>,
+    room_delete: Option<String>,
+    room_error: Option<String>,
 }
 impl EventEmitter<Changed> for Monos {}
 impl EventEmitter<TabOpened> for Monos {}
@@ -475,6 +485,11 @@ impl Monos {
             .unwrap_or_default();
         let manager = cx.entity();
         let details = cx.new(|cx| overview::Overview::new(manager, cx));
+        let room_composer = cx.new(|cx| {
+            let mut input = Input::session_composer(cx);
+            input.set_placeholder("Message room — @name to direct a message", cx);
+            input
+        });
         let mut this = Self {
             #[cfg(all(target_os = "macos", not(test)))]
             status: None,
@@ -570,7 +585,21 @@ impl Monos {
             delegation_sync: HashSet::new(),
             dispatch_guard: HashSet::new(),
             pending_unread: HashMap::new(),
+            active_room: None,
+            room_rows: None,
+            room_composer: room_composer.clone(),
+            room_scroll: gpui::ScrollHandle::new(),
+            room_editor: None,
+            room_delete: None,
+            room_error: None,
         };
+        this.observations
+            .push(cx.subscribe(&room_composer, |_, _, _: &input::Changed, cx| cx.notify()));
+        this.observations.push(
+            cx.subscribe(&room_composer, |this, _, _: &input::Submitted, cx| {
+                this.submit_room_message(cx)
+            }),
+        );
         if let Some(rx) = rx {
             this._bridge_task = Some(cx.spawn(async move |this, cx| {
                 while let Ok(call) = rx.recv().await {
@@ -615,9 +644,18 @@ impl Monos {
             || self.roster.of_session(id).is_some()
             || self
                 .roster
+                .groups
+                .iter()
+                .any(|group| group.session_id == Some(id))
+            || self
+                .roster
                 .monos
                 .iter()
                 .any(|m| m.habit_sessions.contains(&id))
+    }
+    /// Whether the Monos surface owns the main pane: a Bot chat or a room.
+    pub(crate) fn showing_view(&self) -> bool {
+        self.active_room.is_some() || self.active.is_some()
     }
     pub(crate) fn hidden_session(&self, id: i64) -> bool {
         self.is_mono_session(id)
@@ -900,6 +938,7 @@ impl Monos {
             error: None,
             attachments: Vec::new(),
             delegation: None,
+            room: None,
         };
         self.enqueue_message(&target, message, cx);
         Ok(())
@@ -1194,7 +1233,12 @@ impl Monos {
                 let source = id.clone();
                 this.observations
                     .push(cx.observe(&view, move |this, _, cx| {
-                        if this.active.as_ref() == Some(&source) {
+                        let in_room = this.active_room.as_deref().is_some_and(|room| {
+                            this.roster
+                                .group(room)
+                                .is_some_and(|group| group.bot_ids.iter().any(|bot| bot == &source))
+                        });
+                        if this.active.as_ref() == Some(&source) || in_room {
                             cx.notify();
                         }
                         this.dispatch(&source, cx);
@@ -1324,6 +1368,7 @@ impl Monos {
             error: None,
             attachments,
             delegation: None,
+            room: None,
         };
         self.enqueue_message(id, message, cx);
     }
@@ -1436,8 +1481,19 @@ impl Monos {
             // (or the initiator's reply-arrival card).
             self.sync_delegation_cards(id, cx);
         }
+        if message
+            .room
+            .as_ref()
+            .is_some_and(|room| !native_code_core::mono::room::hop_allowed(room.hop))
+        {
+            self.reject_room_hop(id, &message, cx);
+            return;
+        }
         if view.update(cx, |v, cx| v.mono_dispatch(&message, cx)) && !busy {
             self.inflight.insert(id.into(), message.clone());
+            if message.room.is_some() {
+                self.mark_room_dispatched(id, &message, cx);
+            }
             if message.delegation.is_some() {
                 self.mark_delegation_dispatched(id, &message, cx);
                 self.sync_delegation_cards(id, cx);
@@ -1468,8 +1524,10 @@ impl Monos {
         }
         if finished {
             let mut had_inflight = false;
+            let mut room_turn = false;
             if let Some(mut sent) = self.inflight.remove(id) {
                 had_inflight = true;
+                room_turn = sent.room.is_some();
                 let (ok, status) = self.chats[id].read(cx).external_outcome(cx);
                 if !ok && !status.starts_with("Stopped") {
                     if let Some(mono) = self.roster.get_mut(id) {
@@ -1486,6 +1544,9 @@ impl Monos {
                 }
             }
             self.finish_delegation_turn(id, had_inflight, cx);
+            if room_turn || !had_inflight {
+                self.finish_room_turn(id, had_inflight, cx);
+            }
             self.sync_delegation_cards(id, cx);
             self.check_completions(cx);
             self.reload_files(id, cx);
@@ -1530,6 +1591,10 @@ impl Monos {
     /// state, restores `id`'s panel view, and drops the previous Mono's files
     /// and habits so nothing acts on them while `id`'s reload.
     pub(super) fn make_active(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.active_room = None;
+        self.room_editor = None;
+        self.room_delete = None;
+        self.room_error = None;
         let switched = self.active.as_deref() != Some(id);
         if switched {
             self.save_open_file(cx);
@@ -1562,7 +1627,10 @@ impl Monos {
         self.reload_files(id, cx);
     }
     pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_none()
+        if self.active_room.is_some() && self.settings.is_none() {
+            let focus = self.room_composer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        } else if self.settings.is_none()
             && let Some(chat) = self.chat()
         {
             window.focus(&chat.read(cx).input.focus_handle(cx), cx);
@@ -1575,6 +1643,11 @@ impl Monos {
         self.pause_changes(cx);
         self.hide_html(cx);
         self.remember_panel_view();
+        self.active_room = None;
+        self.room_rows = None;
+        self.room_editor = None;
+        self.room_delete = None;
+        self.room_error = None;
         if self.active.take().is_some() {
             self.details.update(cx, |details, cx| details.reset(cx));
             self.settings = None;
@@ -1865,6 +1938,9 @@ impl Monos {
             .when(!compact, |d| d.pb_2())
             .when(compact, |d| {
                 d.w_full().flex().flex_col().items_center().gap(px(6.))
+            })
+            .when(!compact, |d| {
+                d.child(self.rooms_section(&query, unread_only, cx))
             })
             .when(!compact && show_heading, |d| d.child(heading))
             .when(!has && filtering, |d| {
@@ -2304,6 +2380,8 @@ impl Monos {
         let show_uncategorized =
             !categories.is_empty() && (!uncategorized.is_empty() || !filtering);
         let mut column = div().px_2().pb_3();
+        // Rooms sit alongside Pinned and the categories, above the Bot list.
+        column = column.child(self.rooms_section(&query, unread_only, cx));
         if !has {
             if filtering {
                 column = column.child(
@@ -3236,9 +3314,17 @@ impl Monos {
 impl gpui::Render for Monos {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.hide_html(cx);
+        if let Some(room_id) = self.active_room.clone() {
+            if let Some(group) = self.roster.group(&room_id).cloned() {
+                return self.render_room(&group, window, cx);
+            }
+            self.active_room = None;
+        }
         let Some(mono) = self.current().cloned() else {
             return div().into_any_element();
         };
+        let room_editor = self.room_editor_overlay(cx);
+        let room_delete = self.room_delete_overlay(cx);
         self.ensure_changes_summary(&mono, cx);
         let bg = self
             .backgrounds
@@ -3263,6 +3349,14 @@ impl gpui::Render for Monos {
                         .is_some_and(|state| !state.busy)
                 {
                     this.template_import = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if event.keystroke.key == "escape" && this.room_editor.is_some() {
+                    this.room_editor = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if event.keystroke.key == "escape" && this.room_delete.is_some() {
+                    this.room_delete = None;
                     cx.stop_propagation();
                     cx.notify();
                 } else if event.keystroke.key == "escape"
@@ -3315,6 +3409,8 @@ impl gpui::Render for Monos {
             .children(self.options_surface(cx))
             .children(self.profile_surface(cx))
             .children(self.background_modal())
+            .children(room_editor)
+            .children(room_delete)
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
                 if let Some((_, start, over)) = &mut this.drag
                     && (event.position - *start).magnitude() > 5.
