@@ -166,6 +166,19 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             connector: None,
         };
     }
+    if let Some(step) = image_tool(&call.name) {
+        let (action, target) = image_activity(step, call.state.clone());
+        return ToolPresentation {
+            action: action.into(),
+            target: target.into(),
+            file_path: None,
+            start_line: None,
+            command: None,
+            description: None,
+            steps: Vec::new(),
+            connector: None,
+        };
+    }
     if app_tool(&call.name) {
         let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
         let (action, target) = app_activity(
@@ -309,6 +322,12 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             shown.target = target.into();
             return shown;
         }
+        if let Some(step) = shown.command.as_deref().and_then(image_cli_action) {
+            let (action, target) = image_activity(step, call.state.clone());
+            shown.action = action.into();
+            shown.target = target.into();
+            return shown;
+        }
         if let Some(intent) = shown.command.as_deref().and_then(shell_intent) {
             shown.action = intent.action.into();
             shown.target = if intent.action == "Find" {
@@ -408,6 +427,78 @@ pub fn visual_tool(name: &str) -> Option<VisualStep> {
         "artifact_publish" => Some(VisualStep::ArtifactPublish),
         "artifact_update" => Some(VisualStep::ArtifactUpdate),
         _ => None,
+    }
+}
+
+/// A step of Native Code's image generation tools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageStep {
+    Docs,
+    Generate,
+    Edit,
+}
+
+/// Recognizes Native Code's image tools however a provider names an MCP tool:
+/// `generate_image`, `native_code_image:generate_image`,
+/// `mcp__native_code_image__generate_image` or
+/// `native_code_image.generate_image`.
+pub fn image_tool(name: &str) -> Option<ImageStep> {
+    let (server, tool) = name
+        .rsplit_once("__")
+        .or_else(|| name.rsplit_once(':'))
+        .or_else(|| name.rsplit_once('.'))
+        .unwrap_or(("", name));
+    if !server.is_empty() && !server.contains("native_code_image") {
+        return None;
+    }
+    match tool {
+        "image_docs" => Some(ImageStep::Docs),
+        "generate_image" => Some(ImageStep::Generate),
+        "edit_image" => Some(ImageStep::Edit),
+        _ => None,
+    }
+}
+
+/// The image action of a CLI fallback call in a shell command:
+/// `native-code image generate --json …` or `.../native-code.exe image edit …`.
+pub fn image_cli_action(command: &str) -> Option<ImageStep> {
+    let parts: Vec<String> = shlex::split(command)
+        .unwrap_or_else(|| command.split_whitespace().map(str::to_owned).collect());
+    parts.windows(3).find_map(|window| {
+        let binary = window[0].trim_matches(|c| c == '\'' || c == '"');
+        let name = binary
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(binary)
+            .to_ascii_lowercase();
+        if !(name.starts_with("native-code") || name == "native-code.exe") || window[1] != "image" {
+            return None;
+        }
+        match window[2].trim_matches(|c| c == '\'' || c == '"') {
+            "generate" | "generate_image" => Some(ImageStep::Generate),
+            "edit" | "edit_image" => Some(ImageStep::Edit),
+            _ => None,
+        }
+    })
+}
+
+/// Caption for an image action: what it is doing, and its state-aware result.
+pub fn image_activity(step: ImageStep, state: ToolState) -> (&'static str, &'static str) {
+    let running = state == ToolState::Running;
+    match step {
+        ImageStep::Docs => (if running { "Planning" } else { "Planned" }, "an image"),
+        ImageStep::Generate => match state {
+            ToolState::Running => ("Generating", "an image"),
+            ToolState::Completed => ("Generated", "an image"),
+            ToolState::Failed => ("Image generation failed", ""),
+            ToolState::Cancelled => ("Image generation cancelled", ""),
+        },
+        ImageStep::Edit => match state {
+            ToolState::Running => ("Editing", "an image"),
+            ToolState::Completed => ("Edited", "an image"),
+            ToolState::Failed => ("Image edit failed", ""),
+            ToolState::Cancelled => ("Image edit cancelled", ""),
+        },
     }
 }
 
@@ -1158,5 +1249,58 @@ mod visual_tests {
             (shown.action.as_str(), shown.target.as_str()),
             ("Drew", "Stars per week")
         );
+    }
+
+    #[test]
+    fn image_tools_and_cli_fallback_read_as_image_steps_under_every_name() {
+        for name in [
+            "generate_image",
+            "native_code_image:generate_image",
+            "mcp__native_code_image__generate_image",
+            "native_code_image.generate_image",
+        ] {
+            assert_eq!(image_tool(name), Some(ImageStep::Generate), "{name}");
+        }
+        for name in [
+            "edit_image",
+            "mcp__native_code_image__edit_image",
+            "native_code_image:edit_image",
+        ] {
+            assert_eq!(image_tool(name), Some(ImageStep::Edit), "{name}");
+        }
+        assert_eq!(image_tool("image_docs"), Some(ImageStep::Docs));
+        assert_eq!(image_tool("other_server:generate_image"), None);
+        assert_eq!(image_tool("image_publish"), None);
+
+        let mut call = ToolCall::new("1", "mcp__native_code_image__generate_image");
+        call.input = r#"{"prompt":"a desk","size":"1024x1024"}"#.into();
+        call.state = ToolState::Running;
+        assert_eq!(call.image_step(), Some(ImageStep::Generate));
+        let shown = call.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Generating", "an image")
+        );
+        call.state = ToolState::Completed;
+        assert_eq!(call.presentation().action, "Generated");
+
+        call.name = "mcp__native_code_image__edit_image".into();
+        call.state = ToolState::Failed;
+        assert_eq!(call.presentation().action, "Image edit failed");
+
+        // CLI fallback inside a shell call keeps the same card presentation.
+        let mut shell = ToolCall::new("2", "Bash");
+        shell.input = serde_json::json!({
+            "command": "'C:/Program Files/Native Code/native-code.exe' image edit --artifact painted --prompt 'add a lamp'"
+        })
+        .to_string();
+        shell.state = ToolState::Running;
+        assert_eq!(shell.image_step(), Some(ImageStep::Edit));
+        let shown = shell.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Editing", "an image")
+        );
+        assert_eq!(image_cli_action("native-code image docs"), None);
     }
 }

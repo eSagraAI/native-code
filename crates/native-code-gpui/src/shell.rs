@@ -1021,6 +1021,11 @@ impl Shell {
         if let Err(error) = native_code_core::email::init_global(remote_dir.join("email")) {
             log::warn!("The email service is unavailable: {error}");
         }
+        // Image generation settings and `<data>/generated/` outputs; keys stay
+        // in the Vault and are resolved only while a tool runs.
+        if let Err(error) = native_code_core::image::init_global(remote_dir.clone()) {
+            log::warn!("Image generation is unavailable: {error}");
+        }
         // Incoming webhooks live beside the app data; their secrets are Vault
         // entries, so the Vault above must be initialized first.
         if !cx.is_test()

@@ -15,6 +15,7 @@ pub(crate) enum Section {
     Instructions,
     ComputerUse,
     Providers,
+    Images,
     Sandbox,
     Mcp,
     Skills,
@@ -44,6 +45,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Instructions,
             Section::ComputerUse,
             Section::Providers,
+            Section::Images,
             Section::Sandbox,
             Section::Mcp,
             Section::Skills,
@@ -63,7 +65,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 18] = [
+    pub(crate) const ALL: [Section; 19] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -73,6 +75,7 @@ impl Section {
         Section::Instructions,
         Section::ComputerUse,
         Section::Providers,
+        Section::Images,
         Section::Sandbox,
         Section::Mcp,
         Section::Skills,
@@ -94,6 +97,7 @@ impl Section {
             Section::Instructions => "instructions",
             Section::ComputerUse => "computer-use",
             Section::Providers => "providers",
+            Section::Images => "images",
             Section::Sandbox => "sandbox",
             Section::Mcp => "mcp",
             Section::Skills => "skills",
@@ -116,6 +120,7 @@ impl Section {
             Section::Instructions => "Agent instructions",
             Section::ComputerUse => "Computer Use",
             Section::Providers => "Providers",
+            Section::Images => "Images",
             Section::Sandbox => "Sandbox Providers",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
@@ -138,6 +143,7 @@ impl Section {
             Section::Instructions => "Global and project instructions injected into every harness.",
             Section::ComputerUse => "Computer Use, browser and global capability switches.",
             Section::Providers => "Accounts, CLIs and default models.",
+            Section::Images => "Image generation providers, models, Vault key and limits.",
             Section::Sandbox => "Cloud sandboxes and provider keys.",
             Section::Mcp => "MCP servers and connections.",
             Section::Skills => "File skills from project, personal and harness folders.",
@@ -172,6 +178,9 @@ impl Section {
             Section::Providers => {
                 "account sign in login model harness claude codex gemini cli default hooks"
             }
+            Section::Images => {
+                "image images generate edit picture art openai images openrouter gemini dalle gpt-image vault api key model limit per-turn limit per-call limit"
+            }
             Section::Sandbox => {
                 "sandbox sandboxes instabox cloud machine api key connect validate exec files"
             }
@@ -205,6 +214,7 @@ impl Section {
             Section::Instructions => "file-text",
             Section::ComputerUse => "cursor-magic",
             Section::Providers => "bot",
+            Section::Images => "image-add",
             Section::Sandbox => "cloud-upload",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
@@ -781,5 +791,20 @@ mod tests {
                 .iter()
                 .any(|r| r.section == Section::Archive && r.setting.is_none())
         );
+    }
+
+    #[test]
+    fn images_section_is_searchable_by_provider_key_and_limits() {
+        for query in ["image", "openai images", "vault key", "per-turn limit"] {
+            assert!(
+                search(query, "Wayland")
+                    .iter()
+                    .any(|result| result.section == Section::Images),
+                "{query} should reach Settings -> Images"
+            );
+        }
+        assert_eq!(Section::Images.id(), "images");
+        assert_eq!(Section::Images.label(), "Images");
+        assert!(Section::ALL.contains(&Section::Images));
     }
 }

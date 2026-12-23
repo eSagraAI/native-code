@@ -145,6 +145,50 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     (APIs, enrutado sin/con `@`, respuestas atribuidas sin bucles, Stop,
     hop fuera de rango, render de sala/mensajes de cada Bot, editor/sidebar y
     borrado con confirmación).
+- **Generación y edición de imágenes para agentes y Bots (P1-6)
+  (2026-12-23)** (`crates/native-code-core/src/image/{mod,config,providers,service,tools,tool_spec,tests}.rs`,
+  `image_bridge.rs`, `tool.{rs,presentation.rs}`, `provider.rs`,
+  `provider/{acp,perf_probes}.rs`, `crates/native-code-gpui/src/{runtime.rs,cli.rs,shell.rs}`,
+  `settings/{model.rs,mod.rs,pages/{mod.rs,images.rs}}`,
+  `transcript/{tools.rs,tools/image.rs,activity_panel.rs,transcript.rs}`,
+  `docs/{IMAGES,ARCHITECTURE,VERIFICATION}.md`):
+  - **Tools nativas** `generate_image` e `edit_image` (más `image_docs`) en un
+    motor de imágenes nuevo: parámetros `prompt`, `size` (`1024x1024`,
+    `1536x1024`, `1024x1536`, `auto`…), `n` (1–4, acotado por
+    `max_per_call`) y fuentes de edición `image` (ruta local, `file://`, id
+    generado `img-…` o `generated:<id>`) o `artifact` (artifact nativo de tipo
+    `image`). Devuelve referencias compactas con `id`, `path`, `url` local,
+    MIME, dimensiones, proveedor, modelo y tamaño.
+  - **Proveedores HTTP mínimos configurables**: OpenAI Images
+    (`/images/generations` y `/images/edits` multipart), OpenRouter
+    (`/chat/completions` con `modalities: ["image","text"]`) y Google Gemini
+    (`generateContent` con `responseModalities`), con timeouts (15 s conexión,
+    120 s por petición), respuestas acotadas, límites de 20 MiB / 8192 px /
+    40 MP, redacción de la clave en errores y mensajes accionables. La API key
+    se referencia como `vault:<entrada>` y se resuelve desde el Vault cifrado;
+    las claves literales se rechazan.
+  - **Settings → Images**: nueva sección monocroma con habilitación (apagada
+    por defecto y sin tools si no hay proveedor), proveedor, modelo por
+    defecto, referencia de Vault, base URL opcional y límites `1–10` imágenes
+    por turno y `1–4` por llamada, con guardado atómico en
+    `<datos>/images.json`.
+  - **Almacenamiento y tarjeta en el chat**: normalización a PNG/JPEG/WebP y
+    guardado estable por hash de contenido en `<datos>/generated/`. Hilos y
+    Bots muestran una tarjeta premium con estados loading/error/cancelled/ok,
+    chips de proveedor/modelo/tamaño, imagen renderizada, botones **Open** (visor
+    de imágenes nativo) y **Download** (diálogo nativo), fuera del plegado de
+    trabajo y del panel de actividad del Bot; el contador por turno vive en el
+    bridge y devuelve errores accionables al agotarse.
+  - **Bridge, CLI y proveedores**: MCP `native_code_image` (`image-mcp`) y
+    `native-code image docs|generate|edit` con capability efímera por turno;
+    inyección en Claude, Codex, ACP, pista CLI para Pi/omp/OpenCode/Grok/fx y
+    reconocimiento del CLI de respaldo en la presentación de tools y tarjetas.
+  - **Tests y documentación**: tests core contra servidor HTTP local
+    (configuración, los tres proveedores, multipart, límites, errores
+    redactados, almacenamiento y artifacts), tests del bridge MCP/CLI, tests
+    GPUI del formulario de Settings y de la tarjeta en hilos y Bots; guía nueva
+    [`docs/IMAGES.md`](docs/IMAGES.md) y actualizaciones de
+    `docs/ARCHITECTURE.md` y `docs/VERIFICATION.md`.
 
 ## [0.6.0] - 2026-12-23
 

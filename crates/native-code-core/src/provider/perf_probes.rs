@@ -20,6 +20,7 @@ fn realistic_request(cwd: &Path) -> Request {
         ("SANDBOX", 41004),
         ("VAULT", 41005),
         ("EMAIL", 41006),
+        ("IMAGE", 41007),
     ] {
         environment.insert(
             format!("NATIVE_CODE_{prefix}_ENDPOINT"),
@@ -161,6 +162,12 @@ fn probe_prompt_path_cpu() {
                 crate::email_bridge::instructions(env, true),
                 crate::email_bridge::mcp_server(env),
                 crate::email_bridge::CLAUDE_ALLOWED_TOOLS,
+            ),
+            (
+                "native_code_image",
+                crate::image_bridge::instructions(env, true),
+                crate::image_bridge::mcp_server(env),
+                crate::image_bridge::CLAUDE_ALLOWED_TOOLS,
             ),
             (
                 "native_code_connectors",

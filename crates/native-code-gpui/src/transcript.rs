@@ -47,7 +47,7 @@ use gpui::{
     ListState, Pixels, Role, SharedString, StyleRefinement, Window, canvas, div, list, prelude::*,
     px, rgb, size,
 };
-use native_code_core::tool::{ToolCall, ToolState, tasks::Panel};
+use native_code_core::tool::{ImageStep, ToolCall, ToolState, tasks::Panel};
 use native_code_core::transcript::Row;
 use native_code_core::user_links::{UserMessageLink, parse_user_message_link};
 use std::{
@@ -711,6 +711,7 @@ pub(crate) struct TranscriptView {
     visual_state: HashMap<String, Vec<(String, serde_json::Value)>>,
     store: Option<crate::runtime::Database>,
     artifact_cards: HashMap<usize, artifact_rows::CachedArtifact>,
+    image_cards: HashMap<usize, Entity<tools::image::GeneratedImageCard>>,
     /// Visual ids the answers place in their prose.
     placed: HashSet<String>,
     /// Placed visuals by id: their message's start and document.
@@ -2946,6 +2947,7 @@ impl TranscriptView {
             visual_state: HashMap::new(),
             store: None,
             artifact_cards: HashMap::new(),
+            image_cards: HashMap::new(),
             placed: HashSet::new(),
             published: HashMap::new(),
             history_position: None,
@@ -3516,6 +3518,15 @@ impl TranscriptView {
                 .get(start)
                 .is_some_and(|row| row.role == native_code_core::artifacts::ROLE)
         });
+        self.image_cards.retain(|&start, _| {
+            self.source.get(start).is_some_and(|row| {
+                row.role == "tool"
+                    && serde_json::from_str::<ToolCall>(&row.text)
+                        .ok()
+                        .and_then(|call| call.image_step())
+                        .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit))
+            })
+        });
         if start == 0 {
             self.placed.clear();
         }
@@ -3940,8 +3951,14 @@ impl TranscriptView {
                 git_card = self.git_card(turn, turn_end, final_answer);
                 git_live_shown = false;
             }
+            let image_card_tool = role == "tool"
+                && serde_json::from_str::<ToolCall>(&text)
+                    .ok()
+                    .and_then(|call| call.image_step())
+                    .is_some_and(|step| matches!(step, ImageStep::Generate | ImageStep::Edit));
             let folded = self.fold_work
                 && !is_prompt
+                && !image_card_tool
                 && role != native_code_core::artifacts::ROLE
                 && !activity.pinned.contains(&at)
                 && has_work
@@ -4083,7 +4100,7 @@ impl TranscriptView {
             }
             let reaction =
                 self.mono && role == "assistant" && text.trim().starts_with("<reaction>");
-            if git_hidden {
+            if git_hidden && !image_card_tool {
                 if role == "tool" {
                     self.seen_steps.insert(at);
                 }
@@ -4218,6 +4235,7 @@ impl TranscriptView {
                     }
                 }
             } else if self.mono
+                && !image_card_tool
                 && (matches!(role.as_str(), "tool" | "reasoning")
                     || (role == "assistant" && self.mono_prose_hidden(at)))
             {
@@ -4226,7 +4244,7 @@ impl TranscriptView {
                 if role == "tool" {
                     self.seen_steps.insert(at);
                 }
-            } else if folded || activity.hidden.contains(&at) || !phase_open {
+            } else if (folded || activity.hidden.contains(&at) || !phase_open) && !image_card_tool {
                 if role == "tool" {
                     self.seen_steps.insert(at);
                 }
@@ -4238,7 +4256,11 @@ impl TranscriptView {
                     key: (0, 0),
                     body: Body::Tool {
                         call: Box::new(tool),
-                        group: phase.filter(|_| grouped).map(|group| group.start),
+                        group: if image_card_tool {
+                            None
+                        } else {
+                            phase.filter(|_| grouped).map(|group| group.start)
+                        },
                         tail: phase.is_none_or(|group| group.last == at),
                         live: active,
                     },
@@ -5891,7 +5913,12 @@ impl TranscriptView {
                 // a second step joins it. It keeps spinning after it settles,
                 // until whatever comes next arrives, so the hand-off to the
                 // group header never drops the loader.
+                let image_card = matches!(
+                    call.image_step(),
+                    Some(ImageStep::Generate | ImageStep::Edit)
+                );
                 let tiled = group.is_none()
+                    && !image_card
                     && !call.is_milestone()
                     && call.panel().is_none()
                     && call.connector().is_none();

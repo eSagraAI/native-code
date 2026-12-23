@@ -5,7 +5,8 @@ mod presentation;
 pub mod tasks;
 pub use connectors::ConnectorPresentation;
 pub use presentation::{
-    app_activity, app_cli_action, app_tool, visual_tool, CommandStep, ToolPresentation, VisualStep,
+    app_activity, app_cli_action, app_tool, image_activity, image_cli_action, image_tool,
+    visual_tool, CommandStep, ImageStep, ToolPresentation, VisualStep,
 };
 
 /// The app's own step while a conversation carries over from another model.
@@ -74,6 +75,14 @@ impl ToolCall {
     pub fn visual_step(&self) -> Option<VisualStep> {
         visual_tool(&self.name)
     }
+    /// One of Native Code's image tools, directly or through the CLI fallback
+    /// from a shell call (`native-code image generate|edit …`).
+    pub fn image_step(&self) -> Option<ImageStep> {
+        if let Some(step) = image_tool(&self.name) {
+            return Some(step);
+        }
+        image_cli_action(&command_from_input(&self.input)?)
+    }
     pub fn summary(&self) -> (String, String) {
         match self.panel() {
             Some(tasks::Panel::Tasks(list)) => return ("Tasks".into(), list.progress()),
@@ -83,6 +92,30 @@ impl ToolCall {
         let shown = self.presentation();
         (shown.action, shown.target)
     }
+}
+
+fn command_from_input(input: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(input).ok()?;
+    let raw = value
+        .get("rawInput")
+        .filter(|raw| raw.is_object())
+        .unwrap_or(&value);
+    for source in [Some(raw), value.get("__desktop")] {
+        let Some(source) = source else { continue };
+        for key in ["command", "cmd", "script"] {
+            match source.get(key) {
+                Some(serde_json::Value::String(command)) => return Some(command.clone()),
+                Some(serde_json::Value::Array(parts)) => {
+                    let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_str()).collect();
+                    if !parts.is_empty() {
+                        return Some(parts.join(" "));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 impl ToolCall {
