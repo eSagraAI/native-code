@@ -218,11 +218,11 @@ impl Conversation {
                         .child(
                             crate::settings::widgets::secondary_button(
                                 "remote-reader-build",
-                                "Build approved plan",
+                                "Build",
                                 false,
                                 !build,
                             )
-                            .child("Build")
+                            .aria_label("Build approved plan")
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     if build {

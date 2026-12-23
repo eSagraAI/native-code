@@ -9,7 +9,7 @@
 use crate::{
     settings::{
         Section, SettingsEvent, SettingsView,
-        widgets::{note, secondary_button, status_badge},
+        widgets::{note, secondary_button, secondary_button_with_leading, status_badge},
     },
     theme::*,
 };
@@ -527,7 +527,6 @@ impl SettingsView {
                         false,
                         busy.is_some() || !supported,
                     )
-                    .child(engine_label.clone())
                     .debug_selector(|| "settings-computer-install".into())
                     .on_click(cx.listener(|this, _, _, cx| this.install_computer_driver(cx)))
                     .into_any_element(),
@@ -615,10 +614,14 @@ impl SettingsView {
                 "Connector tools",
                 Some("Connected apps for agents. Apps and the Composio key live in Marketplace.".into()),
                 vec![
-                    secondary_button("open-marketplace", "Open Marketplace", false, false)
-                        .debug_selector(|| "settings-open-marketplace".into())
-                        .child(icon("marketplace", 13.).text_color(content(0.6)))
-                        .child("Open Marketplace")
+                    secondary_button_with_leading(
+                        "open-marketplace",
+                        "Open Marketplace",
+                        icon("marketplace", 13.).text_color(content(0.6)),
+                        false,
+                        false,
+                    )
+                    .debug_selector(|| "settings-open-marketplace".into())
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(SettingsEvent::OpenMarketplace)
                         }))
@@ -795,7 +798,6 @@ impl SettingsView {
                                 false,
                                 busy.is_some(),
                             )
-                            .child("Refresh diagnostics")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_computer(cx)))
                             .into_any_element(),
                             secondary_button(
@@ -804,7 +806,6 @@ impl SettingsView {
                                 false,
                                 restart_disabled,
                             )
-                            .child("Restart engine")
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.restart_computer_driver(cx)),
                             )
@@ -815,7 +816,6 @@ impl SettingsView {
                                 false,
                                 preview_disabled,
                             )
-                            .child("Test live preview (8 s)")
                             .debug_selector(|| "settings-computer-test-preview".into())
                             .on_click(cx.listener(|this, _, _, cx| this.test_computer_preview(cx)))
                             .into_any_element(),
@@ -834,11 +834,9 @@ impl SettingsView {
                                 false,
                                 false,
                             )
-                            .child("Copy install command")
                             .on_click(cx.listener(|this, _, _, cx| this.copy_install_command(cx)))
                             .into_any_element(),
                             secondary_button("computer-docs", "Open Cua Driver docs", false, false)
-                                .child("Open Cua Driver docs")
                                 .on_click(|_, _, cx| {
                                     cx.open_url(native_code_core::computer::DOCS_URL)
                                 })

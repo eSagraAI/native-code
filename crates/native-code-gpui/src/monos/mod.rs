@@ -1615,7 +1615,6 @@ impl Monos {
                             false,
                             false,
                         )
-                        .child("Try again")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.error = None;
                             this.ensure_chat(&id, cx);

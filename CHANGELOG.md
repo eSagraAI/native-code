@@ -9,6 +9,32 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Settings → MCP: rediseño premium, agrupado de CLIs y feedback transitorio
+  (2026-12-23)** (`crates/native-code-gpui/src/settings/pages/mcp.rs`,
+  `settings/widgets.rs`, `settings/mod.rs`, `settings/layout_tests.rs`,
+  `popover.rs`):
+  - Cabecera limpia (título, subtítulo corto, `Add server` primario, refrescar
+    como icono con tooltip y toggle global `MCP tools` compacto), sin párrafos
+    redundantes ni banner verde permanente. Avisos transitorios inline
+    (`Role::Status`/`Role::Alert`, autodesaparición) y errores accesibles.
+  - Registro en filas limpias: nombre semibold, badge sutil `Enabled`/`Disabled`
+    con punto (clicable para activar/desactivar el servidor), badge `Native
+    Code`, meta truncada con tooltip, salud clicable (`OK · n tools · ms` /
+    `Not tested` / `Failed` con detalle en tooltip) y acciones compactas: `Test`,
+    `Edit` y menú `…` con `Remove` (popover accesible con teclado y foco).
+  - «Discovered in CLIs» colapsable por defecto con contador en el título y
+    agrupada por nombre de servidor: una fila por nombre con chips de
+    proveedores (`Claude`, `Codex`, `OpenCode`…), scopes (`user`/`local`…),
+    `Name collision` solo si aplica, un `Import` por fila e `Import all` al
+    expandir. Estados vacíos con CTA real (`Add server` / `Refresh`).
+  - Foco inicial en el campo Nombre y retorno al disparador al cerrar el
+    formulario; focus ring, `aria_label`, `aria_expanded`, `tab_index` y
+    `Menu`/`MenuItem` en todos los controles; el popover respeta
+    `reduce_motion`.
+  - Tests GPUI de botones/label, cabecera, salud, menú `…`, descubrimiento
+    colapsado/agrupado (sin duplicar `xkit`), estados vacíos con CTA y tests
+    unitarios de agrupado y badge de fallo.
+
 - **Capa de control propia de Native Code para MCP, skills e instrucciones
   (2026-12-23)** (`crates/native-code-core/src/{mcp_registry,control}.rs`,
   `mcp.rs`, `agent.rs`, `provider.rs`, `provider/{acp,pi,opencode}.rs`,
@@ -79,6 +105,37 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   - Settings → Computer Use queda con el toggle global de Computer Use,
     controles globales restantes y **Advanced** colapsado (driver global,
     doctor, instalación/actualización, preview y procedencia).
+
+### Corregido
+
+- **Los botones de Settings siempre pintan su etiqueta visible (2026-12-23)**
+  (`crates/native-code-gpui/src/settings/widgets.rs`,
+  `settings/{layout_tests,management,notification_preferences}.rs`,
+  `settings/pages/*.rs`, `accounts/ui.rs`, `marketplace/mod.rs`,
+  `monos/{floating,mod,profile,skills}.rs`,
+  `shell/{remote_projects,thread_popup}.rs`,
+  `conversation/{accounts,remote,remote_plans}.rs`,
+  `transcript/remote_plans.rs`, `usage_footer.rs`,
+  `usage_footer/resets.rs`, `popover.rs`):
+  - `button_base` construye el `Stateful<Div>` con `role Button` +
+    `aria_label` y añade siempre el hijo de texto del label; se añadieron
+    helpers explícitos para icono delante (`secondary_button_with_leading`,
+    `primary_button_with_leading`) y botón solo-icono con nombre accesible
+    (`secondary_icon_button`). Se auditaron todas las llamadas a
+    `secondary_button`/`primary_button` del crate: eliminados los `.child`
+    de texto duplicado, los textos dinámicos (`Connecting…`, `Trust host and
+    continue`, `Update Host`, `Waiting for browser…`, etc.) se pasan como
+    label, los iconos que precedían al texto pasan al helper leading y los
+    botones solo-icono conservan su `aria_label`; las etiquetas accesibles
+    descriptivas distintas del texto visible se mantienen con `.aria_label()`.
+  - Corrige los botones vacíos de Settings → MCP y los de Vault/Webhooks y
+    otras páginas que no añadían `.child(label)`.
+  - Test GPUI `buttons_paint_their_visible_label_in_the_rendered_tree` que
+    verifica que el label de `secondary_button("x","Refresh",false,false)` (y
+    primarios/leading) se dibuja en el árbol renderizado con tamaño no nulo, y
+    que un botón solo-icono no pinta el texto de su aria label.
+  - `MenuAction` admite `debug_selector` opcional para conservar selectores de
+    acciones dentro de menús (`settings-mcp-remove-<name>`).
 
 ## [0.5.0] - 2026-12-23
 

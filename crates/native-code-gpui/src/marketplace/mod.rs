@@ -6,7 +6,10 @@ use crate::input::Input;
 use crate::popover::{Align, Anchor, AnchorSlot, Side, popover};
 use crate::pulse::{self, Rate};
 use crate::settings::Section;
-use crate::settings::widgets::{note, primary_button, secondary_button, status_badge};
+use crate::settings::widgets::{
+    note, primary_button, primary_button_with_leading, secondary_button,
+    secondary_button_with_leading, status_badge,
+};
 use crate::theme::*;
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -1036,8 +1039,7 @@ impl Marketplace {
 
     fn connectors_snapshot_error(&self, error: &str, cx: &mut Context<Self>) -> AnyElement {
         let retry = secondary_button("connectors-retry", "Try again", false, false)
-            .debug_selector(|| "marketplace-connectors-retry".into())
-            .child("Try again");
+            .debug_selector(|| "marketplace-connectors-retry".into());
         let retry = activate_on_key(retry, cx, |this, cx| this.refresh_connectors(cx));
         div()
             .id("connectors-snapshot-error")
@@ -1094,11 +1096,15 @@ impl Marketplace {
                         .child(format!("OAuth link: {url}")),
                 )
                 .child(
-                    secondary_button("connectors-open-oauth", "Open in browser", false, false)
-                        .debug_selector(|| "marketplace-connectors-open-oauth".into())
-                        .child(icon("external-link", 13.))
-                        .child("Open in browser")
-                        .on_click(move |_, _, cx| cx.open_url(&open_url)),
+                    secondary_button_with_leading(
+                        "connectors-open-oauth",
+                        "Open in browser",
+                        icon("external-link", 13.),
+                        false,
+                        false,
+                    )
+                    .debug_selector(|| "marketplace-connectors-open-oauth".into())
+                    .on_click(move |_, _, cx| cx.open_url(&open_url)),
                 )
                 .into_any_element(),
         )
@@ -1138,8 +1144,7 @@ impl Marketplace {
         let save = primary_button("connectors-composio-save", "Save key", busy)
             .debug_selector(|| "marketplace-connectors-save".into())
             .border_1()
-            .border_color(content(0.0))
-            .child("Save key");
+            .border_color(content(0.0));
         let save = if busy {
             save
         } else {
@@ -1147,8 +1152,7 @@ impl Marketplace {
                 .focus(|s| s.bg(content(0.8)).border_color(accent_color()))
         };
         let test = secondary_button("connectors-composio-test", "Test", false, busy)
-            .debug_selector(|| "marketplace-connectors-test".into())
-            .child("Test");
+            .debug_selector(|| "marketplace-connectors-test".into());
         let test = if busy {
             test.opacity(0.4)
         } else {
@@ -1161,7 +1165,6 @@ impl Marketplace {
             busy || !key_saved,
         )
         .debug_selector(|| "marketplace-connectors-forget".into())
-        .child("Forget key")
         .tooltip(tooltip("Remove the saved key from the Vault"));
         let forget = if busy || !key_saved {
             forget
@@ -1266,8 +1269,7 @@ impl Marketplace {
                 );
             if vault_issue {
                 let open = secondary_button("connectors-open-vault", "Open Vault", false, busy)
-                    .debug_selector(|| "marketplace-connectors-open-vault".into())
-                    .child("Open Vault");
+                    .debug_selector(|| "marketplace-connectors-open-vault".into());
                 let open = if busy {
                     open.opacity(0.4)
                 } else {
@@ -1331,10 +1333,14 @@ impl Marketplace {
         if direct.google_gcloud {
             google_detail.push_str(" gcloud CLI detected.");
         }
-        let refresh = secondary_button("connectors-redetect", "Re-detect", false, busy)
-            .debug_selector(|| "marketplace-connectors-redetect".into())
-            .child(icon("refresh-cw", 14.))
-            .child("Re-detect");
+        let refresh = secondary_button_with_leading(
+            "connectors-redetect",
+            "Re-detect",
+            icon("refresh-cw", 14.),
+            false,
+            busy,
+        )
+        .debug_selector(|| "marketplace-connectors-redetect".into());
         let refresh = if busy {
             refresh.opacity(0.4)
         } else {
@@ -1861,13 +1867,26 @@ impl Marketplace {
                 .into_any_element()
         } else {
             let connect_label = if busy_here {
-                format!("Connecting {}", app.name)
+                "Connecting…"
             } else {
-                format!("Connect {}", app.name)
+                "Connect"
             };
-            let connect = primary_button(
+            let connect_leading = if busy_here {
+                spinner_icon(
+                    SharedString::from(format!("connectors-connect-spin-{}", app.id)),
+                    primary_ink(),
+                    12.,
+                )
+                .into_any_element()
+            } else {
+                icon("plus", 12.)
+                    .text_color(primary_ink())
+                    .into_any_element()
+            };
+            let connect = primary_button_with_leading(
                 SharedString::from(format!("connectors-connect-{}", app.id)),
                 connect_label,
+                connect_leading,
                 busy,
             )
             .rounded_full()
@@ -1879,18 +1898,6 @@ impl Marketplace {
             .debug_selector({
                 let selector = format!("marketplace-connectors-connect-{}", app.id);
                 move || selector.clone()
-            })
-            .when(busy_here, |d| {
-                d.child(spinner_icon(
-                    SharedString::from(format!("connectors-connect-spin-{}", app.id)),
-                    primary_ink(),
-                    12.,
-                ))
-                .child("Connecting…")
-            })
-            .when(!busy_here, |d| {
-                d.child(icon("plus", 12.).text_color(primary_ink()))
-                    .child("Connect")
             });
             let connect = if busy {
                 connect
@@ -2177,8 +2184,7 @@ impl Marketplace {
                     false,
                     false,
                 )
-                .debug_selector(|| "marketplace-connectors-clear-filters-inline".into())
-                .child("Clear filters");
+                .debug_selector(|| "marketplace-connectors-clear-filters-inline".into());
                 let clear_inline = activate_on_key(clear_inline, cx, |this, cx| {
                     this.connectors_clear_filters(cx)
                 });

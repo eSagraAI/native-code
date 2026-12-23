@@ -108,14 +108,53 @@ pub(crate) fn status_badge(label: impl Into<SharedString>, tint: Hsla, filled: b
         .into_any_element()
 }
 
-/// SecondaryButton.tsx.
+/// SecondaryButton.tsx. The label is always painted by `button_base`, so a
+/// caller can never forget the visible text; dynamic labels belong in `label`
+/// (override `aria_label` after the call when the accessible name differs).
 pub(crate) fn secondary_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     danger: bool,
     disabled: bool,
 ) -> Stateful<Div> {
-    button_base(id, label).map(|d| {
+    secondary_style(button_base(id, label, None), danger, disabled)
+}
+
+/// Secondary button with a leading icon before its visible label.
+pub(crate) fn secondary_button_with_leading(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    leading: impl IntoElement,
+    danger: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    secondary_style(
+        button_base(id, label, Some(leading.into_any_element())),
+        danger,
+        disabled,
+    )
+}
+
+/// Secondary button whose only visible content is an icon; `label` is its
+/// accessible name and tooltip text.
+pub(crate) fn secondary_icon_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    path: &'static str,
+    icon_side: f32,
+    danger: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    secondary_style(
+        button_shell(id, label).child(icon(path, icon_side)),
+        danger,
+        disabled,
+    )
+}
+
+fn secondary_style(d: Stateful<Div>, danger: bool, disabled: bool) -> Stateful<Div> {
+    d.map(|d| {
         if disabled {
             d.opacity(0.4).text_color(if danger {
                 rgb(RED).into()
@@ -138,12 +177,11 @@ pub(crate) fn secondary_button(
     })
 }
 
-fn button_base(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    let label = label.into();
+fn button_shell(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(label)
         .flex()
         .flex_shrink_0()
         .items_center()
@@ -156,6 +194,25 @@ fn button_base(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stat
         .text_size(px(12.))
         .line_height(px(16.))
         .whitespace_nowrap()
+}
+
+fn button_base(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    leading: Option<AnyElement>,
+) -> Stateful<Div> {
+    let label = label.into();
+    let base = button_shell(id, label.clone());
+    let base = match leading {
+        Some(leading) => base.child(leading),
+        None => base,
+    };
+    let debug_label = label.clone();
+    base.child(
+        div()
+            .debug_selector(move || format!("settings-button-label-{debug_label}"))
+            .child(label),
+    )
 }
 
 /// Borderless, square icon actions used by SkillsPage and MonoRow.
@@ -201,10 +258,26 @@ pub(crate) fn primary_button(
     label: impl Into<SharedString>,
     disabled: bool,
 ) -> Stateful<Div> {
+    primary_style(button_base(id, label, None), disabled)
+}
+
+/// Primary button with a leading icon before its visible label.
+pub(crate) fn primary_button_with_leading(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    leading: impl IntoElement,
+    disabled: bool,
+) -> Stateful<Div> {
+    primary_style(
+        button_base(id, label, Some(leading.into_any_element())),
+        disabled,
+    )
+}
+
+fn primary_style(base: Stateful<Div>, disabled: bool) -> Stateful<Div> {
     let mut ink = shell_fill();
     ink.a = 1.;
-    button_base(id, label)
-        .border_0()
+    base.border_0()
         .bg(content(1.))
         .text_color(ink)
         .font_weight(gpui::FontWeight::MEDIUM)
@@ -300,12 +373,14 @@ impl SettingsView {
     pub(super) fn disclosure(
         &self,
         id: &'static str,
-        title: &'static str,
+        title: impl Into<SharedString>,
         summary: Option<AnyElement>,
         children: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.disclosure_open(id);
+        let title = title.into();
+        let aria_title = title.clone();
         let header = div()
             .id(SharedString::from(format!("disclosure-{id}")))
             .debug_selector({
@@ -313,8 +388,10 @@ impl SettingsView {
                 move || selector.clone()
             })
             .role(Role::Button)
-            .aria_label(title)
+            .aria_label(aria_title)
             .aria_expanded(open)
+            .tab_index(0)
+            .focus(crate::primitives::focus_ring)
             .flex()
             .items_center()
             .gap_2()
@@ -1027,12 +1104,16 @@ impl SettingsView {
         label: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        secondary_button(id, label, false, self.discovery_loading)
-            .child(icon("refresh-cw", 14.))
-            .child(label)
-            .when(!self.discovery_loading, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-            })
-            .into_any_element()
+        secondary_button_with_leading(
+            id,
+            label,
+            icon("refresh-cw", 14.),
+            false,
+            self.discovery_loading,
+        )
+        .when(!self.discovery_loading, |d| {
+            d.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+        })
+        .into_any_element()
     }
 }

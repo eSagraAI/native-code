@@ -4,7 +4,9 @@
 //! All network work runs on the background executor; the page keeps a snapshot
 //! of the provider views and their sandboxes and never holds an API key beyond
 //! the input the user is typing.
-use super::super::widgets::{note, primary_button, secondary_button, status_badge};
+use super::super::widgets::{
+    note, primary_button, secondary_button, secondary_button_with_leading, status_badge,
+};
 use super::super::{Section, SettingsView};
 use crate::theme::*;
 use gpui::{
@@ -256,7 +258,6 @@ impl SettingsView {
                     false,
                     busy,
                 )
-                .child("Edit")
                 .when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.sandbox.open = if this.sandbox.open == Some(provider) {
@@ -276,7 +277,6 @@ impl SettingsView {
                     false,
                     busy,
                 )
-                .child("Validate")
                 .when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.validate_sandbox(provider, cx);
@@ -291,7 +291,6 @@ impl SettingsView {
                     true,
                     busy,
                 )
-                .child("Disconnect")
                 .when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.disconnect_sandbox(provider, cx);
@@ -306,7 +305,6 @@ impl SettingsView {
                     "Connect",
                     busy,
                 )
-                .child("Connect")
                 .when(!busy, |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.connect_sandbox(provider, cx);
@@ -619,7 +617,6 @@ impl SettingsView {
                     false,
                     false,
                 )
-                .child("Copy URL")
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
                 })
@@ -705,7 +702,6 @@ impl SettingsView {
         action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         secondary_button(SharedString::from(id), label, danger, disabled)
-            .child(label)
             .when(!disabled, |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
             })
@@ -765,14 +761,13 @@ impl SettingsView {
             )
             .into_any_element();
         let docs: SharedString = view.docs_url.clone().into();
-        let docs_button = secondary_button(
+        let docs_button = secondary_button_with_leading(
             SharedString::from(format!("sandbox-docs-{}", provider.id())),
             "Docs",
+            icon("external-link", 12.),
             false,
             false,
         )
-        .child(icon("external-link", 12.))
-        .child("Docs")
         .on_click(move |_, _, cx| cx.open_url(docs.as_ref()))
         .into_any_element();
         let mut action = vec![docs_button];
@@ -827,7 +822,6 @@ impl SettingsView {
                 "New sandbox",
                 self.sandbox.busy.is_some(),
             )
-            .child("New sandbox")
             .when(self.sandbox.busy.is_none(), |d| {
                 d.on_click(cx.listener(move |this, _, _, cx| {
                     this.sandbox_operation(provider, String::new(), "create", cx);
@@ -839,7 +833,6 @@ impl SettingsView {
                 false,
                 self.sandbox.loading,
             )
-            .child("Refresh")
             .when(!self.sandbox.loading, |d| {
                 d.on_click(cx.listener(|this, _, _, cx| this.refresh_sandbox_list(cx)))
             });

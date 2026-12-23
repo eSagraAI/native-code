@@ -1,7 +1,7 @@
 use crate::{
     settings::{
         ModelChoice, SettingsView,
-        widgets::{accent, note, secondary_button, status_badge},
+        widgets::{accent, note, secondary_button, secondary_icon_button, status_badge},
     },
     theme::*,
 };
@@ -196,9 +196,11 @@ impl SettingsView {
                         .entry(kind)
                         .or_default()
                         .clone();
-                    secondary_button(
+                    secondary_icon_button(
                         SharedString::from(format!("binary-{}", kind.id())),
                         format!("Show {} CLI details", kind.label()),
+                        "folder-open",
+                        14.,
                         false,
                         false,
                     )
@@ -207,7 +209,6 @@ impl SettingsView {
                     .p_0()
                     .justify_center()
                     .child(slot.probe())
-                    .child(icon("folder-open", 14.))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_management(
                             super::super::management::Target::Cli(kind),
@@ -227,11 +228,6 @@ impl SettingsView {
                     false,
                     selected || selected_model.is_none() || installed.is_none(),
                 )
-                .child(if selected {
-                    "Default"
-                } else {
-                    "Use by default"
-                })
                 .when(
                     !selected && selected_model.is_some() && installed.is_some(),
                     |d| {

@@ -1,5 +1,8 @@
 //! Exact project identity and timestamp semantics of notificationPreferences.ts.
-use super::{Preferences, SettingsView, widgets::secondary_button};
+use super::{
+    Preferences, SettingsView,
+    widgets::{secondary_button, secondary_button_with_leading, secondary_icon_button},
+};
 use crate::{
     input,
     notifications::{
@@ -362,7 +365,6 @@ impl SettingsView {
                             false,
                             false,
                         )
-                        .child("Open System Settings")
                         .on_click(cx.listener(|this, _, _, cx| {
                             let _ = platform::open_settings();
                             this.probe_notification_permission(false, cx);
@@ -583,7 +585,6 @@ impl SettingsView {
                         false,
                         false,
                     )
-                    .child("Resume notifications")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.update(cx, |p| {
                             p.mute_projects(&resume_ids, None, native_code_core::time::now_ms())
@@ -592,20 +593,20 @@ impl SettingsView {
                 )
             })
             .child(
-                secondary_button(
+                secondary_button_with_leading(
                     format!("mute-{key}"),
-                    if muted.is_empty() {
-                        "Mute notifications"
-                    } else {
-                        "Change mute duration"
-                    },
+                    if muted.is_empty() { "Mute" } else { "Muted" },
+                    icon("bell-off", 14.),
                     false,
                     ids.is_empty(),
                 )
+                .aria_label(if muted.is_empty() {
+                    "Mute notifications"
+                } else {
+                    "Change mute duration"
+                })
                 .relative()
                 .child(anchor.probe())
-                .child(icon("bell-off", 14.))
-                .child(if muted.is_empty() { "Mute" } else { "Muted" })
                 .child(icon("chevron-down", 12.))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_notification_mute(ids.clone(), trigger.clone(), window, cx)
@@ -642,15 +643,15 @@ impl SettingsView {
                     .child(
                         secondary_button(
                             "notification-select-all",
-                            "Select all projects",
+                            if selected.is_empty() {
+                                "Select all projects".into()
+                            } else {
+                                format!("{} selected", selected.len())
+                            },
                             false,
                             false,
                         )
-                        .child(if selected.is_empty() {
-                            "Select all projects".into()
-                        } else {
-                            format!("{} selected", selected.len())
-                        })
+                        .aria_label("Select all projects")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if all_selected {
                                 this.notification_state.selected.clear();
@@ -781,15 +782,15 @@ impl SettingsView {
                                 d.child(
                                     secondary_button(
                                         format!("select-notification-{id}"),
-                                        format!("Select {}", project.name),
+                                        if self.notification_state.selected.contains(&id) {
+                                            "✓"
+                                        } else {
+                                            "□"
+                                        },
                                         false,
                                         false,
                                     )
-                                    .child(if self.notification_state.selected.contains(&id) {
-                                        "✓"
-                                    } else {
-                                        "□"
-                                    })
+                                    .aria_label(format!("Select {}", project.name))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             if !this.notification_state.selected.remove(&select_id)
@@ -881,7 +882,7 @@ impl SettingsView {
             rows.push(div().id("project-notification-accessible-3").role(Role::Status).px_4().py(px(14.)).text_size(px(12.)).text_color(content(0.45)).child("Open a project or connect an Inbox provider to configure its notifications.").into_any_element());
         }
         self.group(Some("project-notifications"),true,"Project notifications",Some("Choose sounds, banners and sidebar indicators by category. Mute pauses them without changing your choices. Unread items stay marked in Inbox.".into()),
-            Some(secondary_button("notification-select-projects",if selecting {"Done"} else {"Select projects"},false,projects.is_empty()).child(if selecting {"Done"} else {"Select projects"})
+            Some(secondary_button("notification-select-projects",if selecting {"Done"} else {"Select projects"},false,projects.is_empty())
                 .on_click(cx.listener(|this,_,_,cx| {this.notification_state.selecting = !this.notification_state.selecting;this.notification_state.selected.clear();cx.notify();})).into_any_element()),rows)
     }
     pub(super) fn notification_overlay(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -973,7 +974,6 @@ impl SettingsView {
                                         false,
                                         false,
                                     )
-                                    .child("Cancel")
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             this.notification_state.custom = None;
@@ -988,7 +988,6 @@ impl SettingsView {
                                         false,
                                         false,
                                     )
-                                    .child("Mute until then")
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             let Some(custom) = &this.notification_state.custom
@@ -1136,13 +1135,14 @@ impl SettingsView {
                             .flex()
                             .gap(px(2.))
                             .child(
-                                secondary_button(
+                                secondary_icon_button(
                                     "mute-previous-month",
                                     "Previous month",
+                                    "chevron-left",
+                                    14.,
                                     false,
                                     previous_disabled,
                                 )
-                                .child(icon("chevron-left", 14.))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if !previous_disabled {
@@ -1157,14 +1157,22 @@ impl SettingsView {
                                 )),
                             )
                             .child(
-                                secondary_button("mute-next-month", "Next month", false, false)
-                                    .child(icon("chevron-right", 14.))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                secondary_icon_button(
+                                    "mute-next-month",
+                                    "Next month",
+                                    "chevron-right",
+                                    14.,
+                                    false,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         if let Some(custom) = &mut this.notification_state.custom {
                                             custom.month = next;
                                         }
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )

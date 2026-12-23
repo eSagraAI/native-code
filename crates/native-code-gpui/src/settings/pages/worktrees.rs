@@ -2,7 +2,7 @@ use crate::{
     settings::{
         SettingsView,
         management::Target,
-        widgets::{note, secondary_button},
+        widgets::{note, secondary_button_with_leading, secondary_icon_button},
     },
     theme::*,
 };
@@ -13,7 +13,7 @@ impl SettingsView {
         let ready = !self.discovery_loading
             && self.discovery.worktrees.error.is_none()
             && !self.discovery.worktrees.main.is_empty();
-        let mut page=vec![div().relative().child(self.reveal_probe("project-worktrees")).flex().items_center().gap_1().child(project).child(secondary_button("create-settings-worktree","Create worktree",false,!ready).child(icon("plus",12.)).child("Create worktree").on_click(cx.listener(move|this,_,window,cx|{if ready{this.open_management(Target::Worktree,window,cx);}}))).into_any_element(),div().mt_4().flex().items_center().justify_between().gap_3().child(div().min_w_0().flex_1().text_size(px(12.)).line_height(px(18.)).text_color(content(0.5)).child("Deleting a worktree keeps sessions and branch; uncommitted changes are discarded.")).child(self.refresh_button("refresh-settings-worktrees","Refresh",cx)).into_any_element()];
+        let mut page=vec![div().relative().child(self.reveal_probe("project-worktrees")).flex().items_center().gap_1().child(project).child(secondary_button_with_leading("create-settings-worktree","Create worktree",icon("plus",12.),false,!ready).on_click(cx.listener(move|this,_,window,cx|{if ready{this.open_management(Target::Worktree,window,cx);}}))).into_any_element(),div().mt_4().flex().items_center().justify_between().gap_3().child(div().min_w_0().flex_1().text_size(px(12.)).line_height(px(18.)).text_color(content(0.5)).child("Deleting a worktree keeps sessions and branch; uncommitted changes are discarded.")).child(self.refresh_button("refresh-settings-worktrees","Refresh",cx)).into_any_element()];
         if self.selected_project.is_empty() {
             page.push(note("Add a project to manage its worktrees."));
         } else if self.discovery_loading {
@@ -162,23 +162,25 @@ impl SettingsView {
                                     ),
                             )
                             .child(
-                                secondary_button(
+                                secondary_icon_button(
                                     SharedString::from(format!("reveal-tree-{ix}")),
                                     format!("Reveal {}", t.branch.as_deref().unwrap_or("worktree")),
+                                    "folder-open",
+                                    16.,
                                     false,
                                     t.missing,
                                 )
-                                .child(icon("folder-open", 16.))
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
                             )
                             .child(
-                                secondary_button(
+                                secondary_icon_button(
                                     SharedString::from(format!("delete-tree-{ix}")),
                                     format!("Delete {}", t.branch.as_deref().unwrap_or("worktree")),
+                                    "trash",
+                                    16.,
                                     false,
                                     blocked,
                                 )
-                                .child(icon("trash", 16.))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         if !blocked {

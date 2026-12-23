@@ -567,7 +567,6 @@ impl Monos {
                     false,
                     false,
                 )
-                .child("Show here")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.hide_floating(&id, cx);
                     this.focus_active(window, cx);
