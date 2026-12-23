@@ -514,6 +514,9 @@ pub fn claim_webhook_automations(
                 event: target.to_owned(),
                 scheduled_for: now,
                 prompt,
+                event_app: None,
+                source_trigger_id: None,
+                source_account_id: None,
             },
             now,
         )? {

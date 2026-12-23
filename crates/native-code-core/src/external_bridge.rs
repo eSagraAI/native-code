@@ -445,6 +445,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.categories.rename" => "id name newName",
         "bots.categories.delete" => "id name",
         "bots.categories.reorder" => "order",
+        "bots.groups.list" => "",
+        "bots.groups.read" | "bots.groups.delete" => "id name",
+        "bots.groups.create" => "name mascot color botIds leadBotId instructions",
+        "bots.groups.update" => "id name mascot color botIds leadBotId instructions",
         "bots.send" => "id text",
         "bots.chat" => "id before limit maxChars charOffset",
         "bots.cards.list" => "id limit",
@@ -541,6 +545,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "projects",
             "subsessions",
             "fallback",
+            "botIds",
+            "leadBotId",
+            "instructions",
         ]
         .contains(&key.as_str())
             && !value.is_string()
@@ -563,6 +570,28 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             && value.as_str().is_none_or(|target| target.len() > 256)
         {
             return Err("category must be null or a category id or name".into());
+        }
+        if key == "botIds"
+            && value.as_array().is_none_or(|items| {
+                items.len() > crate::mono::room::MAX_GROUP_MEMBERS
+                    || items.iter().any(|item| {
+                        item.as_str()
+                            .is_none_or(|id| id.trim().is_empty() || id.len() > 128)
+                    })
+            })
+        {
+            return Err(format!(
+                "botIds must be an array of up to {} Bot IDs",
+                crate::mono::room::MAX_GROUP_MEMBERS
+            ));
+        }
+        if key == "leadBotId"
+            && !value.is_null()
+            && value
+                .as_str()
+                .is_none_or(|lead| lead.trim().is_empty() || lead.len() > 128)
+        {
+            return Err("leadBotId must be null or a Bot ID, name or @handle".into());
         }
         if key == "order"
             && value.as_array().is_none_or(|items| {
@@ -610,6 +639,46 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             return Err(format!(
                 "newName must contain 1–{} characters",
                 crate::mono::MAX_CATEGORY_NAME_CHARS
+            ));
+        }
+    }
+    if matches!(
+        action,
+        "bots.groups.read" | "bots.groups.delete" | "bots.groups.update"
+    ) && input
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.trim().is_empty())
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err(format!("{action} needs id or name"));
+    }
+    if action == "bots.groups.create"
+        && input
+            .get("name")
+            .and_then(Value::as_str)
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        return Err("bots.groups.create needs a room name".into());
+    }
+    if action == "bots.groups.create"
+        && input
+            .get("botIds")
+            .and_then(Value::as_array)
+            .is_none_or(|ids| ids.is_empty())
+    {
+        return Err("bots.groups.create needs botIds".into());
+    }
+    if let Some(instructions) = input.get("instructions") {
+        if instructions.as_str().is_none_or(|text| {
+            text.chars().count() > crate::mono::room::MAX_GROUP_INSTRUCTIONS_CHARS
+        }) {
+            return Err(format!(
+                "instructions must be at most {} characters",
+                crate::mono::room::MAX_GROUP_INSTRUCTIONS_CHARS
             ));
         }
     }
@@ -754,7 +823,7 @@ impl AppAccess for McpClient {
     }
 }
 
-const INSTRUCTIONS: &str = "Native Code external access. Threads are the user's conversations; Bots are persistent Monos. Use projects_list to find project paths, threads_create to start a thread (draft:true saves an unsent draft), threads_read to page a transcript (pass nextBefore as before, nextCharOffset as charOffset), thread_notes_list/thread_notes_add for short user-fixed facts or decisions of one thread (independent of Bot memory), bots_send to message a Bot and bots_chat to read its conversation. Mutating tools accept an optional requestId: retry an uncertain mutation with the same requestId and identical arguments. threads_create with notifyOnComplete:true emits a notifications/message when the thread's turn settles. Never print credentials; the app never returns them.";
+const INSTRUCTIONS: &str = "Native Code external access. Threads are the user's conversations; Bots are persistent Monos. Use projects_list to find project paths, threads_create to start a thread (draft:true saves an unsent draft), threads_read to page a transcript (pass nextBefore as before, nextCharOffset as charOffset), thread_notes_list/thread_notes_add for short user-fixed facts or decisions of one thread (independent of Bot memory), bots_send to message a Bot and bots_chat to read its conversation. Bot rooms (bots_groups_*) are shared conversations with several Bots: a message without @mentions goes to the room leader, while @Name or @slug addresses mentioned members and shared instructions travel as context. Mutating tools accept an optional requestId: retry an uncertain mutation with the same requestId and identical arguments. threads_create with notifyOnComplete:true emits a notifications/message when the thread's turn settles. Never print credentials; the app never returns them.";
 
 fn schema(properties: Map<String, Value>, required: &[&str]) -> Value {
     let mut value = json!({"type":"object","properties":Value::Object(properties),"additionalProperties":false});
@@ -1112,6 +1181,61 @@ fn tool_definitions() -> Vec<Value> {
         properties,
         &["order"],
     );
+    let properties = Map::new();
+    add(
+        "bots_groups_list",
+        "List Bot rooms (shared conversations with several Bots).",
+        properties,
+        &[],
+    );
+    let mut properties = Map::new();
+    properties.insert("id".into(), json!({"type":"string"}));
+    properties.insert("name".into(), json!({"type":"string"}));
+    add(
+        "bots_groups_read",
+        "Read one Bot room by id or name.",
+        properties,
+        &[],
+    );
+    let group_fields = |properties: &mut Map<String, Value>| {
+        properties.insert("name".into(), json!({"type":"string","maxLength":40}));
+        properties.insert("mascot".into(), json!({"type":"string"}));
+        properties.insert(
+            "color".into(),
+            json!({"type":"string","description":"Hex color like #4f8ef7"}),
+        );
+        properties.insert("botIds".into(), json!({"type":"array","items":{"type":"string"},"maxItems":8,"description":"Member Bot IDs (1-8, non-archived)"}));
+        properties.insert("leadBotId".into(), json!({"type":["string","null"],"description":"Leader Bot id, name or @handle; null clears it"}));
+        properties.insert("instructions".into(), json!({"type":"string","maxLength":4000,"description":"Shared instructions injected into every member's room turn"}));
+        request_id_property(properties);
+    };
+    let mut properties = Map::new();
+    group_fields(&mut properties);
+    add(
+        "bots_groups_create",
+        "Create a Bot room. A message without @mentions goes to the leader; @Name or @slug addresses the mentioned members.",
+        properties,
+        &["name", "botIds"],
+    );
+    let mut properties = Map::new();
+    properties.insert("id".into(), json!({"type":"string"}));
+    group_fields(&mut properties);
+    add(
+        "bots_groups_update",
+        "Update a Bot room's name, members, leader or shared instructions. Only supplied fields change.",
+        properties,
+        &[],
+    );
+    let mut properties = Map::new();
+    properties.insert("id".into(), json!({"type":"string"}));
+    properties.insert("name".into(), json!({"type":"string"}));
+    request_id_property(&mut properties);
+    add(
+        "bots_groups_delete",
+        "Delete a Bot room and its transcript; member Bots stay untouched.",
+        properties,
+        &[],
+    );
     tools
 }
 
@@ -1155,6 +1279,11 @@ fn tool_action(name: &str, arguments: &Value) -> Result<(String, Value, bool), S
         "bots_categories_rename" => "bots.categories.rename",
         "bots_categories_delete" => "bots.categories.delete",
         "bots_categories_reorder" => "bots.categories.reorder",
+        "bots_groups_list" => "bots.groups.list",
+        "bots_groups_read" => "bots.groups.read",
+        "bots_groups_create" => "bots.groups.create",
+        "bots_groups_update" => "bots.groups.update",
+        "bots_groups_delete" => "bots.groups.delete",
         _ => return Err(format!("Unknown tool {name}")),
     };
     let watch = watch && name == "threads_create" && input["draft"] != true;

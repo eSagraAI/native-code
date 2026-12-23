@@ -949,6 +949,40 @@ fn run_turn_using(
                 None
             };
             let _email_bridge = &email_bridge;
+            // Native image generation: optional, only while enabled with a
+            // configured Vault reference. The turn owns the budget and the
+            // shared service resolves the key and stores outputs.
+            let image_bridge = if !settings.text_only
+                && !raw_native_command
+                && native_code_core::image::available()
+            {
+                let image_cwd =
+                    execution_cwd(settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd));
+                match native_code_core::image_bridge::Server::start(
+                    store.clone(),
+                    summary.id,
+                    image_cwd,
+                ) {
+                    Ok(bridge) => {
+                        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+                        settings.environment.extend(bridge.environment(&executable));
+                        if fallback_hint {
+                            prompt = format!(
+                                "{}\n\n{prompt}",
+                                native_code_core::image_bridge::cli_hint(&executable)
+                            );
+                        }
+                        Some(bridge)
+                    }
+                    Err(error) => {
+                        log::warn!("Image generation is unavailable for this turn: {error}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let _image_bridge = &image_bridge;
             // Connected apps: the bridge exposes bounded Composio search/execute
             // and the turn environment also carries direct MCP servers (GitHub,
             // Google Workspace) when the user has them configured.

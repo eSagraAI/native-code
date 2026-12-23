@@ -217,6 +217,7 @@ impl Monos {
                 hop,
                 is_reply: false,
             }),
+            room: None,
         };
         if let Some(mono) = self.roster.get_mut(caller_id) {
             mono.delegations.push(Delegation {
@@ -545,6 +546,7 @@ impl Monos {
                             hop: record.hop.saturating_add(1),
                             is_reply: true,
                         }),
+                        room: None,
                     });
                 }
             }

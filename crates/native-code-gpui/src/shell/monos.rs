@@ -50,7 +50,7 @@ impl Shell {
     pub(super) fn mono_active(&self, cx: &App) -> bool {
         self.monos
             .as_ref()
-            .is_some_and(|m| m.read(cx).active.is_some())
+            .is_some_and(|m| m.read(cx).showing_view())
     }
     pub(crate) fn mono_session_views(&self, cx: &App) -> Vec<MonoSession> {
         // A Mono's launches are usually hidden from the sidebar, so they are

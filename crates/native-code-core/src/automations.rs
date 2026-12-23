@@ -31,6 +31,24 @@ const MAX_NAME: usize = 200;
 const MAX_PROMPT: usize = 1_000_000;
 const MAX_TRIGGERS: usize = 20;
 const MAX_RUNS_PER_AUTOMATION: i64 = 100;
+const MAX_APP_EVENT_CONFIG_BYTES: usize = 16 * 1024;
+const MAX_APP_EVENT_FILTER: usize = 400;
+const MAX_APP_EVENT_ACCOUNT: usize = 200;
+pub const MAX_APP_EVENT_DELIVERIES: usize = 50;
+pub const APP_EVENT_STATUS_UNSUBSCRIBED: &str = "";
+pub const APP_EVENT_STATUS_SUBSCRIBED: &str = "subscribed";
+pub const APP_EVENT_STATUS_PAUSED: &str = "paused";
+pub const APP_EVENT_STATUS_ERROR: &str = "error";
+const TRIGGER_KINDS: &[&str] = &[
+    "time",
+    "github",
+    "linear",
+    "jira",
+    "gitlab",
+    "azuredevops",
+    "webhook",
+    "app_event",
+];
 pub const ON_LIMIT_QUEUE: &str = "queue";
 pub const ON_LIMIT_SKIP: &str = "skip";
 pub const ON_LIMIT_FALLBACK: &str = "fallback";
@@ -190,12 +208,97 @@ pub struct AutomationRun {
     pub prompt: Option<String>,
 }
 
+/// Persisted Composio trigger-instance state for an `app_event` trigger.
+/// It is updated by the subscription reconciler and shown in the editor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppEventSubscription {
+    /// `""` (not subscribed), `subscribed`, `paused` or `error`.
+    pub status: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub trigger_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub delivery_type: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub fallback_reason: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account_label: String,
+    /// Hash of app + trigger slug + config + account used to detect edits.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub last_poll_error: String,
+    pub attempts: u32,
+    pub last_attempt_at: i64,
+    pub last_poll_at: i64,
+    pub updated_at: i64,
+}
+
+/// One redacted delivery/view for an app-event trigger, persisted per
+/// automation+trigger (last 50). Secrets never enter this record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppEventDelivery {
+    pub id: String,
+    pub automation_id: String,
+    pub trigger_id: String,
+    pub event_key: String,
+    pub delivered_at: i64,
+    /// `delivered`, `filtered`, `duplicate` or `test`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub trigger_slug: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connected_account_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preview: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+impl AppEventDelivery {
+    pub fn status_label(&self) -> &'static str {
+        match self.status.as_str() {
+            "delivered" => "Delivered",
+            "filtered" => "Filtered",
+            "duplicate" => "Duplicate",
+            "test" => "Test",
+            _ => "Received",
+        }
+    }
+}
+
+/// Durable delete job for a Composio trigger instance removed from an
+/// automation or left behind after a config change. Survives automation
+/// deletion so Composio cleanup is retried until it succeeds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppEventCleanup {
+    pub instance_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    pub created_at: i64,
+    pub attempts: u32,
+    pub last_attempt_at: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationTrigger {
     #[serde(default)]
     pub id: String,
     pub kind: String,
+    /// Event name (tracker/webhook) or Composio trigger slug (`app_event`).
     #[serde(default)]
     pub event: String,
     #[serde(default = "default_schedule_kind")]
@@ -214,6 +317,29 @@ pub struct AutomationTrigger {
     pub branch: String,
     #[serde(default = "default_actor")]
     pub actor: String,
+    /// Composio app/toolkit slug for `app_event` triggers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app: String,
+    /// Trigger-specific configuration object (validated as JSON object).
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub trigger_config: serde_json::Value,
+    /// Optional connected-account label or id for multi-account apps.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    /// Optional payload filter: `path=value`, `path!=value`, `&&` clauses or
+    /// plain text matched case-insensitively against the event payload.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub filter: String,
+    /// Notify the owning Bot's chat with a card when an event arrives.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub notify_bot: bool,
+    /// Composio trigger-instance subscription state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<AppEventSubscription>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -231,6 +357,12 @@ pub struct AutomationEventClaim {
     pub event: String,
     pub scheduled_for: i64,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_trigger_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_account_id: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -286,6 +418,26 @@ pub(crate) fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
            id TEXT PRIMARY KEY,
            definition_json TEXT NOT NULL,
            deleted_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS app_event_deliveries (
+           id TEXT PRIMARY KEY,
+           automation_id TEXT NOT NULL,
+           trigger_id TEXT NOT NULL,
+           event_key TEXT NOT NULL,
+           delivered_at INTEGER NOT NULL,
+           delivery_json TEXT NOT NULL
+         );
+         CREATE UNIQUE INDEX IF NOT EXISTS app_event_deliveries_key_idx
+           ON app_event_deliveries (automation_id, trigger_id, event_key);
+         CREATE INDEX IF NOT EXISTS app_event_deliveries_recent_idx
+           ON app_event_deliveries (automation_id, trigger_id, delivered_at DESC);
+         CREATE TABLE IF NOT EXISTS app_event_cleanup (
+           instance_id TEXT PRIMARY KEY,
+           reason TEXT NOT NULL,
+           created_at INTEGER NOT NULL,
+           attempts INTEGER NOT NULL DEFAULT 0,
+           last_attempt_at INTEGER NOT NULL DEFAULT 0,
+           error TEXT NOT NULL DEFAULT ''
          );",
     )?;
 
@@ -352,10 +504,7 @@ fn validate_upsert(input: &AutomationUpsert, now: i64) -> Result<(), String> {
     ) {
         return Err("Invalid automation run mode.".into());
     }
-    if !matches!(
-        input.trigger_kind.as_str(),
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
-    ) {
+    if !TRIGGER_KINDS.contains(&input.trigger_kind.as_str()) {
         return Err("Invalid automation trigger.".into());
     }
     if input.trigger_event.len() > 200 {
@@ -366,6 +515,11 @@ fn validate_upsert(input: &AutomationUpsert, now: i64) -> Result<(), String> {
         && input.trigger_event.trim().is_empty()
     {
         return Err("Webhook triggers need an event name.".into());
+    }
+    if input.trigger_kind == "app_event" && input.triggers.is_none() {
+        return Err(
+            "App event triggers need app, trigger slug and configuration in triggers.".into(),
+        );
     }
     if !matches!(
         input.schedule_kind.as_str(),
@@ -402,15 +556,58 @@ fn validate_upsert(input: &AutomationUpsert, now: i64) -> Result<(), String> {
     Ok(())
 }
 
+fn valid_app_event_slug(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn validate_app_event_fields(trigger: &AutomationTrigger) -> Result<(), String> {
+    let app = trigger.app.trim();
+    if !valid_app_event_slug(app, 80) {
+        return Err(
+            "App event triggers need a valid app slug (for example github or gmail).".into(),
+        );
+    }
+    let event = trigger.event.trim();
+    if !valid_app_event_slug(event, 200) {
+        return Err(
+            "App event triggers need a trigger type slug (for example GITHUB_COMMIT_EVENT).".into(),
+        );
+    }
+    if !trigger.trigger_config.is_null() && !trigger.trigger_config.is_object() {
+        return Err("App event trigger config must be a JSON object.".into());
+    }
+    let encoded =
+        serde_json::to_string(&trigger.trigger_config).map_err(|error| error.to_string())?;
+    if encoded.len() > MAX_APP_EVENT_CONFIG_BYTES {
+        return Err("App event trigger config is too large (maximum 16 KiB).".into());
+    }
+    if trigger.account.len() > MAX_APP_EVENT_ACCOUNT
+        || trigger.account.chars().any(|c| c.is_control())
+    {
+        return Err("Invalid app event account label.".into());
+    }
+    if trigger.filter.len() > MAX_APP_EVENT_FILTER || trigger.filter.chars().any(|c| c.is_control())
+    {
+        return Err(
+            "App event filter must be under 400 characters without control characters.".into(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_trigger(trigger: &AutomationTrigger) -> Result<(), String> {
-    if !matches!(
-        trigger.kind.as_str(),
-        "time" | "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
-    ) {
+    if !TRIGGER_KINDS.contains(&trigger.kind.as_str()) {
         return Err("Invalid automation trigger.".into());
     }
     if trigger.kind == "webhook" && trigger.event.trim().is_empty() {
         return Err("Webhook triggers need an event name.".into());
+    }
+    if trigger.kind == "app_event" {
+        validate_app_event_fields(trigger)?;
     }
     if trigger.event.len() > 200
         || trigger.repo.len() > 400
@@ -479,6 +676,22 @@ fn normalize_triggers(input: &AutomationUpsert) -> Vec<AutomationTrigger> {
             trigger.id = new_id();
         }
         trigger.event = trigger.event.trim().to_string();
+        if trigger.kind == "app_event" {
+            trigger.app = trigger.app.trim().to_ascii_lowercase();
+            trigger.event = trigger.event.trim().to_ascii_uppercase();
+            if trigger.trigger_config.is_null() {
+                trigger.trigger_config = serde_json::json!({});
+            }
+            trigger.account = trigger.account.trim().to_string();
+            trigger.filter = trigger.filter.trim().to_string();
+        } else {
+            trigger.app.clear();
+            trigger.trigger_config = serde_json::Value::Null;
+            trigger.account.clear();
+            trigger.filter.clear();
+            trigger.notify_bot = false;
+            trigger.subscription = None;
+        }
         trigger.repo = trigger.repo.trim().to_string();
         trigger.branch = trigger.branch.trim().to_string();
         trigger.actor = trigger.actor.trim().to_string();
@@ -520,6 +733,12 @@ fn trigger_from_fields(
         repo: String::new(),
         branch: String::new(),
         actor: default_actor(),
+        app: String::new(),
+        trigger_config: serde_json::Value::Null,
+        account: String::new(),
+        filter: String::new(),
+        notify_bot: false,
+        subscription: None,
     }
 }
 
@@ -612,6 +831,47 @@ fn write_run(conn: &Connection, run: &AutomationRun) -> Result<(), String> {
     Ok(())
 }
 
+fn enqueue_app_event_cleanup(
+    conn: &Connection,
+    instance_id: &str,
+    reason: &str,
+    now: i64,
+) -> Result<(), String> {
+    let instance_id = instance_id.trim();
+    if instance_id.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO app_event_cleanup
+         (instance_id, reason, created_at, attempts, last_attempt_at, error)
+         VALUES (?1, ?2, ?3, 0, 0, '')
+         ON CONFLICT(instance_id) DO UPDATE SET
+           reason = excluded.reason,
+           created_at = excluded.created_at,
+           error = ''",
+        params![instance_id, reason, now],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn enqueue_cleanup_for_automation(
+    conn: &Connection,
+    automation: &Automation,
+    reason: &str,
+    now: i64,
+) -> Result<(), String> {
+    for trigger in automation.triggers() {
+        if trigger.kind != "app_event" {
+            continue;
+        }
+        if let Some(subscription) = &trigger.subscription {
+            enqueue_app_event_cleanup(conn, &subscription.trigger_id, reason, now)?;
+        }
+    }
+    Ok(())
+}
+
 fn new_run(
     automation_id: &str,
     trigger: &str,
@@ -665,12 +925,66 @@ fn validate_event_key(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn has_event_trigger(automation: &Automation, kind: &str, event: &str) -> bool {
+fn trigger_matches_claim(trigger: &AutomationTrigger, claim: &AutomationEventClaim) -> bool {
+    if trigger.kind != claim.event_kind || !trigger.event.eq_ignore_ascii_case(&claim.event) {
+        return false;
+    }
+    if claim.event_kind != "app_event" {
+        return true;
+    }
+    if let Some(app) = claim
+        .event_app
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if !trigger.app.eq_ignore_ascii_case(app) {
+            return false;
+        }
+    }
+    if let Some(source) = claim
+        .source_trigger_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let subscription_id = trigger
+            .subscription
+            .as_ref()
+            .map(|subscription| subscription.trigger_id.trim())
+            .filter(|value| !value.is_empty());
+        if subscription_id.is_some_and(|subscription_id| subscription_id != source) {
+            return false;
+        }
+    }
+    if let Some(account_id) = claim
+        .source_account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let subscribed_account = trigger
+            .subscription
+            .as_ref()
+            .map(|subscription| subscription.account_id.trim())
+            .filter(|value| !value.is_empty());
+        if subscribed_account.is_some_and(|subscribed| subscribed != account_id) {
+            return false;
+        }
+    }
+    true
+}
+
+fn has_event_trigger(automation: &Automation, claim: &AutomationEventClaim) -> bool {
     match &automation.triggers {
         Some(triggers) => triggers
             .iter()
-            .any(|trigger| trigger.kind == kind && trigger.event == event),
-        None => automation.trigger_kind == kind && automation.trigger_event == event,
+            .any(|trigger| trigger_matches_claim(trigger, claim)),
+        None => {
+            automation.trigger_kind == claim.event_kind
+                && automation.trigger_event.eq_ignore_ascii_case(&claim.event)
+                && claim.event_kind != "app_event"
+        }
     }
 }
 
@@ -784,8 +1098,46 @@ impl Service {
         let now = now_millis();
         validate_upsert(&automation, now)?;
         let triggers = Some(normalize_triggers(&automation));
+        let primary = triggers
+            .as_ref()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|t| t.kind == "time")
+                    .or_else(|| items.first())
+            })
+            .cloned();
+        let trigger_kind = primary
+            .as_ref()
+            .map(|trigger| trigger.kind.clone())
+            .unwrap_or_else(|| automation.trigger_kind.clone());
+        let trigger_event = primary
+            .as_ref()
+            .map(|trigger| trigger.event.clone())
+            .unwrap_or_else(|| automation.trigger_event.trim().to_string());
         let conn = self.lock_conn()?;
         let previous = get(conn, &automation.id)?;
+        if let Some(previous) = &previous {
+            for old in previous.triggers() {
+                if old.kind != "app_event" {
+                    continue;
+                }
+                let Some(instance_id) = old
+                    .subscription
+                    .as_ref()
+                    .map(|subscription| subscription.trigger_id.trim())
+                    .filter(|value| !value.is_empty())
+                else {
+                    continue;
+                };
+                let kept = triggers
+                    .as_ref()
+                    .and_then(|items| items.iter().find(|trigger| trigger.id == old.id));
+                if kept.is_none_or(|trigger| trigger.kind != "app_event") {
+                    enqueue_app_event_cleanup(conn, instance_id, "trigger removed", now)?;
+                }
+            }
+        }
         let created_at = previous
             .as_ref()
             .map(|value| value.created_at)
@@ -808,8 +1160,8 @@ impl Service {
             session_folder_id: automation.session_folder_id.trim().to_string(),
             reuse_session: automation.reuse_session,
             runtime_mode: automation.runtime_mode,
-            trigger_kind: automation.trigger_kind,
-            trigger_event: automation.trigger_event.trim().to_string(),
+            trigger_kind,
+            trigger_event,
             schedule_kind: automation.schedule_kind,
             minute: automation.minute,
             time: automation.time,
@@ -841,9 +1193,15 @@ impl Service {
 
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
         validate_id(id, "automation")?;
+        let now = now_millis();
         let conn = self.lock_conn()?;
-        conn.execute("DELETE FROM automations WHERE id = ?1", [id])
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        if let Some(automation) = get(&tx, id)? {
+            enqueue_cleanup_for_automation(&tx, &automation, "automation deleted", now)?;
+        }
+        tx.execute("DELETE FROM automations WHERE id = ?1", [id])
             .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -855,6 +1213,7 @@ impl Service {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         let automation = get(&tx, id)?.ok_or_else(|| "Automation not found.".to_string())?;
         let raw = serde_json::to_string(&automation).map_err(|error| error.to_string())?;
+        enqueue_cleanup_for_automation(&tx, &automation, "automation deleted", now)?;
         tx.execute(
             "INSERT INTO automation_undo (id, definition_json, deleted_at)
              VALUES (?1, ?2, ?3)
@@ -874,13 +1233,38 @@ impl Service {
     /// from now so a long-deleted automation does not fire immediately.
     pub fn undo_delete(&mut self, id: &str) -> Result<Option<Automation>, String> {
         validate_id(id, "automation")?;
-        let automation = {
+        let mut automation = {
             let conn = self.lock_conn()?;
             let Some(automation) = deleted_snapshot(conn, id)? else {
                 return Ok(None);
             };
             automation
         };
+        // A restored automation re-subscribes from scratch; cancel any queued
+        // cleanup for its previous trigger instances so they can be reused.
+        let mut cancelled_cleanup = Vec::new();
+        if let Some(triggers) = automation.triggers.as_mut() {
+            for trigger in triggers {
+                if trigger.kind == "app_event" {
+                    if let Some(subscription) = trigger.subscription.take() {
+                        if !subscription.trigger_id.is_empty() {
+                            cancelled_cleanup.push(subscription.trigger_id);
+                        }
+                    }
+                    trigger.subscription = None;
+                }
+            }
+        }
+        if !cancelled_cleanup.is_empty() {
+            let conn = self.lock_conn()?;
+            for instance_id in cancelled_cleanup {
+                conn.execute(
+                    "DELETE FROM app_event_cleanup WHERE instance_id = ?1",
+                    [instance_id],
+                )
+                .map_err(|error| error.to_string())?;
+            }
+        }
         let mut draft = AutomationUpsert::from_automation(&automation);
         draft.enabled = automation.enabled;
         draft.sync_triggers(now_millis());
@@ -1052,10 +1436,7 @@ impl Service {
     ) -> Result<Option<DueAutomationRun>, String> {
         validate_id(automation_id, "automation")?;
         validate_event_key(&claim.event_key)?;
-        if !matches!(
-            claim.event_kind.as_str(),
-            "github" | "linear" | "jira" | "gitlab" | "azuredevops" | "webhook"
-        ) {
+        if !TRIGGER_KINDS.contains(&claim.event_kind.as_str()) || claim.event_kind == "time" {
             return Err("Invalid automation trigger.".into());
         }
         if claim.event.is_empty() || claim.event.len() > 200 {
@@ -1073,7 +1454,7 @@ impl Service {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         let mut automation =
             get(&tx, automation_id)?.ok_or_else(|| "Automation not found.".to_string())?;
-        if !automation.enabled || !has_event_trigger(&automation, &claim.event_kind, &claim.event) {
+        if !automation.enabled || !has_event_trigger(&automation, &claim) {
             tx.rollback().map_err(|error| error.to_string())?;
             return Ok(None);
         }
@@ -1096,6 +1477,241 @@ impl Service {
             scheduled_for,
             now,
             &claim.prompt,
+        );
+        automation.last_run_at = Some(now);
+        automation.last_run_status = Some(run.status.clone());
+        automation.last_run_error = None;
+        write_run(&tx, &run)?;
+        write_automation(&tx, &automation)?;
+        trim_history(&tx, automation_id)?;
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(Some(DueAutomationRun { automation, run }))
+    }
+
+    /// Updates one app-event trigger inside an automation and persists it.
+    pub fn update_app_event_trigger(
+        &mut self,
+        automation_id: &str,
+        trigger_id: &str,
+        update: impl FnOnce(&mut AutomationTrigger),
+    ) -> Result<AutomationTrigger, String> {
+        validate_id(automation_id, "automation")?;
+        validate_id(trigger_id, "automation trigger")?;
+        let conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let mut automation =
+            get(&tx, automation_id)?.ok_or_else(|| "Automation not found.".to_string())?;
+        let triggers = automation.triggers.get_or_insert_with(Vec::new);
+        let trigger = triggers
+            .iter_mut()
+            .find(|trigger| trigger.id == trigger_id && trigger.kind == "app_event")
+            .ok_or_else(|| "App event trigger not found.".to_string())?;
+        update(trigger);
+        let updated = trigger.clone();
+        write_automation(&tx, &automation)?;
+        tx.commit().map_err(|error| error.to_string())?;
+        Ok(updated)
+    }
+
+    /// Records a redacted delivery in the per-automation/trigger log (last 50)
+    /// and returns `false` when the same event key was already recorded.
+    pub fn record_app_event_delivery(
+        &mut self,
+        delivery: &AppEventDelivery,
+    ) -> Result<bool, String> {
+        validate_id(&delivery.automation_id, "automation")?;
+        validate_id(&delivery.trigger_id, "automation trigger")?;
+        let raw = serde_json::to_string(delivery).map_err(|error| error.to_string())?;
+        let conn = self.lock_conn()?;
+        let inserted = conn
+            .execute(
+                "INSERT OR IGNORE INTO app_event_deliveries
+                 (id, automation_id, trigger_id, event_key, delivered_at, delivery_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    delivery.id,
+                    delivery.automation_id,
+                    delivery.trigger_id,
+                    delivery.event_key,
+                    delivery.delivered_at,
+                    raw
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        if inserted > 0 {
+            conn.execute(
+                "DELETE FROM app_event_deliveries
+                 WHERE automation_id = ?1 AND trigger_id = ?2 AND id NOT IN (
+                   SELECT id FROM app_event_deliveries
+                   WHERE automation_id = ?1 AND trigger_id = ?2
+                   ORDER BY delivered_at DESC, id DESC LIMIT ?3
+                 )",
+                params![
+                    delivery.automation_id,
+                    delivery.trigger_id,
+                    MAX_APP_EVENT_DELIVERIES as i64
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(inserted > 0)
+    }
+
+    pub fn app_event_deliveries(
+        &mut self,
+        automation_id: &str,
+        trigger_id: &str,
+        limit: usize,
+    ) -> Result<Vec<AppEventDelivery>, String> {
+        validate_id(automation_id, "automation")?;
+        validate_id(trigger_id, "automation trigger")?;
+        let limit = limit.clamp(1, MAX_APP_EVENT_DELIVERIES) as i64;
+        let conn = self.lock_conn()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT delivery_json FROM app_event_deliveries
+                 WHERE automation_id = ?1 AND trigger_id = ?2
+                 ORDER BY delivered_at DESC, id DESC LIMIT ?3",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map(params![automation_id, trigger_id, limit], |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(|error| error.to_string())?;
+        rows.map(|row| {
+            let raw = row.map_err(|error| error.to_string())?;
+            serde_json::from_str(&raw).map_err(|error| error.to_string())
+        })
+        .collect()
+    }
+
+    pub fn app_event_delivery_exists(
+        &mut self,
+        automation_id: &str,
+        trigger_id: &str,
+        event_key: &str,
+    ) -> Result<bool, String> {
+        let conn = self.lock_conn()?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM app_event_deliveries
+                 WHERE automation_id = ?1 AND trigger_id = ?2 AND event_key = ?3",
+                params![automation_id, trigger_id, event_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        Ok(found.is_some())
+    }
+
+    pub fn pending_app_event_cleanups(&mut self) -> Result<Vec<AppEventCleanup>, String> {
+        let conn = self.lock_conn()?;
+        let mut statement = conn
+            .prepare(
+                "SELECT instance_id, reason, created_at, attempts, last_attempt_at, error
+                 FROM app_event_cleanup ORDER BY created_at, instance_id",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(AppEventCleanup {
+                    instance_id: row.get(0)?,
+                    reason: row.get(1)?,
+                    created_at: row.get(2)?,
+                    attempts: row.get(3)?,
+                    last_attempt_at: row.get(4)?,
+                    error: row.get(5)?,
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        rows.map(|row| row.map_err(|error| error.to_string()))
+            .collect()
+    }
+
+    pub fn enqueue_app_event_cleanup(
+        &mut self,
+        instance_id: &str,
+        reason: &str,
+        now: i64,
+    ) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        enqueue_app_event_cleanup(conn, instance_id, reason, now)
+    }
+
+    pub fn finish_app_event_cleanup(&mut self, instance_id: &str) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM app_event_cleanup WHERE instance_id = ?1",
+            [instance_id],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub fn fail_app_event_cleanup(
+        &mut self,
+        instance_id: &str,
+        error: &str,
+        now: i64,
+    ) -> Result<(), String> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE app_event_cleanup
+             SET attempts = attempts + 1, last_attempt_at = ?2, error = ?3
+             WHERE instance_id = ?1",
+            params![instance_id, now, error],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Claims a synthetic test run for an app-event trigger (allowed even when
+    /// the automation is paused; still deduplicated by the claim ledger).
+    pub fn claim_app_event_test(
+        &mut self,
+        automation_id: &str,
+        trigger_id: &str,
+        event_key: &str,
+        prompt: &str,
+        now: i64,
+    ) -> Result<Option<DueAutomationRun>, String> {
+        validate_id(automation_id, "automation")?;
+        validate_id(trigger_id, "automation trigger")?;
+        validate_event_key(event_key)?;
+        if prompt.trim().is_empty() || prompt.len() > MAX_PROMPT + 10_000 {
+            return Err("Invalid automation run prompt.".into());
+        }
+        let conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let mut automation =
+            get(&tx, automation_id)?.ok_or_else(|| "Automation not found.".to_string())?;
+        let Some(trigger) = automation
+            .triggers()
+            .into_iter()
+            .find(|trigger| trigger.id == trigger_id && trigger.kind == "app_event")
+        else {
+            return Err("App event trigger not found.".into());
+        };
+        let claimed = tx
+            .execute(
+                "INSERT OR IGNORE INTO automation_event_claims
+                 (automation_id, event_key, created_at) VALUES (?1, ?2, ?3)",
+                params![automation_id, event_key, now],
+            )
+            .map_err(|error| error.to_string())?;
+        if claimed == 0 {
+            tx.rollback().map_err(|error| error.to_string())?;
+            return Ok(None);
+        }
+        let run = new_event_run(
+            automation_id,
+            event_key,
+            "app_event",
+            &trigger.event,
+            now,
+            now,
+            prompt,
         );
         automation.last_run_at = Some(now);
         automation.last_run_status = Some(run.status.clone());
@@ -1231,6 +1847,16 @@ impl AutomationTrigger {
             repo: String::new(),
             branch: String::new(),
             actor: "anyone".into(),
+            app: String::new(),
+            trigger_config: if kind == "app_event" {
+                serde_json::json!({})
+            } else {
+                serde_json::Value::Null
+            },
+            account: String::new(),
+            filter: String::new(),
+            notify_bot: kind == "app_event",
+            subscription: None,
         }
     }
     pub fn label(&self) -> String {
@@ -1304,6 +1930,9 @@ impl AutomationTrigger {
 pub fn event_label(kind: &str, event: &str) -> String {
     if kind == "webhook" {
         return format!("Webhook: {event}");
+    }
+    if kind == "app_event" {
+        return format!("App event: {event}");
     }
     match (kind, event) {
         ("jira", "issue_created") => "Issue appeared",
@@ -1626,6 +2255,9 @@ pub fn claim_inbox_events_retry(
                     event: trigger.event,
                     scheduled_for: if occurred_at == 0 { now } else { occurred_at },
                     prompt,
+                    event_app: None,
+                    source_trigger_id: None,
+                    source_account_id: None,
                 },
                 now,
             ) {
@@ -1938,5 +2570,152 @@ mod tests {
         assert_eq!(retried.len(), 1);
         assert_eq!(retried[0].automation.id, failing.id);
         assert_eq!(service.runs(&healthy.id).unwrap().len(), 1);
+    }
+
+    fn app_event_draft(id: &str) -> AutomationUpsert {
+        let now = now_millis();
+        let mut draft = AutomationUpsert::new("/repo".into(), "codex".into(), "model".into());
+        draft.id = id.into();
+        draft.name = "Watch app".into();
+        draft.prompt = "Handle the event.".into();
+        let mut trigger = AutomationTrigger::new("app_event", "github_commit_event");
+        trigger.app = "GitHub".into();
+        trigger.trigger_config = serde_json::json!({"owner": "acme", "repo": "app"});
+        trigger.account = "Personal".into();
+        trigger.filter = "action=opened".into();
+        draft.triggers = Some(vec![trigger]);
+        draft.sync_triggers(now);
+        draft
+    }
+
+    #[test]
+    fn app_event_triggers_validate_persist_and_match_delivery_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = Service::open(&directory.path().join("sessions.sqlite")).unwrap();
+        let saved = service.upsert(app_event_draft("auto-app")).unwrap();
+        assert_eq!(saved.trigger_kind, "app_event");
+        assert_eq!(saved.trigger_event, "GITHUB_COMMIT_EVENT");
+        let trigger = &saved.triggers()[0];
+        assert_eq!(trigger.app, "github");
+        assert_eq!(trigger.event, "GITHUB_COMMIT_EVENT");
+        assert_eq!(trigger.trigger_config["owner"], "acme");
+        assert!(trigger.notify_bot);
+        assert_eq!(trigger.filter, "action=opened");
+
+        // Legacy definitions without the new fields still deserialize.
+        let legacy: Automation = serde_json::from_value(serde_json::json!({
+            "id": "legacy-app",
+            "name": "Legacy",
+            "prompt": "x",
+            "harness": "codex",
+            "model": "m",
+            "cwd": "/repo",
+            "workspaceMode": "current",
+            "reuseSession": false,
+            "runtimeMode": "auto",
+            "scheduleKind": "weekdays",
+            "minute": 0,
+            "time": "09:00",
+            "dayOfWeek": 1,
+            "missedRunGraceMinutes": 720,
+            "enabled": true,
+            "nextRunAt": 1,
+            "createdAt": 0,
+            "updatedAt": 0
+        }))
+        .unwrap();
+        assert!(legacy.triggers()[0].app.is_empty());
+        assert!(legacy.triggers()[0].subscription.is_none());
+
+        // Validation failures are actionable.
+        let mut bad = app_event_draft("auto-bad-1");
+        bad.triggers.as_mut().unwrap()[0].app.clear();
+        let error = service.upsert(bad).err().unwrap();
+        assert!(error.contains("valid app slug"));
+        let mut bad = app_event_draft("auto-bad-2");
+        bad.triggers.as_mut().unwrap()[0].event = "bad slug!".into();
+        assert!(service.upsert(bad).is_err());
+        let mut bad = app_event_draft("auto-bad-3");
+        bad.triggers.as_mut().unwrap()[0].trigger_config = serde_json::json!([1, 2]);
+        let error = service.upsert(bad).err().unwrap();
+        assert!(error.contains("JSON object"));
+        let mut bad = app_event_draft("auto-bad-4");
+        bad.triggers.as_mut().unwrap()[0].trigger_config =
+            serde_json::json!({"blob": "x".repeat(17 * 1024)});
+        let error = service.upsert(bad).err().unwrap();
+        assert!(error.contains("too large"));
+        let mut bad = app_event_draft("auto-bad-5");
+        bad.triggers.as_mut().unwrap()[0].filter = "bad\nfilter".into();
+        assert!(service.upsert(bad).is_err());
+        let mut bad = app_event_draft("auto-bad-6");
+        bad.triggers = None;
+        bad.trigger_kind = "app_event".into();
+        let error = service.upsert(bad).err().unwrap();
+        assert!(error.contains("configuration in triggers"));
+
+        // Persisted subscription identity gates claim_event.
+        let now = now_millis();
+        let stored = service.upsert(app_event_draft("auto-claim")).unwrap();
+        // Write the subscription state through the public updater.
+        service
+            .update_app_event_trigger("auto-claim", &stored.triggers()[0].id, |trigger| {
+                trigger.subscription = Some(AppEventSubscription {
+                    status: APP_EVENT_STATUS_SUBSCRIBED.into(),
+                    trigger_id: "ti_match".into(),
+                    account_id: "ca_personal".into(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+        let claim = |key: &str, source: &str, account: &str| AutomationEventClaim {
+            event_key: key.into(),
+            event_kind: "app_event".into(),
+            event: "GITHUB_COMMIT_EVENT".into(),
+            scheduled_for: now,
+            prompt: "Handle it.".into(),
+            event_app: Some("github".into()),
+            source_trigger_id: Some(source.into()),
+            source_account_id: Some(account.into()),
+        };
+        assert!(service
+            .claim_event(
+                "auto-claim",
+                claim("app_event:ti_match:evt1", "ti_other", "ca_personal"),
+                now
+            )
+            .unwrap()
+            .is_none());
+        assert!(service
+            .claim_event(
+                "auto-claim",
+                claim("app_event:ti_match:evt1", "ti_match", "ca_wrong"),
+                now
+            )
+            .unwrap()
+            .is_none());
+        let claimed = service
+            .claim_event(
+                "auto-claim",
+                claim("app_event:ti_match:evt1", "ti_match", "ca_personal"),
+                now,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.run.trigger, "event");
+        assert_eq!(claimed.run.event_kind.as_deref(), Some("app_event"));
+        assert_eq!(claimed.run.event.as_deref(), Some("GITHUB_COMMIT_EVENT"));
+        assert_eq!(
+            claimed.run.event_key.as_deref(),
+            Some("app_event:ti_match:evt1")
+        );
+        assert!(service
+            .claim_event(
+                "auto-claim",
+                claim("app_event:ti_match:evt1", "ti_match", "ca_personal"),
+                now,
+            )
+            .unwrap()
+            .is_none());
+        assert_eq!(service.runs("auto-claim").unwrap().len(), 1);
     }
 }

@@ -20,6 +20,14 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Rama `nc/native-860668815117602-1798053179314` sobre `dev` (`ea17873`),
 worktree `NativeCode-worktrees/nc-native-860668815117602-1798053179314`,
+## Disparadores de eventos de apps conectadas (Composio Triggers) (2026-12-23)
+
+Rama `nc/native-6391997558206514-1798053176578` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-6391997558206514-1798053176578`,
+## Salas de Bots / Rooms (2026-12-23)
+
+Rama `nc/native-2266751281766120-1798053165256` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-2266751281766120-1798053165256`,
 Windows 11 x64.
 
 **Comprobaciones ejecutadas (worktree de la rama).**
@@ -64,6 +72,15 @@ Windows 11 x64.
 
 **Comprobaciones ejecutadas (worktree de la rama).**
 - `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+## Generación y edición de imágenes (P1-6) (2026-12-23)
+
+Rama `nc/native-7493218185263052-1798053174131` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-7493218185263052-1798053174131`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama, posteriores al último
+cambio de código).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
   **OK**.
 - `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
   native-code-core -p native-code-gpui --all-targets --profile native-dev`:
@@ -93,6 +110,38 @@ Windows 11 x64.
   - `quick_open::tests::` + `shell::quick_open::tests::`: **3/3**, incluida la
     presencia de las entradas de export/copia en la command palette.
 - `node scripts/check-repo.mjs`: **OK** (6/6).
+- Tests dirigidos de core (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev
+  --lib image -- --test-threads=1`): **33 passed, 0 failed**. Cubren:
+  - motor `image::tests` (8/8): configuración versionada y rechazo de claves
+    literales/límites fuera de rango, OpenAI Images generate (JSON/b64), OpenAI
+    Images edit (multipart `image` y `image[]`, `response_format` para
+    DALL-E), Gemini y OpenRouter generate/edit con `n` en bucle y pista de
+    proporción, artifacts de imagen y fuentes locales válidas/ inválidas,
+    límites por llamada y por turno con contador atómico, errores
+    401/429/500/JSON inválido/sin imagen con la clave redactada, normalización
+    BMP→PNG y límites de tamaño/dimensiones;
+  - bridge `image_bridge::tests` (5/5): capability loopback con token/sesión,
+    MCP `native_code_image` (initialize/list/call/docs/errores), entorno
+    efímero + configuración Codex/ACP + instrucciones y `cli_hint`, `docs` sin
+    capability, CLI con `--json`/flags y sin imprimir secretos;
+  - presentación `tool::presentation` (incluido
+    `image_tools_and_cli_fallback_read_as_image_steps_under_every_name`):
+    prefijos MCP, estados y CLI de respaldo.
+- Tests dirigidos de GPUI (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev
+  --bin native-code -- <filtro> -- --test-threads=1`):
+  - `settings::pages::images::tests`: **1/1**, formulario real de Settings →
+    Images con proveedor/select, guardado, rechazo de clave literal, toggle y
+    límite por turno.
+  - `transcript::tools::image::tests`: **4/4**, tarjeta con estados
+    loading/error/cancelled/ok, botones Open/Download, apertura del
+    `ImageLightbox` y tarjeta inline en el chat de un Bot.
+  - `settings::model::tests`: **4/4**, incluida la búsqueda de Settings →
+    Images por proveedor, Vault y límites.
+- `node scripts/check-repo.mjs`: **OK** (6/6: archivos obligatorios, versión
+  única 0.6.0, sin GitHub Actions, includes de crates, 554 enlaces Markdown y
+  sin patrones de secretos).
 - `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
   tests de scripts: 23 pasan, 2 omitidos por plataforma).
 
@@ -113,6 +162,120 @@ Windows 11 x64.
   transcript/contexto sembrado y sin outbox/efectos del Bot; el export
   incluye solo prosa usuario/asistente y adjuntos, omitiendo payloads de
   tools.
+  **OK**.
+- `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --all-targets
+  --profile native-dev`: **OK** (solo el aviso externo de `imap-proto` sobre
+  futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: **OK**, sin avisos.
+- Tests dirigidos de core (`native-code-core --profile native-dev`):
+  - `app_events::tests`: **6/6** — reconciliación crear/pausar/reanudar/borrar
+    idempotente, backoff con error persistido y reintento forzado/tardío,
+    limpieza durable al quitar trigger y undo que la cancela, polling con
+    solapamiento/dedupe/filtro/redacción/notificación, gramática de filtro,
+    evento de prueba sintético y helpers con mutex.
+  - `automations::tests::app_event_triggers_validate_persist_and_match_delivery_identity`:
+    **1/1** — validación de app/slug/config/filtro, retrocompatibilidad y
+    matching de `claim_event` por app/instancia/cuenta con dedupe.
+  - `mono::automations::tests::app_event_triggers_are_parsed_validated_and_exposed`:
+    **1/1**; `mono::api::tests::validates_bot_automations_actions`: **1/1**.
+  - `connectors::composio::tests::trigger_types_paginate_and_normalize_config_schema`
+    + `trigger_logs_parse_v3_payloads_and_failures`: **2/2**;
+    `upsert_status_and_delete_trigger_are_idempotent`: **1/1**.
+  - `connectors::service::tests::trigger_types_cache_and_stale_fallback_never_store_the_key`:
+    **1/1**; `app_event_backend_methods_resolve_accounts_and_call_composio`:
+    **1/1**.
+  - `webhooks::tests`: **6/6** (1 ignorado: e2e manual aislado) tras añadir
+    campos opcionales a `AutomationEventClaim`.
+- Tests dirigidos de GPUI (`native-code-gpui --bin native-code --profile
+  native-dev --test-threads=1`):
+  - `automations::webhook_trigger_tests`: **2/2**, incluido
+    `app_event_trigger_editor_renders_controls_status_and_collects_config`
+    (selectores app/tipo/cuenta, config/filtro, estado, Test/Retry, edición y
+    guardado con validación JSON).
+  - `monos::tests::app_event_delivery_posts_an_untrusted_card_in_the_bot_chat`:
+    **1/1** (tarjeta `app_event` en el chat del Bot, sin turno extra, errores
+    para Bot ausente/archivado).
+- `node scripts/check-repo.mjs`: **OK** (6/6: archivos obligatorios, versión
+  0.6.0, sin GitHub Actions, includes, 556 enlaces Markdown locales y sin
+  patrones de secretos).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Límites de la verificación.**
+- **Sin cambios reales en la cuenta Composio del usuario**: no se crearon,
+  pausaron ni borraron triggers reales ni se llamó a `webhook_subscriptions`;
+  toda la capa Composio se probó con `MockTransport` y un backend falso. Solo
+  se consultaron la documentación pública y el `openapi.json` de Composio
+  v3.1 para contrastar endpoints, payload V3 y límites.
+- No se ejecutó la suite completa de `native-code-core` ni la de
+  `native-code-gpui`; la cobertura es la dirigida listada arriba. No hubo
+  prueba manual interactiva de la ventana; la UI se verificó con tests GPUI
+  sobre el árbol renderizado y selectores `debug_selector`.
+- No se verificó el push por webhook de Composio en tiempo real: el receptor
+  local es loopback y la app usa el fallback documentado de polling de
+  `/internal/trigger/logs` (endpoint `x-internal` del CLI oficial). Un túnel
+  HTTPS público y la suscripción del proyecto quedan fuera de esta pasada.
+- Tests dirigidos de core (`native-code-core --lib`):
+  - `mono::`: **85/85** (incluye los 6 tests nuevos de `mono::room::tests`:
+    modelo/validación de salas, límite de 8 miembros, rechazo de archivados,
+    limpieza de borrados/líder huérfano, enrutado con/sin `@`, instrucciones
+    compartidas, `hop_allowed`/anti-bucle, tarjeta de request y round-trip de
+    `Roster.groups` + validación `monos.groups.*`).
+  - `external_bridge::`: **11/11** (whitelist de `bots.groups.*`, tools MCP
+    `bots_groups_*` — 30 tools — y mapeo de acciones).
+- Tests dirigidos de GPUI (`native-code-gpui --bin native-code monos::tests::room
+  -- --test-threads=1`): **4/4**:
+  - `rooms_are_created_validated_persisted_and_deleted_through_the_api`:
+    `monos.groups.list/read/create/update/delete`, validación de archivados,
+    líder fuera de miembros, duplicados y bots inexistentes, persistencia en el
+    roster y limpieza al borrar sin tocar Bots.
+  - `rooms_route_without_mentions_to_the_leader_and_with_mentions_to_members`:
+    mensaje sin `@` al líder; `@Marea`/`@marea`/`@Nube` solo a mencionados;
+    `Message.room` con instrucciones compartidas y prompt `[Bot room: …]`;
+    transcripción única con filas `user` y tarjetas por Bot; sala sin líder
+    avisa sin encolar y conserva el composer.
+  - `room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped`:
+    respuestas de líder y miembro atribuidas en tarjetas `room-message`
+    (`replied`), sin mensajes nuevos en outbox (anti-bucle), Stop por Bot sobre
+    mensaje en cola (`stopped`), rechazo `hop > MAX_ROOM_HOPS = 4` como
+    `failed` antes de despachar, y render visual (`room-view`, `room-transcript`,
+    `room-message-user`, tarjetas de ambos Bots, `room-composer`, miembros).
+  - `room_editor_sidebar_and_delete_flow_render_and_persist`: editor modal
+    (`room-editor`) crea la sala con miembros/líder/instrucciones, vista de sala
+    y estado vacío, sección **Rooms** del sidebar (`mono-room-row-<id>`,
+    `mono-room-new`), clic en la fila reabre la sala, edición desde la cabecera
+    persiste el nombre, y borrado con confirmación elimina sala, transcript y
+    sesión oculta conservando los Bots.
+- Tests GPUI de regresión relacionados: `monos::tests::delegation`: **2/2**,
+  `monos::tests::sidebar_pins_and_categories_persist_and_offer_bot_and_category_actions`:
+  **1/1**, `shell::classic_surface_tests`: **18/18** y
+  `shell::unified_nav_tests`: **4/4** (sin cambios de comportamiento en
+  delegación, sidebar/Bots y superficies clásicas).
+- `node scripts/check-repo.mjs`: **OK** (6 comprobaciones de higiene; enlaces y
+  versión 0.6.0 sin cambios).
+- `npm run check:fast`: **OK** (higiene, bundles del editor y fork GPUI sin
+  deriva, 23 tests de scripts OK y 2 skip esperados).
+
+**Límites / no ejecutado.**
+- No se ejecuta la suite GPUI completa ni pruebas manuales con proveedores
+  reales: los tests de sala bloquean los Bots con `usage_limit` y simulan el
+  turno/respuesta, como el resto de tests de delegación. El streaming en vivo
+  de la sala se alimenta de las filas del chat del Bot (verificado por
+  compilación y render con tarjetas/estados; el texto incremental depende del
+  provider real).
+- Las plantillas portables no exportan salas (documentado en `docs/BOTS.md`).
+- No se hicieron llamadas reales de pago a OpenAI, OpenRouter ni Gemini: toda
+  la capa HTTP se verificó contra servidores mock locales en `127.0.0.1:0` y
+  las claves usadas son fixtures; no se imprimió ninguna clave del Vault.
+- La UI se verificó con tests GPUI sobre el árbol renderizado y selectores
+  `debug_selector`, no con una prueba manual interactiva de la ventana. El
+  diálogo nativo de **Download** no se ejercita en el entorno headless: el
+  test verifica que el botón se renderiza y el botón **Open** abre el visor;
+  la copia con feedback del picker queda cubierta solo por compilación y
+  clippy. El tamaño exacto solo aplica a OpenAI Images (OpenRouter/Gemini
+  reciben una indicación de proporción en el prompt).
 
 ## Motores personalizados ACP/OpenAI-compatible y detección local (2026-12-23)
 

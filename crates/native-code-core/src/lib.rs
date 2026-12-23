@@ -2,6 +2,7 @@
 pub mod accounts;
 pub mod agent;
 pub mod app_access;
+pub mod app_events;
 pub mod app_update;
 pub mod artifacts;
 pub mod automations;
@@ -31,6 +32,8 @@ pub mod git;
 pub mod github_star;
 pub mod harness_updates;
 pub mod headless_cli;
+pub mod image;
+pub mod image_bridge;
 pub mod inbox;
 pub mod interact;
 pub mod mobile;

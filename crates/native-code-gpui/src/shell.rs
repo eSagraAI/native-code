@@ -1021,6 +1021,11 @@ impl Shell {
         if let Err(error) = native_code_core::email::init_global(remote_dir.join("email")) {
             log::warn!("The email service is unavailable: {error}");
         }
+        // Image generation settings and `<data>/generated/` outputs; keys stay
+        // in the Vault and are resolved only while a tool runs.
+        if let Err(error) = native_code_core::image::init_global(remote_dir.clone()) {
+            log::warn!("Image generation is unavailable: {error}");
+        }
         // Incoming webhooks live beside the app data; their secrets are Vault
         // entries, so the Vault above must be initialized first.
         if !cx.is_test()
@@ -1114,6 +1119,7 @@ impl Shell {
                     .update(cx, |this, cx| {
                         this.poll_reminders(cx);
                         this.poll_automations(cx);
+                        this.poll_app_events(cx);
                         this.update_chat_visibility(cx);
                         if this.workspace.sidebar_visible {
                             this.notify_sidebar(cx);
@@ -2609,7 +2615,7 @@ impl Shell {
             return;
         }
         let details_focus =
-            if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some()) {
+            if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).showing_view()) {
                 Some(monos.read(cx).details.focus_handle(cx))
             } else {
                 self.right_panel.as_ref().map(|p| p.focus_handle(cx))
@@ -5100,7 +5106,7 @@ impl Shell {
         if self.focus_app_view(window, cx) {
             return;
         }
-        if let Some(monos) = self.monos.clone().filter(|m| m.read(cx).active.is_some()) {
+        if let Some(monos) = self.monos.clone().filter(|m| m.read(cx).showing_view()) {
             monos.update(cx, |m, cx| m.focus_active(window, cx));
             return;
         }
@@ -5728,30 +5734,30 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content =
-            if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).active.is_some()) {
-                let manager = monos.read(cx);
-                let details = manager.details.clone();
-                let html = manager.native_detail_content(cx);
-                // Native artifact views must update their frames and clipping
-                // on every paint; replaying cached GPU quads skips that work.
-                if html {
-                    details.into_any_element()
-                } else {
-                    details
-                        .cached(StyleRefinement::default().size_full())
-                        .into_any_element()
-                }
-            } else if self.terminal_in_panel(cx)
-                && !panel.read(cx).hub_active()
-                && panel.read(cx).tab() == crate::right_panel::RightTab::Terminal
-            {
-                self.panel_terminal(window, cx)
+        let content = if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).showing_view())
+        {
+            let manager = monos.read(cx);
+            let details = manager.details.clone();
+            let html = manager.native_detail_content(cx);
+            // Native artifact views must update their frames and clipping
+            // on every paint; replaying cached GPU quads skips that work.
+            if html {
+                details.into_any_element()
             } else {
-                panel
+                details
                     .cached(StyleRefinement::default().size_full())
                     .into_any_element()
-            };
+            }
+        } else if self.terminal_in_panel(cx)
+            && !panel.read(cx).hub_active()
+            && panel.read(cx).tab() == crate::right_panel::RightTab::Terminal
+        {
+            self.panel_terminal(window, cx)
+        } else {
+            panel
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element()
+        };
         div()
             .id("right-panel-frame")
             .debug_selector(|| "right-panel-frame".into())

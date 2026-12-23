@@ -226,6 +226,35 @@
   acotan a `MAX_DELEGATION_HOPS = 4` y `Monos::sync_delegation_cards` reconcilia
   las tarjetas desde la libreta persistida sin entrar en bucles de dispatch
   (`dispatch_guard`).
+- **Salas de Bots (Rooms)** (`crates/native-code-core/src/mono/room.rs`,
+  `monos/rooms.rs`, `monos/mod.rs`, `monos/host.rs`, `monos/external.rs`):
+  `MonoGroup` se persiste en `Roster.groups` (id, nombre, avatar Bloub,
+  `bot_ids` de 1–8 miembros no archivados, `lead_bot_id` opcional,
+  `instructions` compartidas ≤4000 caracteres, `session_id` de transcript
+  oculto, `created_at` y libreta `requests`). `Roster::normalize_groups`
+  limpia miembros borrados/archivados y líderes huérfanos; las APIs
+  `monos.groups.list/read/create/update/delete` (alias externo `bots.groups.*`
+  y tools MCP `bots_groups_*`) validan y persisten con recibos idempotentes.
+  `room::route_message` envía un mensaje sin `@` al líder (si no hay líder,
+  aviso y el composer conserva el texto) y con `@Nombre`/`@slug`/id solo a los
+  miembros mencionados, sin caer al líder ante menciones desconocidas. Cada
+  destinatario recibe en su outbox un `Message` interno con `MessageRoom`
+  (sala, miembros, instrucciones, `hop`); `Conversation::mono_dispatch` inyecta
+  el prefijo `[Bot room: …]` y las instrucciones compartidas como contexto del
+  turno, con los permisos/capas propios del Bot y su cola. El transcript de la
+  sala vive en una sesión oculta (filas `user` + tarjetas `mono-card` tipo
+  `room-message` con avatar/nombre/color del Bot, estado y respuesta);
+  `Monos::finish_room_turn` atribuye la respuesta final sin disparar a otros
+  Bots (`MAX_ROOM_HOPS = 4` acota cualquier hop y `reject_room_hop` rechaza
+  los fuera de rango), `sync_room_cards` reconcilia tarjetas tras recargas y
+  `stop_room_bot` detiene solo al Bot elegido. La vista de sala
+  (`Monos::render_room`, `room-view`) comparte tokens monocromos con el chat,
+  muestra streaming/estado por Bot leyendo su chat vivo, Stop por Bot, estado
+  vacío con chips `@`, composer «Message room» y editor modal
+  (`room-editor`) para crear/editar/eliminar con confirmación. El sidebar
+  (`Monos::rooms_section`) pinta la sección **Rooms** junto a Pinned y las
+  categorías, con filas focusables y teclado (`Enter`/`Space` abre,
+  `F10`/clic derecho edita).
 - La sección Bots usa `Monos::sidebar_rail` (`monos/mod.rs`), que lista el
   roster completo (no archivados) sin depender del proyecto activo; la
   asignación de proyectos de cada Bot sigue siendo dato interno de gestión.
@@ -589,6 +618,46 @@
   (`email::init_global`), junto a vault/sandbox/browser/computer. El detalle
   completo, los tests con servidores mock TCP y los límites están en
   [`EMAIL.md`](EMAIL.md).
+
+## Generación de imágenes
+
+- `crates/native-code-core/src/image/` es el motor: `config.rs` (configuración
+  versionada `<datos>/images.json` con proveedor, modelo, override opcional de
+  endpoint, límites `1–10` por turno y `1–4` por llamada y solo una referencia
+  `vault:<entrada>`, rechazando claves literales), `providers.rs` (clientes HTTP
+  bloqueantes con `ureq` y timeouts para OpenAI Images `/images/generations` y
+  `/images/edits` multipart, OpenRouter `/chat/completions` con modalidad de
+  imagen y Google Gemini `generateContent`; respuestas acotadas y errores
+  accionables con la clave redactada), `service.rs` (`ImageService` global bajo
+  `<datos>`, resolución de la entrada del Vault por id o nombre único,
+  normalización PNG/JPEG/WebP con límites de 20 MiB, 8192 px y 40 MP, y guardado
+  atómico en `<datos>/generated/img-<hash>.<ext>` con nombre estable por
+  contenido), `tools.rs` (`generate_image`, `edit_image`; argumentos `prompt`,
+  `size`, `n`, fuentes `image`/`artifact`, contador atómico por turno y salida
+  JSON compacta con `id`, `path`, `url` local, MIME, dimensiones, proveedor,
+  modelo y tamaño) y `tool_spec.rs` (schemas y guía `image_docs`).
+- `crates/native-code-core/src/image_bridge.rs` expone por turno el servidor
+  MCP stdio `image-mcp` (`native_code_image`) y el CLI `native-code image …`
+  con el patrón de capability efímera (socket loopback, token SHA-256 por
+  sesión, tramas acotadas y presupuesto del turno); solo se inyecta cuando
+  `image::available()` (habilitado, con referencia de Vault y configuración
+  válida). `runtime.rs` lo arranca para hilos y Bots; `provider.rs`,
+  `provider/acp.rs` y `provider/perf_probes.rs` lo añaden a Claude, Codex y ACP,
+  y los transportes sin MCP reciben `cli_hint`. `tool/presentation.rs`
+  reconoce `generate_image`/`edit_image`/`image_docs` bajo cualquier prefijo
+  MCP y el CLI de respaldo `native-code image generate|edit`.
+- `crates/native-code-gpui/src/settings/pages/images.rs` añade **Settings →
+  Images** (sección `Images` del rail): habilitación, proveedor, modelo por
+  defecto, referencia de Vault, base URL opcional y límites; todo en el estilo
+  monocromo con labels y roles accesibles. El servicio global se inicializa en
+  `shell.rs` junto a vault/sandbox/email.
+- `crates/native-code-gpui/src/transcript/tools/image.rs` dibuja la tarjeta
+  premium de imagen en hilos y chats de Bot: estados loading/error/cancelled/ok,
+  imagen decodificada en segundo plano, chips de proveedor/modelo/tamaño,
+  duración, botones **Open** (visor nativo `ImageLightbox`) y **Download**
+  (diálogo nativo con copia y feedback). Las filas de imagen no se pliegan con
+  el trabajo del turno ni se ocultan en el panel de actividad del Bot. Detalle
+  completo, CLI, límites y pruebas en [`IMAGES.md`](IMAGES.md).
 
 ## Conectores (apps conectadas)
 
@@ -1372,6 +1441,49 @@ que el proveedor entrante no llegó a aceptar).
   `app_access.rs`, `shell/app_commands.rs`, `monos/host.rs`) y guía
   `native-code webhooks docs` (`webhooks/docs.rs`, `webhooks_bridge.rs`).
   Detalle y límites en [`WEBHOOKS.md`](WEBHOOKS.md).
+
+## Disparadores de eventos de apps conectadas (Composio Triggers)
+
+- **Modelo** (`crates/native-code-core/src/automations.rs`): `trigger_kind:
+  "app_event"` en `AutomationTrigger` con `app`, `event` (slug del trigger
+  type), `triggerConfig` (objeto JSON ≤ 16 KiB), `account` (etiqueta/id de
+  cuenta multi-cuenta), `filter` (≤ 400), `notifyBot` y `subscription`
+  (`AppEventSubscription`: estado `subscribed`/`paused`/`error`, `triggerId`
+  `ti_…`, tipo `webhook`/`poll`, cuenta resuelta, huella de configuración,
+  error, intentos, `lastPollAt`). Validación y normalización retrocompatibles;
+  `claim_event` acepta `event_kind: "app_event"` y exige coincidencia de app,
+  slug, instancia y cuenta; la deduplicación durable sigue en
+  `automation_event_claims` con clave `app_event:<instancia>:<deliveryId>`.
+  Tablas nuevas `app_event_deliveries` (últimas 50 por trigger, preview
+  redactado) y `app_event_cleanup` (borrados pendientes en Composio que
+  sobreviven al borrado de la automation).
+- **Reconciliación y entrega** (`crates/native-code-core/src/app_events.rs`):
+  `plan_sync`/`execute_sync`/`apply_sync` crean/re-habilitan la instancia con
+  `POST /trigger_instances/{slug}/upsert`, la pausan/reactivan con
+  `PATCH /trigger_instances/manage/{id}` y la borran con `DELETE` (idempotente
+  ante 404/409/410), con backoff y errores persistidos. `poll_targets`/
+  `execute_poll`/`apply_poll_results` consultan
+  `POST /internal/trigger/logs` (fallback porque el receptor loopback no es
+  público para el webhook de Composio), solapan 120 s, filtran el payload
+  (`ruta=valor`, `!=`, `&&` o texto), registran entregas y reclaman runs con
+  prompt envuelto en datos no confiables. `claim_test_event` genera un evento
+  sintético local sin tocar Composio.
+- **Conectores** (`crates/native-code-core/src/connectors/`): `ComposioClient`
+  añade `list_trigger_types` (paginado ≤ 50), `upsert_trigger`,
+  `set_trigger_status`, `delete_trigger` y `list_trigger_logs`; `service.rs`
+  resuelve la cuenta conectada (`app_event_upsert`), expone `catalog_apps`,
+  `app_accounts` y `trigger_types` con caché por toolkit en
+  `trigger-cache.json` (TTL 24 h) y `AppEventBackend`. Endpoints y fuentes en
+  [`CONNECTORS.md`](CONNECTORS.md#triggers-de-apps-conectadas-composio-v31) y
+  detalle funcional en [`AUTOMATIONS.md`](AUTOMATIONS.md).
+- **GPUI**: `shell/automation_runs.rs` añade `poll_app_events` (tick de 30 s
+  con secciones cortas de mutex: sincroniza, hace polling, lanza runs y entrega
+  tarjetas), `monos/mod.rs` + `monos/cards.rs` publican la tarjeta `app_event`
+  en el chat del Bot sin iniciar otro turno y `monos/host.rs` sincroniza tras
+  acciones `automations.*` de Bots; el editor
+  (`automations/{editor,trigger_menu}.rs`) añade el trigger «App event» con
+  selector de app/tipo/cuenta desde el catálogo cacheado, config/filtro, estado
+  de suscripción, «Test», «Retry» y últimas entregas.
 
 ## Deuda técnica conocida (ver ROADMAP)
 

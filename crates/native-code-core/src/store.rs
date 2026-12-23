@@ -1481,6 +1481,7 @@ mod tests {
                 error: None,
                 attachments: Vec::new(),
                 delegation: None,
+                room: None,
             });
         roster.save(&store).unwrap();
         drop(store);

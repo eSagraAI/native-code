@@ -28,6 +28,7 @@ pub(super) struct State {
     events_polling: bool,
     retry_revision: Arc<AtomicU64>,
     pub session_automations: HashMap<i64, String>,
+    app_events_polling: bool,
 }
 
 impl Default for State {
@@ -48,6 +49,7 @@ impl Default for State {
             events_polling: false,
             retry_revision: Arc::new(AtomicU64::new(0)),
             session_automations: HashMap::new(),
+            app_events_polling: false,
         }
     }
 }
@@ -96,6 +98,7 @@ impl Shell {
                             this.ensure_background_inbox(window, cx);
                         }
                         this.poll_automations(cx);
+                        this.poll_app_events(cx);
                         if this
                             .automation_state
                             .open_requested
@@ -172,6 +175,78 @@ impl Shell {
                     Err(error) => {
                         this.error = Some(format!("Could not evaluate automations: {error}"));
                         cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reconciles Composio app-event subscriptions and polls trigger logs as
+    /// the delivery fallback. Runs on the background executor with short
+    /// mutex sections so UI reads never wait on HTTP.
+    pub(super) fn poll_app_events(&mut self, cx: &mut Context<Self>) {
+        if self.automation_state.app_events_polling {
+            return;
+        }
+        let Some(service) = self.automation_state.service.clone() else {
+            return;
+        };
+        let Some(connectors) = native_code_core::connectors::global() else {
+            return;
+        };
+        self.automation_state.app_events_polling = true;
+        let work = cx.background_executor().spawn(async move {
+            let stamp = now();
+            let sync =
+                native_code_core::app_events::sync_mutex(&service, &*connectors, stamp, false)?;
+            let poll = native_code_core::app_events::poll_mutex(&service, &*connectors, stamp)?;
+            Ok::<_, String>((sync, poll))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.automation_state.app_events_polling = false;
+                match result {
+                    Ok((sync, poll)) => {
+                        let native_code_core::app_events::PollReport {
+                            outcomes, changed, ..
+                        } = poll;
+                        for outcome in outcomes {
+                            if let Some(notification) = outcome.notification
+                                && let Some(monos) = &this.monos
+                            {
+                                let _ = monos.update(cx, |monos, cx| {
+                                    monos.deliver_app_event_card(
+                                        &notification.mono_id,
+                                        notification.card.clone(),
+                                        cx,
+                                    )
+                                });
+                            }
+                            if let Some(run) = outcome.run {
+                                this.launch_automation(run, false, cx);
+                            }
+                        }
+                        if sync.changed() || changed {
+                            if let Some(view) = &this.automations {
+                                view.update(cx, |view, cx| view.refresh(cx));
+                            }
+                            if let Some(monos) = &this.monos {
+                                let monos = monos.clone();
+                                cx.defer(move |cx| {
+                                    monos.update(cx, |monos, cx| {
+                                        monos.refresh_automation_cards_now(cx)
+                                    });
+                                });
+                            }
+                            cx.notify();
+                        }
+                    }
+                    Err(_error) => {
+                        // Sync/poll failures stay persisted on trigger rows and
+                        // are surfaced in the editor instead of replacing the
+                        // window's unrelated error banner every tick.
                     }
                 }
             });

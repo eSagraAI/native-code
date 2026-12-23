@@ -6,6 +6,7 @@ mod computer;
 mod connections;
 mod email;
 mod general;
+mod images;
 mod inbox;
 mod instructions;
 mod keybindings;
@@ -25,6 +26,7 @@ pub(super) use appearance::parse_hex;
 pub(crate) use appearance::{ACCENTS, swatch};
 pub(crate) use computer::ComputerState;
 pub(super) use connections::ConnectionsState;
+pub(crate) use images::ImagesState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
 pub(crate) use providers::CustomEnginesState;
@@ -53,6 +55,7 @@ impl SettingsView {
             Section::Instructions => self.instructions_page(cx),
             Section::ComputerUse => self.computer_page(cx),
             Section::Providers => self.providers_page(cx),
+            Section::Images => self.images_page(cx),
             Section::Sandbox => self.sandbox_page(cx),
             Section::Mcp => self.mcp_page(cx),
             Section::Skills => self.skills_page(cx),

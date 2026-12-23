@@ -134,6 +134,10 @@ impl Protocol {
             {
                 list.extend(email.iter().cloned());
             }
+            if let Some(image) = crate::image_bridge::acp_servers(&settings.environment).as_array()
+            {
+                list.extend(image.iter().cloned());
+            }
             if let Some(connectors) =
                 crate::connectors_bridge::acp_servers(&settings.environment).as_array()
             {
