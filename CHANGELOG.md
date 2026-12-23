@@ -39,6 +39,30 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   - **Tests deterministas** con servidor HTTP local (descarga+zip con progreso,
     hash incorrecto, zip malicioso, symlink, raw, actualización, caché
     diaria/offline), precedencia de resolución y tests GPUI de UI.
+- **CLI headless sobre el grant server para scripts y CI (2026-12-23)**
+  (`crates/native-code-core/src/headless_cli.rs`,
+  `crates/native-code-gpui/src/cli.rs`,
+  `crates/native-code-gpui/src/shell/external_commands.rs`,
+  `crates/native-code-gpui/src/monos/external.rs`):
+  - Nuevos subcomandos `native-code run`, `wait`, `status`, `stop`, `export` y
+    `automations run` que hablan con la app en marcha mediante el grant
+    existente (`external-access.json`), sin listeners nuevos ni duplicar lógica:
+    reutilizan `sessions.*`, `events.wait`, `bots.*` y añaden
+    `automations.read`/`automations.run` (reutilizando el servicio y
+    `launch_automation` de Automations).
+  - `run` crea un hilo o envía a un Bot (`--bot <id|name>`) con `--wait` y
+    `--timeout`; `wait` usa long-polling de `events.wait`; `status` lista
+    hilos y Bots en marcha (`--all` incluye inactivos y `bots.list` expone
+    `busy`); `stop` llama a `sessions.stop`; `export` pagina `sessions.read`
+    (incluidos mensajes largos con `charOffset`) y escribe Markdown y/o JSON;
+    y `automations run <id> [--wait]` lanza y espera la ejecución.
+  - `--json` emite un único objeto JSON estable (éxito y error) y códigos de
+    salida 0 éxito, 1 error, 2 uso, 3 timeout y 4 app no disponible (con
+    mensaje claro y `--grant` / `NATIVE_CODE_MCP_GRANT`).
+  - Tests deterministas con mock del cliente en `headless_cli.rs`, validación
+    de `automations.*` en `external_bridge/tests.rs`, dispatch de Automations y
+    `busy` de Bots en la app, y documentación en `docs/CLI.md` enlazada desde
+    `docs/MCP.md` y `docs/ARCHITECTURE.md`.
 
 - **Settings → MCP: rediseño premium, agrupado de CLIs y feedback transitorio
   (2026-12-23)** (`crates/native-code-gpui/src/settings/pages/mcp.rs`,

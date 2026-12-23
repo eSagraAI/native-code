@@ -23,6 +23,7 @@ Rama `nc/native-8788909633036159-1798042866168` sobre `dev` (`98f78bb`),
 worktree `NativeCode-worktrees/nc-native-8788909633036159-1798042866168`,
 Windows 11 x64.
 
+
 **Comprobaciones ejecutadas (worktree de la rama).**
 - `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
   OK.
@@ -69,6 +70,57 @@ Windows 11 x64.
 - `runtime-lock.json` sólo fija `windows-x64`; otras plataformas y los
   proveedores sin artefacto fiable (Cursor, Grok, fx, Hermes, Devin, Mistral
   Vibe, Antigravity) mantienen la pista manual.
+
+
+## CLI headless sobre el grant server (2026-12-23)
+
+Rama `nc/native-4010637666266192-1798042869273` sobre `dev` (`98f78bb`),
+worktree `NativeCode-worktrees/nc-native-4010637666266192-1798042869273`,
+Windows x64.
+
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core --all-targets --profile native-dev`: OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-gpui --all-targets --profile native-dev`: OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos (perfil `native-dev`):
+  - `cargo test ... -p native-code-core --profile native-dev headless_cli`:
+    **12/12** (parseo de args y `--help`, códigos 0/1/2/3/4, JSON estable,
+    `run` de hilo y Bot con `--wait`, `status`, `stop`, `wait` vía
+    `events.wait` y timeout, `export` paginado con mensajes largos y ficheros
+    Markdown/JSON en un directorio temporal, `automations run` con espera,
+    fallo y timeout, todo con cliente mock).
+  - `cargo test ... -p native-code-core --profile native-dev
+    external_bridge::tests`: **11/11** (incluye `validate` estricto de
+    `automations.read`/`automations.run` y no regresión de tools MCP).
+  - `cargo test ... -p native-code-gpui --profile native-dev cli::tests`:
+    **4/4** (incluye dispatch de `run --help`/`automations` a
+    `headless_cli::cli_main`).
+  - `cargo test ... -p native-code-gpui --profile native-dev
+    shell::external_commands::tests`: **7/7** (incluye dispatch de
+    `automations.read`/`automations.run` con id rechazado/inexistente y
+    `busy` en `bots.list`; no regresión de hilos ni Bots).
+- `node scripts/check-repo.mjs`: **OK** (6/6, incluidos enlaces Markdown de
+  `docs/CLI.md`).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+
+**Limitaciones de verificación.**
+- No se abrió la app de escritorio para una prueba manual end-to-end ni se
+  lanzó un turno real de proveedor; el CLI se verificó con el cliente mock y
+  el dispatch externo con los tests GPUI de la app. El grant real
+  (`external-access.json`, `0600` en Unix) reutiliza el código ya cubierto por
+  `external_bridge::tests`.
+- `npm run check` completo (que repite fmt/clippy y toda la suite Rust) no se
+  ejecutó por tiempo; se ejecutaron los mismos checks sobre los paquetes
+  tocados y sus tests dirigidos.
+
 
 
 ## Settings → MCP premium y botones con label (2026-12-23)

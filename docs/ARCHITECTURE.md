@@ -1117,6 +1117,16 @@ que el proveedor entrante no llegó a aceptar).
   códigos de error testeables); `main.rs` conserva solo el arranque de la app.
   Los micro-benchmarks acotados viven en `store::perf_probes` y
   `transcript::perf_probes` (core y GPUI), junto a `provider::perf_probes`.
+- El CLI headless de conveniencia (`native-code run|wait|status|stop|export|
+  automations run`) vive en `crates/native-code-core/src/headless_cli.rs` y se
+  despacha desde esa misma tabla. Es un cliente del grant server existente:
+  reutiliza `external_bridge::Client`, la sesión externa 0 y las acciones
+  `sessions.*`, `events.wait`, `bots.*` y `automations.read`/`automations.run`
+  (estas dos añadidas al dispatch de `shell/external_commands.rs` reutilizando
+  `automations::Service` y `launch_automation`), sin abrir listeners ni tocar
+  la base de datos directamente. El token del grant nunca se imprime; la
+  salida `--json` es estable y los códigos distinguen éxito, error, uso,
+  timeout y app no disponible (ver [`CLI.md`](CLI.md)).
 - Los visuales interactivos se ejecutan en un intérprete QuickJS acotado
   (16 MiB de memoria y 60 ms por llamada, entre otros límites; ver
   [`VISUALS.md`](VISUALS.md)). Los artifacts aplican límites propios por tipo
