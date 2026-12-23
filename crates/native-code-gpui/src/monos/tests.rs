@@ -6091,3 +6091,73 @@ fn template_import_modal_previews_conflict_toggles_overwrite_and_cancels(cx: &mu
         assert_eq!(m.roster.monos.len(), 1)
     });
 }
+
+#[gpui::test]
+fn bot_chat_renders_the_pending_agent_interaction_card_above_its_composer(cx: &mut TestAppContext) {
+    use native_code_core::interact::{AskDecision, AskInput, AskItem, AskKind, AskOption};
+    let s = setup(cx);
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(
+        visual.debug_bounds("mono-composer").is_some(),
+        "the Bot chat is the surface under test"
+    );
+    let input = AskInput {
+        title: "Deploy".into(),
+        description: "Confirm the rollout".into(),
+        items: vec![AskItem {
+            id: "ok".into(),
+            prompt: "Deploy now?".into(),
+            description: String::new(),
+            kind: AskKind::Confirm,
+            multiple: false,
+            allow_custom: false,
+            required: true,
+            placeholder: None,
+            options: vec![
+                AskOption {
+                    id: "yes".into(),
+                    label: "Yes".into(),
+                    description: String::new(),
+                },
+                AskOption {
+                    id: "no".into(),
+                    label: "No".into(),
+                    description: String::new(),
+                },
+            ],
+        }],
+    };
+    let session = s.session;
+    let worker = std::thread::spawn(move || {
+        native_code_core::interact::ask_service().ask(
+            session,
+            input,
+            std::time::Duration::from_secs(10),
+        )
+    });
+    let mut pending = None;
+    for _ in 0..400 {
+        pending = native_code_core::interact::ask_service()
+            .pending_requests()
+            .into_iter()
+            .find(|request| request.session == session);
+        if pending.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let request = pending.expect("the ask service holds the pending request");
+    let chat = s.manager.read_with(visual, |m, _| m.chat().unwrap());
+    chat.update(visual, |view, cx| view.refresh_interaction(cx));
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(
+        visual.debug_bounds("interaction-card").is_some(),
+        "a Bot chat shows the pending interaction card (Vault request or ask_user) above its composer"
+    );
+    let _ =
+        native_code_core::interact::ask_service().resolve_request(&request.id, AskDecision::Cancel);
+    let _ = worker.join();
+}
