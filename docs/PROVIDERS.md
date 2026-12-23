@@ -152,6 +152,24 @@ Cada transporte traduce los eventos del CLI al modelo común de conversación
 MCP). El estado de verificación en vivo por proveedor es desigual; consulta
 [`LIMITATIONS.md`](LIMITATIONS.md).
 
+### Límites de cuota y fallback
+
+Los eventos estructurados de límite (`usage_limit` de Claude/Codex) y los
+errores equivalentes se normalizan en `crates/native-code-core/src/usage.rs`.
+Patrones cubiertos: `insufficient_balance` (OpenCode), `insufficient balance`,
+`usage limit reached|exceeded`, `usage_limit_reached`, `usageLimitExceeded`,
+`quota exceeded|exhausted`, `credits exhausted|depleted`, `out of credits`,
+`plan limit reached`, límites mensuales/semanales/diarios y `rate_limit` exacto.
+Los 429 transitorios con reintento no se tratan como cuota agotada.
+
+Si el hilo (o el Bot, o una automatización con `onLimit: "fallback"`) tiene un
+`fallback` configurado (`harness`, `model`, `model_settings`, `effort`), el
+runtime reintenta una sola vez con ese objetivo y deja un aviso en el
+transcript. Al cambiar de harness se usa la cuenta por defecto del harness de
+respaldo; al mantener el harness se conserva la cuenta y la sesión del
+proveedor. El modelo seleccionado del hilo no se sobrescribe. La contabilidad
+del turno se atribuye al modelo que respondió.
+
 ### Mistral Vibe (`vibe-acp`)
 
 - **Lanzamiento**: `vibe-acp` se ejecuta sin argumentos y habla ACP por stdio;

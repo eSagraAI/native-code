@@ -243,6 +243,16 @@ impl Monos {
                 next.normalized()
             };
         }
+        if let Some(value) = params.get("fallback") {
+            let next = native_code_core::agent::fallback_from_json(value)?;
+            if let Some(target) = &next {
+                let kind = Kind::parse(&target.harness).ok_or("Unknown provider")?;
+                let models =
+                    native_code_core::catalog::cached_models_for(kind, &Default::default());
+                target.validate_against(models.as_deref())?;
+            }
+            mono.fallback = next;
+        }
         // Projects as the desktop's settings add and remove them.
         if let Some(path) = params["addPath"].as_str() {
             mono.projects.push(path.into());

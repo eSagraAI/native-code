@@ -9,6 +9,51 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Conectores: catálogo completo de Composio cacheado y multi-cuenta
+  (2026-12-23)** (`crates/native-code-core/src/connectors/{catalog,catalog_cache,composio,service,types,tools,tool_spec}.rs`,
+  `connectors_bridge.rs`, `crates/native-code-core/src/tool/connectors.rs`,
+  `crates/native-code-gpui/src/marketplace/mod.rs`,
+  `crates/native-code-gpui/src/transcript/tools/connector.rs`,
+  `docs/{CONNECTORS,ARCHITECTURE,VERIFICATION}.md`):
+  - **Catálogo remoto cacheado**: `ComposioClient::list_toolkits` pagina
+    `GET /toolkits?limit=1000&cursor=...`, normaliza slug/nombre/descripción/
+    categoría mapeada/logo https y lo guarda atómicamente en
+    `<datos>/connectors/catalog-cache.json` (versión 1, TTL 24 h). El snapshot
+    combina curados destacados primero + resto ordenado, sin duplicar slugs
+    curados; `snapshot_with_catalog_refresh` refresca solo si falta/expira y
+    hay API key, y mantiene la última caché o solo curados sin red, reportando
+    `catalogError`/`catalogStale`.
+  - **Marketplace → Apps**: la vista por defecto y las categorías muestran los
+    curados; la búsqueda alcanza todo el catálogo combinado con curados
+    primero, sección **Results** acotada a 60 tarjetas y total de
+    coincidencias; estados de carga (skeleton + refresco inline), error de
+    catálogo con **Retry**, vacío y pista de catálogo/API key; tarjetas remotas
+    con monograma/acento deterministas y CTA Connect usando el flujo OAuth
+    existente.
+  - **Multi-cuenta por app**: `GET /connected_accounts` conserva todas las
+    cuentas del toolkit; `AppView.composioAccounts` (`AccountView`) expone
+    id/etiqueta/alias/displayName/estado/active; la cuenta activa se prefiere
+    desde `connectors.json → active_accounts` (no secreto) y cae a la primera
+    activa. `connect_with_alias` / `connectors_connect {app, alias?}`
+    etiqueta la nueva cuenta en el Connect Link (`alias` documentado, 1..80
+    caracteres) y la deja como preferida. `set_active_account` valida etiqueta
+    o id y persiste el id; el popover muestra cuentas con insignia **Active**,
+    permite cambiar la activa y añadir otra con campo de etiqueta +
+    **Connect another**.
+  - **Ejecución y tools**: `execute_action(..., account)` /
+    `connectors_execute {..., account?}` resuelven etiqueta o id activos,
+    rechazan cuentas inactivas/desconocidas listando las disponibles y envían
+    `connected_account_id`; `connectors_list` devuelve `accounts`,
+    `account`/`account_id` y metadata `catalog`, con búsqueda en el catálogo
+    completo y `limit` acotado (30 por defecto con filtro, máx. 100). El
+    bridge/MCP directo y el CLI exponen `account`/`alias` en schemas, ayuda y
+    guía; la tarjeta de tool del chat muestra la etiqueta de cuenta opcional.
+  - Tests con `MockTransport`: paginación/deduplicación del catálogo, caché/
+    TTL/offline/corrupción, combinación curados+remotos, cuentas múltiples,
+    selección activa persistida, `account` por etiqueta/id, alias en Connect
+    Link y ejecución de apps remotas; tests GPUI de búsqueda remota con
+    curados primero, estados de catálogo y popover de cuentas.
+
 - **Descarga y actualización gestionada de CLIs de proveedor (P1-12)
   (2026-12-23)** (`crates/native-code-core/{runtimes.rs,runtime-lock.json,provider.rs}`,
   `harness_updates.rs`, `crates/native-code-gpui/src/{provider_runtimes.rs,onboarding.rs,shell.rs,shell/settings.rs,shell/onboarding.rs}`,
@@ -63,6 +108,28 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     de `automations.*` en `external_bridge/tests.rs`, dispatch de Automations y
     `busy` de Bots en la app, y documentación en `docs/CLI.md` enlazada desde
     `docs/MCP.md` y `docs/ARCHITECTURE.md`.
+- **Fallback de modelo/cuenta al agotar cuota y política `onLimit`
+  (2026-12-23)** (`crates/native-code-core/src/{agent,usage,automations}.rs`,
+  `mono.rs`, `mono/{template,automations,api}.rs`, `mono/bridge.rs`,
+  `external_bridge.rs`, `app_access.rs`,
+  `crates/native-code-gpui/src/{runtime.rs,conversation.rs,automations.rs,
+  automations/editor.rs,shell/automation_runs.rs,monos/*.rs}`,
+  `docs/{USAGE,PROVIDERS,BOTS,VERIFICATION}.md`):
+  - `FallbackTarget { harness, model, model_settings, effort }` persistente en
+    `Settings` de hilo y en `Mono` de Bot, con normalización, validación contra
+    catálogo y export/import en plantillas de Bots.
+  - Clasificación ampliada de errores de cuota (`insufficient_balance`, `usage
+    limit`, `quota`, límites de plan) sin confundir HTTP 429 transitorios.
+  - Reintento único por turno con target de respaldo, aviso discreto en el
+    transcript (`Usage limit reached on X; using Y as fallback for this turn.`),
+    sin bucle y sin modificar el modelo seleccionado del hilo; la contabilidad
+    del turno se atribuye al modelo que respondió.
+  - Selector `Fallback on quota limit` (harness+modelo+effort) en el menú de
+    modelo del hilo y en el panel/perfil del Bot.
+  - `Automation.onLimit: "queue" | "skip" | "fallback"` (default `skip`, que
+    conserva el comportamiento previo), validado en APIs y editable en el editor
+    de automatizaciones; el runner reprograma, salta con motivo visible o usa el
+    fallback del Bot (`queue`/`skip`/`fallback`).
 
 - **Settings → MCP: rediseño premium, agrupado de CLIs y feedback transitorio
   (2026-12-23)** (`crates/native-code-gpui/src/settings/pages/mcp.rs`,

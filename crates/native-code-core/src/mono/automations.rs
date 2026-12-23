@@ -6,7 +6,10 @@
 
 use crate::{
     agent::AccessMode,
-    automations::{Automation, AutomationTrigger, AutomationUpsert, DueAutomationRun, Service},
+    automations::{
+        Automation, AutomationTrigger, AutomationUpsert, DueAutomationRun, Service,
+        DEFAULT_ON_LIMIT,
+    },
     mono::Mono,
     provider::Kind,
 };
@@ -35,6 +38,7 @@ pub fn card_view(automation: &Automation) -> Value {
         "runtimeMode": automation.runtime_mode,
         "workspaceMode": automation.workspace_mode,
         "reuseSession": automation.reuse_session,
+        "onLimit": automation.on_limit,
         "nextRunAt": automation.next_run_at,
         "lastRunAt": automation.last_run_at,
         "lastRunStatus": automation.last_run_status,
@@ -77,6 +81,7 @@ pub fn view(automation: &Automation) -> Value {
         "triggers": automation.triggers(),
         "triggerLabel": automation.trigger_label(),
         "missedRunGraceMinutes": automation.missed_run_grace_minutes,
+        "onLimit": automation.on_limit,
         "enabled": automation.enabled,
         "nextRunAt": automation.next_run_at,
         "lastRunAt": automation.last_run_at,
@@ -634,6 +639,13 @@ fn create(
         Some(triggers) => triggers,
         None => vec![default_time_trigger()],
     };
+    let on_limit = match input.get("onLimit") {
+        None | Some(Value::Null) => DEFAULT_ON_LIMIT.to_string(),
+        Some(value) => match value.as_str() {
+            Some(value @ ("queue" | "skip" | "fallback")) => value.to_string(),
+            _ => return Err("onLimit must be queue, skip or fallback".into()),
+        },
+    };
     let mut draft = AutomationUpsert::new(cwd, kind.id().to_string(), model);
     draft.id = ctx.new_id.to_string();
     draft.name = name;
@@ -643,6 +655,8 @@ fn create(
     draft.reuse_session = reuse_session;
     draft.runtime_mode = mode.id().to_string();
     draft.missed_run_grace_minutes = missed_run_grace_minutes;
+    draft.on_limit = on_limit;
+    draft.mono_id = Some(ctx.mono.id.clone());
     draft.enabled = enabled;
     draft.triggers = Some(triggers);
     draft.sync_triggers(ctx.now);
@@ -753,13 +767,20 @@ fn update(
         draft.enabled = value.as_bool().ok_or("enabled must be true or false")?;
         changed = true;
     }
+    if let Some(value) = input.get("onLimit") {
+        draft.on_limit = match value.as_str() {
+            Some(value @ ("queue" | "skip" | "fallback")) => value.to_string(),
+            _ => return Err("onLimit must be queue, skip or fallback".into()),
+        };
+        changed = true;
+    }
     if let Some(triggers) = parse_trigger_changes(input)? {
         draft.triggers = Some(triggers);
         changed = true;
     }
     if !changed {
         return Err(
-            "Supply a field to update: name, prompt, project, schedule, triggers, harness, model, modelSettings, runtimeMode, workspaceMode, reuseSession, missedRunGraceMinutes or enabled"
+            "Supply a field to update: name, prompt, project, schedule, triggers, harness, model, modelSettings, runtimeMode, workspaceMode, reuseSession, missedRunGraceMinutes, onLimit or enabled"
                 .into(),
         );
     }

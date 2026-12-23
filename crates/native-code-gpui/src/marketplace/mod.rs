@@ -27,6 +27,9 @@ use std::time::Duration;
 /// Apps shown per category before "See all" narrows the catalog to that
 /// category. Keeping sections short makes the default view scannable.
 pub(crate) const SECTION_PREVIEW_LIMIT: usize = 4;
+/// Maximum cards rendered for a full-catalog search (curated matches always
+/// come first). The summary still reports the total match count.
+pub(crate) const SEARCH_RESULT_LIMIT: usize = 60;
 
 /// Requests the shell fulfils for the Marketplace view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +80,11 @@ fn service() -> Option<std::sync::Arc<ConnectorsService>> {
 
 fn field_spec(key: &str) -> (&'static str, &'static str, bool) {
     match key {
-        "connectors-filter" => ("Search apps", "Search apps, categories or actions", false),
+        "connectors-filter" => (
+            "Search apps",
+            "Search all apps (curated and full catalog)",
+            false,
+        ),
         "connectors-composio-key" => ("Composio API key", "Paste Composio API key", true),
         _ => ("Value", "Value", false),
     }
@@ -249,21 +256,25 @@ fn app_icon(app: &AppView) -> AnyElement {
             .into_any_element(),
         Some((path, false)) => img(path).size(px(22.)).flex_shrink_0().into_any_element(),
         None => {
-            let initial = app
-                .name
-                .chars()
-                .find(|c| c.is_alphanumeric())
-                .or_else(|| app.monogram.chars().next())
-                .unwrap_or('?')
-                .to_uppercase()
-                .next()
-                .unwrap_or('?');
+            let monogram = if app.monogram.trim().is_empty() {
+                let initial = app
+                    .name
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .unwrap_or('?')
+                    .to_uppercase()
+                    .next()
+                    .unwrap_or('?');
+                initial.to_string()
+            } else {
+                app.monogram.chars().take(2).collect::<String>()
+            };
             div()
-                .text_size(px(16.))
+                .text_size(px(15.))
                 .line_height(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(content(0.8))
-                .child(initial.to_string())
+                .child(monogram)
                 .into_any_element()
         }
     };
@@ -350,11 +361,20 @@ pub(crate) fn normalize_category(category: &str) -> String {
 
 pub(crate) fn filter_catalog(apps: &[AppView], query: &str, category: &str) -> Vec<AppView> {
     let category = normalize_category(category);
-    apps.iter()
+    let searching = !query.trim().is_empty();
+    let mut matched: Vec<AppView> = apps
+        .iter()
+        // Default/category browsing stays curated; search covers the full
+        // cached catalog with curated matches first.
+        .filter(|app| searching || app.featured)
         .filter(|app| category == "all" || app.category == category)
         .filter(|app| matches_query(app, query))
         .cloned()
-        .collect()
+        .collect();
+    if searching {
+        matched.sort_by_key(|app| !app.featured);
+    }
+    matched
 }
 
 /// Groups apps into sections in catalog order (categories without matches are
@@ -559,7 +579,7 @@ impl Marketplace {
         };
         let work = cx
             .background_executor()
-            .spawn(async move { service.snapshot() });
+            .spawn(async move { service.snapshot_with_catalog_refresh() });
         self.connectors.task = Some(cx.spawn(async move |this, cx| {
             let snapshot = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -629,6 +649,33 @@ impl Marketplace {
             .get(key)
             .map(|input| input.read(cx).content.to_string())
             .unwrap_or_default()
+    }
+
+    fn connectors_clear_field(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(input) = self.fields.get(key) {
+            input.update(cx, |input, cx| input.set_text(String::new(), cx));
+        }
+    }
+
+    fn connectors_alias_input(&mut self, app_id: &str, cx: &mut Context<Self>) -> Entity<Input> {
+        let key = format!("connectors-alias-{app_id}");
+        if let Some(input) = self.fields.get(&key) {
+            return input.clone();
+        }
+        let input = cx.new(|cx| {
+            let mut input = Input::field(
+                "Account label",
+                "Label (optional), e.g. Work or Personal",
+                content(0.35),
+                cx,
+            );
+            input.set_font_size(12.);
+            input
+        });
+        self._subscriptions
+            .push(cx.subscribe(&input, |_, _, _: &crate::input::Changed, cx| cx.notify()));
+        self.fields.insert(key, input.clone());
+        input
     }
 
     fn connectors_clear_key(&mut self, cx: &mut Context<Self>) {
@@ -787,6 +834,22 @@ impl Marketplace {
     }
 
     fn connectors_connect(&mut self, app_id: String, cx: &mut Context<Self>) {
+        self.connectors_connect_with_alias(app_id, None, cx);
+    }
+
+    fn connectors_connect_another(&mut self, app_id: String, cx: &mut Context<Self>) {
+        let key = format!("connectors-alias-{app_id}");
+        let alias = self.connectors_value(&key, cx).trim().to_owned();
+        self.connectors_clear_field(&key, cx);
+        self.connectors_connect_with_alias(app_id, (!alias.is_empty()).then_some(alias), cx);
+    }
+
+    fn connectors_connect_with_alias(
+        &mut self,
+        app_id: String,
+        alias: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.connectors.busy.is_some() {
             return;
         }
@@ -795,7 +858,11 @@ impl Marketplace {
             cx.notify();
             return;
         };
-        self.connectors.busy = Some(format!("Starting the connection for {app_id}…"));
+        let busy_text = match alias.as_deref() {
+            Some(alias) => format!("Connecting another {app_id} account ({alias})…"),
+            None => format!("Starting the connection for {app_id}…"),
+        };
+        self.connectors.busy = Some(busy_text);
         self.connectors.busy_app = Some(app_id.clone());
         self.connectors.card_error = None;
         self.connectors.open_menu = None;
@@ -805,7 +872,7 @@ impl Marketplace {
         let error_app = app_id.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { service.connect(&app_id) });
+            .spawn(async move { service.connect_with_alias(&app_id, alias.as_deref()) });
         self.connectors.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -828,6 +895,57 @@ impl Marketplace {
                             format!(
                                 "Complete the sign-in for {app} in your browser, then press Test."
                             ),
+                            false,
+                        );
+                        this.refresh_connectors(cx);
+                    }
+                    Err(error) => {
+                        this.connectors.card_error = Some((error_app.clone(), error.clone()));
+                        this.connectors_set_notice(error, true);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn connectors_set_active_account(
+        &mut self,
+        app_id: String,
+        account_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connectors.busy.is_some() {
+            return;
+        }
+        let Some(service) = service() else {
+            self.connectors_set_notice("The connectors service is not available.", true);
+            cx.notify();
+            return;
+        };
+        self.connectors.busy = Some(format!("Switching the active account for {app_id}…"));
+        self.connectors.busy_app = Some(app_id.clone());
+        self.connectors.card_error = None;
+        self.connectors.open_menu = None;
+        self.connectors.notice = None;
+        cx.notify();
+        let generation = self.connectors.generation;
+        let error_app = app_id.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { service.set_active_account(&app_id, &account_id) });
+        self.connectors.task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connectors.generation != generation {
+                    return;
+                }
+                this.connectors.busy = None;
+                this.connectors.busy_app = None;
+                match result {
+                    Ok(label) => {
+                        this.connectors_set_notice(
+                            format!("Active account set to {label}."),
                             false,
                         );
                         this.refresh_connectors(cx);
@@ -1550,7 +1668,7 @@ impl Marketplace {
             let (title, detail) = if !query.is_empty() {
                 (
                     format!("No apps match “{query}”"),
-                    "Try another name, category or action, or clear the filters to see the catalog."
+                    "Try another name, category or action in the curated and full catalog, or clear the filters."
                         .to_owned(),
                 )
             } else {
@@ -1663,6 +1781,202 @@ impl Marketplace {
                 )
                 .into_any_element(),
         );
+        if !app.composio_accounts.is_empty() {
+            let mut account_rows: Vec<AnyElement> = Vec::new();
+            for account in &app.composio_accounts {
+                let selector = format!("marketplace-connectors-account-{}-{}", app.id, account.id);
+                let active_selector = format!(
+                    "marketplace-connectors-account-active-{}-{}",
+                    app.id, account.id
+                );
+                let active = account.active;
+                let can_select = !active
+                    && account.status.eq_ignore_ascii_case("ACTIVE")
+                    && !account.disabled
+                    && !busy;
+                let detail = if let Some(display) = account
+                    .display_name
+                    .as_ref()
+                    .filter(|display| !display.is_empty() && **display != account.label)
+                {
+                    Some(display.clone())
+                } else if !account.status.eq_ignore_ascii_case("ACTIVE") {
+                    Some(account.status.clone())
+                } else if account.disabled {
+                    Some("Disabled".to_owned())
+                } else {
+                    None
+                };
+                let row =
+                    div()
+                        .id(SharedString::from(format!(
+                            "connectors-account-{}-{}",
+                            app.id, account.id
+                        )))
+                        .debug_selector(move || selector.clone())
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("Use account {} for {}", account.label, app.name))
+                        .aria_selected(active)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .min_h(px(30.))
+                        .px_2()
+                        .py(px(4.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(content(if active { 0.12 } else { 0.0 }))
+                        .when(active, |d| d.bg(content(0.07)))
+                        .when(can_select, |d| {
+                            d.cursor_pointer().hover(|s| s.bg(content(0.06)))
+                        })
+                        .when(!can_select && !active, |d| d.opacity(0.55))
+                        .focus(|s| s.border_color(accent_color()))
+                        .child(
+                            icon(if active { "check" } else { "circle" }, 12.)
+                                .text_color(if active { ok_ink() } else { content(0.35) }),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .line_height(px(15.))
+                                        .text_color(content(if active { 0.95 } else { 0.7 }))
+                                        .font_weight(if active {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .child(account.label.clone()),
+                                )
+                                .when_some(detail, |d, detail| {
+                                    d.child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(10.5))
+                                            .line_height(px(14.))
+                                            .text_color(content(0.4))
+                                            .child(detail),
+                                    )
+                                }),
+                        )
+                        .when(active, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || active_selector.clone())
+                                    .flex_shrink_0()
+                                    .text_size(px(10.))
+                                    .line_height(px(13.))
+                                    .text_color(ok_ink())
+                                    .child("Active"),
+                            )
+                        });
+                let row = if can_select {
+                    let id = app.id.clone();
+                    let account_id = account.id.clone();
+                    activate_on_key(row, cx, move |this, cx| {
+                        this.connectors_set_active_account(id.clone(), account_id.clone(), cx)
+                    })
+                } else {
+                    row
+                };
+                account_rows.push(row.into_any_element());
+            }
+            children.push(
+                div()
+                    .mt_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(content(0.06))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .px_1()
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.45))
+                            .child(format!("Accounts ({})", app.composio_accounts.len())),
+                    )
+                    .children(account_rows)
+                    .into_any_element(),
+            );
+        }
+        let show_connect_another = app.effective_backend != Some(Backend::Direct);
+        if show_connect_another {
+            let alias_app_id = app.id.clone();
+            let alias_input = self.connectors_alias_input(&app.id, cx);
+            let alias_box = div()
+                .debug_selector(move || format!("marketplace-connectors-alias-{alias_app_id}"))
+                .flex_1()
+                .min_w(px(110.))
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .rounded_lg()
+                .border_1()
+                .border_color(content(0.12))
+                .bg(content(0.03))
+                .px(px(8.))
+                .child(alias_input);
+            let label_app_id = app.id.clone();
+            let connect_another = secondary_button_with_leading(
+                SharedString::from(format!("connectors-connect-another-{}", app.id)),
+                "Connect another",
+                icon("plus", 12.),
+                false,
+                busy,
+            )
+            .debug_selector(move || {
+                format!("marketplace-connectors-connect-another-{label_app_id}")
+            });
+            let connect_another = if busy {
+                connect_another.opacity(0.4)
+            } else {
+                let id = app.id.clone();
+                activate_on_key(connect_another, cx, move |this, cx| {
+                    this.connectors_connect_another(id.clone(), cx)
+                })
+            };
+            children.push(
+                div()
+                    .mt_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(content(0.06))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_1()
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.45))
+                            .child("Connect another account"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .child(alias_box)
+                            .child(connect_another),
+                    )
+                    .into_any_element(),
+            );
+        }
         let test = popover_action(
             SharedString::from(format!("connectors-menu-test-{}", app.id)),
             format!("marketplace-connectors-test-{}", app.id),
@@ -1759,8 +2073,8 @@ impl Marketplace {
         )
         .side(Side::Bottom)
         .align(Align::End)
-        .width(260.)
-        .max_height(380.)
+        .width(280.)
+        .max_height(560.)
         .padding(6.)
         .on_dismiss(move |_, cx| {
             let _ = weak.update(cx, |this, cx| {
@@ -2060,12 +2374,38 @@ impl Marketplace {
         let busy = self.connectors.busy.is_some();
         let has_query = !self.connectors.query.trim().is_empty();
         let active_category = normalize_category(&self.connectors.category);
-        let query_apps = filter_catalog(&snapshot.apps, &self.connectors.query, "all");
+        let curated_scope: Vec<AppView>;
+        let query_scope: Vec<AppView>;
+        let counts_scope: &[AppView] = if has_query {
+            query_scope = filter_catalog(&snapshot.apps, &self.connectors.query, "all");
+            &query_scope
+        } else {
+            curated_scope = snapshot
+                .apps
+                .iter()
+                .filter(|app| app.featured)
+                .cloned()
+                .collect();
+            &curated_scope
+        };
+        let counts = category_counts(counts_scope);
+        let curated_total = snapshot.apps.iter().filter(|app| app.featured).count();
         let filtered = filter_catalog(&snapshot.apps, &self.connectors.query, &active_category);
-        let total = snapshot.apps.len();
         let filtered_count = filtered.len();
-        let sections = group_sections(filtered);
-        let counts = category_counts(&query_apps);
+        let visible_filtered_count = filtered_count.min(SEARCH_RESULT_LIMIT);
+        let sections = if has_query {
+            if filtered.is_empty() {
+                Vec::new()
+            } else {
+                vec![CatalogSection {
+                    id: "search".into(),
+                    label: "Results".into(),
+                    apps: filtered.iter().take(SEARCH_RESULT_LIMIT).cloned().collect(),
+                }]
+            }
+        } else {
+            group_sections(filtered)
+        };
         let cols: u16 = match self.connectors.catalog_anchor.get() {
             Some(bounds) if bounds.size.width < px(720.) => 1,
             _ => 2,
@@ -2105,6 +2445,94 @@ impl Marketplace {
         if initial_loading {
             body.push(self.connectors_loading_skeleton(cols));
         } else {
+            if self.connectors.loading && self.connectors.snapshot.is_some() {
+                body.push(
+                    div()
+                        .id("connectors-catalog-loading")
+                        .debug_selector(|| "marketplace-connectors-catalog-loading".into())
+                        .role(gpui::Role::Status)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(content(0.55))
+                        .child(spinner_icon(
+                            "connectors-catalog-spinner",
+                            content(0.55),
+                            13.,
+                        ))
+                        .child("Updating apps and the remote catalog…")
+                        .into_any_element(),
+                );
+            }
+            if let Some(error) = snapshot.catalog_error.clone() {
+                let retry = secondary_button("connectors-catalog-retry", "Retry", false, busy)
+                    .debug_selector(|| "marketplace-connectors-catalog-retry".into());
+                let retry = if busy {
+                    retry.opacity(0.4)
+                } else {
+                    activate_on_key(retry, cx, |this, cx| this.refresh_connectors(cx))
+                };
+                body.push(
+                    div()
+                        .id("connectors-catalog-error")
+                        .debug_selector(|| "marketplace-connectors-catalog-error".into())
+                        .role(gpui::Role::Alert)
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(status_warn().opacity(0.35))
+                        .bg(status_warn().opacity(0.08))
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(icon("alert-circle", 14.).text_color(status_warn()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(content(0.78))
+                                .child(format!(
+                                    "Full app catalog unavailable: {error}. Showing cached and curated apps."
+                                )),
+                        )
+                        .child(retry)
+                        .into_any_element(),
+                );
+            }
+            if !has_query {
+                let hint = if snapshot.catalog_remote_apps > 0 {
+                    Some(format!(
+                        "Showing curated apps. Search to explore {} more apps from the cached catalog.",
+                        snapshot.catalog_remote_apps
+                    ))
+                } else if snapshot.catalog_stale
+                    && !snapshot.composio_key_saved
+                    && snapshot.catalog_error.is_none()
+                {
+                    Some(
+                        "Showing curated apps. Add a Composio API key in Connection settings to load the full catalog."
+                            .to_owned(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(hint) = hint {
+                    body.push(
+                        div()
+                            .debug_selector(|| "marketplace-connectors-catalog-hint".into())
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(content(0.45))
+                            .child(hint)
+                            .into_any_element(),
+                    );
+                }
+            }
             let matching_categories = counts
                 .iter()
                 .filter(|(id, _, count)| *id != "all" && *count > 0)
@@ -2113,7 +2541,7 @@ impl Marketplace {
             if show_chips {
                 let mut chips: Vec<AnyElement> = Vec::new();
                 for (id, label, count) in counts.clone() {
-                    if has_query && id != "all" && count == 0 {
+                    if count == 0 {
                         continue;
                     }
                     let selected = active_category == id;
@@ -2188,6 +2616,17 @@ impl Marketplace {
                 let clear_inline = activate_on_key(clear_inline, cx, |this, cx| {
                     this.connectors_clear_filters(cx)
                 });
+                let summary_text = if has_query {
+                    format!(
+                        "Showing {} of {} matching apps",
+                        visible_filtered_count, filtered_count
+                    )
+                } else {
+                    format!(
+                        "Showing {} of {} curated apps",
+                        filtered_count, curated_total
+                    )
+                };
                 body.push(
                     div()
                         .id("connectors-summary")
@@ -2200,7 +2639,7 @@ impl Marketplace {
                         .text_size(px(11.5))
                         .line_height(px(16.))
                         .text_color(content(0.45))
-                        .child(format!("Showing {} of {} apps", filtered_count, total))
+                        .child(summary_text)
                         .child(clear_inline)
                         .into_any_element(),
                 );
@@ -2226,44 +2665,48 @@ impl Marketplace {
                     let count_selector = format!("marketplace-connectors-count-{section_id}");
                     let see_all_selector = format!("marketplace-connectors-see-all-{section_id}");
                     let is_active = active_category == section_id;
-                    let see_all_label = if is_active {
-                        "‹ All apps"
+                    let see_all = if has_query {
+                        None
                     } else {
-                        "See all ›"
-                    };
-                    let see_all = div()
-                        .id(SharedString::from(format!(
-                            "connectors-see-all-{section_id}"
-                        )))
-                        .debug_selector(move || see_all_selector.clone())
-                        .role(gpui::Role::Button)
-                        .aria_label(if is_active {
-                            format!("Show all categories instead of {}", section.label)
+                        let see_all_label = if is_active {
+                            "‹ All apps"
                         } else {
-                            format!("Show all {} apps", section.label)
-                        })
-                        .flex()
-                        .items_center()
-                        .h(px(26.))
-                        .px_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(content(0.0))
-                        .text_size(px(11.5))
-                        .line_height(px(16.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(0.55))
-                        .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
-                        .child(see_all_label);
-                    let next_category = if is_active {
-                        "all".to_owned()
-                    } else {
-                        section_id.clone()
+                            "See all ›"
+                        };
+                        let see_all = div()
+                            .id(SharedString::from(format!(
+                                "connectors-see-all-{section_id}"
+                            )))
+                            .debug_selector(move || see_all_selector.clone())
+                            .role(gpui::Role::Button)
+                            .aria_label(if is_active {
+                                format!("Show all categories instead of {}", section.label)
+                            } else {
+                                format!("Show all {} apps", section.label)
+                            })
+                            .flex()
+                            .items_center()
+                            .h(px(26.))
+                            .px_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(content(0.0))
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.55))
+                            .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
+                            .child(see_all_label);
+                        let next_category = if is_active {
+                            "all".to_owned()
+                        } else {
+                            section_id.clone()
+                        };
+                        Some(activate_on_key(see_all, cx, move |this, cx| {
+                            this.connectors.category = next_category.clone();
+                            cx.notify();
+                        }))
                     };
-                    let see_all = activate_on_key(see_all, cx, move |this, cx| {
-                        this.connectors.category = next_category.clone();
-                        cx.notify();
-                    });
                     let header = div()
                         .flex()
                         .items_center()
@@ -2292,7 +2735,7 @@ impl Marketplace {
                                         .child(total_in_section.to_string()),
                                 ),
                         )
-                        .child(see_all);
+                        .when_some(see_all, |d, see_all| d.child(see_all));
                     let grid_cols = if visible.len() == 1 { 1 } else { cols };
                     let cards: Vec<AnyElement> = visible
                         .iter()
@@ -2762,7 +3205,36 @@ mod tests {
         assert_eq!(normalize_category(""), "all");
         assert_eq!(normalize_category("bogus"), "all");
         assert_eq!(normalize_category("google"), "google");
+        assert_eq!(normalize_category("other"), "other");
         assert_eq!(normalize_category(" all "), "all");
+    }
+
+    #[test]
+    fn search_covers_remote_catalog_and_keeps_curated_first() {
+        let mut apps = snapshot_apps();
+        let base = apps
+            .iter()
+            .find(|app| app.id == "googlecalendar")
+            .unwrap()
+            .clone();
+        let mut remote = base.clone();
+        remote.id = "calendar_sync".into();
+        remote.name = "Calendar Sync".into();
+        remote.description = "Syncs calendars across tools.".into();
+        remote.composio_slug = "calendar_sync".into();
+        remote.featured = false;
+        apps.push(remote);
+        // Default browsing hides remote apps until the user searches.
+        assert!(
+            !filter_catalog(&apps, "", "all")
+                .iter()
+                .any(|app| app.id == "calendar_sync")
+        );
+        let results = filter_catalog(&apps, "calendar", "all");
+        let ids: Vec<&str> = results.iter().map(|app| app.id.as_str()).collect();
+        let curated = ids.iter().position(|id| *id == "googlecalendar").unwrap();
+        let remote = ids.iter().position(|id| *id == "calendar_sync").unwrap();
+        assert!(curated < remote);
     }
 
     #[test]

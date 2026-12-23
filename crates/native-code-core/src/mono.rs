@@ -122,6 +122,9 @@ pub struct Mono {
     /// The model and effort for sessions it starts without naming any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsessions: Option<Subsessions>,
+    /// One-shot model target used when this Bot's turns exhaust quota.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<crate::agent::FallbackTarget>,
     /// Browser and Computer Use overrides for this Bot's sessions.
     #[serde(
         default,
@@ -206,6 +209,7 @@ impl Default for Mono {
             seen_rows: 0,
             heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
             subsessions: None,
+            fallback: None,
             capabilities: Default::default(),
             disabled_skills: Vec::new(),
         }
@@ -321,6 +325,10 @@ impl Mono {
             true
         });
         self.disabled_skills.truncate(200);
+        self.fallback = self
+            .fallback
+            .take()
+            .and_then(crate::agent::FallbackTarget::normalized);
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -449,7 +449,8 @@ fn marketplace_catalog_groups_sections_and_filters_live(cx: &mut TestAppContext)
             .is_none()
     );
     click_selector(visual, "marketplace-connectors-category-all");
-    // A query matching one section hides the other chips.
+    // Search results render in one curated-first section; a query matching
+    // one category hides the other chips.
     harness
         .window
         .update(visual, |view, _, cx| {
@@ -465,7 +466,7 @@ fn marketplace_catalog_groups_sections_and_filters_live(cx: &mut TestAppContext)
     );
     assert!(
         visual
-            .debug_bounds("marketplace-connectors-section-communication")
+            .debug_bounds("marketplace-connectors-section-search")
             .is_some()
     );
     assert!(
@@ -635,5 +636,311 @@ fn marketplace_cards_cover_loading_busy_error_and_grid_columns(cx: &mut TestAppC
     assert_eq!(
         harness.opened.lock().unwrap().as_slice(),
         &[MarketplaceEvent::OpenSettings(Section::Vault)]
+    );
+}
+
+fn remote_app(
+    base: &AppView,
+    id: &str,
+    name: &str,
+    description: &str,
+    category: &str,
+    category_label: &str,
+    monogram: &str,
+) -> AppView {
+    let mut app = base.clone();
+    app.id = id.into();
+    app.name = name.into();
+    app.description = description.into();
+    app.category = category.into();
+    app.category_label = category_label.into();
+    app.composio_slug = id.into();
+    app.monogram = monogram.into();
+    app.featured = false;
+    app.direct_supported = false;
+    app.direct_ready = false;
+    app.direct_detail.clear();
+    app.composio_connected = false;
+    app.composio_account = None;
+    app.composio_account_id = None;
+    app.composio_accounts.clear();
+    app.effective_backend = Some(Backend::Composio);
+    app.connected = false;
+    app.preference = BackendPreference::Auto;
+    app.logo_url = Some(format!("https://logos.composio.dev/api/{id}"));
+    app
+}
+
+#[gpui::test]
+fn marketplace_search_reaches_remote_catalog_and_shows_catalog_states(cx: &mut TestAppContext) {
+    let harness = open(cx);
+    let mut snapshot = ConnectorsService::default_snapshot();
+    let base = snapshot
+        .apps
+        .iter()
+        .find(|app| app.id == "googlecalendar")
+        .unwrap()
+        .clone();
+    let calendar_sync = remote_app(
+        &base,
+        "calendar_sync",
+        "Calendar Sync",
+        "Syncs calendars and scheduling across tools.",
+        "productivity",
+        "Productivity",
+        "CS",
+    );
+    let twilio = remote_app(
+        &base,
+        "twilio",
+        "Twilio",
+        "Send SMS and voice messages.",
+        "communication",
+        "Communication",
+        "TW",
+    );
+    snapshot.apps.push(calendar_sync);
+    snapshot.apps.push(twilio);
+    snapshot.catalog_remote_apps = 2;
+    snapshot.catalog_fetched_at_ms = Some(1_700_000_000_000);
+    snapshot.catalog_stale = false;
+    harness
+        .window
+        .update(cx, |view, _, cx| {
+            view.connectors.snapshot = Some(snapshot);
+            view.connectors.loaded = true;
+            view.connectors.loading = false;
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(harness.window.into(), cx);
+    visual.run_until_parked();
+    // Default browsing stays curated and scannable; remote apps are searched.
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-github")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-twilio")
+            .is_none()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-catalog-hint")
+            .is_some()
+    );
+
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.connectors.query = "twilio".into();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-section-search")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-twilio")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-connect-twilio")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-github")
+            .is_none()
+    );
+
+    // Curated matches render before remote ones.
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.connectors.query = "scheduling".into();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    let curated = visual
+        .debug_bounds("marketplace-connectors-app-googlecalendar")
+        .unwrap();
+    let remote = visual
+        .debug_bounds("marketplace-connectors-app-calendar_sync")
+        .unwrap();
+    assert!(
+        curated.left() < remote.left(),
+        "curated bounds {curated:?} should be left of remote {remote:?}"
+    );
+
+    // Catalog error keeps curated apps visible and offers retry.
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.connectors.query.clear();
+            if let Some(snapshot) = view.connectors.snapshot.as_mut() {
+                snapshot.catalog_error = Some("cannot reach backend.composio.dev: offline".into());
+                snapshot.catalog_stale = true;
+            }
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-catalog-error")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-catalog-retry")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-app-github")
+            .is_some()
+    );
+
+    // Background refresh shows an inline loading state.
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.connectors.loading = true;
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-catalog-loading")
+            .is_some()
+    );
+
+    // No matches leaves the empty state.
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            view.connectors.loading = false;
+            view.connectors.query = "zzz-remote".into();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-empty")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn marketplace_popover_shows_accounts_active_and_connect_another(cx: &mut TestAppContext) {
+    use native_code_core::connectors::AccountView;
+    let harness = open(cx);
+    let mut snapshot = ConnectorsService::default_snapshot();
+    if let Some(slack) = snapshot.apps.iter_mut().find(|app| app.id == "slack") {
+        slack.connected = true;
+        slack.composio_connected = true;
+        slack.effective_backend = Some(Backend::Composio);
+        slack.composio_account = Some("Personal".into());
+        slack.composio_account_id = Some("ca_personal".into());
+        slack.composio_accounts = vec![
+            AccountView {
+                id: "ca_personal".into(),
+                label: "Personal".into(),
+                alias: Some("Personal".into()),
+                display_name: Some("me@example.com".into()),
+                status: "ACTIVE".into(),
+                active: true,
+                disabled: false,
+            },
+            AccountView {
+                id: "ca_work".into(),
+                label: "Trabajo".into(),
+                alias: Some("Trabajo".into()),
+                display_name: None,
+                status: "ACTIVE".into(),
+                active: false,
+                disabled: false,
+            },
+            AccountView {
+                id: "ca_old".into(),
+                label: "Old".into(),
+                alias: Some("Old".into()),
+                display_name: None,
+                status: "EXPIRED".into(),
+                active: false,
+                disabled: false,
+            },
+        ];
+    }
+    harness
+        .window
+        .update(cx, |view, _, cx| {
+            view.connectors.snapshot = Some(snapshot);
+            view.connectors.loaded = true;
+            view.connectors.loading = false;
+            view.connectors.open_menu = Some("slack".into());
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(harness.window.into(), cx);
+    visual.run_until_parked();
+    for selector in [
+        "marketplace-connectors-account-slack-ca_personal",
+        "marketplace-connectors-account-slack-ca_work",
+        "marketplace-connectors-account-slack-ca_old",
+        "marketplace-connectors-account-active-slack-ca_personal",
+        "marketplace-connectors-alias-slack",
+        "marketplace-connectors-connect-another-slack",
+        "marketplace-connectors-test-slack",
+        "marketplace-connectors-disconnect-slack",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "missing {selector}"
+        );
+    }
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-account-active-slack-ca_work")
+            .is_none()
+    );
+
+    // Changing the active account in the snapshot moves the Active badge.
+    harness
+        .window
+        .update(visual, |view, _, cx| {
+            if let Some(snapshot) = view.connectors.snapshot.as_mut()
+                && let Some(slack) = snapshot.apps.iter_mut().find(|app| app.id == "slack")
+            {
+                slack.composio_account = Some("Trabajo".into());
+                slack.composio_account_id = Some("ca_work".into());
+                for account in &mut slack.composio_accounts {
+                    account.active = account.id == "ca_work";
+                }
+            }
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-account-active-slack-ca_work")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("marketplace-connectors-account-active-slack-ca_personal")
+            .is_none()
     );
 }

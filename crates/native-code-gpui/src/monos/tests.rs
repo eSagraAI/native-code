@@ -627,6 +627,34 @@ fn setup_with(cx: &mut TestAppContext, open: impl FnOnce(&std::path::Path) -> St
 }
 
 #[gpui::test]
+fn bot_quota_fallback_persists_from_settings_and_renders_its_controls(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.settings = Some(SettingsSection::General);
+        m.set_bot_fallback(
+            |fallback| {
+                *fallback = Some(native_code_core::agent::FallbackTarget {
+                    harness: "claude".into(),
+                    model: "claude-sonnet-5".into(),
+                    model_settings: Default::default(),
+                    effort: Some("high".into()),
+                });
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    let fallback = saved.get(&s.id).unwrap().fallback.clone().unwrap();
+    assert_eq!(fallback.harness, "claude");
+    assert_eq!(fallback.model, "claude-sonnet-5");
+    assert_eq!(fallback.effort.as_deref(), Some("high"));
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("mono-fallback-model").is_some());
+}
+
+#[gpui::test]
 fn creating_a_bot_from_the_ui_leaves_projects_empty_and_uses_its_workspace(
     cx: &mut TestAppContext,
 ) {

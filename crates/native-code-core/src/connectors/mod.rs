@@ -15,6 +15,7 @@
 //! (`native_code_connectors`), a CLI (`native-code connectors ...`) and
 //! per-turn injection of the available direct MCP servers.
 mod catalog;
+mod catalog_cache;
 mod composio;
 pub(crate) mod direct;
 pub(crate) mod http;
@@ -27,7 +28,8 @@ mod types;
 mod integration_tests;
 
 pub use catalog::{
-    category_label, find, find_by_composio_slug, DirectSupport, CATALOG, CATEGORIES,
+    accent_for_remote, category_label, find, find_by_composio_slug, monogram_for_remote,
+    normalize_remote_toolkit, DirectSupport, RemoteApp, CATALOG, CATEGORIES,
 };
 pub use direct::{
     DetectInput, DirectDetection, GITHUB_MCP_URL, GITHUB_SERVER_NAME, GITHUB_TOKEN_ENV,
@@ -38,7 +40,8 @@ pub use service::{global, init_global, is_risky_tool, open_browser_url, Connecto
 pub use tool_spec::{definitions as tool_definitions, documentation_text, TOOL_NAMES};
 pub use tools::execute as execute_tool;
 pub use types::{
-    ActionParameter, ActionSearch, ActionSummary, AppView, Backend, BackendPreference,
-    ConnectOutcome, ConnectedAccount, DirectServer, DirectStatusView, Snapshot,
-    COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV, COMPOSIO_DEFAULT_BASE, COMPOSIO_VAULT_TAG, USER_ID,
+    AccountView, ActionParameter, ActionSearch, ActionSummary, AppView, Backend, BackendPreference,
+    ConnectOutcome, ConnectedAccount, DirectServer, DirectStatusView, Snapshot, CATALOG_CACHE_FILE,
+    CATALOG_TTL_MS, COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV, COMPOSIO_DEFAULT_BASE,
+    COMPOSIO_VAULT_TAG, USER_ID,
 };

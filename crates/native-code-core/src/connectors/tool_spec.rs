@@ -30,25 +30,40 @@ Two backends exist:
   directly for direct apps. Providers without per-turn MCP still get this
   bridge and CLI, and Composio remains the fallback.
 
-Settings -> Connectors shows each app's backend (Direct MCP / Composio),
-lets the user choose Auto, Direct MCP or Composio where applicable, saves the
-Composio API key in the Vault, and starts the OAuth flow in the browser.
+Marketplace -> Apps (the connectors page) shows each app's backend (Direct MCP
+/ Composio), lets the user choose Auto, Direct MCP or Composio where
+applicable, saves the Composio API key in the Vault, starts the OAuth flow in
+the browser and switches the active account when several are connected.
+
+The app catalog combines curated featured apps with the full Composio toolkit
+catalog (`GET /toolkits`, paginated and cached in `catalog-cache.json` with a
+24h TTL). Without network it still works with the last cache or only the
+curated apps.
 
 ## Workflow
 1. `connectors_docs {}` once (this guide).
-2. `connectors_list {query?, category?}` to see apps, their backend
-   (direct/composio), connection status and whether direct MCP is detected.
+2. `connectors_list {query?, category?, limit?}` to see apps, their backend
+   (direct/composio), connection status, the connected `accounts` for each app
+   (labels and ids, with the active one flagged) and whether direct MCP is
+   detected. Without a filter it returns curated apps; pass `query` to search
+   the whole cached catalog (curated results first, bounded by `limit`, default
+   30 when filtered, max 100).
 3. `connectors_search {query, app?, limit?}` to find a small set of relevant
    actions (default 8, max 20). Search is bounded: never dump the whole tool
    catalog into context. For an app served by direct MCP the result is a hint
    listing the injected MCP tools to use instead.
-4. `connectors_execute {tool_slug, arguments, confirm?}` to run one Composio
-   action by its SCREAMING_SNAKE_CASE slug (for example
-   `SLACK_POST_MESSAGE` or `GITHUB_CREATE_AN_ISSUE`).
-5. If an app is not connected, `connectors_connect {app}` starts the flow.
-   Composio returns a Connect Link opened in the user's browser; direct MCP
-   returns setup instructions. Never ask the user to paste tokens or API keys
-   into chat; they configure them in Settings -> Connectors or Vault.
+4. `connectors_execute {tool_slug, arguments, confirm?, account?}` to run one
+   Composio action by its SCREAMING_SNAKE_CASE slug (for example
+   `SLACK_POST_MESSAGE` or `GITHUB_CREATE_AN_ISSUE`). `account` is an optional
+   account label or id from `connectors_list`; omit it to use the app's active
+   account.
+5. If an app is not connected, `connectors_connect {app, alias?}` starts the
+   flow. `alias` labels the new account (for example "Personal" or "Work");
+   connecting the same app again with another alias adds a second account and
+   prefers it when it becomes active. Composio returns a Connect Link opened
+   in the user's browser; direct MCP returns setup instructions. Never ask the
+   user to paste tokens or API keys into chat; they configure them in
+   Settings -> Connectors or Vault.
 6. `connectors_test {app?}` checks a connection (or the Composio key when no
    app is given).
 7. `connectors_set_backend {app, backend}` changes Auto / Direct MCP /
@@ -74,14 +89,17 @@ Composio API key in the Vault, and starts the OAuth flow in the browser.
 
 ## Tools
 - connectors_docs {} - this guide.
-- connectors_list {query?, category?} - compact app list with backend and
-  connection status plus direct-MCP detection summary.
+- connectors_list {query?, category?, limit?} - compact app list with backend,
+  connection status, connected accounts (labels/ids, active flag), catalog
+  metadata and direct-MCP detection summary. Curated first; query searches the
+  full cached catalog.
 - connectors_search {query, app?, limit?} - bounded action search; returns
   slugs, short descriptions, required fields and parameter summaries.
-- connectors_execute {tool_slug, arguments?, confirm?} - runs one Composio
-  action; write/send/delete actions require confirm: true after user approval.
-- connectors_connect {app} - starts OAuth in the browser (Composio) or returns
-  direct MCP setup instructions.
+- connectors_execute {tool_slug, arguments?, confirm?, account?} - runs one
+  Composio action; `account` selects a connected account by label or id;
+  write/send/delete actions require confirm: true after user approval.
+- connectors_connect {app, alias?} - starts OAuth in the browser (Composio)
+  and labels the new account, or returns direct MCP setup instructions.
 - connectors_test {app?} - tests an app connection, or the Composio key and
   direct detection when no app is given.
 - connectors_set_backend {app, backend: "auto" | "direct" | "composio"} -
@@ -125,12 +143,13 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "connectors_list",
-            "List connected apps (GitHub, Google Workspace, Slack, Notion, Linear, Jira, Microsoft 365, ...) with backend (direct/composio), connection status, preference and direct-MCP detection. Optional query/category filter. Never returns secrets.",
+            "List apps (curated first, full cached Composio catalog when query is given) with backend (direct/composio), connection status, preference, connected accounts (label/id, active flag) and direct-MCP detection. Without query returns curated apps. Never returns secrets.",
             json!({
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "maxLength": 120, "description": "Optional case-insensitive filter by app name, id or description"},
-                    "category": {"type": "string", "maxLength": 40, "description": "Optional category id such as developer, google, communication, project, productivity, design, storage, crm, support or finance"}
+                    "query": {"type": "string", "maxLength": 120, "description": "Optional case-insensitive filter by app name, id, description or category; searches the full cached catalog"},
+                    "category": {"type": "string", "maxLength": 40, "description": "Optional category id such as developer, google, communication, project, productivity, design, storage, crm, support, finance or other"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum apps to return (default 100 without filters, 30 when filtered)"}
                 },
                 "additionalProperties": false
             }),
@@ -155,13 +174,14 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "connectors_execute",
-            "Execute one Composio action by its tool slug with a JSON arguments object. Actions that create, modify, send or delete data return CONFIRMATION REQUIRED unless confirm is true; only set confirm true after the user explicitly approves. Never returns credentials. Refuses apps served by direct MCP (use their injected MCP tools).",
+            "Execute one Composio action by its tool slug with a JSON arguments object. Optional account selects a connected account by label or id (defaults to the app's active account). Actions that create, modify, send or delete data return CONFIRMATION REQUIRED unless confirm is true; only set confirm true after the user explicitly approves. Never returns credentials. Refuses apps served by direct MCP (use their injected MCP tools).",
             json!({
                 "type": "object",
                 "properties": {
                     "tool_slug": {"type": "string", "minLength": 3, "maxLength": 120, "description": "Composio tool slug, e.g. SLACK_POST_MESSAGE"},
                     "arguments": {"type": "object", "description": "Arguments for the action; see connectors_search parameter summaries"},
-                    "confirm": {"type": "boolean", "description": "Set true only after the user explicitly approved a write/send/delete action"}
+                    "confirm": {"type": "boolean", "description": "Set true only after the user explicitly approved a write/send/delete action"},
+                    "account": {"type": "string", "maxLength": 120, "description": "Optional connected account label or id from connectors_list; omit for the app's active account"}
                 },
                 "required": ["tool_slug"],
                 "additionalProperties": false
@@ -171,11 +191,12 @@ pub fn definitions() -> Vec<Value> {
         ),
         tool(
             "connectors_connect",
-            "Start connecting an app. For Composio, creates a Connect Link and opens it in the user's browser; for direct MCP returns local setup instructions. Never ask the user to paste credentials in chat.",
+            "Start connecting an app. For Composio, creates a Connect Link, labels the new account with optional alias and opens it in the user's browser; connecting again with another alias adds a second account. For direct MCP returns local setup instructions. Never ask the user to paste credentials in chat.",
             json!({
                 "type": "object",
                 "properties": {
-                    "app": {"type": "string", "minLength": 1, "maxLength": 80, "description": "App id from connectors_list (e.g. github, gmail, slack)"}
+                    "app": {"type": "string", "minLength": 1, "maxLength": 80, "description": "App id from connectors_list (e.g. github, gmail, slack or a remote toolkit slug)"},
+                    "alias": {"type": "string", "maxLength": 80, "description": "Optional label for the new connected account, e.g. Personal or Work"}
                 },
                 "required": ["app"],
                 "additionalProperties": false
@@ -220,9 +241,9 @@ mod tests {
 
     #[test]
     fn definitions_match_tool_names_and_guide_documents_safety() {
-        let definitions = definitions();
-        assert_eq!(definitions.len(), TOOL_NAMES.len());
-        for (definition, name) in definitions.iter().zip(TOOL_NAMES) {
+        let defs = definitions();
+        assert_eq!(defs.len(), TOOL_NAMES.len());
+        for (definition, name) in defs.iter().zip(TOOL_NAMES) {
             assert_eq!(definition["name"], *name);
             assert!(definition["inputSchema"].is_object());
         }
@@ -232,6 +253,18 @@ mod tests {
         assert!(guide.contains("untrusted"));
         assert!(guide.contains("Never print API keys"));
         assert!(guide.contains("Settings -> Connectors"));
+        assert!(guide.contains("account"));
+        assert!(guide.contains("catalog-cache.json"));
         assert!(!guide.contains("NATIVE_CODE_CONNECTORS_TOKEN"));
+        let execute = defs
+            .iter()
+            .find(|tool| tool["name"] == "connectors_execute")
+            .unwrap();
+        assert!(execute["inputSchema"]["properties"]["account"].is_object());
+        let connect = defs
+            .iter()
+            .find(|tool| tool["name"] == "connectors_connect")
+            .unwrap();
+        assert!(connect["inputSchema"]["properties"]["alias"].is_object());
     }
 }

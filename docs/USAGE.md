@@ -36,6 +36,54 @@ base de prototipo, nunca en el esquema compartido de escritorio. No se recalcula
 ni se recorre el transcript completo en cada render: los agregados salen de
 consultas SQL agrupadas con índices por día, modelo, agente y harness.
 
+### Fallback al agotar cuota
+
+Cuando un proveedor devuelve cuota agotada, el turno puede reintentarse **una
+sola vez** con un objetivo de respaldo configurado:
+
+- **Hilo normal**: en el selector de modelo, `Fallback on quota limit` abre el
+  picker existente de harness + modelo y un submenú de effort. El objetivo se
+  guarda en la configuración persistente del hilo (`Settings.fallback`) y no
+  cambia el modelo seleccionado.
+- **Bot**: en el panel del Bot (General → Model) se configuran `Fallback on
+  quota limit` y `Fallback effort`; se persisten en `Mono.fallback`, se muestran
+  en el perfil y viajan en las plantillas portables (`settings.fallback`).
+- El objetivo se normaliza y valida: harness conocido, modelo existente en el
+  catálogo en caché de ese harness y effort admitido por el modelo. Las APIs de
+  Bots (`monos.create/update`, `fallback`) aplican la misma validación.
+
+Detección (`usage.rs::Limit::from_error`): además de los eventos estructurados
+`usage_limit` existentes, se clasifican como cuota agotada los errores de
+proveedor con vocabulario equivalente: `insufficient_balance` / `insufficient
+balance` (OpenCode), `usage limit reached|exceeded`, `quota exceeded|exhausted`,
+`credits exhausted|depleted`, `out of credits`, `plan limit reached`,
+`exceeded your plan limit`, límites mensuales/semanales/diarios, `rate_limit`
+exacto y `credit balance is too low`. Los HTTP 429 transitorios («rate limit
+exceeded, retry in 3 seconds») **no** se clasifican como cuota agotada y siguen
+siendo reintentables por el proveedor.
+
+Comportamiento:
+
+1. Si el intento falla por cuota, hay fallback configurado y no se ha usado ya,
+   se añade al transcript un aviso discreto (`interjection` tipo `Notice`):
+   `Usage limit reached on X; using Y as fallback for this turn.`
+2. Se reintenta el turno con el harness/modelo/effort de respaldo. Al cambiar de
+   harness se usa la cuenta por defecto de ese harness y se descarta el
+   `provider_id` del hilo; si el harness es el mismo se conserva la cuenta y la
+   sesión del proveedor. El prompt se vuelve a preparar para el harness de
+   respaldo.
+3. El reintento es único: si el respaldo también falla, se devuelve el error
+   normal y no se encadena otro fallback. No hay bucle.
+4. El modelo seleccionado del hilo no se modifica: los eventos `ConfigChanged`
+   del intento de respaldo no se persisten y la UI no cambia el `model`/identidad
+   del hilo. El fallback es solo para ese turno.
+
+Contabilidad: el recibo del turno (`TurnInfo.provider`, `model_id`) se
+actualiza al modelo que realmente respondió (el de respaldo) antes de cerrar el
+turno. `record_turn_usage` usa esos campos, por lo que la fila del ledger, el
+coste estimado y el dashboard se atribuyen al modelo/harness del respaldo. El
+intento fallido no genera una fila propia.
+
 ### Proveedores sin datos
 
 Los proveedores que no reportan tokens (por ejemplo Mistral Vibe u OpenCode en

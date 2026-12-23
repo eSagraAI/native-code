@@ -77,7 +77,7 @@ for line in sys.stdin:
             worker_store,
             Arc::new(AtomicBool::new(false)),
             updates,
-            |_| Some(binary),
+            |_| Some(binary.clone()),
         );
     });
     let mut running_seen = false;

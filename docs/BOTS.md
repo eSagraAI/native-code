@@ -264,7 +264,11 @@ en la app; los Bots las gestionan con las mismas acciones `automations.*`:
   (incluye las últimas ejecuciones).
 - `automations.create {name, prompt, project?, schedule?, triggers?, harness?,
   model?, modelSettings?, runtimeMode?, workspaceMode?, reuseSession?,
-  missedRunGraceMinutes?, enabled?}` y `automations.update {id, ...campos}`.
+  missedRunGraceMinutes?, onLimit?, enabled?}` y `automations.update {id,
+  ...campos}`. `onLimit` acepta `queue`, `skip` o `fallback` (por defecto
+  `skip`, que conserva el comportamiento anterior). Las automatizaciones
+  creadas por un Bot guardan su `monoId` interno para resolver el fallback del
+  Bot en el runner.
 - `automations.pause {id}`, `automations.resume {id}`, `automations.run {id}`,
   `automations.delete {id}` y `automations.undo {id}`.
 
@@ -278,7 +282,14 @@ quedan cubiertos por el dedupe durable `automation_event_claims`. No se pueden
 enviar `schedule` y `triggers` a la vez.
 `create` usa por defecto un disparador `weekdays` a las 09:00, hereda harness y
 modelo del chat del Bot y usa `workspaceMode: worktree` salvo que se indique
-`current`; `reuseSession: true` exige `workspaceMode: current`. `delete` guarda
+`current`; `reuseSession: true` exige `workspaceMode: current`. Si el turno de
+un run acaba por cuota agotada (`usage_limit` o error equivalente), el runner
+aplica `onLimit`: `queue` reprograma la próxima ejecución al reset de cuota
+(o +15 min si no se conoce) y marca el run actual `queued` (o `skipped` si el
+disparador no es temporal); `skip` deja el run en `skipped` con el motivo
+visible en el historial; `fallback` usa el `fallback` del Bot (configurado en
+General → Model, `Mono.fallback`) para reintentar una sola vez el turno, y si
+no hay fallback o también falla el run queda `failed` normal. `delete` guarda
 un snapshot que `automations.undo` restaura (rearma la próxima ejecución desde
 ahora; el historial anterior de ejecuciones no se conserva). Crear con el mismo
 `requestId` es idempotente y `automations.run` rechaza una automatización que ya
@@ -310,6 +321,11 @@ mostrarla sin borrar la fila histórica.
 
 - La cuota del proveedor (`usage_limit`) bloquea turnos y programación; al
   reanudar la conversación se reintenta el outbox y se desbloquean los runs.
+- Un `fallback` configurado en el hilo o en el Bot solo afecta a un turno: se
+  reintenta una vez y el aviso queda en el transcript. El modelo seleccionado
+  del hilo no cambia y el uso del turno se atribuye al modelo que respondió.
+- En automatizaciones, `onLimit` decide entre reprogramar (`queue`), saltar con
+  motivo visible (`skip`, por defecto) o usar el fallback del Bot (`fallback`).
 - Los heartbeats silenciosos no gastan modelo cuando el digest está vacío y no
   hay instrucciones permanentes; si lo gastan, usan el modelo más ligero
   disponible y aumentan el intervalo.

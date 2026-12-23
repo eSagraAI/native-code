@@ -93,6 +93,8 @@ pub struct Settings {
     pub remote_action: Option<serde_json::Value>,
     pub account: crate::accounts::Profile,
     pub usage_limit: Option<crate::usage::Limit>,
+    /// One-shot target used when the provider reports exhausted quota.
+    pub fallback: Option<FallbackTarget>,
     /// Isolated background text jobs; never persisted as conversation settings.
     #[serde(skip)]
     pub text_only: bool,
@@ -145,6 +147,127 @@ pub struct Settings {
     pub pending_provider_switch: Option<ProviderSwitch>,
     pub turns: std::collections::HashMap<usize, TurnInfo>,
 }
+/// The model/effort a turn retries with once its provider reports exhausted
+/// quota. A fallback only applies to that turn; the selected model is preserved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FallbackTarget {
+    pub harness: String,
+    pub model: String,
+    #[serde(
+        alias = "modelSettings",
+        skip_serializing_if = "std::collections::HashMap::is_empty"
+    )]
+    pub model_settings: std::collections::HashMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+impl FallbackTarget {
+    /// Trims and bounds persisted input. None when the target cannot name an
+    /// existing harness and model.
+    pub fn normalized(mut self) -> Option<Self> {
+        self.harness = self.harness.trim().to_ascii_lowercase();
+        self.model = self.model.trim().to_owned();
+        self.effort = self
+            .effort
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        self.model_settings
+            .retain(|key, value| !key.trim().is_empty() && key.len() <= 64 && value.len() <= 256);
+        if self.model_settings.len() > 32 {
+            return None;
+        }
+        let kind = crate::provider::Kind::parse(&self.harness)?;
+        self.harness = kind.id().to_owned();
+        if self.model.is_empty() || self.model.len() > 256 {
+            return None;
+        }
+        if self.effort.as_ref().is_some_and(|value| value.len() > 64) {
+            return None;
+        }
+        Some(self)
+    }
+    /// Validates the target against a discovered catalog when one is available.
+    pub fn validate_against(&self, models: Option<&[crate::catalog::Model]>) -> Result<(), String> {
+        let target = self
+            .clone()
+            .normalized()
+            .ok_or("Fallback needs a known harness and a model")?;
+        let Some(models) = models else {
+            return Ok(());
+        };
+        let Some(model) = models.iter().find(|model| model.id == target.model) else {
+            return Err(format!(
+                "Unknown fallback model {} for {}",
+                target.model, target.harness
+            ));
+        };
+        if let Some(effort) = target.effort.as_deref() {
+            let choices = crate::app_access::effort_choices(
+                crate::provider::Kind::parse(&target.harness).unwrap(),
+                model,
+            );
+            if !choices.is_empty() && !choices.iter().any(|(value, _)| value == effort) {
+                return Err(format!(
+                    "Unknown fallback effort {effort} for {}",
+                    target.model
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Parses the `fallback` field accepted by Bot/session APIs. `null` clears it.
+pub fn fallback_from_json(value: &Value) -> Result<Option<FallbackTarget>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let object = value.as_object().ok_or(
+        "fallback must be null or an object with harness, model, model_settings and effort",
+    )?;
+    for (key, item) in object {
+        match key.as_str() {
+            "harness" | "model" | "effort" => {
+                if !item.is_null()
+                    && item
+                        .as_str()
+                        .is_none_or(|text| text.trim().is_empty() || text.len() > 256)
+                {
+                    return Err(
+                        "fallback harness, model and effort must be single-line text".into(),
+                    );
+                }
+            }
+            "model_settings" | "modelSettings" => {
+                let valid = item.as_object().is_some_and(|settings| {
+                    settings.len() <= 32
+                        && settings.iter().all(|(key, value)| {
+                            !key.trim().is_empty()
+                                && key.len() <= 64
+                                && value.as_str().is_some_and(|text| text.len() <= 256)
+                        })
+                });
+                if !item.is_null() && !valid {
+                    return Err("fallback model_settings must be an object of string values".into());
+                }
+            }
+            _ => {
+                return Err(
+                    "fallback must be null or an object with harness, model, model_settings and effort"
+                        .into(),
+                );
+            }
+        }
+    }
+    let target: FallbackTarget =
+        serde_json::from_value(value.clone()).map_err(|_| "Invalid fallback target")?;
+    match target.normalized() {
+        Some(target) => Ok(Some(target)),
+        None => Err("fallback needs a known harness and an existing model".into()),
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderSwitch {
@@ -168,6 +291,81 @@ pub struct MonoContext {
     pub root: std::path::PathBuf,
     pub executable: std::path::PathBuf,
 }
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn fallback_normalizes_and_validates_against_a_catalog() {
+        let target = FallbackTarget {
+            harness: " CLAUDE ".into(),
+            model: " claude-sonnet-5 ".into(),
+            model_settings: std::collections::HashMap::from([(
+                "modelSettings".into(),
+                "ignored".into(),
+            )]),
+            effort: Some(" high ".into()),
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(target.harness, "claude");
+        assert_eq!(target.model, "claude-sonnet-5");
+        assert_eq!(target.effort.as_deref(), Some("high"));
+        assert!(FallbackTarget {
+            harness: "unknown".into(),
+            model: "m".into(),
+            ..Default::default()
+        }
+        .normalized()
+        .is_none());
+        let model = crate::catalog::Model {
+            id: "claude-sonnet-5".into(),
+            name: "Claude Sonnet 5".into(),
+            alias_target: None,
+            efforts: vec!["high".into(), "low".into()],
+            default_effort: Some("high".into()),
+            fast: false,
+            thinking: false,
+            default: true,
+            tiers: Vec::new(),
+            controls: Vec::new(),
+        };
+        target
+            .validate_against(Some(std::slice::from_ref(&model)))
+            .unwrap();
+        let mut wrong = target.clone();
+        wrong.model = "missing".into();
+        assert!(wrong
+            .validate_against(Some(std::slice::from_ref(&model)))
+            .is_err());
+        let mut wrong = target.clone();
+        wrong.effort = Some("xhigh".into());
+        assert!(wrong.validate_against(Some(&[model])).is_err());
+    }
+
+    #[test]
+    fn fallback_json_accepts_snake_and_camel_case_and_rejects_unknown_keys() {
+        let target = fallback_from_json(&serde_json::json!({
+            "harness": "codex",
+            "model": "gpt-6",
+            "modelSettings": {"reasoningEffort": "high"},
+            "effort": "high"
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(target.model_settings["reasoningEffort"], "high");
+        assert!(fallback_from_json(&serde_json::json!({
+            "harness": "codex",
+            "model": "gpt-6",
+            "account": "secret"
+        }))
+        .is_err());
+        assert!(fallback_from_json(&serde_json::Value::Null)
+            .unwrap()
+            .is_none());
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TurnInfo {
@@ -188,6 +386,10 @@ pub struct TurnInfo {
     /// row, so completion reports read this after a reload or restart.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// A quota fallback replaced the turn's initial provider/model. The shared
+    /// schema may then update the block's turnModel once to the responder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub responder_changed: bool,
 }
 impl TurnInfo {
     pub fn has_duration(&self) -> bool {

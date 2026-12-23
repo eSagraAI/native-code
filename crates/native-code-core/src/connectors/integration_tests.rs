@@ -27,7 +27,18 @@ fn composio_and_direct_backends_work_end_to_end_through_tools() {
     let mut env = HashMap::new();
     env.insert("GITHUB_TOKEN".into(), "ghp_fixture_token".into());
     let transport = Arc::new(MockTransport::new(vec![
-        // snapshot accounts
+        // catalog refresh then snapshot accounts
+        ok(json!({
+            "items": [{
+                "slug": "twilio",
+                "name": "Twilio",
+                "meta": {
+                    "description": "Send SMS",
+                    "categories": [{"id": "phone-&-sms"}]
+                }
+            }],
+            "next_cursor": null
+        })),
         ok(json!({"items": [
             {"id": "ca_slack", "toolkit": {"slug": "slack"}, "status": "ACTIVE", "alias": "team"},
             {"id": "ca_notion", "toolkit": {"slug": "notion"}, "status": "EXPIRED"}

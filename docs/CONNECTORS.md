@@ -32,9 +32,9 @@ cuando la app admite ambos.
 
 | Ruta | Responsabilidad |
 | --- | --- |
-| `crates/native-code-core/src/connectors/` | Motor: `catalog.rs` (catálogo curado de apps, categorías, slug de Composio y soporte directo), `types.rs` (vistas, preferencias, acciones, `DirectServer`), `direct.rs` (detección local testeable), `http.rs` (transporte `ureq` acotado + trait mockeable), `composio.rs` (cliente REST v3.1 aislado), `service.rs` (`ConnectorsService` global, Vault, snapshot, connect/disconnect/test/search/execute, apertura del navegador), `tools.rs`/`tool_spec.rs` (tools y guía de agentes). |
+| `crates/native-code-core/src/connectors/` | Motor: `catalog.rs` (catálogo curado de apps, `RemoteApp` normalizado, categorías mapeadas, slug de Composio y soporte directo), `catalog_cache.rs` (caché versionada `catalog-cache.json` con TTL 24 h), `types.rs` (vistas `AppView`/`AccountView`, preferencias, acciones, `DirectServer`), `direct.rs` (detección local testeable), `http.rs` (transporte `ureq` acotado + trait mockeable), `composio.rs` (cliente REST v3.1 aislado, catálogo paginado y `alias` en Connect Link), `service.rs` (`ConnectorsService` global, Vault, catálogo combinado, snapshot, connect/disconnect/test/search/execute, selección de cuenta activa y apertura del navegador), `tools.rs`/`tool_spec.rs` (tools y guía de agentes). |
 | `crates/native-code-core/src/connectors_bridge.rs` | Capability efímera por turno: MCP stdio `native-code connectors-mcp` (servidor `native_code_connectors`), CLI `native-code connectors ...`, entorno de servidores MCP directos y helpers de inyección para Claude, Codex y ACP. |
-| `crates/native-code-gpui/src/marketplace/mod.rs` | Marketplace → Apps (`AppView::Marketplace`, `Marketplace`): catálogo de apps, búsqueda/filtro por categoría, tarjetas con estado, acciones Conectar / Desconectar / Probar, backend por app y disclosure **Connection settings** en la cabecera de Apps con la API key de Composio y la detección MCP directa. |
+| `crates/native-code-gpui/src/marketplace/mod.rs` | Marketplace → Apps (`AppView::Marketplace`, `Marketplace`): catálogo combinado (curados destacados + búsqueda en todo el catálogo remoto cacheado, curados primero), tarjetas con estado, popover por app con cuentas conectadas/activa, **Connect another** con etiqueta, Test/Disconnect/backend y disclosure **Connection settings** con la API key de Composio y la detección MCP directa. |
 | `crates/native-code-gpui/src/settings/pages/computer.rs` | Capacidad global `Connectors` (toggle **Connector tools**), enlace **Open Marketplace** y overrides por hilo/Bot (`Capability::Connectors`). |
 | `crates/native-code-core/src/capabilities.rs` | Capacidad `Connectors` (opt-in global, override por hilo y por Bot, igual que Browser/Computer/Sandbox/Vault/Email). |
 | `crates/native-code-gpui/src/runtime.rs` | Arranca el bridge solo si la capacidad efectiva está activa; inyecta el entorno de la capability (y los secretos directos detectados) y el `cli_hint` en transportes sin MCP por turno. |
@@ -42,8 +42,13 @@ cuando la app admite ambos.
 
 Datos en disco:
 
-- `<data dir>/connectors/connectors.json`: solo preferencias de backend y el id
-  de la entrada del Vault. **Nunca** contiene la API key.
+- `<data dir>/connectors/connectors.json`: solo preferencias de backend,
+  `active_accounts` (id de la cuenta activa por app, no secreto) y el id de la
+  entrada del Vault. **Nunca** contiene la API key.
+- `<data dir>/connectors/catalog-cache.json`: catálogo remoto de Composio
+  normalizado (`slug`, nombre, descripción, categoría mapeada, `logoUrl` https y
+  `toolsCount`), `fetchedAtMs` y versión de esquema; TTL 24 h. Solo metadatos,
+  nunca credenciales ni tokens.
 - Vault: entrada `Composio API key` (`kind: api_key`, etiquetas `connectors` y
   `composio`, ámbito global). Si el Vault está bloqueado o sin inicializar, las
   operaciones devuelven un error accionable que pide desbloquearlo/inicializarlo
@@ -60,22 +65,27 @@ en la referencia REST v3.1 de Composio (última consulta: 2026-12-20):
   `x-api-key` (project API key).
   <https://docs.composio.dev/reference> ·
   <https://docs.composio.dev/reference/authenticating-to-composio>
-- Catálogo de toolkits: `GET /toolkits` (usado con `limit=1` para validar la
-  API key y con `search`, `category`, `cursor` como filtros documentados).
+- Catálogo de toolkits: `GET /toolkits` (validación con `limit=1`; catálogo
+  completo paginado con `limit=1000` y `cursor`, máximo documentado 1000 por
+  página). Se normalizan `slug`, `name`, `meta.description`,
+  `meta.categories` (mapeadas a las categorías de la app, desconocidas a
+  `other`), `meta.logo` (solo URL https válida) y `meta.tools_count`.
   <https://docs.composio.dev/reference/api-reference/toolkits/getToolkits>
 - Cuentas conectadas: `GET /connected_accounts` con filtros `user_ids`,
   `toolkit_slugs`, `statuses`, `cursor`, `limit`; `DELETE
   /connected_accounts/{nanoid}`. Solo se leen `id`, `toolkit.slug`, `status`,
-  `alias`, `state.val.displayName` e `is_disabled`; nunca se serializa
-  `state`/credenciales.
+  `alias`, `state.val.displayName` (o `data.displayName`), `word_id` e
+  `is_disabled`; nunca se serializa `state`/credenciales.
   <https://docs.composio.dev/reference/api-reference/connected-accounts/getConnectedAccounts> ·
   <https://docs.composio.dev/reference/api-reference/connected-accounts/deleteConnectedAccountsByNanoid>
 - Flujo OAuth manual recomendado: `POST /tool_router/session` con
   `{user_id, toolkits: {enable: [slug]}, manage_connections: {enable: false},
   workbench: {enable: false}, search: {enable: false}, execute:
   {enable_multi_execute: false}}` y después `POST
-  /tool_router/session/{session_id}/link` con `{toolkit: slug}`, que devuelve
-  `redirect_url` (Connect Link), `connected_account_id` y `link_token`.
+  /tool_router/session/{session_id}/link` con `{toolkit: slug, alias?}`, donde
+  `alias` es la etiqueta humana de la cuenta (p. ej. «Personal», «Trabajo»;
+  único por entidad y toolkit) y devuelve `redirect_url` (Connect Link),
+  `connected_account_id` y `link_token`.
   <https://docs.composio.dev/reference/api-reference/tool-router/postToolRouterSession> ·
   <https://docs.composio.dev/reference/api-reference/tool-router/postToolRouterSessionBySessionIdLink> ·
   <https://docs.composio.dev/docs/authentication/manually-authenticating>
@@ -153,6 +163,84 @@ con binarios, entornos y directorios falsos:
     backend efectivo (tarjeta Sin conectar).
 - Las apps sin backend directo solo usan Composio.
 
+## Catálogo remoto cacheado y catálogo combinado
+
+- `ComposioClient::list_toolkits` recorre todas las páginas de `GET /toolkits`
+  (`limit=1000` + `cursor`), deduplica por slug, corta a 20 páginas y rechaza
+  catálogos vacíos o cursores repetidos; cada elemento se normaliza con
+  `catalog::normalize_remote_toolkit` (slug válido `[a-z0-9_]`, nombre,
+  descripción acotada, categoría mapeada a `developer/google/communication/
+  productivity/project/design/storage/crm/support/finance/other`, logo https y
+  `tools_count`).
+- `CatalogCache` lee/escribe `<data dir>/connectors/catalog-cache.json` de
+  forma atómica y con versión de esquema. `CATALOG_TTL_MS` = 24 h.
+- `ConnectorsService::snapshot()` sirve el catálogo combinado sin red para el
+  catálogo: curados primero (en orden de `CATALOG`, marcados `featured`) y el
+  resto de toolkits remotos ordenados por nombre, sin duplicar slugs curados.
+  Expone `catalogRemoteApps`, `catalogFetchedAtMs`, `catalogStale` y
+  `catalogError` en `Snapshot`.
+- `snapshot_with_catalog_refresh()` refresca solo si la caché falta o está
+  caducada y hay API key; un fallo de red/API deja la última caché o los
+  curados visibles y guarda el error en `catalogError`. Sin API key o sin red
+  se mantiene el último catálogo cacheado o solo los curados.
+- `connectors_list {}` devuelve los curados; `connectors_list {query}` busca en
+  todo el catálogo combinado (curados primero, `limit` 30 por defecto con
+  filtro y máximo 100, con `totalMatched`/`truncated`) e incluye la metadata
+  `catalog`.
+- En Marketplace → Apps, la vista por defecto y las categorías muestran los
+  curados; al escribir en la búsqueda se consulta todo el catálogo combinado,
+  con curados primero, una sección **Results** (máximo 60 tarjetas visibles y
+  el total de coincidencias en el resumen), tarjetas con nombre/descripción y
+  el flujo OAuth existente.
+- Estados de la UI: skeleton en la carga inicial y línea de carga en refrescos
+  posteriores, aviso de error de catálogo con **Retry**, vacío con **Clear
+  filters** cuando no hay coincidencias, y pista de cuántas apps adicionales
+  hay en la caché o de guardar la API key para cargar el catálogo completo.
+- Los logos remotos se guardan normalizados en la caché/`AppView.logoUrl`,
+  pero la UI no descarga imágenes remotas: usa el logo vectorial embebido para
+  las apps curadas conocidas o un monograma determinista (`monogramForRemote`,
+  color `accentForRemote`) para el resto.
+
+## Multi-cuenta
+
+- Todas las cuentas conectadas de un toolkit se conservan: `ConnectedAccount`
+  guarda `id`, `toolkit`, `status`, `alias`, `displayName`, `wordId` y
+  `disabled`; `label()` prioriza alias del usuario > displayName > wordId > id,
+  y `matches()` compara id/alias/displayName/wordId sin distinguir mayúsculas.
+- `AppView.composioAccounts` expone todas las cuentas como `AccountView` (`id`,
+  `label`, `alias`, `displayName`, `status`, `active`, `disabled`), con
+  `active` marcando la cuenta activa seleccionada. Se mantienen
+  `composioAccount`/`composioAccountId` con la etiqueta/id activos.
+- La cuenta activa se elige por preferencia persistida
+  (`connectors.json → active_accounts[app]`) si sigue `ACTIVE` y no está
+  deshabilitada; si no, la primera cuenta activa del toolkit.
+- Conectar otra cuenta: `connect_with_alias(app, alias?)` / `connectors_connect
+  {app, alias?}` envían `alias` en el Connect Link, validado a 1..80 caracteres
+  sin controles, y guardan el `connected_account_id` devuelto como cuenta
+  preferida. El popover de la tarjeta muestra **Connect another account** con
+  campo de etiqueta y botón **Connect another**.
+- Cambiar la activa: `set_active_account(app, account)` resuelve etiqueta o id
+  entre las cuentas activas del toolkit, persiste el id y devuelve la etiqueta.
+  En la UI, cada fila de cuenta muestra la etiqueta (y `displayName`/estado si
+  aplica) y la insignia **Active**; las cuentas activas no seleccionadas se
+  pueden clicar para cambiar la activa; las expiradas/deshabilitadas quedan
+  atenuadas.
+- Ejecución: `execute_action(..., account)` / `connectors_execute {tool_slug,
+  arguments?, confirm?, account?}` aceptan una etiqueta o id de cuenta; si se
+  omite se usa la activa preferida (o la primera activa). La cuenta debe estar
+  activa; si no existe o está inactiva el error lista las cuentas disponibles
+  (sin secretos). El `connected_account_id` resuelto se envía en
+  `POST /tools/execute/{slug}`.
+- `connectors_list` devuelve `accounts` por app, `account` (etiqueta activa) y
+  `account_id`; `connectors_test` informa la etiqueta activa. El bridge/MCP y
+  el CLI exponen `account` y `alias` en los schemas/ayuda y en `connectors
+  docs`.
+- `disconnect` mantiene el comportamiento existente: borra todas las cuentas
+  conectadas del toolkit en Composio y limpia la preferencia `active_accounts`
+  de la app.
+- En el chat, la tarjeta premium de conectores muestra la etiqueta de cuenta
+  pasada a `connectors_execute` como chip opcional junto al título.
+
 ## Inyección por turno
 
 `connectors_bridge.rs` sigue el patrón de `email_bridge`/`vault_bridge`:
@@ -191,10 +279,10 @@ con binarios, entornos y directorios falsos:
 | Tool | Entrada | Qué hace |
 | --- | --- | --- |
 | `connectors_docs` | `{}` | Guía completa (backends, flujo, seguridad, confirmación). |
-| `connectors_list` | `{query?, category?}` | Lista compacta de apps con backend efectivo, preferencia, estado, cuenta y detección directa; nunca devuelve secretos. |
-| `connectors_search` | `{query, app?, limit?}` | Búsqueda acotada de acciones Composio (defecto 8, máximo 20) con slug, descripción corta, campos requeridos y resumen de parámetros. Si la app usa MCP directo devuelve una pista con los nombres de tools MCP inyectadas. |
-| `connectors_execute` | `{tool_slug, arguments?, confirm?}` | Ejecuta una acción Composio. Las acciones que crean/modifican/envían/borran datos exigen `confirm: true`; sin él devuelven `CONFIRMATION REQUIRED`. Rechaza apps servidas por MCP directo. Comprueba la cuenta activa y acota la salida a 64 KiB. |
-| `connectors_connect` | `{app}` | Inicia OAuth de Composio (crea sesión + Connect Link y abre el navegador del sistema) o devuelve instrucciones si la app ya usa MCP directo. |
+| `connectors_list` | `{query?, category?, limit?}` | Lista compacta de apps: sin filtro devuelve los curados; con `query`/`category` busca en todo el catálogo combinado (curados primero, `limit` 30 por defecto con filtro, máximo 100) e incluye backend efectivo, preferencia, estado, `accounts` (etiquetas/ids, `active`) y detección directa; nunca devuelve secretos. |
+| `connectors_search` | `{query, app?, limit?}` | Búsqueda acotada de acciones Composio (defecto 8, máximo 20) con slug, descripción corta, campos requeridos y resumen de parámetros. Acepta apps curadas o slugs remotos cacheados. Si la app usa MCP directo devuelve una pista con los nombres de tools MCP inyectadas. |
+| `connectors_execute` | `{tool_slug, arguments?, confirm?, account?}` | Ejecuta una acción Composio. `account` opcional elige una cuenta por etiqueta o id (por defecto la activa). Las acciones que crean/modifican/envían/borran datos exigen `confirm: true`; sin él devuelven `CONFIRMATION REQUIRED`. Rechaza apps servidas por MCP directo. Comprueba la cuenta activa y acota la salida a 64 KiB. |
+| `connectors_connect` | `{app, alias?}` | Inicia OAuth de Composio (crea sesión + Connect Link con etiqueta opcional y abre el navegador del sistema) o devuelve instrucciones si la app ya usa MCP directo. |
 | `connectors_test` | `{app?}` | Prueba una app (conexión Composio o detección directa) o, sin app, la API key de Composio y el estado de detección directa. |
 | `connectors_set_backend` | `{app, backend}` | Cambia la preferencia `auto` / `direct` / `composio` y la persiste. |
 
@@ -241,8 +329,11 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
     locales) y **Composio** (siempre cuenta/API key de Composio).
 - **Catálogo de apps**:
   - Barra de búsqueda ancha y redondeada con icono de lupa que filtra en vivo
-    por nombre, id, descripción, categoría y slug; botón **Add custom** en la
-    cabecera de Apps que enlaza a Settings → MCP para conectores personalizados.
+    por nombre, id, descripción, categoría y slug; la vista por defecto y las
+    categorías muestran los curados y al buscar alcanza todo el catálogo
+    combinado (curados primero, sección **Results** con máximo 60 tarjetas y
+    total de coincidencias en el resumen). Botón **Add custom** en la cabecera
+    de Apps que enlaza a Settings → MCP para conectores personalizados.
   - Chips de categoría con contador real y secciones por categoría con su
     contador y enlace **See all ›** / **‹ All apps**; las categorías largas
     muestran 4 tarjetas de vista previa y el resto al entrar en la categoría.
@@ -259,13 +350,18 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
     verde **✓ Connected** con detalle de cuenta/backend (Composio · cuenta o
     Direct MCP).
   - Las acciones por app viven en un popover anclado al CTA/estado o al botón
-    `⋯`: **Test connection**, **Disconnect** / **Disconnect Composio** cuando
-    aplica y selector **Auto / Direct MCP / Composio** solo en apps con backend
-    directo. Los errores de una acción se muestran también en la tarjeta.
-  - Estados de página: skeleton ordenado en la carga inicial, vacío limpio por
-    búsqueda/filtro con botón Clear filters, error de snapshot con reintento,
-    banner de aviso y enlace OAuth de respaldo. Todo usa los tokens existentes
-    (`content`, `status_ok/warn/fail`, `rgb` semántico) para tema claro/oscuro.
+    `⋯`: lista de cuentas conectadas con etiqueta/`displayName`/estado e
+    insignia **Active** (clic en otra cuenta activa para cambiarla), campo de
+    etiqueta + **Connect another** para añadir otra cuenta, **Test connection**,
+    **Disconnect** / **Disconnect Composio** cuando aplica y selector **Auto /
+    Direct MCP / Composio** solo en apps con backend directo. Los errores de
+    una acción se muestran también en la tarjeta.
+  - Estados de página: skeleton ordenado en la carga inicial, línea de carga en
+    refrescos, aviso de error de catálogo con **Retry** (manteniendo curados y
+    caché), vacío limpio por búsqueda/filtro con botón Clear filters, error de
+    snapshot con reintento, pista de catálogo remoto/API key, banner de aviso y
+    enlace OAuth de respaldo. Todo usa los tokens existentes (`content`,
+    `status_ok/warn/fail`, `rgb` semántico) para tema claro/oscuro.
   - Accesibilidad: botones con `role`/`aria_label`, foco de teclado visible,
     activación con Enter/Espacio, tooltips en iconos y animaciones (spinners,
     skeleton y popovers) que respetan reduced motion mediante el reloj de
@@ -276,8 +372,9 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
 - La API key de Composio solo se envía a `backend.composio.dev` en la cabecera
   `x-api-key`; los errores se redactan con `vault::redact_secret` y nunca se
   registran en logs, configuración ni respuestas de tools. Los tests comprueban
-  que ni el JSON de configuración, ni las vistas, ni las tools, ni los
-  descriptores MCP directos contienen el secreto.
+  que ni el JSON de configuración, ni la caché del catálogo, ni las vistas, ni
+  las tools, ni los descriptores MCP directos contienen el secreto o tokens de
+  cuentas conectadas.
 - TLS obligatorio (`https://`) para la API de Composio y para el Connect Link;
   timeouts de 30 s (API/búsqueda) y 120 s (ejecución); respuestas acotadas a
   8 MiB y errores a 4 KiB.
@@ -294,9 +391,18 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
     `workspace-mcp`.
   - La inyección MCP directa aprovecha las capacidades por turno de Claude,
     Codex y ACP; en Pi/Omp/OpenCode se usa el bridge/CLI con fallback a Composio.
-  - Las pruebas no usan credenciales reales de Composio, GitHub ni Google: la
-    red se simula con `MockTransport` y un servidor TCP loopback; la
-    verificación con cuentas reales queda pendiente para el usuario.
+  - Las pruebas automáticas no usan credenciales reales de Composio, GitHub ni
+    Google: la red se simula con `MockTransport` y un servidor TCP loopback; los
+    smoke tests reales de lectura se registran en `VERIFICATION.md` y cualquier
+    verificación con cuentas reales del usuario queda pendiente.
+  - `connectors_list` acota el número de apps devueltas (`limit`, máximo 100) y
+    la UI acota las tarjetas de búsqueda a 60 visibles para evitar renderizar
+    miles de nodos; el total de coincidencias sigue disponible en el resumen.
+  - `disconnect` elimina todas las cuentas conectadas de la app en Composio; no
+    hay borrado selectivo por cuenta en la UI.
+  - Los logos remotos de Composio se guardan como dato normalizado (`logoUrl`),
+    pero la UI usa los SVG de marca embebidos o un monograma determinista en
+    lugar de descargar imágenes remotas.
   - El flujo OAuth abre el Connect Link en el navegador del sistema; la app no
     intercepta el callback (se confirma con Probar/recargar, que consulta las
     cuentas conectadas).
@@ -307,5 +413,5 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
 
 ## Verificación
 
-Ver [`VERIFICATION.md`](VERIFICATION.md#conectores-apps-conectadas-2026-12-20)
+Ver [`VERIFICATION.md`](VERIFICATION.md#conectores-catálogo-completo-y-multi-cuenta-2026-12-23)
 para los comandos ejecutados, resultados y lo que no se ejecutó.
