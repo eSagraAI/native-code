@@ -21,6 +21,8 @@ pub struct ConnectorPresentation {
     pub title: String,
     /// Original Composio slug or direct MCP tool name.
     pub slug: String,
+    /// Optional account label/id passed to `connectors_execute`.
+    pub account: Option<String>,
     /// Bounded, redacted argument summary (empty when there are no arguments).
     pub arguments_summary: String,
     /// Bounded, redacted output summary (empty while there is no output).
@@ -439,6 +441,12 @@ fn from_composio(call: &ToolCall, slug: &str) -> ConnectorPresentation {
     } else {
         String::new()
     };
+    let account = value
+        .get("account")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|account| !account.is_empty())
+        .map(|account| bound_chars(account, 80));
     ConnectorPresentation {
         app_id: brand_id,
         app_name: brand_name,
@@ -446,6 +454,7 @@ fn from_composio(call: &ToolCall, slug: &str) -> ConnectorPresentation {
         accent,
         title,
         slug: bound_chars(slug, 120),
+        account,
         arguments_summary,
         output_summary: summarize_output(&call.output),
     }
@@ -552,6 +561,7 @@ fn from_direct_mcp(call: &ToolCall, server: &str, tool: &str) -> Option<Connecto
         accent,
         title,
         slug: bound_chars(&format!("{server}__{tool}"), 120),
+        account: None,
         arguments_summary,
         output_summary: summarize_output(&call.output),
     })
@@ -1217,6 +1227,28 @@ mod tests {
             .connector
             .unwrap();
         assert_eq!(cancelled.title, "Cancelled while searching mails");
+    }
+
+    #[test]
+    fn execute_presentation_carries_optional_account_label() {
+        let with_account = call(
+            "connectors_execute",
+            json!({
+                "tool_slug": "SLACK_POST_MESSAGE",
+                "arguments": {"channel": "C1"},
+                "account": "Trabajo"
+            }),
+            ToolState::Running,
+        )
+        .presentation()
+        .connector
+        .unwrap();
+        assert_eq!(with_account.account.as_deref(), Some("Trabajo"));
+        let without = composio("SLACK_POST_MESSAGE", ToolState::Running)
+            .presentation()
+            .connector
+            .unwrap();
+        assert!(without.account.is_none());
     }
 
     #[test]

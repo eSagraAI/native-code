@@ -2,19 +2,23 @@
 //!
 //! Endpoints used (documented at https://docs.composio.dev/reference):
 //! - `GET /toolkits?limit=1` — validate the project API key.
+//! - `GET /toolkits?limit=1000&cursor=...` — paginated full toolkit catalog.
 //! - `GET /connected_accounts?user_ids=...` — list the user's connections.
 //! - `DELETE /connected_accounts/{nanoid}` — disconnect an app.
 //! - `POST /tool_router/session` then `POST /tool_router/session/{id}/link` —
 //!   create a Connect Link for the OAuth flow (Composio's current manual auth
-//!   flow; it auto-creates the managed auth config when available).
+//!   flow; it auto-creates the managed auth config when available). The link
+//!   accepts an optional `alias` label for multi-account connections.
 //! - `GET /tools?query=...&toolkit_slug=...&limit=...` — bounded tool search.
 //! - `POST /tools/execute/{tool_slug}` — execute one tool with
-//!   `version: "latest"`.
+//!   `version: "latest"` and an optional `connected_account_id`.
+use super::catalog::{self, RemoteApp};
 use super::http::{HttpRequest, HttpTransport};
 use super::types::{
     ActionParameter, ActionSummary, ConnectedAccount, COMPOSIO_DEFAULT_BASE, USER_ID,
 };
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -23,6 +27,8 @@ const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 const EXECUTE_TIMEOUT: Duration = Duration::from_secs(120);
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ERROR_CHARS: usize = 500;
+const TOOLKITS_PAGE_LIMIT: &str = "1000";
+const MAX_TOOLKIT_PAGES: usize = 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConnectLink {
@@ -114,6 +120,91 @@ impl ComposioClient {
         Ok(format!("Composio API key is valid{count}."))
     }
 
+    /// Fetches every toolkit page from `GET /toolkits` (max 1000 per page),
+    /// normalizing the metadata for the cached combined catalog.
+    pub fn list_toolkits(&self) -> Result<Vec<RemoteApp>, String> {
+        let mut apps = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursor: Option<String> = None;
+        for page in 0..MAX_TOOLKIT_PAGES {
+            let mut query = vec![("limit", TOOLKITS_PAGE_LIMIT)];
+            if let Some(cursor) = cursor.as_deref() {
+                query.push(("cursor", cursor));
+            }
+            let value = self.request("GET", "/toolkits", &query, None, API_TIMEOUT)?;
+            let items = value
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Composio returned no toolkits list.".to_owned())?;
+            for item in items {
+                let Some(slug) = item.get("slug").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !seen.insert(slug.to_owned()) {
+                    continue;
+                }
+                let name = item.get("name").and_then(Value::as_str).unwrap_or(slug);
+                let meta = item.get("meta");
+                let description = meta
+                    .and_then(|meta| meta.get("description"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let categories: Vec<String> = meta
+                    .and_then(|meta| meta.get("categories"))
+                    .and_then(Value::as_array)
+                    .map(|categories| {
+                        categories
+                            .iter()
+                            .filter_map(|category| {
+                                category
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| category.get("name").and_then(Value::as_str))
+                            })
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let logo = meta
+                    .and_then(|meta| meta.get("logo"))
+                    .and_then(Value::as_str);
+                let tools_count = meta
+                    .and_then(|meta| meta.get("tools_count"))
+                    .and_then(Value::as_u64)
+                    .map(|count| count.min(u64::from(u32::MAX)) as u32)
+                    .unwrap_or(0);
+                if let Some(app) = catalog::normalize_remote_toolkit(
+                    slug,
+                    name,
+                    description,
+                    &categories,
+                    logo,
+                    tools_count,
+                ) {
+                    apps.push(app);
+                }
+            }
+            let next = value
+                .get("next_cursor")
+                .and_then(Value::as_str)
+                .filter(|cursor| !cursor.trim().is_empty())
+                .map(str::to_owned);
+            let Some(next) = next else {
+                return finish_toolkits(apps);
+            };
+            if Some(next.as_str()) == cursor.as_deref() {
+                return Err("Composio repeated a toolkit pagination cursor.".into());
+            }
+            if page + 1 == MAX_TOOLKIT_PAGES {
+                return Err(format!(
+                    "Composio toolkit catalog exceeded {MAX_TOOLKIT_PAGES} pages."
+                ));
+            }
+            cursor = Some(next);
+        }
+        Err("Composio toolkit pagination did not finish.".into())
+    }
+
     pub fn list_connected_accounts(&self) -> Result<Vec<ConnectedAccount>, String> {
         let mut accounts = Vec::new();
         let mut cursor: Option<String> = None;
@@ -138,12 +229,12 @@ impl ComposioClient {
                 else {
                     continue;
                 };
-                let display_name = item
-                    .get("state")
-                    .and_then(|state| state.get("val"))
-                    .and_then(|val| val.get("displayName"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+                let display_name = trimmed_field(
+                    item.get("state")
+                        .and_then(|state| state.get("val"))
+                        .and_then(|val| val.get("displayName"))
+                        .or_else(|| item.get("data").and_then(|data| data.get("displayName"))),
+                );
                 accounts.push(ConnectedAccount {
                     id: id.to_owned(),
                     toolkit: toolkit.to_owned(),
@@ -152,8 +243,9 @@ impl ComposioClient {
                         .and_then(Value::as_str)
                         .unwrap_or("UNKNOWN")
                         .to_owned(),
-                    alias: item.get("alias").and_then(Value::as_str).map(str::to_owned),
+                    alias: trimmed_field(item.get("alias")),
                     display_name,
+                    word_id: trimmed_field(item.get("word_id")),
                     disabled: item.get("is_disabled").and_then(Value::as_bool) == Some(true),
                 });
             }
@@ -171,8 +263,11 @@ impl ComposioClient {
 
     /// Starts the manual OAuth flow through a tool-router session and its
     /// Connect Link. Returns the hosted URL to open in the user's browser.
-    pub fn connect(&self, toolkit: &str) -> Result<ConnectLink, String> {
+    /// `alias` labels the new account (e.g. "Personal", "Work") for
+    /// multi-account toolkits.
+    pub fn connect(&self, toolkit: &str, alias: Option<&str>) -> Result<ConnectLink, String> {
         let toolkit = validate_toolkit(toolkit)?;
+        let alias = validate_alias(alias)?;
         let session = self.request(
             "POST",
             "/tool_router/session",
@@ -193,11 +288,15 @@ impl ComposioClient {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| "Composio did not return a session id for the connection.".to_owned())?
             .to_owned();
+        let mut link_body = json!({"toolkit": toolkit});
+        if let Some(alias) = alias {
+            link_body["alias"] = json!(alias);
+        }
         let link = self.request(
             "POST",
             &format!("/tool_router/session/{}/link", encode_segment(&session_id)),
             &[],
-            Some(json!({"toolkit": toolkit})),
+            Some(link_body),
             API_TIMEOUT,
         )?;
         let redirect_url = link
@@ -427,6 +526,35 @@ impl ComposioClient {
     }
 }
 
+fn finish_toolkits(apps: Vec<RemoteApp>) -> Result<Vec<RemoteApp>, String> {
+    if apps.is_empty() {
+        return Err("Composio returned an empty toolkit catalog.".into());
+    }
+    Ok(apps)
+}
+
+fn trimmed_field(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn validate_alias(alias: Option<&str>) -> Result<Option<String>, String> {
+    let Some(alias) = alias else {
+        return Ok(None);
+    };
+    let alias = alias.trim();
+    if alias.is_empty() {
+        return Ok(None);
+    }
+    if alias.chars().count() > 80 || alias.chars().any(|c| c.is_control()) {
+        return Err("Account label must be 1..80 characters without control characters.".into());
+    }
+    Ok(Some(alias.to_owned()))
+}
+
 fn truncate(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
     if text.chars().count() > max {
@@ -463,7 +591,7 @@ fn validate_tool_slug(slug: &str) -> Result<&str, String> {
     Ok(slug)
 }
 
-fn valid_account_id(id: &str) -> bool {
+pub(super) fn valid_account_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 120
         && id
@@ -571,6 +699,90 @@ mod tests {
     }
 
     #[test]
+    fn list_toolkits_paginates_and_normalizes_metadata() {
+        let (client, transport) = make_client(vec![
+            ok(json!({
+                "items": [
+                    {
+                        "slug": "twilio",
+                        "name": "Twilio",
+                        "meta": {
+                            "description": "Send SMS and voice messages.",
+                            "logo": "https://logos.composio.dev/api/twilio",
+                            "categories": [{"id": "phone-&-sms", "name": "phone & sms"}],
+                            "tools_count": 42
+                        }
+                    },
+                    {
+                        "slug": "github",
+                        "name": "GitHub",
+                        "meta": {
+                            "description": "Repositories and issues.",
+                            "categories": [{"id": "developer-tools", "name": "developer tools"}],
+                            "tools_count": 99
+                        }
+                    },
+                    {"slug": "Bad-Slug", "name": "ignored"}
+                ],
+                "next_cursor": "page-2",
+                "total_items": 3
+            })),
+            ok(json!({
+                "items": [
+                    {
+                        "slug": "github",
+                        "name": "GitHub duplicate",
+                        "meta": {"description": "duplicate"}
+                    },
+                    {
+                        "slug": "ai_helper",
+                        "name": "AI Helper",
+                        "meta": {
+                            "description": "assistant",
+                            "logo": "javascript:alert(1)",
+                            "categories": [{"id": "artificial-intelligence"}]
+                        }
+                    }
+                ],
+                "next_cursor": null,
+                "total_items": 4
+            })),
+        ]);
+        let apps = client.list_toolkits().unwrap();
+        let slugs: Vec<&str> = apps.iter().map(|app| app.slug.as_str()).collect();
+        assert_eq!(slugs, vec!["twilio", "github", "ai_helper"]);
+        let twilio = &apps[0];
+        assert_eq!(twilio.name, "Twilio");
+        assert_eq!(twilio.category, "communication");
+        assert_eq!(twilio.tools_count, 42);
+        assert_eq!(
+            twilio.logo_url.as_deref(),
+            Some("https://logos.composio.dev/api/twilio")
+        );
+        assert_eq!(apps[2].category, "other");
+        assert!(apps[2].logo_url.is_none());
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].url,
+            "https://backend.composio.dev/api/v3.1/toolkits?limit=1000"
+        );
+        assert_eq!(
+            requests[1].url,
+            "https://backend.composio.dev/api/v3.1/toolkits?limit=1000&cursor=page-2"
+        );
+        // An empty catalog is an error instead of silently clearing the cache.
+        let (client, _) = make_client(vec![ok(json!({"items": []}))]);
+        assert!(client.list_toolkits().is_err());
+        // A repeated cursor is rejected.
+        let (client, _) = make_client(vec![
+            ok(json!({"items": [{"slug": "a", "name": "A", "meta": {}}], "next_cursor": "same"})),
+            ok(json!({"items": [{"slug": "b", "name": "B", "meta": {}}], "next_cursor": "same"})),
+        ]);
+        assert!(client.list_toolkits().unwrap_err().contains("cursor"));
+    }
+
+    #[test]
     fn connect_creates_session_and_link_and_parses_redirect() {
         let (client, transport) = make_client(vec![
             ok(json!({"session_id": "trs_123"})),
@@ -579,7 +791,7 @@ mod tests {
                 "connected_account_id": "ca_123"
             })),
         ]);
-        let link = client.connect("gmail").unwrap();
+        let link = client.connect("gmail", Some("  Trabajo  ")).unwrap();
         assert_eq!(
             link.redirect_url,
             "https://connect.composio.dev/link/ln_abc"
@@ -602,12 +814,15 @@ mod tests {
             "https://backend.composio.dev/api/v3.1/tool_router/session/trs_123/link"
         );
         assert_eq!(requests[1].body.as_ref().unwrap()["toolkit"], "gmail");
-        // Unsafe redirect URLs are rejected.
-        let (client, _) = make_client(vec![
+        assert_eq!(requests[1].body.as_ref().unwrap()["alias"], "Trabajo");
+        // Unsafe redirect URLs and overlong labels are rejected.
+        let (client, transport) = make_client(vec![
             ok(json!({"session_id": "trs_1"})),
             ok(json!({"redirect_url": "javascript:alert(1)", "connected_account_id": "ca"})),
         ]);
-        assert!(client.connect("gmail").is_err());
+        assert!(client.connect("gmail", None).is_err());
+        assert!(client.connect("gmail", Some(&"x".repeat(81))).is_err());
+        assert_eq!(transport.requests().len(), 2);
     }
 
     #[test]
@@ -634,8 +849,14 @@ mod tests {
         let accounts = client.list_connected_accounts().unwrap();
         assert_eq!(accounts.len(), 2);
         assert!(accounts[0].is_active());
-        assert_eq!(accounts[0].label(), "Octo");
+        assert_eq!(accounts[0].label(), "work");
+        assert_eq!(accounts[0].display_name.as_deref(), Some("Octo"));
         assert!(!accounts[1].is_active());
+        assert_eq!(accounts[1].label(), "ca_2");
+        assert!(accounts[0].matches("WORK"));
+        assert!(accounts[0].matches("octo"));
+        assert!(accounts[0].matches("ca_1"));
+        assert!(!accounts[0].matches("other"));
         let encoded = serde_json::to_string(&accounts).unwrap();
         assert!(!encoded.contains("never-leak"));
         assert_eq!(

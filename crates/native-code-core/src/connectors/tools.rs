@@ -58,10 +58,17 @@ fn optional_text(arguments: &Value, key: &str, max: usize) -> Result<Option<Stri
 fn list(arguments: &Value, service: &ConnectorsService) -> Result<String, String> {
     let query = optional_text(arguments, "query", 120)?.map(|value| value.to_lowercase());
     let category = optional_text(arguments, "category", 40)?;
-    let snapshot = service.snapshot();
-    let apps: Vec<Value> = snapshot
+    let has_filter = query.is_some() || category.is_some();
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|limit| limit.clamp(1, 100) as usize)
+        .unwrap_or(if has_filter { 30 } else { 100 });
+    let snapshot = service.snapshot_with_catalog_refresh();
+    let mut matched: Vec<&crate::connectors::AppView> = snapshot
         .apps
         .iter()
+        .filter(|app| has_filter || app.featured)
         .filter(|app| {
             category
                 .as_deref()
@@ -72,13 +79,23 @@ fn list(arguments: &Value, service: &ConnectorsService) -> Result<String, String
                 app.id.to_lowercase().contains(query)
                     || app.name.to_lowercase().contains(query)
                     || app.description.to_lowercase().contains(query)
+                    || app.category.eq_ignore_ascii_case(query)
+                    || app.category_label.to_lowercase().contains(query)
+                    || app.composio_slug.to_lowercase().contains(query)
             })
         })
+        .collect();
+    let total_matched = matched.len();
+    let truncated = total_matched > limit;
+    matched.truncate(limit);
+    let apps: Vec<Value> = matched
+        .into_iter()
         .map(|app| {
             json!({
                 "id": app.id,
                 "name": app.name,
                 "category": app.category,
+                "featured": app.featured,
                 "backend": app.effective_backend.map(|backend| backend.id()),
                 "preference": app.preference.id(),
                 "connected": app.connected,
@@ -87,12 +104,22 @@ fn list(arguments: &Value, service: &ConnectorsService) -> Result<String, String
                 "direct_ready": app.direct_ready,
                 "fallback": app.fallback,
                 "account": app.composio_account,
+                "account_id": app.composio_account_id,
+                "accounts": app.composio_accounts,
             })
         })
         .collect();
     Ok(encode(&json!({
         "apps": apps,
         "count": apps.len(),
+        "total_matched": total_matched,
+        "truncated": truncated,
+        "catalog": {
+            "remote_apps": snapshot.catalog_remote_apps,
+            "fetched_at_ms": snapshot.catalog_fetched_at_ms,
+            "stale": snapshot.catalog_stale,
+            "error": snapshot.catalog_error,
+        },
         "direct": snapshot.direct,
         "composio": {
             "key_saved": snapshot.composio_key_saved,
@@ -128,13 +155,19 @@ fn execute_action(arguments: &Value, service: &ConnectorsService) -> Result<Stri
         .get("confirm")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let result = service.execute_action(&tool_slug, &arguments_value, confirm)?;
+    let account = optional_text(arguments, "account", 120)?;
+    let result =
+        service.execute_action(&tool_slug, &arguments_value, confirm, account.as_deref())?;
     Ok(encode(&result))
 }
 
 fn connect(arguments: &Value, service: &ConnectorsService) -> Result<String, String> {
     let app = text(arguments, "app", 80)?;
-    match service.connect(&app)? {
+    let alias = match optional_text(arguments, "alias", 80)? {
+        Some(alias) => Some(alias),
+        None => optional_text(arguments, "label", 80)?,
+    };
+    match service.connect_with_alias(&app, alias.as_deref())? {
         ConnectOutcome::Direct { app, detail } => Ok(encode(&json!({
             "app": app,
             "backend": "direct",
@@ -151,10 +184,11 @@ fn connect(arguments: &Value, service: &ConnectorsService) -> Result<String, Str
             let mut reply = json!({
                 "app": app,
                 "backend": "composio",
+                "alias": alias,
                 "redirect_url": redirect_url,
                 "connected_account_id": connected_account_id,
                 "browser_opened": opened.is_ok(),
-                "note": "Complete the sign-in in the browser, then call connectors_test or connectors_list to confirm the connection.",
+                "note": "Complete the sign-in in the browser, then call connectors_test or connectors_list to confirm the connection. With multiple accounts, select one by label or id in connectors_execute.",
             });
             if let Err(error) = opened {
                 reply["open_error"] = json!(error);
@@ -250,10 +284,22 @@ mod tests {
         let service = make_service(
             dir.path(),
             vec![
-                // list snapshot: connected accounts
-                ok(
-                    json!({"items": [{"id": "ca_slack", "toolkit": {"slug": "slack"}, "status": "ACTIVE", "alias": "team"}]}),
-                ),
+                // list snapshot: remote catalog refresh, then connected accounts
+                ok(json!({
+                    "items": [{
+                        "slug": "twilio",
+                        "name": "Twilio",
+                        "meta": {
+                            "description": "Send SMS messages",
+                            "categories": [{"id": "phone-&-sms"}]
+                        }
+                    }],
+                    "next_cursor": null
+                })),
+                ok(json!({"items": [
+                    {"id": "ca_slack", "toolkit": {"slug": "slack"}, "status": "ACTIVE", "alias": "team"},
+                    {"id": "ca_slack_work", "toolkit": {"slug": "slack"}, "status": "ACTIVE", "alias": "Trabajo"}
+                ]})),
                 // search tools
                 ok(
                     json!({"items": [{"slug": "SLACK_POST_MESSAGE", "name": "Post message", "toolkit": {"slug": "slack"}, "description": "Send a message", "input_parameters": {"required": ["channel"], "properties": {"channel": {"type": "string"}}}}]}),
@@ -265,7 +311,7 @@ mod tests {
                 ),
                 // execute: accounts lookup + execute
                 ok(
-                    json!({"items": [{"id": "ca_slack", "toolkit": {"slug": "slack"}, "status": "ACTIVE"}]}),
+                    json!({"items": [{"id": "ca_slack", "toolkit": {"slug": "slack"}, "status": "ACTIVE", "alias": "team"}]}),
                 ),
                 ok(json!({"successful": true, "data": {"ts": "1.2"}, "error": null})),
             ],
@@ -273,9 +319,13 @@ mod tests {
         );
         service.save_composio_key("comp-key-fixture").unwrap();
 
-        let listed = execute("connectors_list", &json!({"query": "git"}), &service).unwrap();
+        let listed = execute("connectors_list", &json!({}), &service).unwrap();
         assert!(listed.contains("\"id\":\"github\""));
+        assert!(listed.contains("\"id\":\"slack\""));
         assert!(listed.contains("direct"));
+        assert!(listed.contains("\"remote_apps\":1"));
+        assert!(listed.contains("\"accounts\":[{"));
+        assert!(listed.contains("\"alias\":\"Trabajo\""));
         assert!(!listed.contains("ghp_secret_fixture"));
 
         let search = execute(
@@ -286,9 +336,15 @@ mod tests {
         .unwrap();
         assert!(search.contains("SLACK_POST_MESSAGE"));
 
-        let connect = execute("connectors_connect", &json!({"app": "slack"}), &service).unwrap();
+        let connect = execute(
+            "connectors_connect",
+            &json!({"app": "slack", "alias": "Personal"}),
+            &service,
+        )
+        .unwrap();
         assert!(connect.contains("https://connect.composio.dev/link/ln_1"));
         assert!(connect.contains("\"browser_opened\":true"));
+        assert!(connect.contains("\"alias\":\"Personal\""));
 
         let refused = execute(
             "connectors_execute",
@@ -299,7 +355,12 @@ mod tests {
         assert!(refused.contains("CONFIRMATION REQUIRED"));
         let executed = execute(
             "connectors_execute",
-            &json!({"tool_slug": "SLACK_POST_MESSAGE", "arguments": {"channel": "C1"}, "confirm": true}),
+            &json!({
+                "tool_slug": "SLACK_POST_MESSAGE",
+                "arguments": {"channel": "C1"},
+                "confirm": true,
+                "account": "team"
+            }),
             &service,
         )
         .unwrap();
