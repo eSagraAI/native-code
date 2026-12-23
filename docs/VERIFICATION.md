@@ -56,6 +56,42 @@ Windows 11 x64.
     **1/1**, `monos::tests::memory_editor_saves_with_enter_and_stays_open_for_the_next_fact`
     **1/1**, `shell::external_commands::tests` **7/7** y
     `shell::app_commands::tests` **12/12**.
+## Acciones sociales y de conversación en el chat (P2-6) (2026-12-23)
+
+Rama `nc/native-138354166778404-1798053182029` sobre `dev` (`ea17873`),
+worktree `NativeCode-worktrees/nc-native-138354166778404-1798053182029`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+  **OK**.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  **OK** (solo el aviso externo de `imap-proto` sobre futuras versiones de
+  Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: **OK**, sin avisos.
+- Tests dirigidos de core (`native-code-core --lib`):
+  - `store::chat::tests::`: **4/4** (persistencia de reacciones/fijados y
+    autores, reopen del store desktop en fichero, export Markdown/JSON con
+    modelo/fechas/adjuntos/anotaciones, y rama con prefijo `(branch)`,
+    ajustes saneados, `provider_id` nuevo, origen y anotaciones desplazadas).
+  - `transcript::annotations::tests::`: **4/4** (toggle por autor, pins,
+    `prefix(through, offset)`, títulos de rama sin prefijos duplicados y
+    serde por defecto).
+  - `transcript::export::tests::`: **1/1** (Markdown y JSON con modelo,
+    fechas ISO, adjuntos por ruta, reacciones, fijados y sin payload de tool).
+- Tests dirigidos de GPUI (`native-code-gpui --bin native-code`):
+  - `conversation::menu_tests::`: **23/23**; incluyen
+    `message_reactions_and_pins_toggle_visibly_and_persist` (chips, paleta,
+    pin, barra de fijados, salto resaltado y persistencia en el store),
+    `conversation_export_menu_copies_markdown_and_writes_json_and_markdown`
+    (portapapeles, diálogo nativo simulado y ficheros Markdown/JSON) y
+    `message_context_menu_branches_from_the_selected_message` (clic derecho,
+    acción de menú, rama con título `(branch)`, origen y ajustes).
+  - `quick_open::tests::` + `shell::quick_open::tests::`: **3/3**, incluida la
+    presencia de las entradas de export/copia en la command palette.
 - `node scripts/check-repo.mjs`: **OK** (6/6).
 - `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
   tests de scripts: 23 pasan, 2 omitidos por plataforma).
@@ -68,6 +104,15 @@ Windows 11 x64.
 - El servidor MCP externo y el CLI headless se verificaron con mocks/loopback
   en tests; no se hizo una prueba E2E contra una app real abierta.
 - Solo Windows 11 x64; no se ejecutaron pruebas en macOS ni Linux.
+- No se ejecutó la suite Rust completa; se ejecutaron `check`/`clippy`
+  `--all-targets` y los tests dirigidos de core/GPUI anteriores.
+- La UI se verificó con tests GPUI sobre el árbol renderizado y selectores
+  `debug_selector`, sin captura manual interactiva de la ventana.
+- Ramificar conversaciones remotas se rechaza explícitamente (`remote://`).
+  En chats de Bot la rama es un hilo normal en el mismo proyecto con el
+  transcript/contexto sembrado y sin outbox/efectos del Bot; el export
+  incluye solo prosa usuario/asistente y adjuntos, omitiendo payloads de
+  tools.
 
 ## Motores personalizados ACP/OpenAI-compatible y detección local (2026-12-23)
 

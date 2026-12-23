@@ -1,8 +1,17 @@
 //! Incremental, UTF-8-safe transcript blocks. Even a giant single answer is virtualizable.
 use serde::{Deserialize, Serialize};
 
+pub mod annotations;
 pub mod attachments;
+pub mod export;
 pub mod notice;
+pub use annotations::{
+    branch_title, reaction_name, BranchOrigin, ChatMeta, Reaction, LOCAL_AUTHOR, REACTION_PALETTE,
+};
+pub use export::{
+    ConversationExport, ExportAttachment, ExportMessage, ExportSession, EXPORT_FORMAT,
+    EXPORT_VERSION,
+};
 pub use notice::{NoticeCard, NoticeKind, NoticeStatus};
 
 pub const ROW_BYTES: usize = 2048;

@@ -10,7 +10,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
     New,
     Project,
@@ -26,6 +26,9 @@ pub(crate) enum Command {
     Plan,
     Operator,
     Orchestrator,
+    ExportMarkdown,
+    ExportJson,
+    CopyMarkdown,
 }
 const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::New, "New conversation", "⌘N"),
@@ -46,6 +49,13 @@ const COMMANDS: &[(Command, &str, &str)] = &[
     (Command::Plan, "Toggle Plan mode", ""),
     (Command::Operator, "Toggle Operator", ""),
     (Command::Orchestrator, "Toggle Orchestrator", ""),
+    (
+        Command::ExportMarkdown,
+        "Export conversation as Markdown",
+        "",
+    ),
+    (Command::ExportJson, "Export conversation as JSON", ""),
+    (Command::CopyMarkdown, "Copy conversation as Markdown", ""),
 ];
 pub(crate) enum Picked {
     File(String),
@@ -389,5 +399,26 @@ impl Render for QuickOpen {
                     .text_color(content(0.35))
                     .child("↑ ↓ navigate    ↵ open    Esc close    > commands"),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_palette_offers_conversation_exports_and_copy() {
+        for (command, label) in [
+            (Command::ExportMarkdown, "Export conversation as Markdown"),
+            (Command::ExportJson, "Export conversation as JSON"),
+            (Command::CopyMarkdown, "Copy conversation as Markdown"),
+        ] {
+            assert!(
+                COMMANDS
+                    .iter()
+                    .any(|(candidate, text, _)| *candidate == command && *text == label),
+                "command palette lists {label}"
+            );
+        }
     }
 }

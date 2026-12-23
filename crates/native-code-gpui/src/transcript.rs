@@ -1,6 +1,8 @@
 mod activity_panel;
 mod artifact_rows;
 pub(crate) use artifact_rows::OpenArtifact;
+mod chat_actions;
+pub(crate) use chat_actions::ChatMetaChanged;
 pub(crate) mod attachments;
 pub(crate) mod burst;
 pub(crate) mod dates;
@@ -750,6 +752,18 @@ pub(crate) struct TranscriptView {
     entrances: HashMap<usize, Instant>,
     /// The emoji a Mono answered a prompt with, by the prompt's start.
     reactions: HashMap<usize, (String, Option<Instant>)>,
+    /// Persisted reactions and pins for this conversation.
+    chat_meta: native_code_core::transcript::ChatMeta,
+    /// Open message context menu, if any.
+    message_menu: Option<chat_actions::MessageMenu>,
+    /// Open reaction palette, if any.
+    reaction_palette: Option<chat_actions::ReactionPalette>,
+    /// Stable anchors for each message's reaction trigger.
+    reaction_anchors: HashMap<usize, crate::popover::AnchorSlot>,
+    /// Message briefly highlighted after jumping from the pinned bar.
+    highlighted_message: Option<(usize, Instant)>,
+    /// Pinned message waiting for its historical page to load.
+    pending_jump: Option<usize>,
     follow: Follow,
     /// monoPendingTranscriptBlocks: queued messages, after the transcript.
     pending: Vec<PendingMessage>,
@@ -2955,6 +2969,12 @@ impl TranscriptView {
             hover_rows: HashMap::new(),
             entrances: HashMap::new(),
             reactions: HashMap::new(),
+            chat_meta: Default::default(),
+            message_menu: None,
+            reaction_palette: None,
+            reaction_anchors: HashMap::new(),
+            highlighted_message: None,
+            pending_jump: None,
             follow: Follow::default(),
             pending: Vec::new(),
             submitted_mono_message: None,
@@ -4414,6 +4434,7 @@ impl TranscriptView {
                 attachments,
                 prompt_fingerprint,
             });
+            self.reaction_anchors.entry(at).or_default();
             let last_prompt = self.source.iter().rposition(|r| r.is_prompt());
             if self.mono
                 && is_prompt
@@ -5522,6 +5543,7 @@ impl TranscriptView {
         let row = self.rows[ix].clone();
         let prompt_width = self.split_prompt_width(ix, window);
         let message = &self.messages[row.message];
+        let message_role = message.role.clone();
         let user = message.role == "user";
         let stacked = user && self.mono && self.stacks_on_next(message.start);
         let message_turn = message.turn;
@@ -6310,6 +6332,27 @@ impl TranscriptView {
         } else {
             body
         };
+        let eligible_message = !self.document
+            && !self.inline_activity
+            && matches!(message_role.as_str(), "user" | "assistant");
+        let pinned = eligible_message && self.chat_meta.is_pinned(message_start);
+        let highlighted = eligible_message
+            && self
+                .highlighted_message()
+                .is_some_and(|start| start == message_start);
+        let body = if eligible_message && last {
+            let decorations = self.message_decorations(message_start, user, cx);
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .when(user, |d| d.items_end())
+                .child(body)
+                .child(decorations)
+                .into_any_element()
+        } else {
+            body
+        };
         let key = row.key;
         let receipt = matches!(self.rows[ix].body, Body::WorkLine { .. });
         let inside_tools = row.thought_phase.is_some_and(|(_, tail)| !tail || !last)
@@ -6378,6 +6421,19 @@ impl TranscriptView {
             .flex_shrink_0()
             .flex()
             .flex_col()
+            .when(pinned, |d| d.rounded(px(10.)).bg(content(0.03)))
+            .when(highlighted, |d| d.rounded(px(10.)).bg(content(0.06)))
+            .when(eligible_message, |d| {
+                let menu_start = message_start;
+                let selector = format!("message-row-{message_start}");
+                d.when(first, |d| d.debug_selector(move || selector.clone()))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                            this.open_message_menu(menu_start, event.position, window, cx)
+                        }),
+                    )
+            })
             .children(if first {
                 self.unread_separator(message_start)
             } else {
@@ -6927,6 +6983,7 @@ impl Render for TranscriptView {
             .children(self.outline(window, cx))
             .children(self.selection_menu(cx))
             .child(self.link_overlays(cx))
+            .child(self.chat_overlays(cx))
             .children(self.work_item_card(window, cx))
             .when(self.show_jump, |d| {
                 // Centered, or the column's right end when the commit pill

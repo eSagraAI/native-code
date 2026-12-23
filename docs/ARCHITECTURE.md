@@ -843,6 +843,30 @@ que el proveedor entrante no llegó a aceptar).
 
 ## Presentación del transcript
 
+- **Acciones sociales y de conversación (P2-6)**:
+  `crates/native-code-core/src/transcript/annotations.rs` define `ChatMeta`
+  (`BTreeMap<usize, Vec<Reaction>>` por fila inicial de mensaje y `BTreeSet`
+  de fijados), autores (`user` u otro), la paleta
+  `REACTION_PALETTE` y `branch_title`; `transcript/export.rs` construye
+  `ConversationExport` (metadatos de sesión/modelo/fechas, adjuntos por ruta,
+  reacciones, fijados y `BranchOrigin`) y lo serializa a Markdown/JSON.
+  `crates/native-code-core/src/store/chat.rs` persiste anotaciones y origen en
+  el sidecar de settings (`chat-meta:<sesión>`, `branch-origin:<sesión>`), sin
+  cambiar el esquema, y `Store::branch_session` crea un hilo con el mismo
+  `provider`/`cwd`/modelo, ajustes saneados, `provider_id` nuevo y filas
+  `rows[..through]` precedidas por una interjección `branch-origin`; las
+  reacciones/fijados se copian desplazados por esa fila y las tools quedan
+  como datos históricos, nunca se reejecutan. En GPUI,
+  `crates/native-code-gpui/src/transcript/chat_actions.rs` añade chips,
+  paleta, indicador de pin, menú contextual (reacción, copiar, pin,
+  ramificar), salto resaltado y overlays; `Conversation` mantiene la barra
+  de fijados, integra Export/Copy en Thread tools y en la command palette
+  (`quick_open.rs`), y `Shell::branch_created` (reenviado desde `Monos` para
+  chats de Bot) abre la nueva sesión. Los exports incluyen solo prosa de
+  usuario/asistente y adjuntos; el payload de tools y metadatos internos no
+  forma parte del Markdown/JSON. Ramificar conversaciones remotas queda
+  rechazado explícitamente; un chat de Bot ramificado abre como hilo normal
+  con el contexto sembrado y sin copiar outbox/efectos del Bot.
 - **Fase P3 (UI OpenBot/MausBot-grade — avatares Bloub)**: los avatares de
   Bots son un port nativo de Bloub. `crates/native-code-core/src/bloub.rs`
   (sin dependencias) modela las 14 formas planas como perfiles radiales de 64

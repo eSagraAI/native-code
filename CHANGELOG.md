@@ -52,6 +52,41 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     `<thread_notes>` al ejecutar o retomar el hilo.
   - Tests core de CRUD/aislamiento por sesión/límites/contexto y test GPUI del
     panel de notas (alta, edición y borrado).
+- **Acciones sociales y de conversación en el chat (P2-6)**
+  (`crates/native-code-core/src/transcript/{annotations,export}.rs`,
+  `crates/native-code-core/src/store/chat.rs`,
+  `crates/native-code-gpui/src/transcript/chat_actions.rs`,
+  `crates/native-code-gpui/src/transcript.rs`,
+  `crates/native-code-gpui/src/conversation.rs`,
+  `crates/native-code-gpui/src/conversation/mono.rs`,
+  `crates/native-code-gpui/src/shell.rs`,
+  `crates/native-code-gpui/src/shell/quick_open.rs`,
+  `crates/native-code-gpui/src/quick_open.rs`,
+  `docs/{ARCHITECTURE,VERIFICATION}.md`):
+  - **Reacciones**: paleta corta (`👍 ❤️ 😄 🎉 👀 ✅`) en mensajes de usuario y
+    asistente/Bot; persistencia por mensaje y autor (`ChatMeta`/`Reaction` en
+    `chat-meta:<sesión>`), chips monocromos bajo la burbuja con contador,
+    toggle, hover/foco visible, activador `smile` y acciones en el menú
+    contextual del mensaje.
+  - **Fijar**: pin/desfijar persistente con indicador «Pinned» en el mensaje,
+    botón en las acciones del mensaje y barra superior de mensajes fijados que
+    salta al mensaje y lo resalta temporalmente (expandiendo páginas antiguas
+    si hace falta).
+  - **Exportar**: Markdown y JSON desde el menú del hilo (`Thread tools`) y
+    command palette, con diálogo nativo de guardado; incluye harness, modelo,
+    fechas ISO/epoch, cwd, adjuntos referenciados por ruta, reacciones por
+    autor, fijados y origen de rama. También «Copy as Markdown/JSON» al
+    portapapeles. El export se construye desde el transcript persistido
+    completo y omite payloads de herramientas.
+  - **Ramificar**: «Branch conversation from here» en el menú contextual del
+    mensaje crea un hilo nuevo en el mismo proyecto y harness/modelo, con
+    ajustes saneados y nueva sesión de proveedor (`provider_id` vacío),
+    transcript sembrado con las filas hasta el mensaje + aviso estructurado
+    `branch-origin`, título `(branch) …` sin prefijos duplicados, origen
+    persistido (`branch-origin:<sesión>`) y anotaciones copiadas/desplazadas.
+    Las tools copiadas son contexto histórico y no se reejecutan; en chats de
+    Bot el hilo nuevo recibe el transcript/contexto como hilo normal. El Shell
+    abre la rama y `Monos` reenvía el evento cuando nace desde un chat de Bot.
 
 ## [0.6.0] - 2026-12-23
 

@@ -77,7 +77,7 @@ mod window_chrome;
 mod worktrees;
 
 use crate::{
-    conversation::{Conversation, SessionChanged},
+    conversation::{BranchCreated, Conversation, SessionChanged},
     hub::{HubAction, HubToolId},
     input,
     pane_layout::{Edge, LayoutLeaf, Rect, SplitDir},
@@ -1701,6 +1701,10 @@ impl Shell {
             .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
                 this.transfer_response(transfer.clone(), cx)
             }));
+        self.observations
+            .push(cx.subscribe(&view, |this, _, branch: &BranchCreated, cx| {
+                this.branch_created(branch.clone(), cx)
+            }));
         self.observations.push(cx.subscribe(
             &view,
             move |this, _, event: &crate::conversation::OpenSessionChanges, cx| {
@@ -1849,6 +1853,25 @@ impl Shell {
         })
         .detach();
         self.invalidate_chrome(cx);
+    }
+    /// A branched conversation is already persisted; add it to the sidebar and
+    /// open it as a fresh tab, like a handoff.
+    pub(crate) fn branch_created(&mut self, branch: BranchCreated, cx: &mut Context<Self>) {
+        let navigation_revision = self.navigation_revision;
+        cx.spawn(async move |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
+                let id = branch.summary.id;
+                this.add(branch.summary, cx);
+                this.order.retain(|session| *session != id);
+                this.order.insert(0, id);
+                if this.navigation_revision == navigation_revision {
+                    this.activate_session(id, window, cx);
+                }
+                this.invalidate_chrome(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
     fn transfer_response(&mut self, transfer: Transfer, cx: &mut Context<Self>) {
         use native_code_core::{

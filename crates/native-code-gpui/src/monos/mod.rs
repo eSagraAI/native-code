@@ -31,7 +31,7 @@ mod template;
 mod tests;
 mod work;
 use crate::{
-    conversation::{Conversation, MonoSubmitted, SessionChanged},
+    conversation::{BranchCreated, Conversation, MonoSubmitted, SessionChanged},
     input::{self, Input},
     popover::{Anchor, AnchorSlot, Menu, MenuEvent, menu_popover, popover},
     runtime::{Database, locked},
@@ -1116,6 +1116,16 @@ impl Monos {
                     &view,
                     move |this, _, _: &SessionChanged, cx| {
                         this.chat_changed(&source, cx);
+                    },
+                ));
+                this.observations.push(cx.subscribe(
+                    &view,
+                    |this, _, event: &BranchCreated, cx| {
+                        let event = event.clone();
+                        let owner = this.owner.clone();
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |shell, cx| shell.branch_created(event, cx));
+                        });
                     },
                 ));
                 let source = id.clone();
