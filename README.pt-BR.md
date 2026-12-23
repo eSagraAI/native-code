@@ -117,6 +117,27 @@ procedência e as obrigações de licença estão documentadas em
   consistentes em modais e overlays, e refatoração de desempenho medida
   com probes antes/depois na sidebar, Markdown, transcript e consultas
   do armazenamento.
+- **Camada de controle de MCP, skills e instruções**: o Native Code
+  mantém seu próprio registro de servidores MCP (stdio/HTTP, segredos
+  apenas como referências `vault:`) e injeta os servidores por turno no
+  Claude Code, Codex, OpenCode, Pi, omp e ACP sem escrever na config de
+  nenhum CLI; skills e instruções são unificadas e deduplicadas entre
+  biblioteca, projeto e harness. Settings → MCP é redesenhado com
+  linhas limpas, saúde e latência por servidor e descoberta agrupada de
+  CLIs.
+- **CLIs gerenciados e motores personalizados**: Claude Code, Codex,
+  OpenCode, Pi e omp podem ser baixados fixados em versões conhecidas e
+  verificados por SHA-256, sem tocar no seu PATH; e você pode adicionar
+  qualquer motor ACP ou OpenAI-compatible sem mexer em código, com
+  detecção local de Ollama e LM Studio e segredos apenas como
+  referências ao vault.
+- **Conectores completos, fallback de cota e CLI headless**: o catálogo
+  inteiro do Composio fica em cache local e pesquisável no Marketplace,
+  com várias contas por app; se um modelo esgota a cota, o turno tenta
+  uma vez com o harness e modelo de reserva que você escolher (e as
+  automações ganham a política `onLimit`); e a nova CLI headless
+  (`run`, `wait`, `status`, `stop`, `export`, `automations run`) deixa
+  scripts e outros agentes conduzirem o Native Code com JSON estável.
 - **Instalador e auto-update**: instalador NSIS por usuário, sem
   administrador, e atualização automática com feed assinado
   (Ed25519/Minisign) e verificação de hash e assinatura antes de instalar.
