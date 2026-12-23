@@ -79,7 +79,13 @@ pub fn find_updates(hidden: &[String]) -> Vec<Update> {
     std::thread::scope(|scope| {
         let jobs = Kind::ALL
             .into_iter()
-            .filter(|k| package(*k).is_some() && !hidden.iter().any(|id| id == k.id()))
+            .filter(|k| {
+                package(*k).is_some()
+                    && !hidden.iter().any(|id| id == k.id())
+                    // Managed runtimes are updated from the pinned, SHA-256
+                    // verified lock file instead of each CLI's own updater.
+                    && crate::runtimes::installed(*k).is_none()
+            })
             .map(|harness| {
                 scope.spawn(move || {
                     let installed = installed(harness).ok()?;

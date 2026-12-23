@@ -985,6 +985,10 @@ impl Shell {
             native_code_core::control::prune_staging(std::time::Duration::from_secs(
                 7 * 24 * 60 * 60,
             ));
+            crate::provider_runtimes::check_at_startup(
+                cx.background_executor(),
+                remote_dir.clone(),
+            );
         }
         // The integrated browser lives beside the app data (isolated profile,
         // downloads, history and bookmarks) and is shared by every window.

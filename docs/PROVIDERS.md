@@ -10,6 +10,12 @@ y deshabilita los que no encuentra mostrando una pista de instalación; un
 proveedor ausente no impide usar los demás. Las rutas de los binarios se pueden
 ajustar en **Settings → Providers**.
 
+En Windows x64, los proveedores con artefacto oficial fiable (Claude Code,
+Codex, OpenCode, Pi y omp) ofrecen **Install/Update** en **Settings → Providers**
+y en el onboarding: Native Code descarga una versión fijada y verificada por
+SHA-256 en `<datos>/runtimes/...`, sin modificar el CLI del sistema ni el `PATH`.
+El resto de proveedores mantienen su pista manual de instalación.
+
 ## Proveedores soportados
 
 | Proveedor | Binario | Transporte | Instalación y acceso |
@@ -47,6 +53,87 @@ Notas:
   máquina. Ese host ya **no** forma parte de este repositorio; consulta
   [`REMOTE_ACCESS.md`](REMOTE_ACCESS.md) antes de intentar usar conexiones
   remotas.
+
+## CLIs gestionados (Windows x64)
+
+### Manifiesto fijado
+
+La única fuente de URLs, versiones, tamaños y hashes es
+`crates/native-code-core/runtime-lock.json`, compilado en el binario
+(`include_str!` en `runtimes.rs`). Es un JSON versionado (`schema: 1`) con
+entradas por plataforma y proveedor:
+
+| Proveedor | Versión fijada | Artefacto oficial | SHA-256 |
+| --- | --- | --- | --- |
+| Claude Code | `2.1.357` | `claude-win32-x64.zip` (`anthropics/claude-code`) | `4e5f5c14efec14d18496165992feac9d7bcf799d9d54ce3ce5032a8f59502e92` |
+| Codex | `0.180.0` | `codex-x86_64-pc-windows-msvc.exe.zip` (`openai/codex`) | `d2255d6a79415c27b146af88255f6ea66844340f9d225bc1dda47be851fcf271` |
+| OpenCode | `2.6.7` | `opencode-windows-x64.zip` (`anomalyco/opencode`) | `f0714eb89b2dc8390b75f1a739f7ac6bd1a873b046db6673672dd9d8d939f1c2` |
+| Pi | `1.11.0` | `pi-windows-x64.zip` (`earendil-works/pi`) | `551ef784e8cb1e9ad72fe0ba266302072517794e695db2463c1b6f5a39115811` |
+| omp | `19.8.11` | `omp-windows-x64.exe` (`can1357/oh-my-pi`) | `a481c6a1e3268cee13edb900357d2ee79ae7d984306589b7b0cb09030bba5e2a` |
+
+Cada entrada declara también `size`, `archive` (`zip` o `raw`), `entry` (ruta
+del ejecutable dentro del archivo, si aplica) y `update_url` (feed de releases
+para la comprobación diaria). Los hashes y tamaños se contrastaron con los
+`SHASUMS`/`SHA256SUMS` oficiales y los metadatos de las releases de GitHub.
+
+No se incluyen proveedores sin artefacto binario fiable y versionado para
+Windows: Cursor CLI, Grok Build, fx, Hermes Agent, Devin, Mistral Vibe y
+Antigravity (instaladores script/uv o solo macOS/Linux) mantienen su pista
+manual en la tabla superior.
+
+### Descarga, verificación y extracción
+
+`runtimes::install_entry` se ejecuta siempre en un worker:
+
+- Descarga HTTP(s) con `ureq`, timeout de conexión/lectura/total y progreso
+  (`Downloading`, `Verifying`, `Extracting`).
+- Exige `Content-Length`/tamaño descargado igual al del manifiesto y calcula
+  SHA-256 en streaming; un hash incorrecto rechaza la instalación con un error
+  explícito y limpia el staging.
+- Extrae zip sin dependencias nuevas (lector propio sobre `flate2`): rechaza
+  rutas absolutas, `..`, unidades de Windows, nombres duplicados, enlaces
+  simbólicos, entradas cifradas, ZIP64, métodos desconocidos, CRC incorrecto y
+  límites de tamaño por entrada y totales. Para `tar.gz` (formato soportado por
+  el descargador) usa `tar` + `flate2` y rechaza enlaces/dispositivos y rutas
+  que escapan del staging.
+- Publica atómicamente `<datos>/runtimes/<kind>/<version>/`, escribe el marcador
+  `.native-code-runtime.json` (versión, SHA-256 y binario) y borra las versiones
+  gestionadas anteriores. El binario se renombra al nombre esperado
+  (`codex.exe`, `pi.exe`, `omp.exe`…) cuando el archivo oficial usa otro nombre.
+- Los errores (HTTP, timeout, tamaño, hash, archivo inválido) se muestran en la
+  tarjeta del proveedor y no dejan versiones a medias.
+
+### Precedencia de resolución
+
+`provider::resolve_detailed` aplica este orden y expone el origen/versión en
+Settings y onboarding:
+
+1. Ruta explícita del usuario (`binary_paths` en preferencias / Settings).
+2. Variable de entorno `NATIVE_CODE_<ID>_BINARY`.
+3. Runtime gestionado (`<datos>/runtimes/<kind>/<version>` con marcador válido;
+   si hay varias versiones, la semver más alta).
+4. Descubrimiento en `PATH` y directorios habituales (`provider.rs`).
+
+El CLI del sistema nunca se modifica ni se mueve; si el usuario configura una
+ruta explícita, esta sigue ganando. El estado visible indica `Managed CLI vX`,
+`System CLI`, `Custom path` o `Environment override`.
+
+### Comprobación de actualizaciones
+
+- `runtime-updates.json` en `<datos>` guarda `checked_at`, la última versión
+  upstream por proveedor y los errores. Al arrancar se ejecuta una comprobación
+  con caché diaria (24 h): si la caché está fresca no hay red. Sin conexión se
+  conservan los últimos resultados y se marca `offline` sin bloquear la UI.
+- La versión instalable siempre es la fijada en `runtime-lock.json`. Si el
+  runtime gestionado instalado es anterior a la versión fijada, la UI muestra
+  **Update**; si no hay runtime y hay entrada, **Install**. Una release upstream
+  más nueva que el pin se muestra como informativa («pinned vX remains the
+  verified build»), nunca se descarga sin hash en el manifiesto.
+- **Check for updates** fuerza la comprobación upstream en **Settings →
+  Providers** y en el onboarding, respetando offline.
+- El updater legado de harness (`harness_updates.rs`, que ejecuta el
+  `update/upgrade` propio del CLI) ignora los proveedores con runtime gestionado
+  para no saltarse la verificación SHA-256.
 
 ## Transportes
 

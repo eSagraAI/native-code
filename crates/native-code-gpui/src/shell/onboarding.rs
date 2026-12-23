@@ -40,10 +40,14 @@ impl Shell {
             let _ = locked(&self.store).and_then(|store| store.save_setting(STORE_KEY, "1"));
             return;
         }
+        let data_dir = locked(&self.store)
+            .ok()
+            .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf));
         let view = cx.new(|cx| {
             Onboarding::new(
                 self.workspace.preferences.clone(),
                 self.workspace.project.clone(),
+                data_dir,
                 cx,
             )
         });
@@ -118,6 +122,11 @@ impl Shell {
                     self.persist(cx);
                     cx.notify();
                 }
+            }
+            Event::ProviderInstalled(kind) => {
+                native_code_core::catalog::invalidate_all(*kind);
+                self.sync_settings(cx);
+                cx.notify();
             }
         }
     }
@@ -207,6 +216,46 @@ mod tests {
                 );
             })
             .unwrap();
+        window
+            .update(visual, |shell, _, cx| {
+                let view = &shell.onboarding.as_ref().unwrap().view;
+                view.update(cx, |view, cx| {
+                    view.seed_runtime_for_test(
+                        Kind::Claude,
+                        native_code_core::provider::ProviderRuntimeStatus {
+                            resolved: native_code_core::provider::ResolvedRuntime {
+                                path: None,
+                                source: native_code_core::provider::RuntimeSource::Missing,
+                            },
+                            managed: None,
+                            locked: Some(native_code_core::runtimes::Entry {
+                                version: "2.1.357".into(),
+                                url: "https://example.invalid/claude.zip".into(),
+                                sha256: "a".repeat(64),
+                                size: 1024,
+                                archive: native_code_core::runtimes::ArchiveFormat::Zip,
+                                entry: Some("claude.exe".into()),
+                                update_url: None,
+                            }),
+                            update_available: false,
+                        },
+                        None,
+                    );
+                    cx.notify();
+                });
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(
+            visual
+                .debug_bounds("onboarding-runtime-action-claude")
+                .is_some(),
+            "not-installed managed providers offer Install in onboarding"
+        );
+        assert!(
+            visual.debug_bounds("onboarding-runtime-check").is_some(),
+            "onboarding exposes Check for updates"
+        );
 
         let next = visual.debug_bounds("onboarding-next").unwrap();
         visual.simulate_click(next.center(), Default::default());
