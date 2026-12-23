@@ -221,6 +221,34 @@ fn external_send_submits_to_a_ready_thread_without_a_real_provider(cx: &mut Test
 }
 
 #[gpui::test]
+fn external_automations_dispatch_reads_and_runs_and_rejects_bad_ids(cx: &mut TestAppContext) {
+    let (window, _, _) = crate::shell::tests::window(cx);
+    for action in ["automations.read", "automations.run"] {
+        let error = call(window, "auto-1", action, json!({"id":"missing"}), cx).unwrap_err();
+        assert!(
+            error.contains("Automation not found"),
+            "{action} should dispatch to the automation service: {error}"
+        );
+    }
+    assert!(
+        call(window, "auto-2", "automations.run", json!({"id":7}), cx)
+            .unwrap_err()
+            .contains("Automation ID")
+    );
+    assert!(
+        call(
+            window,
+            "auto-3",
+            "automations.run",
+            json!({"id":"missing","force":true}),
+            cx
+        )
+        .unwrap_err()
+        .contains("does not take force")
+    );
+}
+
+#[gpui::test]
 fn external_rejects_missing_sessions_and_unavailable_events(cx: &mut TestAppContext) {
     let (window, _, _) = crate::shell::tests::window(cx);
     assert!(
@@ -348,6 +376,7 @@ fn external_bot_actions_manage_bots_within_known_projects(cx: &mut TestAppContex
     )
     .unwrap();
     assert_eq!(listed["count"], 1);
+    assert_eq!(listed["monos"][0]["busy"], false);
 
     let restored = call(window, "b11", "bots.restore", json!({"id": id}), cx).unwrap();
     assert_eq!(restored["archived"], false);

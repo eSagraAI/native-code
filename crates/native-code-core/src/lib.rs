@@ -29,6 +29,7 @@ pub mod follow_up;
 pub mod git;
 pub mod github_star;
 pub mod harness_updates;
+pub mod headless_cli;
 pub mod inbox;
 pub mod interact;
 pub mod mobile;

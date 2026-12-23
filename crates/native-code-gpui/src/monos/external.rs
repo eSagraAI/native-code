@@ -119,7 +119,12 @@ impl Monos {
                     .monos
                     .iter()
                     .filter(|m| include || !m.archived)
-                    .map(|m| mono_view(m, &self.roster))
+                    .map(|m| {
+                        let mut view = mono_view(m, &self.roster);
+                        let busy = self.chats.get(&m.id).is_some_and(|chat| chat.read(cx).busy);
+                        view["busy"] = json!(busy);
+                        view
+                    })
                     .collect();
                 Ok(json!({
                     "count": monos.len(),

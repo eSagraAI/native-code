@@ -25,14 +25,34 @@ mod tests;
 fn external_mutating(action: &str) -> bool {
     !matches!(
         action,
-        "ping" | "projects.list" | "sessions.list" | "sessions.read" | "worktrees.list"
+        "ping"
+            | "projects.list"
+            | "sessions.list"
+            | "sessions.read"
+            | "worktrees.list"
+            | "automations.read"
     )
+}
+
+fn automation_run_view(run: &native_code_core::automations::AutomationRun) -> Value {
+    json!({
+        "id": run.id,
+        "automationId": run.automation_id,
+        "trigger": run.trigger,
+        "status": run.status,
+        "createdAt": run.created_at,
+        "startedAt": run.started_at,
+        "completedAt": run.completed_at,
+        "sessionId": run.session_id,
+        "error": run.error,
+    })
 }
 
 enum ExternalEffect {
     None,
     Start(Box<(Session, Settings, bool)>),
     Archive(i64),
+    Automation(Box<native_code_core::automations::DueAutomationRun>),
 }
 
 impl Shell {
@@ -173,6 +193,9 @@ impl Shell {
                             if this.workspace.tab_of(id).is_some() {
                                 this.close_pane(id, window, cx);
                             }
+                        }
+                        ExternalEffect::Automation(due) => {
+                            this.launch_automation(*due, false, cx);
                         }
                     }
                     this.invalidate_chrome(cx);
@@ -646,6 +669,75 @@ impl Shell {
                                 "branches":snapshot.branches.iter().map(|b|json!({"name":b.name,"remote":b.remote})).collect::<Vec<_>>()
                             }),
                             ExternalEffect::None,
+                        ))
+                    },
+                    cx,
+                );
+                return;
+            }
+            "automations.read" | "automations.run" => {
+                let id = match input.get("id").and_then(Value::as_str) {
+                    Some(id) if !id.trim().is_empty() => id.trim().to_owned(),
+                    _ => {
+                        self.finish_external_call(call, Err("Provide an automation id".into()), cx);
+                        return;
+                    }
+                };
+                let run = action == "automations.run";
+                self.external_background(
+                    call,
+                    move |store| {
+                        let path = locked(&store)?.database_path().to_path_buf();
+                        let mut service = native_code_core::automations::Service::open(&path)?;
+                        let automation = service
+                            .get(&id)?
+                            .ok_or_else(|| "Automation not found".to_string())?;
+                        if !run {
+                            let runs: Vec<Value> = service
+                                .runs(&id)?
+                                .into_iter()
+                                .take(10)
+                                .map(|run| automation_run_view(&run))
+                                .collect();
+                            return Ok((
+                                json!({
+                                    "automation": native_code_core::mono::automations::view(&automation),
+                                    "runs": runs,
+                                }),
+                                ExternalEffect::None,
+                            ));
+                        }
+                        if let Some(active) = service.runs(&id)?.into_iter().find(|run| {
+                            matches!(run.status.as_str(), "pending" | "running")
+                        }) {
+                            return Ok((
+                                json!({
+                                    "accepted": false,
+                                    "alreadyRunning": true,
+                                    "runId": active.id,
+                                    "automationId": id,
+                                    "automation": native_code_core::mono::automations::view(&automation),
+                                }),
+                                ExternalEffect::None,
+                            ));
+                        }
+                        let run = service.run_now(&id, native_code_core::time::now_ms() as i64)?;
+                        let updated = service.get(&id)?.unwrap_or(automation);
+                        let value = json!({
+                            "accepted": true,
+                            "alreadyRunning": false,
+                            "runId": run.id,
+                            "automationId": id,
+                            "automation": native_code_core::mono::automations::view(&updated),
+                        });
+                        Ok((
+                            value,
+                            ExternalEffect::Automation(Box::new(
+                                native_code_core::automations::DueAutomationRun {
+                                    automation: updated,
+                                    run,
+                                },
+                            )),
                         ))
                     },
                     cx,

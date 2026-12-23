@@ -136,9 +136,11 @@ process.
 - **Target**: the **running** Native Code app, never a copy of the data. If the
   app is not open, every tool call fails with an actionable error.
 - **Implementation**: `crates/native-code-core/src/external_bridge.rs` (grant
-  server, client, validator, MCP stdio server) plus the app-side dispatch in
+  server, client, validator, MCP stdio server), `headless_cli.rs` (CLI
+  headless de conveniencia sobre el mismo grant server; ver [`CLI.md`](CLI.md))
+  plus the app-side dispatch in
   `crates/native-code-gpui/src/shell/external_commands.rs` (threads, projects,
-  worktrees, events) and `crates/native-code-gpui/src/monos/external.rs` (Bots).
+  worktrees, events, Automations) and `crates/native-code-gpui/src/monos/external.rs` (Bots).
   Business logic is reused from the existing app-access layer
   (`app_access`, `store::app_access`, `mono::api`, the Operator/Mono
   dispatchers); nothing is re-implemented against the database behind the app's
@@ -213,6 +215,16 @@ Cursor, T3 Code y cualquier cliente compatible):
 Verificación rápida a mano (PowerShell): arranca el servidor, escribe
 `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` en su stdin y
 deberías recibir `serverInfo.name = "native_code"`.
+
+## CLI headless
+
+Sobre el mismo grant server y protocolo, `native-code` expone comandos de
+conveniencia para scripts y CI: `run` (hilo o Bot), `wait`, `status`, `stop`,
+`export` (Markdown/JSON) y `automations run`. Reutilizan las acciones
+`threads_*`/`bots_*`/`events.wait` y añaden `automations.read` /
+`automations.run` al dispatch externo; no abren listeners nuevos ni cambian las
+tools MCP. Salida JSON estable con `--json`, códigos 0/1/2/3 y 4 si la app no
+está abierta. Detalles y ejemplos en [`CLI.md`](CLI.md).
 
 ## Tools
 
