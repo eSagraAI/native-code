@@ -315,13 +315,16 @@ impl SettingsView {
         let (id, imap_tls, smtp_tls) = with_state(cx, |state| {
             (state.form_id.clone(), state.imap_tls, state.smtp_tls)
         });
-        let password = self.email_value("email-form-password", cx);
+        let password = {
+            let value = self.email_value("email-form-password", cx);
+            (!value.is_empty()).then_some(value)
+        };
         Ok(AccountInput {
             id,
             name: self.email_value("email-form-name", cx),
             address: self.email_value("email-form-address", cx),
             username: self.email_value("email-form-username", cx),
-            password: (!password.is_empty()).then_some(password),
+            password,
             imap: ServerConfig {
                 host: self.email_value("email-form-imap-host", cx),
                 port: imap_port,
@@ -823,7 +826,6 @@ impl SettingsView {
                             false,
                             false,
                         )
-                        .child("Test connection")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.email_test_account(test_id.clone(), cx)
                         }))
@@ -834,7 +836,6 @@ impl SettingsView {
                             false,
                             false,
                         )
-                        .child("Edit")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.email_open_form(Some(edit_id.clone()), cx)
                         }))
@@ -845,7 +846,6 @@ impl SettingsView {
                             true,
                             false,
                         )
-                        .child("Remove")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.email_remove_account(remove_id.clone(), window, cx)
                         }))
@@ -854,7 +854,6 @@ impl SettingsView {
             ));
         }
         let add = secondary_button("email-add-account", "Add account", false, false)
-            .child("Add account")
             .on_click(cx.listener(|this, _, _, cx| this.email_open_form(None, cx)))
             .into_any_element();
         self.group(
@@ -988,16 +987,19 @@ impl SettingsView {
         if let Some(form_error) = form_error {
             rows.push(note(form_error));
         }
-        let test = secondary_button("email-test-form", "Test connection", false, testing)
-            .child(if testing {
+        let test = secondary_button(
+            "email-test-form",
+            if testing {
                 "Testing…"
             } else {
                 "Test connection"
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.email_test_form(cx)))
-            .into_any_element();
+            },
+            false,
+            testing,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.email_test_form(cx)))
+        .into_any_element();
         let cancel = secondary_button("email-cancel-form", "Cancel", false, false)
-            .child("Cancel")
             .on_click(cx.listener(|this, _, _, cx| this.email_close_form(cx)))
             .into_any_element();
         let save = primary_button(
@@ -1009,11 +1011,6 @@ impl SettingsView {
             },
             false,
         )
-        .child(if editing {
-            "Save changes"
-        } else {
-            "Add account"
-        })
         .on_click(cx.listener(|this, _, _, cx| this.email_save_account(cx)))
         .into_any_element();
         rows.push(
@@ -1117,7 +1114,6 @@ impl SettingsView {
                             false,
                             false,
                         )
-                        .child("Edit")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.email_open_rule(Some(edit_id.clone()), cx)
                         }))
@@ -1128,7 +1124,6 @@ impl SettingsView {
                             true,
                             false,
                         )
-                        .child("Delete")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.email_delete_rule(delete_id.clone(), cx)
                         }))
@@ -1192,7 +1187,6 @@ impl SettingsView {
                 form_rows.push(note(rule_error));
             }
             let cancel = secondary_button("email-rule-cancel", "Cancel", false, false)
-                .child("Cancel")
                 .on_click(cx.listener(|this, _, _, cx| {
                     let _ = this;
                     with_state(cx, |state| {
@@ -1203,7 +1197,6 @@ impl SettingsView {
                 }))
                 .into_any_element();
             let save = primary_button("email-rule-save", "Save rule", false)
-                .child("Save rule")
                 .on_click(cx.listener(|this, _, _, cx| this.email_save_rule(cx)))
                 .into_any_element();
             form_rows.push(
@@ -1228,7 +1221,6 @@ impl SettingsView {
             );
         }
         let add = secondary_button("email-add-rule", "New rule", false, false)
-            .child("New rule")
             .on_click(cx.listener(|this, _, _, cx| this.email_open_rule(None, cx)))
             .into_any_element();
         self.group(

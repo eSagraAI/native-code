@@ -524,7 +524,6 @@ impl Shell {
                     false,
                     false,
                 )
-                .child("Show here")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close_thread_popup(id, cx);
                     if let Some(chat) = this.sessions.get(&id).cloned() {

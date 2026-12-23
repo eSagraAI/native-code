@@ -1,8 +1,64 @@
 use super::*;
 use gpui::{
-    Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowHandle, WindowOptions, point,
-    size,
+    Bounds, Context, Render, TestAppContext, VisualTestContext, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, point, prelude::*, px, size,
 };
+
+struct ButtonFixture;
+
+impl Render for ButtonFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(widgets::secondary_button(
+                "fixture-refresh",
+                "Refresh",
+                false,
+                false,
+            ))
+            .child(widgets::primary_button("fixture-add", "Add server", false))
+            .child(widgets::secondary_button_with_leading(
+                "fixture-browse",
+                "Browse",
+                crate::theme::icon("plus", 12.),
+                false,
+                false,
+            ))
+            .child(widgets::secondary_icon_button(
+                "fixture-more",
+                "More actions",
+                "more-horizontal",
+                14.,
+                false,
+                false,
+            ))
+    }
+}
+
+#[gpui::test]
+fn buttons_paint_their_visible_label_in_the_rendered_tree(cx: &mut TestAppContext) {
+    let (_view, visual) = cx.add_window_view(|_, _| ButtonFixture);
+    visual.run_until_parked();
+    for selector in [
+        "settings-button-label-Refresh",
+        "settings-button-label-Add server",
+        "settings-button-label-Browse",
+    ] {
+        let bounds = visual
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} should be painted inside its button"));
+        assert!(bounds.size.width > px(0.));
+        assert!(bounds.size.height > px(0.));
+    }
+    assert!(
+        visual
+            .debug_bounds("settings-button-label-More actions")
+            .is_none(),
+        "icon-only buttons keep their label as accessible name only"
+    );
+}
 
 fn window(section: Section, cx: &mut TestAppContext) -> WindowHandle<SettingsView> {
     window_sized(section, 1200., 800., cx)
@@ -758,6 +814,29 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     visual.refresh().unwrap();
+    window
+        .update(visual, |view, _, cx| {
+            let connection =
+                |provider: &str, name: &str, scope: &str| native_code_core::mcp::McpConnection {
+                    provider: provider.into(),
+                    name: name.into(),
+                    scope: scope.into(),
+                    config_path: String::new(),
+                    transport: "stdio".into(),
+                    enabled: true,
+                };
+            view.mcp.discovered = vec![
+                connection("claude", "xkit", "user"),
+                connection("claude", "xkit", "local"),
+                connection("codex", "xkit", "user"),
+                connection("opencode", "xkit", "user"),
+                connection("cursor", "docs", "user"),
+                connection("codex", "searxng", "user"),
+            ];
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
     assert!(visual.debug_bounds("settings-page-header").is_some());
     assert!(visual.debug_bounds("settings-group-mcp-registry").is_some());
     assert!(
@@ -766,6 +845,9 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
             .is_some()
     );
     assert!(visual.debug_bounds("settings-toggle-mcp-enabled").is_some());
+    assert!(visual.debug_bounds("settings-mcp-refresh").is_some());
+    assert!(visual.debug_bounds("settings-mcp-server-searxng").is_some());
+    assert!(visual.debug_bounds("settings-mcp-health-searxng").is_some());
     assert!(visual.debug_bounds("settings-mcp-test-searxng").is_some());
     assert!(visual.debug_bounds("settings-mcp-edit-searxng").is_some());
     assert!(
@@ -773,8 +855,50 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
             .debug_bounds("settings-mcp-toggle-server-searxng")
             .is_some()
     );
+    assert!(visual.debug_bounds("settings-mcp-menu-searxng").is_some());
     assert!(visual.debug_bounds("settings-add-mcp").is_some());
+    for selector in [
+        "settings-button-label-Add server",
+        "settings-button-label-Test",
+        "settings-button-label-Edit",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be painted inside its MCP button"
+        );
+    }
+    // CLI discovery starts collapsed: no Import all and no grouped rows yet.
+    assert!(visual.debug_bounds("settings-mcp-import-all").is_none());
+    assert!(visual.debug_bounds("settings-mcp-import-xkit").is_none());
+    assert!(
+        visual
+            .debug_bounds("settings-mcp-discovered-xkit")
+            .is_none()
+    );
+    click_selector(visual, "settings-disclosure-mcp-discovered");
     assert!(visual.debug_bounds("settings-mcp-import-all").is_some());
+    // Three xkit copies across Claude, Codex and OpenCode collapse into one row.
+    assert!(
+        visual
+            .debug_bounds("settings-mcp-discovered-xkit")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("settings-mcp-import-xkit").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-mcp-discovered-docs")
+            .is_some()
+    );
+    // The ellipsis menu owns Remove and keeps its debug selector.
+    click_selector(visual, "settings-mcp-menu-searxng");
+    assert!(visual.debug_bounds("settings-mcp-remove-searxng").is_some());
+    window
+        .update(visual, |view, window, cx| {
+            assert!(view.dismiss_mcp_transient(window, cx));
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-mcp-remove-searxng").is_none());
     // The registry list is compact: no per-thread or per-Bot capability rows.
     assert!(visual.debug_bounds("capability-threads").is_none());
     // Opening the form renders the stdio fields and the Docker help note.
@@ -785,12 +909,56 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
         "settings-mcp-form-args",
         "settings-mcp-form-env",
         "settings-mcp-save",
+        "settings-mcp-cancel",
+        "settings-button-label-Save server",
+        "settings-button-label-Cancel",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
             "{selector} should appear in the MCP form"
         );
     }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[gpui::test]
+fn mcp_empty_states_offer_real_ctas(cx: &mut TestAppContext) {
+    let data =
+        std::env::temp_dir().join(format!("native-code-mcp-empty-ui-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let registry = native_code_core::mcp_registry::McpRegistry::default();
+    native_code_core::mcp_registry::save_at(
+        &native_code_core::mcp_registry::path_for_data(&data),
+        &registry,
+    )
+    .unwrap();
+    let window = tall_window(Section::Mcp, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.ctx.data_dir = Some(data.clone());
+            view.selected_project = data.to_string_lossy().into_owned();
+            view.refresh_mcp_registry(cx);
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    window
+        .update(visual, |view, _, cx| {
+            view.mcp.discovered.clear();
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-mcp-empty-add").is_some());
+    click_selector(visual, "settings-mcp-empty-add");
+    assert!(visual.debug_bounds("settings-mcp-form-name").is_some());
+    click_selector(visual, "settings-disclosure-mcp-discovered");
+    assert!(
+        visual.debug_bounds("settings-mcp-empty-refresh").is_some(),
+        "an empty CLI discovery section offers Refresh"
+    );
     let _ = std::fs::remove_dir_all(&data);
 }
 

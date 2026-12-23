@@ -1,7 +1,10 @@
 use super::masked::masked_text;
 use super::*;
 use crate::{
-    settings::widgets::{primary_button, secondary_button},
+    settings::widgets::{
+        primary_button, primary_button_with_leading, secondary_button,
+        secondary_button_with_leading,
+    },
     theme::*,
 };
 use gpui::{AnyElement, App, Div, FontWeight, MouseButton, Role, SharedString, div, px};
@@ -82,38 +85,36 @@ impl Accounts {
                         .when(self.working, |d| d.opacity(0.55))
                         .child(editor.input.clone()),
                 )
-                .child(
-                    primary_button(
-                        "save-account-edit",
-                        "Sign in and add account",
-                        self.working || editor.input.read(cx).content.trim().is_empty(),
-                    )
-                    .mt_3()
-                    .h_8()
-                    .w_full()
-                    .rounded_lg()
-                    .justify_center()
-                    .gap(px(6.))
-                    .text_size(px(11.))
-                    .when(self.working, |d| {
-                        d.child(crate::pulse::looping(
-                            "footer-account-spinner",
-                            std::time::Duration::from_secs(1),
-                            crate::pulse::Rate::Smooth,
-                            move |delta| {
-                                icon("refresh-cw", 14.).with_transformation(
-                                    gpui::Transformation::rotate(gpui::percentage(delta)),
-                                )
-                            },
-                        ))
-                    })
-                    .child(if self.working {
-                        "Waiting for browser…"
+                .child({
+                    let disabled = self.working || editor.input.read(cx).content.trim().is_empty();
+                    let save = if self.working {
+                        primary_button_with_leading(
+                            "save-account-edit",
+                            "Waiting for browser…",
+                            crate::pulse::looping(
+                                "footer-account-spinner",
+                                std::time::Duration::from_secs(1),
+                                crate::pulse::Rate::Smooth,
+                                move |delta| {
+                                    icon("refresh-cw", 14.).with_transformation(
+                                        gpui::Transformation::rotate(gpui::percentage(delta)),
+                                    )
+                                },
+                            ),
+                            disabled,
+                        )
                     } else {
-                        "Sign in and add account"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.submit_editor(cx))),
-                )
+                        primary_button("save-account-edit", "Sign in and add account", disabled)
+                    };
+                    save.mt_3()
+                        .h_8()
+                        .w_full()
+                        .rounded_lg()
+                        .justify_center()
+                        .gap(px(6.))
+                        .text_size(px(11.))
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_editor(cx)))
+                })
                 .children(self.error.as_ref().map(|error| {
                     div()
                         .mt_2()
@@ -163,7 +164,6 @@ impl Accounts {
                             .bg(content(0.05))
                             .text_size(px(11.))
                             .text_color(content(0.45))
-                            .child("Cancel")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.working {
                                     this.cancel_auth(cx);
@@ -178,45 +178,46 @@ impl Accounts {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        primary_button(
-                            "save-account-edit",
-                            if adding {
-                                "Sign in and add"
-                            } else {
-                                "Save account"
-                            },
-                            self.working || editor.input.read(cx).content.trim().is_empty(),
-                        )
-                        .ml_1()
-                        .h_6()
-                        .px(px(10.))
-                        .rounded(px(4.5))
-                        .gap(px(6.))
-                        .text_size(px(11.))
-                        .when(self.working, |d| {
-                            d.child(crate::pulse::looping(
-                                "account-editor-spinner",
-                                std::time::Duration::from_secs(1),
-                                crate::pulse::Rate::Smooth,
-                                move |delta| {
-                                    icon("refresh-cw", 12.).with_transformation(
-                                        gpui::Transformation::rotate(gpui::percentage(delta)),
-                                    )
-                                },
-                            ))
-                        })
-                        .child(if adding {
-                            if self.working {
-                                "Waiting for browser…"
-                            } else {
-                                "Sign in and add"
-                            }
+                    .child({
+                        let disabled =
+                            self.working || editor.input.read(cx).content.trim().is_empty();
+                        let aria = if adding {
+                            "Sign in and add"
                         } else {
-                            "Save"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.submit_editor(cx))),
-                    ),
+                            "Save account"
+                        };
+                        let save = if self.working {
+                            primary_button_with_leading(
+                                "save-account-edit",
+                                "Waiting for browser…",
+                                crate::pulse::looping(
+                                    "account-editor-spinner",
+                                    std::time::Duration::from_secs(1),
+                                    crate::pulse::Rate::Smooth,
+                                    move |delta| {
+                                        icon("refresh-cw", 12.).with_transformation(
+                                            gpui::Transformation::rotate(gpui::percentage(delta)),
+                                        )
+                                    },
+                                ),
+                                disabled,
+                            )
+                        } else {
+                            primary_button(
+                                "save-account-edit",
+                                if adding { "Sign in and add" } else { "Save" },
+                                disabled,
+                            )
+                        };
+                        save.aria_label(aria)
+                            .ml_1()
+                            .h_6()
+                            .px(px(10.))
+                            .rounded(px(4.5))
+                            .gap(px(6.))
+                            .text_size(px(11.))
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_editor(cx)))
+                    }),
             )
             .into_any_element()
     }
@@ -276,14 +277,13 @@ impl Accounts {
                 )
                 .when(accounts::supports_profiles(kind), |d| {
                     d.child(
-                        secondary_button(
+                        secondary_button_with_leading(
                             SharedString::from(format!("add-account-{}", kind.id())),
                             "Add account",
+                            icon("plus", 14.),
                             false,
                             self.working,
                         )
-                        .child(icon("plus", 14.))
-                        .child("Add account")
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.start_edit(kind, None, Surface::Settings, window, cx)
@@ -1050,19 +1050,12 @@ impl Render for Accounts {
                             } else if failed {
                                 "Retry sign-in"
                             } else {
-                                "Waiting for browser"
+                                "Waiting for browser…"
                             },
                             true,
                             (!complete && !failed) || self.working,
                         )
                         .mt_4()
-                        .child(if complete {
-                            "Continue"
-                        } else if failed {
-                            "Retry sign-in"
-                        } else {
-                            "Waiting for browser…"
-                        })
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 if complete {

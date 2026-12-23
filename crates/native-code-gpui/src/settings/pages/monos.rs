@@ -222,12 +222,10 @@ impl SettingsView {
         let template_controls = vec![
             secondary_button("import-bot-template", "Import template…", false, false)
                 .debug_selector(|| "settings-import-template".into())
-                .child("Import template…")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportMonoTemplate)))
                 .into_any_element(),
             secondary_button("export-team-template", "Export team…", false, false)
                 .debug_selector(|| "settings-export-team".into())
-                .child("Export team…")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportTeamTemplate)))
                 .into_any_element(),
         ];

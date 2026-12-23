@@ -4,7 +4,7 @@ use crate::{
     input::{self, Input},
     settings::{
         Section, SettingsEvent, SettingsView,
-        widgets::{icon_action, note, red, secondary_button},
+        widgets::{icon_action, note, red, secondary_button, secondary_button_with_leading},
     },
     theme::*,
 };
@@ -445,9 +445,13 @@ impl SettingsView {
                     ),
             )
             .child(
-                secondary_button("pair-phone", "Pair phone", false, !can_pair)
-                    .child(icon("plus", 16.))
-                    .child("Pair phone")
+                secondary_button_with_leading(
+                    "pair-phone",
+                    "Pair phone",
+                    icon("plus", 16.),
+                    false,
+                    !can_pair,
+                )
                     .when(can_pair, |d| {
                         d.on_click(cx.listener(|this, _, _, cx| this.pair_phone(cx)))
                     }),
@@ -470,7 +474,6 @@ impl SettingsView {
             let remote = remote.clone();
             controls.push(
                 secondary_button("mobile-reconnect", "Reconnect", false, false)
-                    .child("Reconnect")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.configure_mobile(true, open_router, remote.clone(), cx)
                     }))
@@ -624,7 +627,6 @@ impl SettingsView {
                                                 true,
                                                 false,
                                             )
-                                            .child("Remove phone")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.emit(SettingsEvent::MobileRevoke(id.clone()));
                                                 if last && !showing {
@@ -648,7 +650,6 @@ impl SettingsView {
                                                 false,
                                             )
                                             .border_0()
-                                            .child("Cancel")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.mobile.removing = None;
                                                 cx.notify();
@@ -766,7 +767,6 @@ impl SettingsView {
                                 )
                                 .child(
                                     secondary_button("mobile-save-remote", "Save", false, !unsaved)
-                                        .child("Save")
                                         .when(unsaved, |d| {
                                             d.on_click(cx.listener(|this, _, _, cx| {
                                                 this.save_remote_address(cx)

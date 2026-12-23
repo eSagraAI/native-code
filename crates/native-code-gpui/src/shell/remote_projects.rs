@@ -1,6 +1,6 @@
 //! AddRemoteProjectDialog.tsx: browse host directories and remember their remote identity.
 use super::*;
-use crate::settings::widgets::secondary_button;
+use crate::settings::widgets::{secondary_button, secondary_button_with_leading};
 use gpui::EventEmitter;
 use native_code_core::remote::{Connections, Machine};
 use serde::Deserialize;
@@ -304,15 +304,14 @@ impl Render for RemoteProjectPicker {
                         .child(div().flex().flex_wrap().gap_2().children(
                             self.machines.iter().map(|entry| {
                                 let id = entry.id.clone();
-                                secondary_button(
+                                secondary_button_with_leading(
                                     SharedString::from(format!("remote-project-machine-{id}")),
                                     entry.name.clone(),
+                                    icon("globe", 14.),
                                     false,
                                     false,
                                 )
                                 .when(entry.id == machine.id, |d| d.bg(content(0.12)))
-                                .child(icon("globe", 14.))
-                                .child(entry.name.clone())
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| this.select_machine(id.clone(), cx),
                                 ))
@@ -353,19 +352,14 @@ impl Render for RemoteProjectPicker {
                             .child(self.path.clone()),
                     )
                     .child(
-                        secondary_button(
-                            "browse-remote-path",
-                            "Browse path",
-                            false,
-                            path.is_empty(),
-                        )
-                        .child("Browse")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let path = this.path.read(cx).content.trim().to_owned();
-                            if !path.is_empty() {
-                                this.browse(Some(path), cx);
-                            }
-                        })),
+                        secondary_button("browse-remote-path", "Browse", false, path.is_empty())
+                            .aria_label("Browse path")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let path = this.path.read(cx).content.trim().to_owned();
+                                if !path.is_empty() {
+                                    this.browse(Some(path), cx);
+                                }
+                            })),
                     ),
             );
             let mut folders = div()

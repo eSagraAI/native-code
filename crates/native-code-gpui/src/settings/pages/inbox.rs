@@ -58,7 +58,6 @@ impl SettingsView {
                 vec![
                     status,
                     secondary_button("github-check-again", "Check again", false, false)
-                        .child("Check again")
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(SettingsEvent::ManageInboxProvider("github".into()))
                         }))
@@ -73,7 +72,6 @@ impl SettingsView {
                         false,
                         false,
                     )
-                    .child(if connected { "Manage" } else { "Connect" })
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(SettingsEvent::ManageInboxProvider(id.into()))
                     }))

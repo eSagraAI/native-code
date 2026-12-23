@@ -826,6 +826,8 @@ pub(crate) struct MenuAction {
     pub badge: Option<SharedString>,
     pub disabled: bool,
     pub danger: bool,
+    /// Optional test selector override for the row (`debug_selector`).
+    pub debug_selector: Option<SharedString>,
     pub checked: bool,
     /// A toggle row uses a switch instead of the selected-item checkmark.
     pub switch: bool,
@@ -885,6 +887,10 @@ impl MenuAction {
     }
     pub(crate) fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+    pub(crate) fn debug_selector(mut self, selector: impl Into<SharedString>) -> Self {
+        self.debug_selector = Some(selector.into());
         self
     }
     pub(crate) fn checked(mut self, checked: bool) -> Self {
@@ -1274,7 +1280,10 @@ impl Menu {
             _ => content(1.),
         });
         let has_submenu = !action.submenu.is_empty() || action.flyout.is_some();
-        let selector = action.id.clone();
+        let selector = action
+            .debug_selector
+            .clone()
+            .unwrap_or_else(|| SharedString::from(format!("menu-action-{}", action.id)));
         div()
             .id((
                 if in_submenu {
@@ -1284,7 +1293,7 @@ impl Menu {
                 },
                 ix,
             ))
-            .debug_selector(move || format!("menu-action-{selector}"))
+            .debug_selector(move || selector.to_string())
             .role(if action.switch {
                 Role::MenuItemCheckBox
             } else {

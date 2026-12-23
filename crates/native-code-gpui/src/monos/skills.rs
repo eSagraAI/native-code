@@ -185,11 +185,11 @@ impl Monos {
         }
         let manage = crate::settings::widgets::secondary_button(
             "mono-profile-skills-manage",
-            "Manage skills",
+            "Manage skills…",
             false,
             false,
         )
-        .child("Manage skills…")
+        .aria_label("Manage skills")
         .on_click(cx.listener(move |this, _, window, cx| {
             this.save_open_file(cx);
             this.profile = None;

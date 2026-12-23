@@ -359,11 +359,11 @@ impl Monos {
                 d.child(
                     crate::settings::widgets::secondary_button(
                         "mono-profile-manage-projects",
-                        "Manage projects",
+                        "Manage projects…",
                         false,
                         false,
                     )
-                    .child("Manage projects…")
+                    .aria_label("Manage projects")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.profile = None;
                         this.settings = Some(SettingsSection::General);
@@ -627,11 +627,11 @@ impl Monos {
                 d.child(
                     crate::settings::widgets::secondary_button(
                         "mono-profile-overview",
-                        "Overview",
+                        "Open overview",
                         false,
                         false,
                     )
-                    .child("Open overview")
+                    .aria_label("Overview")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.profile = None;
                         this.show_overview(cx);
@@ -651,7 +651,6 @@ impl Monos {
                     false,
                     false,
                 )
-                .child("New conversation")
                 .on_click({
                     let target = id.clone();
                     cx.listener(move |this, _, window, cx| {
@@ -668,7 +667,6 @@ impl Monos {
                         false,
                         false,
                     )
-                    .child("Settings")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.profile = None;
                         this.open_current_settings(window, cx);
@@ -678,11 +676,11 @@ impl Monos {
             .child(
                 crate::settings::widgets::secondary_button(
                     "mono-profile-export-template",
-                    "Export template",
+                    "Export template…",
                     false,
                     false,
                 )
-                .child("Export template…")
+                .aria_label("Export template")
                 .on_click({
                     let target = id.clone();
                     cx.listener(move |this, _, _, cx| {
@@ -694,11 +692,11 @@ impl Monos {
             .child(
                 crate::settings::widgets::secondary_button(
                     "mono-profile-import-template",
-                    "Import template",
+                    "Import template…",
                     false,
                     false,
                 )
-                .child("Import template…")
+                .aria_label("Import template")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.profile = None;
                     this.choose_template_import(cx);
@@ -715,11 +713,6 @@ impl Monos {
                     false,
                     false,
                 )
-                .child(if archived {
-                    "Restore bot"
-                } else {
-                    "Archive bot"
-                })
                 .on_click({
                     let target = id.clone();
                     cx.listener(move |this, _, _, cx| {
@@ -731,11 +724,11 @@ impl Monos {
             .child(
                 crate::settings::widgets::secondary_button(
                     "mono-profile-delete",
-                    "Delete bot",
+                    "Delete bot…",
                     true,
                     false,
                 )
-                .child("Delete bot…")
+                .aria_label("Delete bot")
                 .on_click({
                     let target = id.clone();
                     cx.listener(move |this, _, window, cx| {

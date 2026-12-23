@@ -64,11 +64,11 @@ impl TranscriptView {
                             .child(
                                 crate::settings::widgets::secondary_button(
                                     SharedString::from(format!("open-plan-{}", plan.id)),
-                                    "Open plan",
+                                    "Open",
                                     false,
                                     false,
                                 )
-                                .child("Open")
+                                .aria_label("Open plan")
                                 .on_click(cx.listener(
                                     move |_, _, _, cx| {
                                         cx.emit(ResponseRequest::RemotePlan {
@@ -82,11 +82,11 @@ impl TranscriptView {
                             .child(
                                 crate::settings::widgets::secondary_button(
                                     SharedString::from(format!("build-plan-{}", plan.id)),
-                                    "Build approved plan",
+                                    plan.build_label(),
                                     false,
                                     !enabled,
                                 )
-                                .child(plan.build_label())
+                                .aria_label("Build approved plan")
                                 .on_click(cx.listener(
                                     move |_, _, _, cx| {
                                         if enabled {

@@ -403,7 +403,6 @@ impl UsageFooter {
             crate::settings::widgets::secondary_button(id, label.to_owned(), false, false)
         };
         button
-            .child(label.to_owned())
             .debug_selector(move || selector.to_owned())
             .h(px(28.))
             .py_0()
@@ -1097,15 +1096,15 @@ impl UsageFooter {
                 .child(
                     crate::settings::widgets::primary_button(
                         "switch-suggested-account",
-                        "Switch account",
+                        "Switch",
                         false,
                     )
+                    .aria_label("Switch account")
                     .h_7()
                     .flex_shrink_0()
                     .px(px(10.))
                     .rounded_md()
                     .text_size(px(11.))
-                    .child("Switch")
                     .on_click(cx.listener(move |_, _, _, cx| {
                         center.update(cx, |center, cx| {
                             center.choose(kind, account.id.clone(), project.clone(), session, cx)

@@ -61,7 +61,6 @@ impl Conversation {
                         true,
                         false,
                     )
-                    .child("Sign in")
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(center) = crate::accounts::get(cx) {
                             center.update(cx, |center, cx| {

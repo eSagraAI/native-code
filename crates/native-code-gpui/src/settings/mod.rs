@@ -541,6 +541,7 @@ impl SettingsView {
             self.leave_sandbox(cx);
             self.leave_vault(cx);
             self.leave_webhooks(cx);
+            self.mcp.clear_menu();
             self.section = section;
             self.watch_mobile(cx);
             self.watch_connections(cx);
@@ -576,6 +577,9 @@ impl SettingsView {
             return true;
         }
         if self.dismiss_webhooks_transient(cx) {
+            return true;
+        }
+        if self.dismiss_mcp_transient(window, cx) {
             return true;
         }
         if self.recording.take().is_some() {
@@ -1159,6 +1163,7 @@ impl Render for SettingsView {
         }
         self.notification_window_state(window, cx);
         self.connections_window_state(window, cx);
+        self.mcp_window_state(window, cx);
         let page = self.page(window, cx);
         let narrow = self
             .scroll
@@ -1219,10 +1224,16 @@ impl Render for SettingsView {
                                         d.px_7().pt_6().pb(px(56.))
                                     }
                                 })
-                                .child(widgets::page_header(
-                                    self.section.label(),
-                                    self.section.description(),
-                                ))
+                                .map(|d| {
+                                    if self.section == Section::Mcp {
+                                        d
+                                    } else {
+                                        d.child(widgets::page_header(
+                                            self.section.label(),
+                                            self.section.description(),
+                                        ))
+                                    }
+                                })
                                 .children(page),
                         )
                         .into_any_element(),
@@ -1231,6 +1242,7 @@ impl Render for SettingsView {
             .children(self.management_overlay(window, cx))
             .children(self.notification_overlay(cx))
             .children(self.webhooks_overlay(window, cx))
+            .children(self.mcp_overlay(cx))
     }
 }
 

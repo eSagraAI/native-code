@@ -1,5 +1,5 @@
 //! React Settings forms and their asynchronous actions.
-use super::widgets::{note, secondary_button};
+use super::widgets::{note, secondary_button, secondary_icon_button};
 use super::*;
 use native_code_core::provider::Kind;
 
@@ -374,7 +374,6 @@ impl SettingsView {
                                     false,
                                     false,
                                 )
-                                .child("Mistral Vibe docs")
                                 .on_click(|_, _, cx| {
                                     cx.open_url("https://docs.mistral.ai/vibe/code/overview")
                                 }),
@@ -580,8 +579,8 @@ impl SettingsView {
                 if self.management.as_ref().is_some_and(|e| e.error.is_some()) {
                     actions =
                         actions.child(
-                            secondary_button("retry-cli", "Retry CLI inspection", false, busy)
-                                .child("Retry")
+                            secondary_button("retry-cli", "Retry", false, busy)
+                                .aria_label("Retry CLI inspection")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.inspect_cli(kind, false, cx)
                                 })),
@@ -594,8 +593,8 @@ impl SettingsView {
                     .map(|i| i.path.clone());
                 actions = actions
                     .child(
-                        secondary_button("reveal-cli", "Open CLI location", false, path.is_none())
-                            .child("Open location")
+                        secondary_button("reveal-cli", "Open location", false, path.is_none())
+                            .aria_label("Open CLI location")
                             .on_click(move |_, _, cx| {
                                 if let Some(path) = &path {
                                     cx.reveal_path(path);
@@ -603,8 +602,8 @@ impl SettingsView {
                             }),
                     )
                     .child(
-                        secondary_button("edit-cli", "Edit CLI path", false, busy)
-                            .child("Edit path")
+                        secondary_button("edit-cli", "Edit path", false, busy)
+                            .aria_label("Edit CLI path")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(e) = &mut this.management {
                                     e.editing = true;
@@ -622,14 +621,14 @@ impl SettingsView {
                     .into_any_element();
             } else if self.prefs.binary_paths.contains_key(kind.id()) {
                 actions = actions.child(
-                    secondary_button("auto-cli", "Use auto-detected path", false, busy)
-                        .child("Use auto-detected path")
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    secondary_button("auto-cli", "Use auto-detected path", false, busy).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             if let Some(e) = &mut this.management {
                                 e.name.update(cx, |i, cx| i.set_text(String::new(), cx));
                             }
                             this.inspect_cli(kind, true, cx);
-                        })),
+                        }),
+                    ),
                 );
             }
         }
@@ -759,9 +758,11 @@ impl SettingsView {
                             .gap_3()
                             .child(title)
                             .child(
-                                secondary_button(
+                                secondary_icon_button(
                                     "close-management",
                                     "Close dialog",
+                                    "x",
+                                    14.,
                                     false,
                                     self.management.as_ref().is_some_and(|e| e.busy),
                                 )
@@ -769,7 +770,6 @@ impl SettingsView {
                                 .size_6()
                                 .p_0()
                                 .justify_center()
-                                .child(icon("x", 14.))
                                 .on_click(cx.listener(
                                     |this, _, window, cx| this.close_management(window, cx),
                                 )),

@@ -244,7 +244,6 @@ impl UsageFooter {
             .py_0()
             .px_2()
             .text_size(px(10.))
-            .child(label)
             .when(!disabled, |d| {
                 let click = command.clone();
                 d.focusable()
