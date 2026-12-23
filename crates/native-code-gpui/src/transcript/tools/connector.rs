@@ -177,7 +177,22 @@ impl TranscriptView {
                             .line_height(px(18.))
                             .text_color(title_ink)
                             .child(title_body),
-                    ),
+                    )
+                    .when_some(connector.account.clone(), |d, account| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("connector-account-{start}"))
+                                .flex_shrink_0()
+                                .rounded(px(4.))
+                                .bg(content(0.06))
+                                .px(px(5.))
+                                .py(px(1.))
+                                .text_size(px(10.5))
+                                .line_height(px(14.))
+                                .text_color(content(0.52))
+                                .child(account),
+                        )
+                    }),
             )
             .child(status_badge)
             .when_some(elapsed, |d, elapsed| {

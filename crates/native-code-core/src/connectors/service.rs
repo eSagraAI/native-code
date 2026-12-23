@@ -2,19 +2,20 @@
 //! preferences in `<data>/connectors/connectors.json`, stores the Composio API
 //! key in the encrypted Vault (`Composio API key`), detects direct MCP
 //! credentials, and drives Composio REST v3.1 through an injectable transport.
-use super::catalog::{self, AppDef, DirectSupport, CATALOG};
-use super::composio::ComposioClient;
+use super::catalog::{self, AppDef, DirectSupport, RemoteApp, CATALOG, CATEGORIES};
+use super::catalog_cache::{self, CatalogCache};
+use super::composio::{valid_account_id, ComposioClient};
 use super::direct::{self, DetectInput, DirectDetection};
 use super::http::{HttpTransport, UreqTransport};
 use super::types::{
-    ActionSearch, ActionSummary, AppView, Backend, BackendPreference, ConnectOutcome, DirectServer,
-    DirectStatusView, Snapshot, COMPOSIO_API_KEY_ENTRY, COMPOSIO_BASE_ENV, COMPOSIO_VAULT_TAG,
-    USER_ID,
+    AccountView, ActionSearch, ActionSummary, AppView, Backend, BackendPreference, ConnectOutcome,
+    ConnectedAccount, DirectServer, DirectStatusView, Snapshot, COMPOSIO_API_KEY_ENTRY,
+    COMPOSIO_BASE_ENV, COMPOSIO_VAULT_TAG, USER_ID,
 };
 use crate::vault::{EntryInput, EntryKind, Scope, VaultService};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use zeroize::Zeroizing;
@@ -44,6 +45,8 @@ struct Config {
     version: u32,
     composio_entry_id: Option<String>,
     preferences: BTreeMap<String, BackendPreference>,
+    /// Preferred active connected account id per app id (non-secret).
+    active_accounts: BTreeMap<String, String>,
 }
 
 impl Config {
@@ -84,12 +87,19 @@ impl Config {
 
 type BrowserLauncher = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
+#[derive(Default)]
+struct CatalogState {
+    cache: Option<CatalogCache>,
+    error: Option<String>,
+}
+
 pub struct ConnectorsService {
     root: PathBuf,
     transport: Arc<dyn HttpTransport>,
     vault: Option<Arc<VaultService>>,
     detect: DetectInput,
     config: RwLock<Config>,
+    catalog: RwLock<CatalogState>,
     base_url: Option<String>,
     browser: Option<BrowserLauncher>,
     notice: RwLock<Option<String>>,
@@ -139,12 +149,20 @@ impl ConnectorsService {
             Ok(config) => (config, None),
             Err(error) => (Config::default(), Some(error)),
         };
+        let catalog = match CatalogCache::load(&root) {
+            Ok(cache) => CatalogState { cache, error: None },
+            Err(error) => CatalogState {
+                cache: None,
+                error: Some(error),
+            },
+        };
         Ok(Self {
             root,
             transport,
             vault,
             detect,
             config: RwLock::new(config),
+            catalog: RwLock::new(catalog),
             base_url,
             browser,
             notice: RwLock::new(notice),
@@ -338,12 +356,98 @@ impl ConnectorsService {
         direct::direct_servers(&detection, &self.config().preferences, CATALOG)
     }
 
-    /// Full snapshot for the Settings page and the agents' `connectors_list`.
-    pub fn snapshot(&self) -> Snapshot {
+    fn catalog_state(&self) -> (Option<CatalogCache>, Option<String>) {
+        self.catalog
+            .read()
+            .map(|state| (state.cache.clone(), state.error.clone()))
+            .unwrap_or((None, None))
+    }
+
+    fn catalog_needs_refresh(&self) -> bool {
+        let now = catalog_cache::now_ms();
+        self.catalog
+            .read()
+            .map(|state| state.cache.as_ref().is_none_or(|cache| cache.is_stale(now)))
+            .unwrap_or(true)
+    }
+
+    fn catalog_entries(&self) -> Vec<CatalogEntry> {
+        let remote = self
+            .catalog
+            .read()
+            .ok()
+            .and_then(|state| state.cache.as_ref().map(|cache| cache.apps.clone()))
+            .unwrap_or_default();
+        combined_entries(&remote)
+    }
+
+    fn resolve_entry(&self, app_id: &str) -> Option<CatalogEntry> {
+        let app_id = app_id.trim();
+        if app_id.is_empty() {
+            return None;
+        }
+        let entries = self.catalog_entries();
+        entries
+            .iter()
+            .find(|app| app.id == app_id)
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|app| app.id.eq_ignore_ascii_case(app_id))
+            })
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|app| app.composio_slug.eq_ignore_ascii_case(app_id))
+            })
+            .cloned()
+    }
+
+    fn refresh_catalog_with_key(&self, key: Zeroizing<String>) -> Result<(), String> {
+        let apps = self.client(key).list_toolkits()?;
+        let cache = CatalogCache::new(catalog_cache::now_ms(), apps);
+        cache.save(&self.root)?;
+        let mut state = self
+            .catalog
+            .write()
+            .map_err(|_| "The connector catalog is unavailable.".to_owned())?;
+        state.cache = Some(cache);
+        state.error = None;
+        Ok(())
+    }
+
+    /// Forces a remote catalog refresh, persists the cache and returns the
+    /// updated snapshot. Errors keep the previous cache/curated catalog.
+    pub fn refresh_catalog(&self) -> Result<Snapshot, String> {
+        let key = self.composio_key()?;
+        if let Err(error) = self.refresh_catalog_with_key(key) {
+            if let Ok(mut state) = self.catalog.write() {
+                state.error = Some(error.clone());
+            }
+            return Err(error);
+        }
+        Ok(self.snapshot())
+    }
+
+    fn snapshot_internal(&self, refresh_catalog: bool) -> Snapshot {
         let detection = self.direct_detection();
         let direct_view = detection.view();
         let config = self.config();
         let key_saved = config.composio_entry_id.is_some();
+        if refresh_catalog && key_saved && self.catalog_needs_refresh() {
+            if let Ok(key) = self.composio_key() {
+                if let Err(error) = self.refresh_catalog_with_key(key) {
+                    if let Ok(mut state) = self.catalog.write() {
+                        state.error = Some(error);
+                    }
+                }
+            }
+        }
+        let (cache, catalog_error) = self.catalog_state();
+        let now = catalog_cache::now_ms();
+        let catalog_stale = cache.as_ref().is_none_or(|cache| cache.is_stale(now));
+        let catalog_fetched_at_ms = cache.as_ref().map(|cache| cache.fetched_at_ms);
+        let remote_apps = cache.map(|cache| cache.apps).unwrap_or_default();
         let (composio_ready, accounts, composio_error) = match self.composio_key() {
             Ok(key) => match self.client(key).list_connected_accounts() {
                 Ok(accounts) => (true, accounts, None),
@@ -360,7 +464,9 @@ impl ConnectorsService {
                 (false, Vec::new(), message)
             }
         };
-        let apps = catalog_views(&detection, &config.preferences, &accounts, key_saved);
+        let entries = combined_entries(&remote_apps);
+        let catalog_remote_apps = entries.iter().filter(|app| !app.featured).count();
+        let apps = catalog_views(&detection, &config, &accounts, key_saved, &entries);
         Snapshot {
             apps,
             direct: direct_view,
@@ -368,7 +474,24 @@ impl ConnectorsService {
             composio_ready,
             composio_error,
             user_id: USER_ID.into(),
+            catalog_remote_apps,
+            catalog_fetched_at_ms,
+            catalog_stale,
+            catalog_error,
         }
+    }
+
+    /// Full snapshot for the Settings page and the agents' `connectors_list`.
+    /// Serves the cached remote catalog without starting a network refresh.
+    pub fn snapshot(&self) -> Snapshot {
+        self.snapshot_internal(false)
+    }
+
+    /// Snapshot that refreshes the remote catalog when the cache is missing or
+    /// stale and a Composio API key is available. A failed refresh is reported
+    /// in `catalog_error` while cached/curated apps still render.
+    pub fn snapshot_with_catalog_refresh(&self) -> Snapshot {
+        self.snapshot_internal(true)
     }
 
     /// Fallback snapshot used by the UI before the service is initialized.
@@ -381,13 +504,19 @@ impl ConnectorsService {
             google_gcloud: false,
             uvx_available: false,
         };
+        let entries = combined_entries(&[]);
+        let apps = catalog_views(&detection, &Config::default(), &[], false, &entries);
         Snapshot {
-            apps: catalog_views(&detection, &BTreeMap::new(), &[], false),
+            apps,
             direct: detection.view(),
             composio_key_saved: false,
             composio_ready: false,
             composio_error: None,
             user_id: USER_ID.into(),
+            catalog_remote_apps: 0,
+            catalog_fetched_at_ms: None,
+            catalog_stale: true,
+            catalog_error: None,
         }
     }
 
@@ -396,8 +525,10 @@ impl ConnectorsService {
         app_id: &str,
         preference: BackendPreference,
     ) -> Result<(), String> {
-        let app = catalog::find(app_id).ok_or_else(|| format!("Unknown app {app_id:?}."))?;
-        if preference == BackendPreference::Direct && app.direct == DirectSupport::None {
+        let app = self
+            .resolve_entry(app_id)
+            .ok_or_else(|| format!("Unknown app {app_id:?}."))?;
+        if preference == BackendPreference::Direct && !app.direct_supported() {
             return Err(format!(
                 "{} has no direct MCP backend; use Composio or Auto.",
                 app.name
@@ -406,19 +537,17 @@ impl ConnectorsService {
         self.update_config(|config| {
             config.version = 1;
             if preference == BackendPreference::Auto {
-                config.preferences.remove(app_id);
+                config.preferences.remove(&app.id);
             } else {
-                config.preferences.insert(app_id.to_owned(), preference);
+                config.preferences.insert(app.id.clone(), preference);
             }
             Ok(())
         })
     }
 
     pub fn preference(&self, app_id: &str) -> BackendPreference {
-        self.config()
-            .preferences
-            .get(app_id)
-            .copied()
+        self.resolve_entry(app_id)
+            .and_then(|app| self.config().preferences.get(&app.id).copied())
             .unwrap_or_default()
     }
 
@@ -426,77 +555,64 @@ impl ConnectorsService {
     /// Composio connection state. Used by both UI snapshots and tool calls.
     fn effective_backend(
         &self,
-        app: &AppDef,
+        app: &CatalogEntry,
         preference: BackendPreference,
         detection: &DirectDetection,
         key_saved: bool,
         composio_connected: bool,
     ) -> (Option<Backend>, bool, bool) {
-        let direct_ready = match app.direct {
-            DirectSupport::GitHub => detection.github_ready(),
-            DirectSupport::GoogleWorkspace => detection.google_ready(),
-            DirectSupport::None => false,
-        };
-        let direct_supported = app.direct != DirectSupport::None;
-        if direct_supported && preference != BackendPreference::Composio && direct_ready {
-            return (Some(Backend::Direct), false, true);
-        }
-        match preference {
-            BackendPreference::Composio => (Some(Backend::Composio), false, composio_connected),
-            BackendPreference::Direct if direct_supported => {
-                if composio_connected || key_saved {
-                    (Some(Backend::Composio), true, composio_connected)
-                } else {
-                    (Some(Backend::Direct), false, false)
-                }
-            }
-            BackendPreference::Direct => (Some(Backend::Composio), false, composio_connected),
-            BackendPreference::Auto => {
-                if direct_supported && !direct_ready && (composio_connected || key_saved) {
-                    (Some(Backend::Composio), true, composio_connected)
-                } else if !direct_supported {
-                    (Some(Backend::Composio), false, composio_connected)
-                } else {
-                    (None, false, false)
-                }
-            }
-        }
+        resolve_backend(
+            app.direct_supported(),
+            preference,
+            app.direct_ready(detection),
+            key_saved,
+            composio_connected,
+        )
     }
 
     pub fn connect(&self, app_id: &str) -> Result<ConnectOutcome, String> {
-        let app = catalog::find(app_id).ok_or_else(|| format!("Unknown app {app_id:?}."))?;
+        self.connect_with_alias(app_id, None)
+    }
+
+    /// Starts the connection flow for an app. For Composio, `alias` labels the
+    /// new account (e.g. "Personal", "Work") and becomes the preferred active
+    /// account once the link is created.
+    pub fn connect_with_alias(
+        &self,
+        app_id: &str,
+        alias: Option<&str>,
+    ) -> Result<ConnectOutcome, String> {
+        let app = self
+            .resolve_entry(app_id)
+            .ok_or_else(|| format!("Unknown app {app_id:?}."))?;
         let detection = self.direct_detection();
-        let preference = self.preference(app.id);
-        let direct_ready = match app.direct {
-            DirectSupport::GitHub => detection.github_ready(),
-            DirectSupport::GoogleWorkspace => detection.google_ready(),
-            DirectSupport::None => false,
-        };
+        let preference = self.preference(&app.id);
+        let direct_ready = app.direct_ready(&detection);
         let view = detection.view();
-        let direct_detail = match app.direct {
-            DirectSupport::GitHub => view.github_hint,
-            DirectSupport::GoogleWorkspace => view.google_hint,
-            DirectSupport::None => String::new(),
-        };
-        if app.direct != DirectSupport::None
-            && preference != BackendPreference::Composio
-            && direct_ready
-        {
+        let direct_detail = direct_detail_for(app.direct, &view);
+        if app.direct_supported() && preference != BackendPreference::Composio && direct_ready {
             return Ok(ConnectOutcome::Direct {
-                app: app.id.into(),
+                app: app.id.clone(),
                 detail: direct_detail,
             });
         }
         let key = match self.composio_key() {
             Ok(key) => key,
-            Err(error) if app.direct != DirectSupport::None => {
-                return Err(format!("{error} {direct_detail}"))
-            }
+            Err(error) if app.direct_supported() => return Err(format!("{error} {direct_detail}")),
             Err(error) => return Err(error),
         };
-        let link = self.client(key).connect(app.composio_slug)?;
+        let link = self.client(key).connect(&app.composio_slug, alias)?;
+        if !link.connected_account_id.is_empty() {
+            let app_id = app.id.clone();
+            let account_id = link.connected_account_id.clone();
+            let _ = self.update_config(|config| {
+                config.version = 1;
+                config.active_accounts.insert(app_id, account_id);
+                Ok(())
+            });
+        }
         Ok(ConnectOutcome::OAuth {
-            app: app.id.into(),
+            app: app.id,
             redirect_url: link.redirect_url,
             connected_account_id: link.connected_account_id,
             session_id: link.session_id,
@@ -513,17 +629,14 @@ impl ConnectorsService {
     }
 
     pub fn disconnect(&self, app_id: &str) -> Result<usize, String> {
-        let app = catalog::find(app_id).ok_or_else(|| format!("Unknown app {app_id:?}."))?;
+        let app = self
+            .resolve_entry(app_id)
+            .ok_or_else(|| format!("Unknown app {app_id:?}."))?;
         let detection = self.direct_detection();
         let key = match self.composio_key() {
             Ok(key) => key,
             Err(error) => {
-                let direct_ready = match app.direct {
-                    DirectSupport::GitHub => detection.github_ready(),
-                    DirectSupport::GoogleWorkspace => detection.google_ready(),
-                    DirectSupport::None => false,
-                };
-                if direct_ready {
+                if app.direct_ready(&detection) {
                     return Err(
                         "This app uses direct MCP configured outside Native Code (gh auth or Google Cloud). Change that configuration or switch the backend to Composio."
                             .into(),
@@ -532,43 +645,69 @@ impl ConnectorsService {
                 return Err(error);
             }
         };
-        self.client(key).disconnect(app.composio_slug)
+        let removed = self.client(key).disconnect(&app.composio_slug)?;
+        if removed > 0 {
+            let app_id = app.id.clone();
+            let _ = self.update_config(|config| {
+                config.active_accounts.remove(&app_id);
+                Ok(())
+            });
+        }
+        Ok(removed)
     }
 
     pub fn test(&self, app_id: &str) -> Result<String, String> {
-        let app = catalog::find(app_id).ok_or_else(|| format!("Unknown app {app_id:?}."))?;
+        let app = self
+            .resolve_entry(app_id)
+            .ok_or_else(|| format!("Unknown app {app_id:?}."))?;
         let detection = self.direct_detection();
         let view = detection.view();
-        let preference = self.preference(app.id);
-        let (direct_ready, direct_hint) = match app.direct {
-            DirectSupport::GitHub => (detection.github_ready(), view.github_hint),
-            DirectSupport::GoogleWorkspace => (detection.google_ready(), view.google_hint),
-            DirectSupport::None => (false, String::new()),
-        };
-        if app.direct != DirectSupport::None
-            && preference != BackendPreference::Composio
-            && direct_ready
-        {
+        let preference = self
+            .config()
+            .preferences
+            .get(&app.id)
+            .copied()
+            .unwrap_or_default();
+        let direct_ready = app.direct_ready(&detection);
+        let direct_hint = direct_detail_for(app.direct, &view);
+        if app.direct_supported() && preference != BackendPreference::Composio && direct_ready {
             return Ok(direct_hint);
         }
         let key = match self.composio_key() {
             Ok(key) => key,
-            Err(_error)
-                if app.direct != DirectSupport::None && preference == BackendPreference::Direct =>
-            {
+            Err(_error) if app.direct_supported() && preference == BackendPreference::Direct => {
                 return Err(format!("Direct MCP is not ready. {direct_hint}"))
             }
             Err(error) => return Err(error),
         };
-        match self.client(key).test_connection(app.composio_slug) {
+        match self.client(key).test_connection(&app.composio_slug) {
             Ok(message) => Ok(message),
-            Err(error)
-                if app.direct != DirectSupport::None && preference == BackendPreference::Auto =>
-            {
+            Err(error) if app.direct_supported() && preference == BackendPreference::Auto => {
                 Err(format!("{error} Direct MCP: {direct_hint}"))
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Switches the preferred active Composio account for an app (label or
+    /// id from the connected accounts list). Persists the non-secret account
+    /// id in `connectors.json` and returns the selected label.
+    pub fn set_active_account(&self, app_id: &str, account: &str) -> Result<String, String> {
+        let app = self
+            .resolve_entry(app_id)
+            .ok_or_else(|| format!("Unknown app {app_id:?}."))?;
+        let key = self.composio_key()?;
+        let accounts = self.client(key).list_connected_accounts()?;
+        let selected = resolve_requested_account(&accounts, &app.composio_slug, account)?;
+        let label = selected.label();
+        let account_id = selected.id.clone();
+        let entry_id = app.id;
+        self.update_config(|config| {
+            config.version = 1;
+            config.active_accounts.insert(entry_id, account_id);
+            Ok(())
+        })?;
+        Ok(label)
     }
 
     pub fn search_actions(
@@ -582,36 +721,28 @@ impl ConnectorsService {
         let key_saved = config.composio_entry_id.is_some();
         let app = match app_id {
             Some(id) => Some(
-                catalog::find(id)
-                    .or_else(|| catalog::find_by_composio_slug(id))
+                self.resolve_entry(id)
                     .ok_or_else(|| format!("Unknown app {id:?}. Call connectors_list."))?,
             ),
             None => None,
         };
-        if let Some(app) = app {
-            let preference = config.preferences.get(app.id).copied().unwrap_or_default();
-            let direct_ready = match app.direct {
-                DirectSupport::GitHub => detection.github_ready(),
-                DirectSupport::GoogleWorkspace => detection.google_ready(),
-                DirectSupport::None => false,
-            };
-            if app.direct != DirectSupport::None
-                && preference != BackendPreference::Composio
-                && direct_ready
-            {
-                let (tools, note) = direct_action_hint(app);
+        if let Some(app) = &app {
+            let preference = config.preferences.get(&app.id).copied().unwrap_or_default();
+            let direct_ready = app.direct_ready(&detection);
+            if app.direct_supported() && preference != BackendPreference::Composio && direct_ready {
+                let (tools, note) = direct_action_hint(app.direct);
                 return Ok(ActionSearch {
                     backend: Backend::Direct,
                     actions: Vec::new(),
-                    app: Some(app.id.into()),
-                    app_name: Some(app.name.into()),
+                    app: Some(app.id.clone()),
+                    app_name: Some(app.name.clone()),
                     note: Some(note),
                     tools,
                 });
             }
         }
         let key = self.composio_key()?;
-        let toolkit = app.map(|app| app.composio_slug);
+        let toolkit = app.as_ref().map(|app| app.composio_slug.as_str());
         let actions = self.client(key).search_tools(query, toolkit, limit)?;
         // Hide actions from apps that are currently served by direct MCP, so
         // the model does not try to execute them through Composio.
@@ -626,16 +757,25 @@ impl ConnectorsService {
                     .get(mapped.id)
                     .copied()
                     .unwrap_or_default();
-                let (backend, _, _) =
-                    self.effective_backend(mapped, preference, &detection, key_saved, false);
+                let (backend, _, _) = resolve_backend(
+                    mapped.direct != DirectSupport::None,
+                    preference,
+                    match mapped.direct {
+                        DirectSupport::GitHub => detection.github_ready(),
+                        DirectSupport::GoogleWorkspace => detection.google_ready(),
+                        DirectSupport::None => false,
+                    },
+                    key_saved,
+                    false,
+                );
                 backend != Some(Backend::Direct)
             })
             .collect();
         Ok(ActionSearch {
             backend: Backend::Composio,
             actions,
-            app: app.map(|app| app.id.to_owned()),
-            app_name: app.map(|app| app.name.to_owned()),
+            app: app.as_ref().map(|app| app.id.clone()),
+            app_name: app.as_ref().map(|app| app.name.clone()),
             note: None,
             tools: Vec::new(),
         })
@@ -646,17 +786,16 @@ impl ConnectorsService {
         tool_slug: &str,
         arguments: &Value,
         confirm: bool,
+        account: Option<&str>,
     ) -> Result<Value, String> {
         let slug = tool_slug.trim().to_ascii_uppercase();
         let detection = self.direct_detection();
         let config = self.config();
         let key_saved = config.composio_entry_id.is_some();
-        let mapped = CATALOG.iter().find(|app| {
-            let prefix = format!("{}_", app.composio_slug.to_ascii_uppercase());
-            slug.starts_with(&prefix)
-        });
-        if let Some(app) = mapped {
-            let preference = config.preferences.get(app.id).copied().unwrap_or_default();
+        let entries = self.catalog_entries();
+        let mapped = entry_for_tool_slug(&entries, tool_slug.trim()).cloned();
+        if let Some(app) = &mapped {
+            let preference = config.preferences.get(&app.id).copied().unwrap_or_default();
             let (backend, _, _) =
                 self.effective_backend(app, preference, &detection, key_saved, false);
             if backend == Some(Backend::Direct) {
@@ -673,18 +812,51 @@ impl ConnectorsService {
         }
         let key = self.composio_key()?;
         let client = self.client(key);
+        let requested_account = account.map(str::trim).filter(|value| !value.is_empty());
         let mut account_id = None;
-        if let Some(app) = mapped {
+        if let Some(app) = &mapped {
             let accounts = client.list_connected_accounts()?;
-            let active = accounts.iter().find(|account| {
-                account.toolkit.eq_ignore_ascii_case(app.composio_slug) && account.is_active()
-            });
-            match active {
+            let selected = match requested_account {
+                Some(requested) => Some(resolve_requested_account(
+                    &accounts,
+                    &app.composio_slug,
+                    requested,
+                )?),
+                None => active_account_for(
+                    &accounts,
+                    &app.composio_slug,
+                    config.active_accounts.get(&app.id).map(String::as_str),
+                ),
+            };
+            match selected {
                 Some(account) => account_id = Some(account.id.clone()),
                 None => {
                     return Err(format!(
                         "{} is not connected via Composio. Connect it in Settings → Connectors, or use direct MCP if available.",
                         app.name
+                    ))
+                }
+            }
+        } else if let Some(requested) = requested_account {
+            let accounts = client.list_connected_accounts()?;
+            let found = accounts
+                .iter()
+                .find(|account| account.id == requested)
+                .or_else(|| accounts.iter().find(|account| account.matches(requested)));
+            match found {
+                Some(account) if account.is_active() => account_id = Some(account.id.clone()),
+                Some(account) => {
+                    return Err(format!(
+                        "Account {} ({}) is not active (status {}). Choose an active account or reconnect it.",
+                        account.label(),
+                        account.id,
+                        account.status
+                    ))
+                }
+                None if valid_account_id(requested) => account_id = Some(requested.to_owned()),
+                None => {
+                    return Err(format!(
+                        "No active connected account matches {requested:?}. Use connectors_list to see account labels and ids."
                     ))
                 }
             }
@@ -702,76 +874,131 @@ impl ConnectorsService {
     }
 }
 
-fn catalog_views(
-    detection: &DirectDetection,
-    preferences: &BTreeMap<String, BackendPreference>,
-    accounts: &[super::types::ConnectedAccount],
-    key_saved: bool,
-) -> Vec<AppView> {
-    let direct_view = detection.view();
-    let composio_key_saved = key_saved;
-    CATALOG
-        .iter()
-        .map(|app| {
-            let preference = preferences.get(app.id).copied().unwrap_or_default();
-            let direct_supported = app.direct != DirectSupport::None;
-            let (direct_ready, direct_detail) = match app.direct {
-                DirectSupport::GitHub => {
-                    (detection.github_ready(), direct_view.github_hint.clone())
-                }
-                DirectSupport::GoogleWorkspace => {
-                    (detection.google_ready(), direct_view.google_hint.clone())
-                }
-                DirectSupport::None => (false, String::new()),
-            };
-            let account = accounts.iter().find(|account| {
-                account.toolkit.eq_ignore_ascii_case(app.composio_slug) && account.is_active()
-            });
-            let composio_connected = account.is_some();
-            let (effective_backend, fallback, _) = resolve_view_backend(
-                app,
-                preference,
-                direct_ready,
-                composio_key_saved,
-                composio_connected,
-            );
-            let connected = match effective_backend {
-                Some(Backend::Direct) => direct_ready,
-                Some(Backend::Composio) => composio_connected,
-                None => false,
-            };
-            AppView {
-                id: app.id.into(),
-                name: app.name.into(),
-                category: app.category.into(),
-                category_label: catalog::category_label(app.category).into(),
-                description: app.description.into(),
-                monogram: app.monogram.into(),
-                accent: app.accent,
-                composio_slug: app.composio_slug.into(),
-                direct_supported,
-                preference,
-                direct_ready,
-                direct_detail,
-                composio_connected,
-                composio_account: account.map(|account| account.label()),
-                composio_account_id: account.map(|account| account.id.clone()),
-                effective_backend,
-                fallback,
-                connected,
-            }
-        })
-        .collect()
+#[derive(Clone, Debug)]
+struct CatalogEntry {
+    id: String,
+    name: String,
+    category: String,
+    description: String,
+    composio_slug: String,
+    direct: DirectSupport,
+    monogram: String,
+    accent: u32,
+    featured: bool,
+    logo_url: Option<String>,
 }
 
-fn resolve_view_backend(
-    app: &AppDef,
+impl CatalogEntry {
+    fn from_curated(app: &AppDef) -> Self {
+        Self {
+            id: app.id.to_owned(),
+            name: app.name.to_owned(),
+            category: app.category.to_owned(),
+            description: app.description.to_owned(),
+            composio_slug: app.composio_slug.to_owned(),
+            direct: app.direct,
+            monogram: app.monogram.to_owned(),
+            accent: app.accent,
+            featured: true,
+            logo_url: None,
+        }
+    }
+
+    fn from_remote(app: &RemoteApp) -> Self {
+        let slug = app.slug.trim();
+        let category = if CATEGORIES
+            .iter()
+            .any(|(id, _)| *id == app.category.as_str())
+        {
+            app.category.clone()
+        } else {
+            "other".to_owned()
+        };
+        Self {
+            id: slug.to_owned(),
+            name: if app.name.trim().is_empty() {
+                slug.to_owned()
+            } else {
+                app.name.trim().to_owned()
+            },
+            category,
+            description: app.description.trim().to_owned(),
+            composio_slug: slug.to_owned(),
+            direct: DirectSupport::None,
+            monogram: catalog::monogram_for_remote(&app.name, slug),
+            accent: catalog::accent_for_remote(slug),
+            featured: false,
+            logo_url: app.logo_url.clone(),
+        }
+    }
+
+    fn direct_supported(&self) -> bool {
+        self.direct != DirectSupport::None
+    }
+
+    fn direct_ready(&self, detection: &DirectDetection) -> bool {
+        match self.direct {
+            DirectSupport::GitHub => detection.github_ready(),
+            DirectSupport::GoogleWorkspace => detection.google_ready(),
+            DirectSupport::None => false,
+        }
+    }
+
+    fn category_label(&self) -> &'static str {
+        catalog::category_label(&self.category)
+    }
+}
+
+fn combined_entries(remote: &[RemoteApp]) -> Vec<CatalogEntry> {
+    let mut entries: Vec<CatalogEntry> = CATALOG.iter().map(CatalogEntry::from_curated).collect();
+    let reserved: HashSet<String> = entries
+        .iter()
+        .flat_map(|app| [app.id.clone(), app.composio_slug.clone()])
+        .collect();
+    let mut remote_sorted: Vec<&RemoteApp> = remote
+        .iter()
+        .filter(|app| catalog::is_valid_remote_slug(app.slug.trim()))
+        .collect();
+    remote_sorted.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+            .then_with(|| left.slug.cmp(&right.slug))
+    });
+    let mut seen: HashSet<String> = HashSet::new();
+    for app in remote_sorted {
+        let slug = app.slug.trim();
+        if reserved.contains(slug) || !seen.insert(slug.to_owned()) {
+            continue;
+        }
+        entries.push(CatalogEntry::from_remote(app));
+    }
+    entries
+}
+
+fn entry_for_tool_slug<'a>(
+    entries: &'a [CatalogEntry],
+    tool_slug: &str,
+) -> Option<&'a CatalogEntry> {
+    let lower = tool_slug.trim().to_ascii_lowercase();
+    entries
+        .iter()
+        .filter(|app| {
+            lower == app.composio_slug
+                || lower
+                    .strip_prefix(&app.composio_slug)
+                    .is_some_and(|rest| rest.starts_with('_'))
+        })
+        .max_by_key(|app| app.composio_slug.len())
+}
+
+fn resolve_backend(
+    direct_supported: bool,
     preference: BackendPreference,
     direct_ready: bool,
     key_saved: bool,
     composio_connected: bool,
 ) -> (Option<Backend>, bool, bool) {
-    let direct_supported = app.direct != DirectSupport::None;
     if direct_supported && preference != BackendPreference::Composio && direct_ready {
         return (Some(Backend::Direct), false, true);
     }
@@ -797,8 +1024,157 @@ fn resolve_view_backend(
     }
 }
 
-fn direct_action_hint(app: &AppDef) -> (Vec<String>, String) {
-    match app.direct {
+fn direct_detail_for(direct: DirectSupport, view: &DirectStatusView) -> String {
+    match direct {
+        DirectSupport::GitHub => view.github_hint.clone(),
+        DirectSupport::GoogleWorkspace => view.google_hint.clone(),
+        DirectSupport::None => String::new(),
+    }
+}
+
+fn active_account_for<'a>(
+    accounts: &'a [ConnectedAccount],
+    toolkit: &str,
+    preferred: Option<&str>,
+) -> Option<&'a ConnectedAccount> {
+    let matches_active = |account: &&ConnectedAccount| {
+        account.toolkit.eq_ignore_ascii_case(toolkit) && account.is_active()
+    };
+    if let Some(preferred) = preferred {
+        if let Some(found) = accounts
+            .iter()
+            .find(|account| matches_active(account) && account.id == preferred)
+        {
+            return Some(found);
+        }
+    }
+    accounts.iter().find(matches_active)
+}
+
+fn resolve_requested_account<'a>(
+    accounts: &'a [ConnectedAccount],
+    toolkit: &str,
+    requested: &str,
+) -> Result<&'a ConnectedAccount, String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return Err("Provide an account label or id.".into());
+    }
+    let matching: Vec<&ConnectedAccount> = accounts
+        .iter()
+        .filter(|account| account.toolkit.eq_ignore_ascii_case(toolkit))
+        .collect();
+    let found = matching
+        .iter()
+        .copied()
+        .find(|account| account.id == requested)
+        .or_else(|| {
+            matching
+                .iter()
+                .copied()
+                .find(|account| account.matches(requested))
+        });
+    let Some(found) = found else {
+        if matching.is_empty() {
+            return Err(format!(
+                "{toolkit} has no connected accounts in Composio. Connect it in Settings → Connectors."
+            ));
+        }
+        let available = matching
+            .iter()
+            .map(|account| format!("{} ({})", account.label(), account.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "No connected account matches {requested:?} for {toolkit}. Available accounts: {available}."
+        ));
+    };
+    if !found.is_active() {
+        return Err(format!(
+            "Account {} ({}) is not active (status {}). Choose an active account or reconnect it.",
+            found.label(),
+            found.id,
+            found.status
+        ));
+    }
+    Ok(found)
+}
+
+fn catalog_views(
+    detection: &DirectDetection,
+    config: &Config,
+    accounts: &[ConnectedAccount],
+    key_saved: bool,
+    entries: &[CatalogEntry],
+) -> Vec<AppView> {
+    let direct_view = detection.view();
+    entries
+        .iter()
+        .cloned()
+        .map(|app| {
+            let preference = config.preferences.get(&app.id).copied().unwrap_or_default();
+            let direct_supported = app.direct_supported();
+            let direct_ready = app.direct_ready(detection);
+            let direct_detail = direct_detail_for(app.direct, &direct_view);
+            let preferred = config.active_accounts.get(&app.id).map(String::as_str);
+            let active = active_account_for(accounts, &app.composio_slug, preferred);
+            let active_id = active.map(|account| account.id.as_str());
+            let composio_connected = active.is_some();
+            let account_views = accounts
+                .iter()
+                .filter(|account| account.toolkit.eq_ignore_ascii_case(&app.composio_slug))
+                .map(|account| AccountView {
+                    id: account.id.clone(),
+                    label: account.label(),
+                    alias: account.alias.clone(),
+                    display_name: account.display_name.clone(),
+                    status: account.status.clone(),
+                    active: active_id == Some(account.id.as_str()),
+                    disabled: account.disabled,
+                })
+                .collect();
+            let (effective_backend, fallback, _) = resolve_backend(
+                direct_supported,
+                preference,
+                direct_ready,
+                key_saved,
+                composio_connected,
+            );
+            let connected = match effective_backend {
+                Some(Backend::Direct) => direct_ready,
+                Some(Backend::Composio) => composio_connected,
+                None => false,
+            };
+            let category_label = app.category_label();
+            AppView {
+                id: app.id,
+                name: app.name,
+                category: app.category,
+                category_label: category_label.into(),
+                description: app.description,
+                monogram: app.monogram,
+                accent: app.accent,
+                composio_slug: app.composio_slug,
+                direct_supported,
+                preference,
+                direct_ready,
+                direct_detail,
+                composio_connected,
+                composio_account: active.map(|account| account.label()),
+                composio_account_id: active.map(|account| account.id.clone()),
+                composio_accounts: account_views,
+                featured: app.featured,
+                logo_url: app.logo_url,
+                effective_backend,
+                fallback,
+                connected,
+            }
+        })
+        .collect()
+}
+
+fn direct_action_hint(direct: DirectSupport) -> (Vec<String>, String) {
+    match direct {
         DirectSupport::GitHub => (
             [
                 "search_repositories",
@@ -1200,12 +1576,12 @@ mod tests {
         );
         service.save_composio_key("comp-key").unwrap();
         let error = service
-            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), false)
+            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), false, None)
             .unwrap_err();
         assert!(error.contains("CONFIRMATION REQUIRED"));
         assert_eq!(transport.requests().len(), 0);
         let result = service
-            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), true)
+            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), true, None)
             .unwrap();
         assert_eq!(result["data"]["ok"], true);
         let requests = transport.requests();
@@ -1217,7 +1593,7 @@ mod tests {
         );
 
         let error = service
-            .execute_action("GITHUB_CREATE_AN_ISSUE", &json!({}), true)
+            .execute_action("GITHUB_CREATE_AN_ISSUE", &json!({}), true, None)
             .unwrap_err();
         assert!(error.contains("direct MCP"));
         assert!(is_risky_tool("GITHUB_CREATE_AN_ISSUE"));
@@ -1252,5 +1628,435 @@ mod tests {
         assert_eq!(actions.backend, Backend::Composio);
         assert_eq!(actions.actions.len(), 1);
         assert_eq!(actions.actions[0].slug, "SLACK_POST_MESSAGE");
+    }
+
+    #[test]
+    fn catalog_refresh_paginates_caches_and_combines_with_curated() {
+        let dir = tempfile::tempdir().unwrap();
+        let detect = detection(&[], false);
+        let page_one = ok(json!({
+            "items": [
+                {
+                    "slug": "gmail",
+                    "name": "Gmail Duplicate",
+                    "meta": {"description": "dup", "categories": [{"id": "email"}]}
+                },
+                {
+                    "slug": "twilio",
+                    "name": "Twilio",
+                    "meta": {
+                        "description": "Send SMS",
+                        "logo": "https://logos.composio.dev/api/twilio",
+                        "categories": [{"id": "phone-&-sms"}],
+                        "tools_count": 42
+                    }
+                }
+            ],
+            "next_cursor": "page-2"
+        }));
+        let page_two = ok(json!({
+            "items": [
+                {
+                    "slug": "remote_notes",
+                    "name": "Remote Notes",
+                    "meta": {"description": "Notes from remote", "categories": [{"id": "notes"}]}
+                },
+                {
+                    "slug": "slack",
+                    "name": "Slack Duplicate",
+                    "meta": {"description": "dup"}
+                }
+            ],
+            "next_cursor": null
+        }));
+        let accounts = || ok(json!({"items": []}));
+        let (service, transport, _vault) = make_service(
+            dir.path(),
+            vec![page_one, page_two, accounts(), accounts()],
+            detect,
+        );
+        service.save_composio_key("comp-key").unwrap();
+
+        let snapshot = service.snapshot_with_catalog_refresh();
+        assert_eq!(snapshot.catalog_remote_apps, 2);
+        assert!(!snapshot.catalog_stale);
+        assert!(snapshot.catalog_fetched_at_ms.unwrap() > 0);
+        assert!(snapshot.catalog_error.is_none());
+        let twilio = snapshot.apps.iter().find(|app| app.id == "twilio").unwrap();
+        assert_eq!(twilio.name, "Twilio");
+        assert_eq!(twilio.category, "communication");
+        assert_eq!(twilio.category_label, "Communication");
+        assert!(!twilio.featured);
+        assert_eq!(
+            twilio.logo_url.as_deref(),
+            Some("https://logos.composio.dev/api/twilio")
+        );
+        assert_eq!(
+            snapshot.apps.iter().filter(|app| app.id == "gmail").count(),
+            1
+        );
+        assert_eq!(
+            snapshot.apps.iter().filter(|app| app.id == "slack").count(),
+            1
+        );
+        assert!(
+            snapshot
+                .apps
+                .iter()
+                .find(|app| app.id == "gmail")
+                .unwrap()
+                .featured
+        );
+        let first_remote = snapshot.apps.iter().position(|app| !app.featured).unwrap();
+        assert!(snapshot.apps[..first_remote].iter().all(|app| app.featured));
+        assert!(snapshot.apps[first_remote..]
+            .iter()
+            .all(|app| !app.featured));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].url.ends_with("/toolkits?limit=1000"));
+        assert!(requests[1].url.contains("cursor=page-2"));
+        assert!(requests[2].url.contains("/connected_accounts"));
+        let cache = std::fs::read_to_string(service.root().join("catalog-cache.json")).unwrap();
+        assert!(cache.contains("\"twilio\""));
+        assert!(cache.contains("\"remote_notes\""));
+        assert!(!cache.contains("comp-key"));
+
+        // A fresh cache is reused without another toolkit fetch.
+        let refreshed = service.snapshot_with_catalog_refresh();
+        assert_eq!(refreshed.catalog_remote_apps, 2);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[3].url.contains("/connected_accounts"));
+    }
+
+    #[test]
+    fn stale_offline_or_corrupt_catalog_falls_back_to_cache_or_curated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("connectors");
+        std::fs::create_dir_all(&root).unwrap();
+        let remote = catalog::normalize_remote_toolkit(
+            "twilio",
+            "Twilio",
+            "Send SMS",
+            &["phone-&-sms".into()],
+            None,
+            1,
+        )
+        .unwrap();
+        CatalogCache::new(0, vec![remote]).save(&root).unwrap();
+        let replies = vec![
+            Err("cannot reach backend.composio.dev: offline".to_owned()),
+            ok(json!({"items": []})),
+            ok(json!({"items": []})),
+        ];
+        let (service, transport, _vault) = make_service(dir.path(), replies, detection(&[], false));
+        service.save_composio_key("comp-key").unwrap();
+        let snapshot = service.snapshot_with_catalog_refresh();
+        assert!(snapshot.catalog_stale);
+        assert!(snapshot
+            .catalog_error
+            .as_deref()
+            .unwrap()
+            .contains("offline"));
+        assert_eq!(snapshot.catalog_remote_apps, 1);
+        assert!(snapshot.apps.iter().any(|app| app.id == "twilio"));
+        assert!(snapshot
+            .apps
+            .iter()
+            .any(|app| app.id == "github" && app.featured));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].url.ends_with("/toolkits?limit=1000"));
+        assert!(requests[1].url.contains("/connected_accounts"));
+
+        // `snapshot()` serves the stale cache without retrying the network.
+        let snapshot = service.snapshot();
+        assert!(snapshot.catalog_stale);
+        assert!(snapshot.apps.iter().any(|app| app.id == "twilio"));
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[2].url.contains("/connected_accounts"));
+
+        // No API key and no cache: curated-only, no network, no catalog error.
+        let curated_dir = tempfile::tempdir().unwrap();
+        let (service, transport, _vault) =
+            make_service(curated_dir.path(), vec![], detection(&[], false));
+        let snapshot = service.snapshot_with_catalog_refresh();
+        assert_eq!(snapshot.catalog_remote_apps, 0);
+        assert!(snapshot.catalog_stale);
+        assert!(snapshot.catalog_error.is_none());
+        assert!(snapshot.apps.iter().all(|app| app.featured));
+        assert!(transport.requests().is_empty());
+
+        // A corrupt cache is reported while curated apps keep working.
+        let corrupt_dir = tempfile::tempdir().unwrap();
+        let corrupt_root = corrupt_dir.path().join("connectors");
+        std::fs::create_dir_all(&corrupt_root).unwrap();
+        std::fs::write(corrupt_root.join("catalog-cache.json"), "{bad json").unwrap();
+        let (service, transport, _vault) =
+            make_service(corrupt_dir.path(), vec![], detection(&[], false));
+        let snapshot = service.snapshot();
+        assert!(snapshot
+            .catalog_error
+            .as_deref()
+            .unwrap()
+            .contains("Invalid"));
+        assert!(snapshot.apps.iter().all(|app| app.featured));
+        assert!(transport.requests().is_empty());
+    }
+
+    #[test]
+    fn multi_account_snapshot_tracks_active_selection_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = || {
+            ok(json!({
+                "items": [
+                    {
+                        "id": "ca_personal",
+                        "toolkit": {"slug": "slack"},
+                        "status": "ACTIVE",
+                        "alias": "Personal",
+                        "state": {"val": {"displayName": "me@example.com"}}
+                    },
+                    {
+                        "id": "ca_work",
+                        "toolkit": {"slug": "slack"},
+                        "status": "ACTIVE",
+                        "alias": "Trabajo"
+                    },
+                    {
+                        "id": "ca_old",
+                        "toolkit": {"slug": "slack"},
+                        "status": "EXPIRED",
+                        "alias": "Old"
+                    }
+                ]
+            }))
+        };
+        let replies = (0..5).map(|_| accounts()).collect();
+        let (service, _transport, _vault) =
+            make_service(dir.path(), replies, detection(&[], false));
+        service.save_composio_key("comp-key").unwrap();
+
+        let snapshot = service.snapshot();
+        let slack = snapshot.apps.iter().find(|app| app.id == "slack").unwrap();
+        assert_eq!(slack.composio_accounts.len(), 3);
+        assert_eq!(slack.composio_account.as_deref(), Some("Personal"));
+        assert_eq!(slack.composio_account_id.as_deref(), Some("ca_personal"));
+        assert!(slack.composio_accounts[0].active);
+        assert!(!slack.composio_accounts[1].active);
+        assert!(!slack.composio_accounts[2].active);
+        assert_eq!(
+            slack.composio_accounts[0].display_name.as_deref(),
+            Some("me@example.com")
+        );
+
+        let label = service.set_active_account("slack", "trabajo").unwrap();
+        assert_eq!(label, "Trabajo");
+        let snapshot = service.snapshot();
+        let slack = snapshot.apps.iter().find(|app| app.id == "slack").unwrap();
+        assert_eq!(slack.composio_account.as_deref(), Some("Trabajo"));
+        assert_eq!(slack.composio_account_id.as_deref(), Some("ca_work"));
+        assert!(!slack.composio_accounts[0].active);
+        assert!(slack.composio_accounts[1].active);
+        let config = Config::load(service.root()).unwrap();
+        assert_eq!(
+            config.active_accounts.get("slack").map(String::as_str),
+            Some("ca_work")
+        );
+
+        let error = service.set_active_account("slack", "ca_old").unwrap_err();
+        assert!(error.contains("not active"));
+        let error = service.set_active_account("slack", "Nope").unwrap_err();
+        assert!(error.contains("Available accounts"));
+    }
+
+    #[test]
+    fn execute_uses_account_label_id_and_active_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = || {
+            ok(json!({
+                "items": [
+                    {"id": "ca_personal", "toolkit": {"slug": "slack"}, "status": "ACTIVE", "alias": "Personal"},
+                    {"id": "ca_work", "toolkit": {"slug": "slack"}, "status": "ACTIVE", "alias": "Trabajo"},
+                    {"id": "ca_old", "toolkit": {"slug": "slack"}, "status": "EXPIRED", "alias": "Old"}
+                ]
+            }))
+        };
+        let executed = || ok(json!({"successful": true, "data": {"ok": true}, "error": null}));
+        let replies = vec![
+            accounts(),
+            executed(),
+            accounts(),
+            accounts(),
+            executed(),
+            accounts(),
+            accounts(),
+        ];
+        let (service, transport, _vault) = make_service(dir.path(), replies, detection(&[], false));
+        service.save_composio_key("comp-key").unwrap();
+
+        service
+            .execute_action(
+                "SLACK_SEND_MESSAGE",
+                &json!({"text": "hi"}),
+                true,
+                Some("Trabajo"),
+            )
+            .unwrap();
+        service.set_active_account("slack", "Trabajo").unwrap();
+        service
+            .execute_action("SLACK_SEND_MESSAGE", &json!({"text": "hi"}), true, None)
+            .unwrap();
+        let inactive = service
+            .execute_action(
+                "SLACK_SEND_MESSAGE",
+                &json!({"text": "hi"}),
+                true,
+                Some("ca_old"),
+            )
+            .unwrap_err();
+        assert!(inactive.contains("not active"));
+        let unknown = service
+            .execute_action(
+                "SLACK_SEND_MESSAGE",
+                &json!({"text": "hi"}),
+                true,
+                Some("Nope"),
+            )
+            .unwrap_err();
+        assert!(unknown.contains("Available accounts"));
+
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 7);
+        assert_eq!(
+            requests[1].body.as_ref().unwrap()["connected_account_id"],
+            "ca_work"
+        );
+        assert_eq!(
+            requests[4].body.as_ref().unwrap()["connected_account_id"],
+            "ca_work"
+        );
+    }
+
+    #[test]
+    fn connect_with_alias_labels_link_and_prefers_new_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let replies = vec![
+            ok(json!({"session_id": "trs_9"})),
+            ok(json!({
+                "redirect_url": "https://connect.composio.dev/link/ln_9",
+                "connected_account_id": "ca_work"
+            })),
+        ];
+        let (service, transport, _vault) = make_service(dir.path(), replies, detection(&[], false));
+        service.save_composio_key("comp-key").unwrap();
+        let outcome = service
+            .connect_with_alias("slack", Some("Trabajo"))
+            .unwrap();
+        match outcome {
+            ConnectOutcome::OAuth {
+                app,
+                connected_account_id,
+                ..
+            } => {
+                assert_eq!(app, "slack");
+                assert_eq!(connected_account_id, "ca_work");
+            }
+            other => panic!("expected OAuth, got {other:?}"),
+        }
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].body.as_ref().unwrap()["alias"], "Trabajo");
+        let config = Config::load(service.root()).unwrap();
+        assert_eq!(
+            config.active_accounts.get("slack").map(String::as_str),
+            Some("ca_work")
+        );
+    }
+
+    #[test]
+    fn cached_remote_app_searches_connects_and_executes_through_composio() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("connectors");
+        std::fs::create_dir_all(&root).unwrap();
+        let remote = catalog::normalize_remote_toolkit(
+            "twilio",
+            "Twilio",
+            "Send SMS",
+            &["phone-&-sms".into()],
+            None,
+            42,
+        )
+        .unwrap();
+        CatalogCache::new(catalog_cache::now_ms(), vec![remote])
+            .save(&root)
+            .unwrap();
+        let replies = vec![
+            ok(json!({"items": []})),
+            ok(json!({
+                "items": [{
+                    "slug": "TWILIO_SEND_SMS",
+                    "name": "Send SMS",
+                    "toolkit": {"slug": "twilio"},
+                    "description": "Sends an SMS",
+                    "input_parameters": {}
+                }]
+            })),
+            ok(json!({
+                "items": [{
+                    "id": "ca_twilio",
+                    "toolkit": {"slug": "twilio"},
+                    "status": "ACTIVE",
+                    "alias": "Ops"
+                }]
+            })),
+            ok(json!({"successful": true, "data": {"sid": "sm_1"}, "error": null})),
+            ok(json!({"session_id": "trs_twilio"})),
+            ok(json!({
+                "redirect_url": "https://connect.composio.dev/link/ln_twilio",
+                "connected_account_id": "ca_twilio_2"
+            })),
+        ];
+        let (service, transport, _vault) = make_service(dir.path(), replies, detection(&[], false));
+        service.save_composio_key("comp-key").unwrap();
+
+        let snapshot = service.snapshot();
+        let twilio = snapshot.apps.iter().find(|app| app.id == "twilio").unwrap();
+        assert_eq!(twilio.name, "Twilio");
+        assert!(!twilio.featured);
+
+        let search = service
+            .search_actions("send sms", Some("twilio"), 5)
+            .unwrap();
+        assert_eq!(search.backend, Backend::Composio);
+        assert_eq!(search.app.as_deref(), Some("twilio"));
+        assert_eq!(search.app_name.as_deref(), Some("Twilio"));
+        assert_eq!(search.actions[0].slug, "TWILIO_SEND_SMS");
+        assert!(transport.requests()[1].url.contains("toolkit_slug=twilio"));
+
+        let result = service
+            .execute_action("TWILIO_SEND_SMS", &json!({"to": "+1"}), true, Some("Ops"))
+            .unwrap();
+        assert_eq!(result["data"]["sid"], "sm_1");
+        assert_eq!(
+            transport.requests()[3].body.as_ref().unwrap()["connected_account_id"],
+            "ca_twilio"
+        );
+
+        let outcome = service
+            .connect_with_alias("twilio", Some("Personal"))
+            .unwrap();
+        assert!(matches!(outcome, ConnectOutcome::OAuth { .. }));
+        assert_eq!(
+            transport.requests()[5].body.as_ref().unwrap()["alias"],
+            "Personal"
+        );
+        let config = Config::load(service.root()).unwrap();
+        assert_eq!(
+            config.active_accounts.get("twilio").map(String::as_str),
+            Some("ca_twilio_2")
+        );
     }
 }

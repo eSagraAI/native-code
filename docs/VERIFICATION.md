@@ -17,6 +17,70 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
  Última actualización: **2026-12-23**.
 
 
+## Conectores: catálogo completo y multi-cuenta (2026-12-23)
+
+Rama `nc/native-919366091500275-1798042860759` sobre `dev` (`98f78bb`),
+worktree `NativeCode-worktrees/nc-native-919366091500275-1798042860759`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --all --manifest-path crates/native-code-gpui/Cargo.toml --check`:
+  **OK**.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  **OK** (solo el aviso externo de `imap-proto` sobre futuras versiones de
+  Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: **OK**, sin avisos.
+- Tests dirigidos de core (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev
+  connectors -- --test-threads=1`): **50 passed, 0 failed**; cubren
+  normalización de toolkits/categorías/logos/monograma/acento, caché y TTL,
+  paginación/deduplicación de `GET /toolkits`, catálogo combinado
+  curados+remotos, fallback offline/caché corrupta sin red, cuentas múltiples y
+  selección activa persistida, `execute` con `account` por etiqueta/id y
+  rechazo de inactivas/desconocidas, `alias` en Connect Link, app remota
+  cacheada (search/execute/connect), bridge/CLI/MCP (`account`/`alias` en
+  schemas y ayuda) y chip de cuenta en la presentación de tools.
+- Tests dirigidos de GPUI (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev
+  marketplace -- --test-threads=1`): **16 passed, 0 failed**; incluyen búsqueda
+  en el catálogo remoto con curados primero, estados de carga/error/vacío de
+  catálogo, popover con cuentas/insignia **Active**/campo de etiqueta/Connect
+  another y los tests previos de Marketplace/Connection settings.
+- `node scripts/check-repo.mjs`: **OK** (6/6: archivos obligatorios, versión
+  única, sin GitHub Actions, includes de `crates/`, enlaces Markdown y sin
+  patrones de secretos).
+- `npm run check:fast`: **OK** (higiene, bundles del editor, fork GPUI y 25
+  tests de scripts: 23 pasan, 2 omitidos por plataforma).
+- **Smoke real de lectura y catálogo** (ejemplo temporal no versionado,
+  eliminado después de la prueba; usó el servicio global con el Vault DPAPI y
+  el directo de datos de desarrollo, sin imprimir la API key ni valores de
+  perfil): `service.refresh_catalog()` contra
+  `https://backend.composio.dev/api/v3.1/toolkits` paginado devolvió
+  `catalog_refresh_ok=true curated=34 remote=2568 total=2602 stale=false
+  error=false`, con descripción/logo normalizados y caché persistida en
+  `<datos>/connectors/catalog-cache.json`; después
+  `service.execute_action("GMAIL_GET_PROFILE", {}, false, None)` devolvió
+  `gmail_get_profile_ok=true data_keys=5`. No se imprimió la API key, tokens de
+  cuenta ni datos del perfil.
+
+**Limitaciones de verificación.**
+- La UI se verificó con los tests GPUI sobre el árbol renderizado, no con una
+  captura manual de la ventana.
+- La prueba real de catálogo y lectura de Gmail usó la cuenta Gmail existente;
+  no se completó un OAuth real de una segunda cuenta (el flujo `alias` +
+  selección de cuenta se verifica con `MockTransport`), ni se cambió de cuenta
+  activa entre dos cuentas reales de Composio.
+- `disconnect` sigue eliminando todas las cuentas del toolkit (no hay borrado
+  selectivo por cuenta); los logos remotos se normalizan y guardan, pero la UI
+  no descarga imágenes remotas (usa SVG embebido o monograma).
+- No se ejecutó la suite Rust completa ni `npm run check` completo; se
+  ejecutaron las comprobaciones dirigidas de este cambio y `npm run
+  check:fast`.
+
+
 ## CLIs de proveedor gestionados (P1-12) (2026-12-23)
 
 Rama `nc/native-8788909633036159-1798042866168` sobre `dev` (`98f78bb`),

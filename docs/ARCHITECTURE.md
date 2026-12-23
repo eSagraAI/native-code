@@ -558,19 +558,26 @@
 ## Conectores (apps conectadas)
 
 - `crates/native-code-core/src/connectors/` es el motor: `catalog.rs` (catálogo
-  curado de apps con categoría, slug de Composio y soporte directo), `types.rs`
-  (vistas, preferencias de backend, acciones y descriptores MCP directos sin
-  secretos), `direct.rs` (detección local testeable de GitHub `gh auth
-  token`/entorno y Google Workspace OAuth/ADC/`uvx`), `http.rs` (transporte
-  `ureq` acotado tras un trait mockeable), `composio.rs` (cliente REST v3.1
-  aislado: toolkits, connected_accounts, Connect Link por sesión de
-  tool-router, búsqueda y ejecución de tools), `service.rs`
-  (`ConnectorsService` global con la API key de Composio en el Vault, snapshot,
-  connect/disconnect/test/search/execute y fallback automático a Composio) y
-  `tools.rs`/`tool_spec.rs` (tools `connectors_*` y guía).
+  curado de apps con categoría, slug de Composio y soporte directo, más
+  `RemoteApp` normalizado y mapeo de categorías de Composio), `catalog_cache.rs`
+  (caché `catalog-cache.json` versionada con TTL 24 h, atómica y sin secretos),
+  `types.rs` (vistas `AppView`/`AccountView`, preferencias de backend,
+  `active_accounts`, acciones y descriptores MCP directos sin secretos),
+  `direct.rs` (detección local testeable de GitHub `gh auth token`/entorno y
+  Google Workspace OAuth/ADC/`uvx`), `http.rs` (transporte `ureq` acotado tras
+  un trait mockeable), `composio.rs` (cliente REST v3.1 aislado: catálogo
+  paginado `GET /toolkits?limit=1000&cursor`, connected_accounts, Connect Link
+  por sesión de tool-router con `alias`, búsqueda y ejecución de tools),
+  `service.rs` (`ConnectorsService` global con la API key de Composio en el
+  Vault, catálogo combinado curados+remotos, snapshot con refresco cacheado,
+  connect/disconnect/test/search/execute, selección/cambio de cuenta activa y
+  fallback automático a Composio) y `tools.rs`/`tool_spec.rs` (tools
+  `connectors_*` con `limit`, `account` y `alias`, y guía).
 - `crates/native-code-core/src/connectors_bridge.rs` expone por turno el
   servidor MCP stdio `connectors-mcp` (`native_code_connectors`) y el CLI
-  `native-code connectors ...` con el patrón de capability efímera; además
+  `native-code connectors ...` con el patrón de capability efímera; los schemas
+  MCP y la ayuda CLI incluyen `account` (etiqueta o id de cuenta en
+  `connectors_execute`) y `alias` (etiqueta al conectar otra cuenta). Además
   inyecta en el entorno del turno los descriptores de los servidores MCP
   directos detectados (`github` remoto oficial y `google_workspace` vía
   `uvx workspace-mcp`) y los expande a la configuración de Claude (`${VAR}` en
@@ -586,18 +593,24 @@
   destino de primer nivel (`AppView::Marketplace`, `Shell::open_marketplace`):
   cabecera propia, sección **Apps** con contador de conectadas y acciones
   **Connection settings** + **Add custom** en su cabecera, búsqueda redondeada
-  en vivo, chips/secciones por categoría con contador y See all, rejilla
-  responsive de 1–2 columnas con logos de marca embebidos
-  (`crates/native-code-gpui/assets/connectors/*.svg`) o monograma neutro, CTA
-  Connect/Connected y popover por app con Test, Disconnect y selector de
-  backend. El disclosure **Connection settings** de la cabecera contiene el
-  campo de API key de Composio (guardada en el Vault, nunca en claro; incluye
-  Save/Test/Forget y estado validado) y el panel de detección directa con
-  modos Auto/Direct MCP/Composio; los avisos accionables abren Settings →
-  Vault o MCP. `settings/pages/computer.rs` conserva la capacidad global
-  **Connector tools**, el enlace **Open Marketplace** y los overrides por hilo
-  y Bot. El detalle de APIs, fuentes, seguridad y límites está en
-  [`CONNECTORS.md`](CONNECTORS.md).
+  en vivo que en la vista por defecto muestra los curados por categoría y al
+  buscar consulta todo el catálogo combinado (curados primero, sección
+  **Results** acotada a 60 tarjetas con total de coincidencias), chips/secciones
+  por categoría con contador y See all, rejilla responsive de 1–2 columnas con
+  logos de marca embebidos (`crates/native-code-gpui/assets/connectors/*.svg`)
+  o monograma determinista para apps remotas, CTA Connect/Connected, estados de
+  carga/error de catálogo/vacío y popover por app con cuentas conectadas e
+  insignia **Active**, cambio de cuenta activa, campo de etiqueta +
+  **Connect another**, Test, Disconnect y selector de backend. El disclosure
+  **Connection settings** de la cabecera contiene el campo de API key de
+  Composio (guardada en el Vault, nunca en claro; incluye Save/Test/Forget y
+  estado validado) y el panel de detección directa con modos Auto/Direct
+  MCP/Composio; los avisos accionables abren Settings → Vault o MCP.
+  `settings/pages/computer.rs` conserva la capacidad global **Connector
+  tools**, el enlace **Open Marketplace** y los overrides por hilo y Bot. La
+  tarjeta premium de tool del chat muestra opcionalmente la etiqueta de cuenta
+  pasada a `connectors_execute`. El detalle de APIs, fuentes, seguridad y
+  límites está en [`CONNECTORS.md`](CONNECTORS.md).
 - En el chat, las ejecuciones de conectores no se muestran como tools genéricas:
   `tool/connectors.rs` resuelve app/marca y acción humana, y
   `transcript/tools/connector.rs` dibuja la tarjeta premium (logo/monograma,

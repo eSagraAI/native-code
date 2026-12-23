@@ -11,6 +11,8 @@ pub const COMPOSIO_API_KEY_ENTRY: &str = "Composio API key";
 pub const COMPOSIO_VAULT_TAG: &str = "connectors";
 pub const COMPOSIO_DEFAULT_BASE: &str = "https://backend.composio.dev/api/v3.1";
 pub const COMPOSIO_BASE_ENV: &str = "NATIVE_CODE_COMPOSIO_BASE_URL";
+pub const CATALOG_CACHE_FILE: &str = "catalog-cache.json";
+pub const CATALOG_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,6 +75,19 @@ impl Backend {
     }
 }
 
+/// One connected account for an app, safe to render or return to a model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountView {
+    pub id: String,
+    pub label: String,
+    pub alias: Option<String>,
+    pub display_name: Option<String>,
+    pub status: String,
+    pub active: bool,
+    pub disabled: bool,
+}
+
 /// One app as the UI and agents see it. Status labels are derived in the UI
 /// and in [`AppView::status_label`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,8 +106,19 @@ pub struct AppView {
     pub direct_ready: bool,
     pub direct_detail: String,
     pub composio_connected: bool,
+    /// Label of the active Composio account (kept for existing callers).
     pub composio_account: Option<String>,
+    /// Id of the active Composio account.
     pub composio_account_id: Option<String>,
+    /// Every connected account for this toolkit, with the active one flagged.
+    #[serde(default)]
+    pub composio_accounts: Vec<AccountView>,
+    /// True for curated apps; false for remote catalog entries.
+    #[serde(default)]
+    pub featured: bool,
+    /// Optional catalog logo URL (kept as data for remote entries).
+    #[serde(default)]
+    pub logo_url: Option<String>,
     /// The backend chosen for this app (even when not connected yet).
     pub effective_backend: Option<Backend>,
     /// True when the preferred direct backend was unavailable and Composio is
@@ -136,6 +162,18 @@ pub struct Snapshot {
     pub composio_ready: bool,
     pub composio_error: Option<String>,
     pub user_id: String,
+    /// Number of remote toolkit entries present in the cached catalog.
+    #[serde(default)]
+    pub catalog_remote_apps: usize,
+    /// When the cached remote catalog was fetched, in Unix milliseconds.
+    #[serde(default)]
+    pub catalog_fetched_at_ms: Option<u64>,
+    /// True when the cache is missing or older than the TTL.
+    #[serde(default)]
+    pub catalog_stale: bool,
+    /// Last catalog refresh/load failure; curated/cached apps still render.
+    #[serde(default)]
+    pub catalog_error: Option<String>,
 }
 
 /// A direct MCP server descriptor safe to put in the provider environment:
@@ -219,8 +257,13 @@ pub struct ConnectedAccount {
     pub id: String,
     pub toolkit: String,
     pub status: String,
+    #[serde(default)]
     pub alias: Option<String>,
+    #[serde(default)]
     pub display_name: Option<String>,
+    #[serde(default)]
+    pub word_id: Option<String>,
+    #[serde(default)]
     pub disabled: bool,
 }
 
@@ -229,10 +272,35 @@ impl ConnectedAccount {
         self.status.eq_ignore_ascii_case("ACTIVE") && !self.disabled
     }
 
+    /// User label first (alias), then provider display name, then Composio's
+    /// human-friendly word id; the raw id is the last fallback.
     pub fn label(&self) -> String {
-        self.display_name
-            .clone()
-            .or_else(|| self.alias.clone())
-            .unwrap_or_else(|| self.id.clone())
+        for value in [&self.alias, &self.display_name, &self.word_id] {
+            if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                return value.to_owned();
+            }
+        }
+        self.id.clone()
+    }
+
+    /// Matches an id or label/alias case-insensitively.
+    pub fn matches(&self, query: &str) -> bool {
+        let query = query.trim();
+        if query.is_empty() {
+            return false;
+        }
+        self.id.eq_ignore_ascii_case(query)
+            || self
+                .alias
+                .as_deref()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case(query))
+            || self
+                .display_name
+                .as_deref()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case(query))
+            || self
+                .word_id
+                .as_deref()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case(query))
     }
 }
