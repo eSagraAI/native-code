@@ -116,7 +116,11 @@ impl Shell {
         else {
             return false;
         };
-        match self.monos.as_ref().and_then(|m| m.read(cx).open_chat(id)) {
+        match self
+            .monos
+            .as_ref()
+            .and_then(|m| m.read(cx).selected_chat(id))
+        {
             Some(chat) => window.focus(&chat.read(cx).input.focus_handle(cx), cx),
             None => window.focus(&self.focus, cx),
         }
@@ -192,7 +196,7 @@ impl Shell {
     ) -> AnyElement {
         let chat = self
             .mono_pane_id(pane)
-            .and_then(|id| self.monos.as_ref()?.read(cx).open_chat(id));
+            .and_then(|id| self.monos.as_ref()?.read(cx).selected_chat(id));
         if let Some(chat) = &chat {
             chat.update(cx, |chat, cx| chat.set_beside_pane(split.is_some(), cx));
         }

@@ -1543,6 +1543,7 @@ mod tests {
             attachments: vec!["C:/secret/file".into()],
             delegation: None,
             room: None,
+            thread: None,
         });
         files::save(
             root,

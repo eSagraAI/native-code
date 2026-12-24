@@ -14,10 +14,12 @@ pub mod memory;
 pub mod proactivity;
 pub mod room;
 pub mod template;
+pub mod threads;
 pub mod work;
 pub(crate) use desktop::codex_home;
 pub use proactivity::{Proactivity, QuietHours};
 pub use room::{MessageRoom, MonoGroup, RoomRequest, RoomRequestStatus};
+pub use threads::{BotThread, ThreadFolder, ThreadStatus, MAIN_THREAD};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -148,6 +150,18 @@ pub struct Mono {
     /// Skills hidden from this Bot's picker and prompt expansion, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
+    /// The Bot's conversations; the first one is its original chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<threads::BotThread>,
+    /// The thread the Bot's chat shows; `None` is the main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_thread: Option<String>,
+    /// Whether the sidebar hides this Bot's thread list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub threads_collapsed: bool,
+    /// Folders collapsed in this Bot's thread list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_folders: Vec<String>,
 }
 
 /// What a Mono's sessions start with when it names no provider, model or
@@ -229,6 +243,10 @@ impl Default for Mono {
             fallback: None,
             capabilities: Default::default(),
             disabled_skills: Vec::new(),
+            threads: Vec::new(),
+            active_thread: None,
+            threads_collapsed: false,
+            collapsed_folders: Vec::new(),
         }
     }
 }
@@ -364,6 +382,7 @@ impl Mono {
             .fallback
             .take()
             .and_then(crate::agent::FallbackTarget::normalized);
+        self.normalize_threads();
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -392,6 +411,9 @@ pub struct Launch {
     /// The error line last observed for a failed launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The Bot thread that started it and receives its report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -424,6 +446,14 @@ pub struct Message {
     /// Present when this queued message was sent from a Bot room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<room::MessageRoom>,
+    /// The Bot thread it is queued for; `None` is the main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+}
+impl Message {
+    pub fn thread_id(&self) -> &str {
+        self.thread.as_deref().unwrap_or(threads::MAIN_THREAD)
+    }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -436,6 +466,9 @@ pub struct Roster {
     /// Bot rooms: shared conversations with several Bots and the user.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<room::MonoGroup>,
+    /// Folders that group Bot threads, per Bot or global.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_folders: Vec<threads::ThreadFolder>,
     /// Last observed desktop identities, for reconciling later desktop edits
     /// without discarding deliberate native edits or resurrecting deletions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -510,6 +543,7 @@ impl Roster {
             }
         }
         self.normalize_groups();
+        self.normalize_thread_folders();
     }
     /// Normalizes rooms against the current roster: drops deleted or archived
     /// members, caps membership, clears leaders no longer present and trims
@@ -600,15 +634,18 @@ impl Roster {
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Mono> {
         self.monos.iter_mut().find(|m| m.id == id)
     }
+    /// The Bot that has this session as one of its thread chats.
     pub fn of_session(&self, id: i64) -> Option<&Mono> {
-        self.monos.iter().find(|m| m.session_id == Some(id))
+        self.monos
+            .iter()
+            .find(|m| m.thread_of_session(id).is_some())
     }
 
     /// The Bot that owns this session, whether it is the Bot's own chat or a
     /// session the Bot launched or scheduled.
     pub fn owner_of_session(&self, id: i64) -> Option<&Mono> {
         self.monos.iter().find(|m| {
-            m.session_id == Some(id)
+            m.thread_of_session(id).is_some()
                 || m.launches.iter().any(|l| l.session_id == id)
                 || m.habit_sessions.contains(&id)
         })
@@ -1066,7 +1103,7 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.note, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with monos.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.note, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. A Bot can keep several conversation threads, grouped in folders (monos.threads.list, create, rename, archive, move); your memory, soul and diary are shared by all of them, and monos.send botThread addresses a specific thread of the other Bot. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with monos.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
 ## Progress and follow-ups\n\
 {progress}\n\n\
 ## Background sessions\n\

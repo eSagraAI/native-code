@@ -175,7 +175,7 @@ impl Shell {
                     .roster
                     .monos
                     .iter()
-                    .filter_map(|mono| mono.session_id)
+                    .flat_map(|mono| mono.thread_sessions())
                     .collect()
             })
             .unwrap_or_default();

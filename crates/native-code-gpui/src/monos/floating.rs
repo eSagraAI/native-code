@@ -104,7 +104,8 @@ impl Floating {
         self.selected = id.clone();
         self.focused = None;
         self.owner.update(cx, |owner, cx| {
-            owner.ensure_chat(&id, cx);
+            let key = owner.selected_key(&id);
+            owner.ensure_chat(&key, cx);
             // The workspace may now show, or stop deferring to, this chat.
             cx.notify();
         });
@@ -119,12 +120,13 @@ impl Floating {
         cx.notify();
     }
     fn focus_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused.as_deref() == Some(&self.selected) {
+        let key = self.owner.read(cx).selected_key(&self.selected);
+        if self.focused.as_deref() == Some(&key) {
             return;
         }
-        if let Some(chat) = self.owner.read(cx).chats.get(&self.selected) {
+        if let Some(chat) = self.owner.read(cx).selected_chat(&self.selected) {
             window.focus(&chat.read(cx).input.focus_handle(cx), cx);
-            self.focused = Some(self.selected.clone());
+            self.focused = Some(key);
             self.focus_on_open = false;
         }
     }
@@ -138,14 +140,7 @@ impl Floating {
         let owner = self.owner.read(cx);
         let states: HashMap<String, String> = roster
             .iter()
-            .map(|m| {
-                let state = owner
-                    .chats
-                    .get(&m.id)
-                    .map(|c| c.read(cx).bot_state().to_owned())
-                    .unwrap_or_else(|| "idle".into());
-                (m.id.clone(), state)
-            })
+            .map(|m| (m.id.clone(), owner.bot_state_of(&m.id, cx).to_owned()))
             .collect();
         div()
             .id("floating-mono-rail")
@@ -318,7 +313,16 @@ impl Floating {
                                             .rounded_full()
                                             .bg(status_fill(state, mono.color)),
                                     )
-                                    .child(status_label(state)),
+                                    .child(match mono.thread(mono.selected_thread()) {
+                                        Some(thread) if !thread.is_main() => {
+                                            div().min_w_0().truncate().child(format!(
+                                                "{} · {}",
+                                                thread.label(),
+                                                status_label(state)
+                                            ))
+                                        }
+                                        _ => div().child(status_label(state)),
+                                    }),
                             ),
                     ),
             )
@@ -356,7 +360,7 @@ impl Floating {
             )
     }
     fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(chat) = self.owner.read(cx).chats.get(&self.selected).cloned() {
+        if let Some(chat) = self.owner.read(cx).selected_chat(&self.selected) {
             chat.update(cx, |v, cx| v.stop_if_busy(cx));
         }
     }
@@ -395,19 +399,14 @@ impl gpui::Render for Floating {
         app.defer(move |cx| {
             let _ = shell.update(cx, |shell, cx| shell.keep_visible_idle_agents(cx));
         });
-        let selected_chat = self.owner.read(cx).chats.get(&self.selected).cloned();
-        if self.chat_observation.as_ref().map(|(id, _)| id) != Some(&self.selected) {
-            self.chat_observation = selected_chat.clone().map(|chat| {
-                (
-                    self.selected.clone(),
-                    cx.observe(&chat, |_, _, cx| cx.notify()),
-                )
-            });
+        let key = self.owner.read(cx).selected_key(&self.selected);
+        let selected_chat = self.owner.read(cx).selected_chat(&self.selected);
+        if self.chat_observation.as_ref().map(|(id, _)| id) != Some(&key) {
+            self.chat_observation = selected_chat
+                .clone()
+                .map(|chat| (key.clone(), cx.observe(&chat, |_, _, cx| cx.notify())));
         }
-        if self.focus_on_open
-            && self.focused.as_deref() != Some(&self.selected)
-            && selected_chat.is_some()
-        {
+        if self.focus_on_open && self.focused.as_deref() != Some(&key) && selected_chat.is_some() {
             cx.defer_in(window, |this, window, cx| this.focus_chat(window, cx));
         }
         if window.is_window_active() && selected_chat.is_some() {
@@ -418,7 +417,7 @@ impl gpui::Render for Floating {
             });
         }
         let owner = self.owner.read(cx);
-        let chat = owner.chats.get(&self.selected).cloned();
+        let chat = owner.selected_chat(&self.selected);
         let roster = owner.roster.monos.clone();
         let mono = owner.roster.get(&self.selected).cloned();
         let failure = owner.error.clone();
@@ -513,7 +512,7 @@ impl Monos {
             if let Some(window) = window.downcast::<Floating>()
                 && let Ok(view) = window.read(cx)
                 && view.shown
-                && let Some(chat) = self.chats.get(&view.selected)
+                && let Some(chat) = self.selected_chat(&view.selected)
             {
                 ids.push(chat.read(cx).summary.id);
             }
@@ -602,19 +601,24 @@ impl Monos {
     }
     /// Marks a Mono's loaded replies as seen, clearing its dock unread count.
     pub(super) fn mark_seen(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(chat) = self.chats.get(id).cloned() else {
+        let Some(chat) = self.selected_chat(id) else {
             return;
         };
         let count = chat.read(cx).mono_rows(cx).len();
         let Some(mono) = self.roster.get_mut(id) else {
             return;
         };
+        let thread = mono.selected_thread().to_owned();
+        let seen = mono.thread_seen_rows(&thread);
         // History still loading looks like zero rows; don't clear the mark.
-        if count == 0 && mono.seen_rows > 0 {
+        if count == 0 && seen > 0 {
             return;
         }
-        if mono.seen_rows != count {
-            mono.seen_rows = count;
+        if seen != count {
+            mono.set_thread_seen_rows(&thread, count);
+            if let Some(thread) = mono.thread_mut(&thread) {
+                thread.unread = 0;
+            }
             self.save(cx);
             self.changed(cx);
         }
@@ -627,7 +631,8 @@ impl Monos {
         if self.roster.get(&id).is_none() {
             return;
         }
-        self.ensure_chat(&id, cx);
+        let key = self.selected_key(&id);
+        self.ensure_chat(&key, cx);
         // A panel closed on Windows is destroyed; drop its stale handle.
         self.floating
             .retain(|window| window.read::<Floating, _, _>(&*cx, |_, _| ()).is_ok());
@@ -678,8 +683,10 @@ impl Monos {
                     view.focused = None;
                     if view.selected != target {
                         view.selected = target.clone();
-                        view.owner
-                            .update(cx, |owner, cx| owner.ensure_chat(&target, cx));
+                        view.owner.update(cx, |owner, cx| {
+                            let key = owner.selected_key(&target);
+                            owner.ensure_chat(&key, cx)
+                        });
                     }
                     if focus {
                         window.activate_window();

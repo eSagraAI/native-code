@@ -14,8 +14,15 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Conversation>> {
-        let id = self.roster.of_session(session)?.id.clone();
+        let mono = self.roster.of_session(session)?;
+        let id = mono.id.clone();
+        let thread = mono.thread_of_session(session).map(str::to_owned);
+        if let Some(thread) = thread
+            && let Some(mono) = self.roster.get_mut(&id)
+        {
+            mono.select_thread(&thread);
+        }
         self.open(&id, window, cx);
-        self.chats.get(&id).cloned()
+        self.selected_chat(&id)
     }
 }

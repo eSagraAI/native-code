@@ -31,6 +31,8 @@ mod status;
 mod template;
 #[cfg(test)]
 mod tests;
+mod thread_ui;
+mod threads;
 mod work;
 use crate::{
     conversation::{BranchCreated, Conversation, MonoSubmitted, SessionChanged},
@@ -47,9 +49,10 @@ use gpui::{
 use native_code_core::{
     agent::{AccessMode, Settings},
     mono::{
-        self, Message, Mono, Roster,
+        self, MAIN_THREAD, Message, Mono, Roster,
         files::AgentFiles,
         habits::{self, Habit},
+        threads::{chat_key, split_key, stored_thread},
     },
     provider::Kind,
     store::Session,
@@ -146,6 +149,8 @@ pub(crate) struct Monos {
     habit_ui: scheduler::HabitUi,
     picker: Option<OpenPicker>,
     settings_anchor: AnchorSlot,
+    /// The header's chat switcher.
+    thread_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     subsession_model_anchor: AnchorSlot,
     subsession_effort_anchor: AnchorSlot,
@@ -545,6 +550,7 @@ impl Monos {
             habit_ui: scheduler::HabitUi::default(),
             picker: None,
             settings_anchor: AnchorSlot::default(),
+            thread_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             subsession_model_anchor: AnchorSlot::default(),
             subsession_effort_anchor: AnchorSlot::default(),
@@ -745,8 +751,7 @@ impl Monos {
             return div().flex_1().min_w_0().into_any_element();
         };
         let state = self
-            .chats
-            .get(&mono.id)
+            .selected_chat(&mono.id)
             .map(|chat| chat.read(cx).bot_state())
             .unwrap_or("idle");
         let status = match state {
@@ -823,10 +828,7 @@ impl Monos {
             })
     }
     pub(crate) fn chat(&self) -> Option<Entity<Conversation>> {
-        self.active
-            .as_ref()
-            .and_then(|id| self.chats.get(id))
-            .cloned()
+        self.active.as_deref().and_then(|id| self.selected_chat(id))
     }
     /// A Mono's chat when it is open, without opening it.
     pub(crate) fn open_chat(&self, id: &str) -> Option<Entity<Conversation>> {
@@ -839,7 +841,9 @@ impl Monos {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Conversation>> {
-        self.pane_chat(id, cx)
+        // Paired phones know one chat per Bot: its main thread.
+        self.ensure_chat(id, cx);
+        self.chats.get(id).cloned()
     }
     /// A Mono's chat for a split pane, loading it when it is not open yet.
     pub(crate) fn pane_chat(
@@ -847,8 +851,9 @@ impl Monos {
         id: &str,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Conversation>> {
-        self.ensure_chat(id, cx);
-        self.chats.get(id).cloned()
+        let key = self.selected_key(id);
+        self.ensure_chat(&key, cx);
+        self.chats.get(&key).cloned()
     }
     /// A phone's message to a Mono, queued as one typed in its chat.
     pub(crate) fn mobile_send(
@@ -858,7 +863,7 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.roster.get(id).is_none() {
+        if self.roster.get(split_key(id).0).is_none() {
             return Err("Bot is no longer available".into());
         }
         self.ensure_chat(id, cx);
@@ -966,6 +971,7 @@ impl Monos {
             attachments: Vec::new(),
             delegation: None,
             room: None,
+            thread: None,
         };
         self.enqueue_message(&target, message, cx);
         Ok(())
@@ -980,7 +986,8 @@ impl Monos {
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.mobile_send(id, text, Vec::new(), cx)
+        let key = self.selected_key(id);
+        self.mobile_send(&key, text, Vec::new(), cx)
     }
     /// Ask the screen: queues a cropped image + optional note for a Bot,
     /// adopting the temporary PNG into its chat's attachments directory (or a
@@ -999,7 +1006,8 @@ impl Monos {
         if mono.archived {
             return Err("That Bot is archived. Restore it or choose another target.".into());
         }
-        let stored = if let Some(session) = mono.session_id {
+        let key = mono.selected_key();
+        let stored = if let Some(session) = mono.thread_session(mono.selected_thread()) {
             locked(&self.store)?
                 .adopt_attachments(
                     session,
@@ -1026,7 +1034,7 @@ impl Monos {
             }
             target
         };
-        let result = self.mobile_send(id, text, vec![stored.to_string_lossy().into_owned()], cx);
+        let result = self.mobile_send(&key, text, vec![stored.to_string_lossy().into_owned()], cx);
         if result.is_err() {
             let _ = std::fs::remove_file(&stored);
         }
@@ -1064,11 +1072,27 @@ impl Monos {
         let queued = roster
             .monos
             .iter()
-            .map(|m| {
-                (
-                    m.id.clone(),
-                    m.outbox.iter().map(|q| q.id.clone()).collect::<Vec<_>>(),
-                )
+            .flat_map(|m| {
+                // The main thread always runs a dispatch pass; other threads
+                // only when something waits for them.
+                let mut keys = vec![(m.id.clone(), Vec::new())];
+                let mut add = |thread: &str, id: Option<String>| {
+                    let key = chat_key(&m.id, thread);
+                    let index = keys.iter().position(|(k, _)| k == &key).unwrap_or_else(|| {
+                        keys.push((key, Vec::new()));
+                        keys.len() - 1
+                    });
+                    keys[index].1.extend(id);
+                };
+                for message in &m.outbox {
+                    add(m.message_thread(message), Some(message.id.clone()));
+                }
+                for thread in m.live_threads() {
+                    if !thread.pending_reports.is_empty() {
+                        add(&thread.id, None);
+                    }
+                }
+                keys
             })
             .collect::<Vec<_>>();
         let previous = self.writes.take();
@@ -1096,29 +1120,38 @@ impl Monos {
         }));
         self.changed(cx);
     }
-    fn ensure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.chats.contains_key(id) || !self.loading_chats.insert(id.into()) {
+    /// Loads the chat of one thread; `key` is a Bot id for its main thread.
+    fn ensure_chat(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.chats.contains_key(key) || !self.loading_chats.insert(key.into()) {
             return;
         }
-        let Some(mono) = self.roster.get(id).cloned() else {
+        let (bot, thread) = split_key(key);
+        let Some(mono) = self.roster.get(bot).cloned() else {
             return;
         };
+        if !mono.is_live_thread(thread) {
+            self.loading_chats.remove(key);
+            return;
+        }
         let workspace = mono::workspace(&self.root, &mono.id);
         let workspace_path = workspace.to_string_lossy().into_owned();
         let store = self.store.clone();
         let prefs = self.prefs.clone();
-        let id = id.to_string();
+        let id = key.to_string();
+        let (bot, thread) = (bot.to_string(), thread.to_string());
+        let target = thread.clone();
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
-            if let Some(missing) = &mono.unavailable_session {
+            if let Some(missing) = mono.thread_unavailable(&target) {
                 return Err(format!("This Bot's saved conversation ({missing}) is unavailable. Its identity and history have been preserved."));
             }
-            if let Some(session) = mono.session_id {
+            if let Some(session) = mono.thread_session(&target) {
                 let summary = db.mono_session(session)?
                     .ok_or("This Bot's saved conversation is unavailable. Reset its conversation explicitly to start a new one.")?;
                 let delivered = mono
                     .outbox
                     .iter()
+                    .filter(|q| mono.message_thread(q) == target)
                     .filter(|q| {
                         db.setting(&format!("mono-delivered:{}:{}", summary.id, q.id))
                             .ok()
@@ -1133,22 +1166,48 @@ impl Monos {
             // created on demand (existing chats keep their saved cwd).
             std::fs::create_dir_all(&workspace)
                 .map_err(|e| format!("Cannot create Bot workspace: {e}"))?;
-            let provider = prefs
-                .default_provider
-                .as_deref()
-                .and_then(Kind::parse)
+            // A new thread talks like the Bot's main chat: same harness,
+            // model and, above all, access.
+            let main = match mono.session_id.filter(|_| target != MAIN_THREAD) {
+                Some(session) => db.mono_session(session)?.map(|summary| {
+                    Ok::<_, String>((summary.provider, db.agent_settings(session)?))
+                }),
+                None => None,
+            }
+            .transpose()?;
+            let provider = main
+                .as_ref()
+                .and_then(|(provider, _)| Kind::parse(provider))
+                .or_else(|| prefs.default_provider.as_deref().and_then(Kind::parse))
                 .unwrap_or(Kind::Codex);
             let mut summary = db.create(provider.id(), &workspace_path)?;
-            summary.title = mono.label();
+            summary.title = threads::session_title(&mono, &target);
             db.title(summary.id, &summary.title)?;
-            // A Mono's chat is conversation: it answers quickly at low effort
-            // and hands heavy work to background sessions. Only new chats get
-            // this; existing Monos keep whatever effort they already have.
-            let settings = Settings {
-                access: AccessMode::Auto,
-                model: prefs.default_models.get(provider.id()).cloned(),
-                effort: Some("low".into()),
-                ..Default::default()
+            let settings = match main.and_then(|(_, settings)| settings) {
+                Some(main) => Settings {
+                    account: main.account,
+                    fallback: main.fallback,
+                    model: main.model,
+                    effort: main.effort,
+                    access: main.access,
+                    sandbox: main.sandbox,
+                    fast: main.fast,
+                    service_tier: main.service_tier,
+                    thinking: main.thinking,
+                    model_settings: main.model_settings,
+                    plan: main.plan,
+                    orchestrator: main.orchestrator,
+                    ..Default::default()
+                },
+                // A Mono's chat is conversation: it answers quickly at low
+                // effort and hands heavy work to background sessions. Only new
+                // chats get this; existing Monos keep their effort.
+                None => Settings {
+                    access: AccessMode::Auto,
+                    model: prefs.default_models.get(provider.id()).cloned(),
+                    effort: Some("low".into()),
+                    ..Default::default()
+                },
             };
             db.configure_agent(summary.id, provider.id(), &settings)?;
             Ok((summary, Some(settings), Vec::new()))
@@ -1168,12 +1227,16 @@ impl Monos {
                 if !this.roster.hidden_sessions.contains(&summary.id) {
                     this.roster.hidden_sessions.push(summary.id);
                 }
-                let Some(mono) = this.roster.get_mut(&id) else {
+                let Some(mono) = this.roster.get_mut(&bot) else {
                     return;
                 };
-                mono.session_id = Some(summary.id);
+                // Archived while it loaded: nothing to show.
+                if !mono.is_live_thread(&thread) {
+                    return;
+                }
+                mono.set_thread_session(&thread, Some(summary.id));
                 mono.outbox.retain(|q| !delivered.contains(&q.id));
-                let mono = mono.clone();
+                let mono = mono.for_thread(&thread);
                 let view = cx.new(|cx| Conversation::new(summary, this.store.clone(), cx));
                 let root = this.root.clone();
                 let env = this
@@ -1237,7 +1300,10 @@ impl Monos {
                 this.observations.push(cx.subscribe(
                     &view,
                     move |this, _, _: &crate::conversation::UsageResumed, cx| {
-                        let empty = this.roster.get(&source).is_none_or(|m| m.outbox.is_empty());
+                        let (bot, thread) = split_key(&source);
+                        let empty = this.roster.get(bot).is_none_or(|m| {
+                            !m.outbox.iter().any(|q| m.message_thread(q) == thread)
+                        });
                         if empty {
                             this.enqueue(
                                 &source,
@@ -1247,9 +1313,12 @@ impl Monos {
                                 cx,
                             );
                         } else {
-                            if let Some(mono) = this.roster.get_mut(&source) {
+                            if let Some(mono) = this.roster.get_mut(bot) {
+                                let view = mono.clone();
                                 for message in &mut mono.outbox {
-                                    message.error = None;
+                                    if view.message_thread(message) == thread {
+                                        message.error = None;
+                                    }
                                 }
                             }
                             this.save(cx);
@@ -1265,7 +1334,7 @@ impl Monos {
                                 .group(room)
                                 .is_some_and(|group| group.bot_ids.iter().any(|bot| bot == &source))
                         });
-                        if this.active.as_ref() == Some(&source) || in_room {
+                        if this.active.as_deref() == Some(split_key(&source).0) || in_room {
                             cx.notify();
                         }
                         this.dispatch(&source, cx);
@@ -1310,7 +1379,7 @@ impl Monos {
                 // Launched threads may be hidden from the Shell's session
                 // summaries on startup. Track them as soon as the Bot chat
                 // loads so its cards can derive live/persisted state.
-                if let Some(mono) = this.roster.get(&id) {
+                if let Some(mono) = this.roster.get(&bot) {
                     let launches = mono.launches.iter().map(|l| l.session_id).collect();
                     let owner = this.owner.clone();
                     cx.defer(move |cx| {
@@ -1320,7 +1389,7 @@ impl Monos {
                 }
                 if let Some(handle) = this.parent_window {
                     let owner = cx.weak_entity();
-                    let id = id.clone();
+                    let id = bot.clone();
                     cx.defer(move |cx| {
                         let _ = handle.update(cx, |_, window, cx| {
                             let _ = owner.update(cx, |this, cx| {
@@ -1341,7 +1410,7 @@ impl Monos {
     }
     /// Retry clears a queued message's error; discard drops it.
     fn queue_changed(&mut self, source: &str, id: &str, remove: bool, cx: &mut Context<Self>) {
-        if let Some(mono) = self.roster.get_mut(source) {
+        if let Some(mono) = self.roster.get_mut(split_key(source).0) {
             if remove {
                 mono.outbox.retain(|m| m.id != id);
             } else if let Some(message) = mono.outbox.iter_mut().find(|m| m.id == id) {
@@ -1351,9 +1420,13 @@ impl Monos {
         self.save(cx);
         self.configure_chat(source, cx);
     }
+    /// Refreshes the Bot context of chats: every loaded thread for a Bot id,
+    /// just that one for a thread's key.
     fn configure_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.refresh_work(id, cx);
-        if let Some(mono) = self.roster.get(id) {
+        let (bot, thread) = split_key(id);
+        let bot = bot.to_owned();
+        self.refresh_work(&bot, cx);
+        if let Some(mono) = self.roster.get(&bot) {
             // The shell may be mid-update when this runs; reach it afterwards.
             let launches = mono.launches.iter().map(|l| l.session_id).collect();
             let owner = self.owner.clone();
@@ -1361,9 +1434,18 @@ impl Monos {
                 let _ = owner.update(cx, |shell, cx| shell.mono_track_sessions(launches, cx));
             });
         }
-        if let (Some(mono), Some(view)) =
-            (self.roster.get(id).cloned(), self.chats.get(id).cloned())
-        {
+        let Some(mono) = self.roster.get(&bot).cloned() else {
+            return;
+        };
+        let keys: Vec<String> = if thread == MAIN_THREAD {
+            self.bot_chats(&bot).map(|(key, _)| key.clone()).collect()
+        } else {
+            vec![id.to_owned()]
+        };
+        for key in keys {
+            let Some(view) = self.chats.get(&key).cloned() else {
+                continue;
+            };
             let env = self
                 .bridge
                 .as_ref()
@@ -1371,6 +1453,7 @@ impl Monos {
                 .unwrap_or_default();
             let root = self.root.clone();
             let prefs = self.prefs.clone();
+            let mono = mono.for_thread(split_key(&key).1);
             view.update(cx, |view, cx| {
                 view.configure_mono(mono, root, env, cx);
                 view.transcript.update(cx, |transcript, cx| {
@@ -1396,17 +1479,30 @@ impl Monos {
             attachments,
             delegation: None,
             room: None,
+            thread: None,
         };
         self.enqueue_message(id, message, cx);
     }
     /// Queues an already built message (including delegation metadata),
     /// persists the roster and lets the normal dispatch path pick it up.
-    pub(super) fn enqueue_message(&mut self, id: &str, message: Message, cx: &mut Context<Self>) {
-        if let Some(mono) = self.roster.get_mut(id) {
+    pub(super) fn enqueue_message(
+        &mut self,
+        key: &str,
+        mut message: Message,
+        cx: &mut Context<Self>,
+    ) {
+        let (bot, thread) = split_key(key);
+        if let Some(mono) = self.roster.get_mut(bot) {
+            let thread = mono.route_thread(Some(thread)).to_owned();
+            message.thread = stored_thread(&thread);
             mono.outbox.push(message);
+            let key = chat_key(bot, &thread);
             self.save(cx);
-            self.configure_chat(id, cx);
-            self.dispatch(id, cx);
+            if thread != MAIN_THREAD {
+                self.ensure_chat(&key, cx);
+            }
+            self.configure_chat(&key, cx);
+            self.dispatch(&key, cx);
         }
     }
     fn dispatch(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1428,8 +1524,9 @@ impl Monos {
             .cloned()
             .map(|view| view.update(cx, |view, _| view.mono_take_failures()))
             .unwrap_or_default();
+        let (bot, thread) = split_key(id);
         let mut changed = false;
-        if let Some(mono) = self.roster.get_mut(id) {
+        if let Some(mono) = self.roster.get_mut(bot) {
             let before = mono.outbox.len();
             mono.outbox
                 .retain(|message| !delivered.contains(&message.id));
@@ -1454,8 +1551,8 @@ impl Monos {
         {
             let reports = self
                 .roster
-                .get_mut(id)
-                .map(|m| std::mem::take(&mut m.pending_reports))
+                .get_mut(bot)
+                .map(|m| std::mem::take(m.thread_reports_mut(thread)))
                 .unwrap_or_default();
             if !reports.is_empty() {
                 let mut failed = Vec::new();
@@ -1487,8 +1584,8 @@ impl Monos {
                         cx.emit(NotificationPosted { session, body });
                     }
                 }
-                if let Some(mono) = self.roster.get_mut(id) {
-                    mono.pending_reports.extend(failed);
+                if let Some(mono) = self.roster.get_mut(bot) {
+                    mono.thread_reports_mut(thread).extend(failed);
                 }
                 self.save(cx);
             }
@@ -1499,8 +1596,13 @@ impl Monos {
         let busy = view.read(cx).busy;
         let Some(message) = self
             .roster
-            .get(id)
-            .and_then(|m| m.outbox.iter().find(|message| !busy || !message.internal))
+            .get(bot)
+            .and_then(|m| {
+                m.outbox
+                    .iter()
+                    .filter(|message| m.message_thread(message) == thread)
+                    .find(|message| !busy || !message.internal)
+            })
             .cloned()
             .filter(|m| m.error.is_none() && self.persisted_messages.contains(&m.id))
         else {
@@ -1549,9 +1651,13 @@ impl Monos {
         if let Some(completion) = completion {
             cx.emit(completion);
         }
-        let viewing = self.active.as_deref() == Some(id) || self.floating_active(id, cx);
-        if viewing && let Some(mono) = self.roster.get_mut(id) {
-            mono.seen_rows = row_count;
+        let (bot, thread) = split_key(id);
+        let floating = self.floating_active(bot, cx);
+        let viewing = self.roster.get(bot).is_some_and(|mono| {
+            self.viewing_thread(mono, thread) || (floating && mono.selected_thread() == thread)
+        });
+        if viewing && let Some(mono) = self.roster.get_mut(bot) {
+            mono.set_thread_seen_rows(thread, row_count);
         }
         if finished {
             let mut had_inflight = false;
@@ -1561,7 +1667,7 @@ impl Monos {
                 room_turn = sent.room.is_some();
                 let (ok, status) = self.chats[id].read(cx).external_outcome(cx);
                 if !ok && !status.starts_with("Stopped") {
-                    if let Some(mono) = self.roster.get_mut(id) {
+                    if let Some(mono) = self.roster.get_mut(bot) {
                         if let Some(queued) = mono.outbox.iter_mut().find(|m| m.id == sent.id) {
                             queued.error = Some(status);
                         } else {
@@ -1575,13 +1681,17 @@ impl Monos {
                 }
             }
             self.finish_delegation_turn(id, had_inflight, cx);
-            if room_turn || !had_inflight {
+            // Rooms talk to a Bot's main thread.
+            if thread == MAIN_THREAD && (room_turn || !had_inflight) {
                 self.finish_room_turn(id, had_inflight, cx);
             }
             self.sync_delegation_cards(id, cx);
             self.check_completions(cx);
-            self.reload_files(id, cx);
+            self.reload_files(bot, cx);
             self.refresh_cards(cx);
+        }
+        if self.sync_thread_meta(id, cx) {
+            self.save(cx);
         }
         self.dispatch(id, cx);
         self.changed(cx);
@@ -1595,26 +1705,36 @@ impl Monos {
         if self.floating_shows(id, cx) {
             self.hide_floating(id, cx);
         }
-        let previous_seen = self.roster.get(id).map(|mono| mono.seen_rows).unwrap_or(0);
+        let Some((thread, previous_seen)) = self.roster.get(id).map(|mono| {
+            let thread = mono.selected_thread().to_owned();
+            let seen = mono.thread_seen_rows(&thread);
+            (thread, seen)
+        }) else {
+            return;
+        };
+        let key = chat_key(id, &thread);
         self.make_active(id, cx);
-        self.ensure_chat(id, cx);
+        self.ensure_chat(&key, cx);
         cx.emit(TabOpened(id.into()));
         self.focus_active(window, cx);
-        if let Some(view) = self.chats.get(id).cloned() {
+        if let Some(view) = self.chats.get(&key).cloned() {
             let count = view.read(cx).mono_rows(cx).len();
             if previous_seen > 0 {
                 view.update(cx, |chat, cx| chat.mono_unread_after(previous_seen, cx));
             } else {
                 view.update(cx, |chat, cx| chat.mono_clear_unread(cx));
             }
-            self.pending_unread.remove(id);
+            self.pending_unread.remove(&key);
             if (count > 0 || previous_seen == 0)
                 && let Some(mono) = self.roster.get_mut(id)
             {
-                mono.seen_rows = count;
+                mono.set_thread_seen_rows(&thread, count);
+                if let Some(thread) = mono.thread_mut(&thread) {
+                    thread.unread = 0;
+                }
             }
         } else if previous_seen > 0 {
-            self.pending_unread.insert(id.to_owned(), previous_seen);
+            self.pending_unread.insert(key, previous_seen);
         }
         self.save(cx);
     }
@@ -1726,7 +1846,7 @@ impl Monos {
     /// opening a Bot never lands on a blank pane: its avatar and name breathe
     /// as skeletons while the history loads, and a failure offers a retry.
     fn chat_pending(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
-        let id = mono.id.clone();
+        let id = mono.selected_key();
         let loading = self.loading_chats.contains(&id);
         let error = self.error.clone();
         div()
@@ -1860,24 +1980,10 @@ impl Monos {
     /// A Bot's unseen assistant replies. Like MonoRailSection, an open Mono
     /// has already seen them; activity belongs on the mascot, rather than an
     /// idle dot at the end of every row.
-    fn mono_unread(&self, mono: &Mono, cx: &App) -> usize {
-        let unread = self
-            .chats
-            .get(&mono.id)
-            .map(|v| {
-                v.read(cx)
-                    .mono_rows(cx)
-                    .iter()
-                    .skip(mono.seen_rows)
-                    .filter(|r| r.role == "assistant" && r.first && !r.text.trim().is_empty())
-                    .count()
-            })
-            .unwrap_or(0);
-        if self.active.as_deref() == Some(&mono.id) {
-            0
-        } else {
-            unread
-        }
+    pub(crate) fn mono_unread(&self, mono: &Mono, cx: &App) -> usize {
+        mono.live_threads()
+            .map(|thread| self.thread_unread(mono, &thread.id, cx))
+            .sum()
     }
 
     /// Bots with unseen replies, summed for the sidebar's Unread badge.
@@ -2016,12 +2122,17 @@ impl Monos {
                     .build(),
                 )
             })
-            .children(
-                roster
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, mono)| self.rail_row(&mono, index, count, compact, cx)),
-            )
+            .children(roster.into_iter().enumerate().map(|(index, mono)| {
+                let row = self.rail_row(&mono, index, count, compact, cx);
+                // The icon-only rail has no room for a chat list.
+                match (!compact)
+                    .then(|| self.chat_list(&mono, &query, cx))
+                    .flatten()
+                {
+                    Some(chats) => div().child(row).child(chats).into_any_element(),
+                    None => row,
+                }
+            }))
             .when(self.current().is_none(), |d| {
                 d.children(self.options_surface(cx))
                     .children(self.background_modal())
@@ -2055,6 +2166,7 @@ impl Monos {
                 m.label().to_lowercase().contains(query)
                     || m.role.to_lowercase().contains(query)
                     || category.contains(query)
+                    || Self::chat_matches(m, query)
             })
             .find(|m| !unread_only || self.mono_unread(m, cx) > 0)
             .cloned()
@@ -2068,12 +2180,20 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let mono = self.hero_mono(query, unread_only, cx)?;
-        Some(self.rail_hero(&mono, cx))
+        let hero = self.rail_hero(&mono, cx);
+        let chats = self.chat_list(&mono, &query.trim().to_lowercase(), cx);
+        Some(match chats {
+            Some(chats) => div()
+                .child(hero)
+                .child(div().px_2().child(chats))
+                .into_any_element(),
+            None => hero,
+        })
     }
 
     /// Clean one-line preview of the Bot's latest message for its sidebar row.
     fn rail_preview(&self, mono: &Mono, cx: &App) -> Option<String> {
-        let view = self.chats.get(&mono.id)?;
+        let view = self.selected_chat(&mono.id)?;
         let chat = view.read(cx);
         let preview = chat.mono_rows(cx).iter().rev().find_map(|row| {
             if row.role == "mono-card" {
@@ -2123,11 +2243,7 @@ impl Monos {
     /// same pin/options actions as the compact rows; clicking opens the chat.
     fn rail_hero(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active.as_deref() == Some(&mono.id);
-        let state = self
-            .chats
-            .get(&mono.id)
-            .map(|v| v.read(cx).bot_state())
-            .unwrap_or("idle");
+        let state = self.bot_state_of(&mono.id, cx);
         let unread = self.mono_unread(mono, cx);
         let avatar_state = if state == "idle" && unread > 0 {
             "unread"
@@ -2374,6 +2490,7 @@ impl Monos {
                 m.label().to_lowercase().contains(&query)
                     || m.role.to_lowercase().contains(&query)
                     || category.contains(&query)
+                    || Self::chat_matches(m, &query)
             })
             .filter(|m| !unread_only || self.mono_unread(m, cx) > 0)
             .cloned()
@@ -2478,7 +2595,7 @@ impl Monos {
                                 .child(pinned.len().to_string()),
                         ),
                 )
-                .children(pinned.iter().map(|mono| self.rail_card(mono, cx)));
+                .children(pinned.iter().map(|mono| self.rail_entry(mono, &query, cx)));
         }
         for (category, members) in groups {
             let collapsed = category.collapsed && !filtering;
@@ -2488,13 +2605,17 @@ impl Monos {
                     members
                         .iter()
                         .filter(|_| !collapsed)
-                        .map(|mono| self.rail_card(mono, cx)),
+                        .map(|mono| self.rail_entry(mono, &query, cx)),
                 );
         }
         if categories.is_empty() {
             // Without categories every unpinned Bot is simply listed; the
             // Uncategorized header only carries meaning once groups exist.
-            column = column.children(unpinned.iter().map(|mono| self.rail_card(mono, cx)));
+            column = column.children(
+                unpinned
+                    .iter()
+                    .map(|mono| self.rail_entry(mono, &query, cx)),
+            );
         } else if show_uncategorized {
             column = column
                 .child(
@@ -2519,7 +2640,11 @@ impl Monos {
                                 .child(uncategorized.len().to_string()),
                         ),
                 )
-                .children(uncategorized.iter().map(|mono| self.rail_card(mono, cx)));
+                .children(
+                    uncategorized
+                        .iter()
+                        .map(|mono| self.rail_entry(mono, &query, cx)),
+                );
         }
         column
             .when(self.current().is_none(), |d| {
@@ -2710,11 +2835,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = self.active.as_deref() == Some(&mono.id);
-        let state = self
-            .chats
-            .get(&mono.id)
-            .map(|v| v.read(cx).bot_state())
-            .unwrap_or("idle");
+        let state = self.bot_state_of(&mono.id, cx);
         let unread = self.mono_unread(mono, cx);
         let label = if unread == 0 {
             format!("{}, {state}", mono.label())
@@ -2864,6 +2985,15 @@ impl Monos {
             .into_any_element()
     }
 
+    /// A Bot's card with its chats under it.
+    fn rail_entry(&mut self, mono: &Mono, query: &str, cx: &mut Context<Self>) -> AnyElement {
+        let card = self.rail_card(mono, cx);
+        match self.chat_list(mono, query, cx) {
+            Some(chats) => div().w_full().child(card).child(chats).into_any_element(),
+            None => card,
+        }
+    }
+
     /// One Bot card in the unified sidebar, OpenBot-style: Bots are the
     /// section's protagonists. A 38px Bloub avatar leads a two-line row —
     /// the name in bold ink over a muted context line (what the Bot is
@@ -2872,14 +3002,12 @@ impl Monos {
     /// for the options action. The classic rail keeps [`Monos::rail_row`].
     fn rail_card(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active.as_deref() == Some(&mono.id);
-        let (state, updated_at) = self
-            .chats
-            .get(&mono.id)
-            .map(|v| {
-                let chat = v.read(cx);
-                (chat.bot_state(), chat.summary.updated_at)
-            })
-            .unwrap_or(("idle", 0));
+        let state = self.bot_state_of(&mono.id, cx);
+        let updated_at = self
+            .bot_chats(&mono.id)
+            .map(|(_, chat)| chat.read(cx).summary.updated_at)
+            .max()
+            .unwrap_or(0);
         let preview = self.rail_preview(mono, cx);
         let unread = self.mono_unread(mono, cx);
         let avatar_state = if state == "idle" && unread > 0 {

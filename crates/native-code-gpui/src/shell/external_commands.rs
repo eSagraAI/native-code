@@ -373,8 +373,12 @@ impl Shell {
                         .as_ref()
                         .map(|m| {
                             let m = m.read(cx);
-                            let chats =
-                                m.roster.monos.iter().filter_map(|m| m.session_id).collect();
+                            let chats = m
+                                .roster
+                                .monos
+                                .iter()
+                                .flat_map(|m| m.thread_sessions())
+                                .collect();
                             let mut owners = HashMap::new();
                             for mono in &m.roster.monos {
                                 for id in mono

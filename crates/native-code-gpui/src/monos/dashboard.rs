@@ -479,7 +479,7 @@ impl Monos {
         let stale = loaded.is_none_or(|l| l.at.elapsed() > FRESH);
         if stale && self.contributions_loading.insert(mono.id.clone()) {
             let landed = loaded.is_none_or(|l| l.landed_checked.elapsed() > LANDED_EVERY);
-            let mut sessions: Vec<i64> = mono.session_id.into_iter().collect();
+            let mut sessions: Vec<i64> = mono.thread_sessions().collect();
             sessions.extend(mono.launches.iter().map(|l| l.session_id));
             sessions.extend(mono.habit_sessions.iter().copied());
             sessions.sort_unstable();
@@ -570,11 +570,7 @@ impl Monos {
             .iter()
             .filter(|v| mono.launches.iter().any(|l| l.session_id == v.id))
             .collect();
-        let state = self
-            .chats
-            .get(&mono.id)
-            .map(|chat| chat.read(cx).bot_state())
-            .unwrap_or("idle");
+        let state = self.bot_state_of(&mono.id, cx);
         let busy: Vec<_> = mine.iter().filter(|v| v.busy).collect();
         let state = match state {
             "idle" if !busy.is_empty() => "working",

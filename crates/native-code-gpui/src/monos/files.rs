@@ -226,7 +226,8 @@ impl Monos {
             &["Cancel", "Reset"],
             cx,
         );
-        let id = id.to_string();
+        // The thread on screen when asked, even if another is picked meanwhile.
+        let id = self.selected_key(id);
         cx.spawn(async move |this, cx| {
             if prompt.await.ok() != Some(1) {
                 return;
@@ -235,19 +236,28 @@ impl Monos {
         })
         .detach();
     }
-    /// Starts the Mono's chat afresh, once confirmed here or on the phone.
-    pub(super) fn clear_conversation(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(view) = self.chats.remove(id) {
-            view.update(cx, |v, cx| v.mono_stop(cx));
-        }
-        if let Some(mono) = self.roster.get_mut(id) {
-            mono.session_id = None;
-            mono.unavailable_session = None;
-            mono.seen_rows = 0;
-            mono.outbox.clear();
+    /// Starts one thread's chat afresh, once confirmed here or on the phone.
+    /// `key` is a Bot id for its main thread.
+    pub(super) fn clear_conversation(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.drop_chat(key, cx);
+        let (bot, thread) = split_key(key);
+        if let Some(mono) = self.roster.get_mut(bot) {
+            let view = mono.clone();
+            mono.outbox
+                .retain(|message| view.message_thread(message) != thread);
+            mono.set_thread_session(thread, None);
+            mono.set_thread_seen_rows(thread, 0);
+            if thread == MAIN_THREAD {
+                mono.unavailable_session = None;
+            }
+            if let Some(thread) = mono.thread_mut(thread) {
+                thread.unavailable_session = None;
+                thread.preview.clear();
+                thread.unread = 0;
+            }
         }
         self.save(cx);
-        self.ensure_chat(id, cx);
+        self.ensure_chat(key, cx);
     }
     pub(super) fn delete_mono(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = window.prompt(
@@ -268,14 +278,13 @@ impl Monos {
     }
     /// Takes the Mono off the roster, once confirmed here or on the phone.
     pub(super) fn remove_mono(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(view) = self.chats.remove(id) {
-            view.update(cx, |v, cx| v.mono_stop(cx));
-        }
+        self.drop_bot_chats(id, cx);
         for run in self.running.values().filter(|r| r.mono == id) {
             run.view.update(cx, |v, cx| v.mono_stop(cx));
         }
         self.roster.monos.retain(|m| m.id != id);
         self.roster.normalize_groups();
+        self.roster.normalize_thread_folders();
         self.panel_views.remove(id);
         if self.active.as_deref() == Some(id) {
             self.active = None;
@@ -296,9 +305,7 @@ impl Monos {
         }
         self.roster.normalize_groups();
         if archived {
-            if let Some(view) = self.chats.remove(id) {
-                view.update(cx, |v, cx| v.mono_stop(cx));
-            }
+            self.drop_bot_chats(id, cx);
             let sessions: Vec<i64> = self
                 .running
                 .iter()

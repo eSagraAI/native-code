@@ -1732,10 +1732,7 @@ impl Shell {
         let Some(monos) = self.monos.clone() else {
             return;
         };
-        let chat = monos.read(cx).open_chat(id);
-        if let Some(chat) = chat {
-            chat.update(cx, |view, cx| view.stop_if_busy(cx));
-        }
+        monos.update(cx, |monos, cx| monos.stop_bot(id, cx));
         cx.notify();
     }
 
@@ -1820,19 +1817,15 @@ impl Shell {
             .monos
             .iter()
             .map(|mono| {
-                let chat = monos.open_chat(&mono.id);
-                let state = chat
-                    .as_ref()
-                    .map(|chat| chat.read(cx).bot_state())
-                    // While the chat is still loading, a queued message
-                    // already means the Bot is working; a failed one does not.
-                    .unwrap_or(
-                        if mono.outbox.iter().any(|message| message.error.is_none()) {
-                            "working"
-                        } else {
-                            "idle"
-                        },
-                    );
+                // While a chat is still loading, a queued message already
+                // means the Bot is working; a failed one does not.
+                let state = if monos.bot_loaded(&mono.id) {
+                    monos.bot_state_of(&mono.id, cx)
+                } else if mono.outbox.iter().any(|message| message.error.is_none()) {
+                    "working"
+                } else {
+                    "idle"
+                };
                 let busy = views
                     .iter()
                     .any(|view| view.busy && mono.launches.iter().any(|l| l.session_id == view.id));
@@ -1840,19 +1833,7 @@ impl Shell {
                     "idle" if busy => "working",
                     state => state,
                 };
-                let unread = chat
-                    .as_ref()
-                    .map(|chat| {
-                        chat.read(cx)
-                            .mono_rows(cx)
-                            .iter()
-                            .skip(mono.seen_rows)
-                            .filter(|row| {
-                                row.role == "assistant" && row.first && !row.text.trim().is_empty()
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
+                let unread = monos.mono_unread(mono, cx);
                 DockBot {
                     id: mono.id.clone(),
                     label: mono.label(),

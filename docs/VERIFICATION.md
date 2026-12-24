@@ -134,6 +134,83 @@ No se ejecutó la suite completa de Rust: la verificación de este cambio es la
 dirigida listada arriba, además de `cargo check`/`clippy` sobre todos los
  targets.
 
+## Hilos de conversación por Bot y carpetas (2026-12-24)
+
+Rama `nc/native-653457984978122-1798133989631` sobre `dev` (`9a7d8f3`),
+worktree `NativeCode-worktrees/nc-native-653457984978122-1798133989631`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama, tras el último cambio de
+código y el rebase sobre `dev`).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
+  OK (sin diferencias).
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones).
+- `npm run check:fast`: OK (23 pasan, 2 omitidos macOS de 25).
+- Tests dirigidos de core (`cargo test --locked -p native-code-core --lib
+  --profile native-dev -- mono::threads mono::work mono::proactivity mono::api
+  mono::cards --test-threads=1`): **22/22** (5 de `mono::threads`, 4 de
+  `mono::work`, 5 de `mono::proactivity`, 5 de `mono::api` y 3 de
+  `mono::cards`). Los 5 de hilos:
+  - `a_saved_single_chat_becomes_the_main_thread` (migración de un roster de un
+    solo chat al hilo `main` conservando sesión, leídos y reportes).
+  - `threads_keep_their_own_chat_state_and_survive_a_reload` (sesiones,
+    claves `bot/thread`, outbox y reportes por hilo, round-trip al store).
+  - `archiving_a_thread_reroutes_internal_work_to_the_main_thread` (archivado,
+    reruteo de trabajo interno y conservación de mensajes del usuario).
+  - `folders_are_per_bot_or_global_and_deleting_one_only_unfiles` (visibilidad,
+    nombres únicos, mover/renombrar/borrar, carpetas propias al borrar un Bot).
+  - `titles_and_targets_are_validated` (límites de título, Bot/carpeta
+    inexistentes, títulos duplicados, renombrar main).
+- Tests dirigidos de GPUI (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code
+  --profile native-dev monos::tests -- --test-threads=1`): **91 pasan, 1 falla**
+  de 92. Los tres tests nuevos de hilos pasan:
+  - `a_bot_keeps_several_chats_each_with_its_own_session` (chat principal +
+    hilo en paralelo, sesión propia con los mismos permisos que el principal,
+    outbox aislado por hilo, persistencia y reset de un hilo sin tocar otros).
+  - `chat_actions_rename_file_archive_and_restore` (acciones
+    `monos.threads.*` de crear/renombrar/mover/archivar/restaurar, carpetas,
+    estado «Empty folder», plegado de carpeta con clic real, rechazo de
+    archivar el hilo actual, archivado descarga el chat y borrar carpeta
+    desfila sin archivar).
+  - `delegations_go_to_the_chosen_chat_and_show_only_there` (`monos.send` con
+    `botThread`, tarjetas solo en el hilo elegido, archivado reubica mensaje y
+    registro en el principal y rechaza nuevos envíos al hilo archivado).
+  - El único fallo (`monos::tests::bot_automations_actions_respect_permissions_scope_cards_and_idempotency`,
+    `card["deleted"]` false tras `automations.delete`) se reproduce idéntico en
+    un worktree limpio de `dev` (`9a7d8f3`, worktree temporal eliminado
+    después, mismo target), por lo que es preexistente y ajeno a este cambio.
+- Regresión dirigida de conversación/transcript (`conversation::submission_tests`,
+  `conversation::mono::tests`, `conversation::composer_motion_tests`,
+  `runtime::attachment_tests`, `transcript::follow_tests`,
+  `transcript::scroll_tests`, `--test-threads=1`): **88 pasan, 7 fallan**.
+  Los 7 fallos son de layout/animación preexistentes en esta máquina y
+  reproducen los mismos casos (mismas aserciones) que en un worktree limpio
+  en `650d3a3` (worktree temporal eliminado después, mismo target):
+  `conversation::composer_motion_tests::first_submit_moves_the_painted_composer_down_without_resizing_chat`,
+  `transcript::follow_tests::a_notification_continuing_a_turn_does_not_move_the_chat`,
+  `transcript::follow_tests::long_user_messages_clamp_to_four_lines_until_shown_in_full`,
+  `transcript::follow_tests::mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery`,
+  `transcript::follow_tests::mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload`,
+  `transcript::follow_tests::replacing_work_near_the_viewport_limit_keeps_the_prompt_anchored`
+  y `transcript::scroll_tests::mono_chat_rests_on_the_composer_and_slides_sent_messages_in`.
+
+**Qué no se ha ejecutado.**
+- Suite GPUI completa ni suite core completa: se ejecutaron los módulos
+  dirigidos anteriores y el módulo `monos::tests`; quedan los fallos
+  preexistentes listados (y los documentados aparte por las ramas de
+  notificaciones y proactividad).
+- Prueba manual interactiva de la UI en Windows ni capturas nuevas: la UI de
+  hilos se verificó con tests de superficie GPUI (`VisualTestContext`,
+  selectores de depuración y un clic real sobre la cabecera de carpeta).
+- Remoto/móvil (F4): sin cambios; no se ejecutaron sus builds ni pruebas.
+
 ## Memoria de Bots con revisiones/revert y notas por hilo (P2-5) (2026-12-23)
 
 Rama `nc/native-860668815117602-1798053179314` sobre `dev` (`ea17873`),
