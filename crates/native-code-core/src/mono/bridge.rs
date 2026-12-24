@@ -42,12 +42,13 @@ automations.list {project?,limit?,offset?}; automations.read {id}
 automations.create {name,prompt,project?,schedule?,triggers?,harness?,model?,modelSettings?,runtimeMode?,workspaceMode?,reuseSession?,missedRunGraceMinutes?,onLimit?,enabled?}
 automations.update {id,name?,prompt?,project?,schedule?,triggers?,harness?,model?,modelSettings?,runtimeMode?,workspaceMode?,reuseSession?,missedRunGraceMinutes?,onLimit?,enabled?}
 automations.pause {id}; automations.resume {id}; automations.run {id}; automations.delete {id}; automations.undo {id}
+chat.note {text,kind?:"progress"}   (one short progress note in your chat while a turn runs; not a reply)
 chat.card {type:"pr",repo?,number,note?} / {type:"session",sessionId,note?} / {type:"choices",options:[text]} / {type:"habit",name,instructions,schedule}
 cards.list {limit?}; cards.dismiss {id}
 diary.read {limit?}; diary.add {text}
 monos.list {includeArchived?}; monos.read {id}
-monos.create {name?,role?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?,fallback?,pinned?,category?}
-monos.update {id,name?,role?,mascot?,color?,projects?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?,fallback?,pinned?,category?}
+monos.create {name?,role?,mascot?,color?,projects?,proactivity?,notesPerTurn?,quietHours?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?,fallback?,pinned?,category?}
+monos.update {id,name?,role?,mascot?,color?,projects?,proactivity?,notesPerTurn?,quietHours?,heartbeatMinutes?,maxActiveSessions?,showStartedSessionsInSidebar?,useSidebarFolders?,subsessions?,fallback?,pinned?,category?}
 monos.categories.list {}
 monos.categories.create {name}; monos.categories.rename {id|name, newName}; monos.categories.delete {id|name}; monos.categories.reorder {order:[id|name,...]}
 monos.archive {id}; monos.restore {id}
@@ -64,6 +65,7 @@ monos.list/read include pinned and category/categoryId. pinned is true/false; ca
 Ordinary Operator sessions are visible in project history. Bot launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
 sessions.start workspaceMode is current or worktree; continue an existing session with sessions.send instead of starting duplicates.
 cards.list returns the Bot's saved chat cards newest first; cards.dismiss retires a stale choice or suggestion from the chat.
+chat.note posts a short progress note (up to 200 characters) under the running turn; the answer carries posted:false with a reason when proactivity is off, the turn reached its limit (notesPerTurn, 1-5), quiet hours cover an unprompted turn or the run is scheduled. proactivity is off|milestones|narrated (default milestones); quietHours is null or {from:"HH:MM",to:"HH:MM"} in local time.
 diary.add records a short dated continuity note (secrets redacted); diary.read returns recent entries and the latest travel in the Bot's context.
 memory.add/replace take optional structured metadata: kind (fact|preference|decision|project|procedure), tags (array of short strings), pin (never dropped from the prompt budget or archived), importance (0-10), source (user|bot|file|web|email|system) and scope (bot|project|topic). memory.replace carries the old entry's metadata over unless overridden. memory.pin toggles the pin on one entry; memory.fit archives expired and superseded entries. Adding the same fact twice is a no-op; near-duplicates and possible contradictions are reported in the response so they can be replaced instead of accumulated. memory.search ranks hits by text match, recency, importance and tag overlap, and returns each hit's metadata. Secrets are always redacted; context tags are neutr…
 Every memory write (add, replace, remove, pin, fit, topic edits, revert) records an immutable revision with the full file snapshot before and after it (newest 200 kept in memory/revisions.sqlite3). memory.history {topic?,limit?} lists revisions newest first with date, action, origin (agent|user|api), affected entry and added/removed lines; topic omitted means every memory file, main/MEMORY.md addresses MEMORY.md. memory.show_revision {id} returns the before/after snapshots; memory.diff {id} returns the simple line diff; memory.revert {id} restores the snapshot before that revision atomically and records a new revert revision (repeating it once restored is a no-op with reverted:false).
@@ -372,7 +374,7 @@ pub fn configure_codex(
 pub fn tool_definitions() -> Vec<Value> {
     vec![json!({
         "name": "app",
-        "description": format!("Run a Native Code app action: sessions, thread notes, worktrees, folders, to-dos, artifacts, legacy notes, soul, memory (including history/diff/revert), diary, habits, automations, chat cards and (from a Bot) other Bots via monos.*. Pass the action name and its JSON input. Retry an uncertain mutation with the same requestId and identical input.\n\n{HELP}"),
+        "description": format!("Run a Native Code app action: sessions, thread notes, worktrees, folders, to-dos, artifacts, legacy notes, soul, memory (including history/diff/revert), diary, habits, automations, progress notes, chat cards and (from a Bot) other Bots via monos.*. Pass the action name and its JSON input. Retry an uncertain mutation with the same requestId and identical input.\n\n{HELP}"),
         "inputSchema": {
             "type": "object",
             "properties": {

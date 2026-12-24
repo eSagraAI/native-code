@@ -52,6 +52,9 @@ pub(super) fn mono_view(mono: &Mono, roster: &mono::Roster) -> Value {
         "category": roster.category_name(mono.category.as_deref()),
         "categoryId": mono.category,
         "projects": mono.projects,
+        "proactivity": mono.proactivity,
+        "notesPerTurn": mono.notes_per_turn,
+        "quietHours": mono.quiet_hours,
         "heartbeatMinutes": mono.heartbeat_minutes,
         "maxActiveSessions": mono.max_active_sessions,
         "showStartedSessionsInSidebar": mono.show_started_sessions_in_sidebar,
@@ -149,6 +152,20 @@ pub(super) fn apply_mono_fields(
             chosen.push(allowed.clone());
         }
         mono.projects = chosen;
+    }
+    if let Some(level) = input.get("proactivity").and_then(Value::as_str) {
+        mono.proactivity = mono::Proactivity::parse(level)
+            .ok_or("proactivity must be off, milestones or narrated")?;
+    }
+    if let Some(notes) = input.get("notesPerTurn").and_then(Value::as_u64) {
+        mono.notes_per_turn = notes as u32;
+    }
+    if let Some(window) = input.get("quietHours") {
+        mono.quiet_hours = if window.is_null() {
+            None
+        } else {
+            Some(mono::QuietHours::from_json(window)?)
+        };
     }
     if let Some(minutes) = input.get("heartbeatMinutes").and_then(Value::as_u64) {
         mono.heartbeat_minutes = minutes as u32;
@@ -1290,6 +1307,7 @@ impl Monos {
                 .and_then(|id| mono.documents.iter().find(|d| d.id == id))
                 .map(|d| json!(d))
                 .ok_or("Document not found".into()),
+            "chat.note" => self.post_note(call.session, &mono, &input, cx),
             "chat.card" => {
                 let mut card = match mono::cards::parse(&input) {
                     Ok(c) => c,
@@ -2201,7 +2219,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
         if let Some(chat) = self.chats.get(mono_id).cloned() {
             let existing = {
                 let rows = chat.read(cx).mono_rows(cx);
-                rows.iter().enumerate().find_map(|(index, row)| {
+                rows.iter().enumerate().rev().find_map(|(index, row)| {
                     if row.role != "mono-card" {
                         return None;
                     }

@@ -1,5 +1,6 @@
 use super::*;
 use gpui::{App, EntityInputHandler};
+use native_code_core::mono::proactivity::{NoteInbox, Refusal};
 use native_code_core::mono::{Message, Mono};
 use std::path::PathBuf;
 #[derive(Default)]
@@ -22,6 +23,8 @@ pub(super) struct ChatState {
     /// Unseen-row boundary waiting for history to finish loading before it
     /// reaches the transcript's NEW divider.
     pub(super) unread_from: Option<usize>,
+    /// Where `chat.note` queues progress notes for the running turn.
+    pub(super) notes: Option<NoteInbox>,
 }
 pub(crate) struct Submitted {
     pub text: String,
@@ -445,6 +448,34 @@ impl Conversation {
         }
         let line = status.lines().next().unwrap_or_default().trim();
         (!line.is_empty()).then(|| line.chars().take(160).collect())
+    }
+    /// Whether the running turn was started by the app rather than the user.
+    pub(crate) fn mono_turn_unprompted(&self) -> bool {
+        self.settings.internal_message
+    }
+    /// Queues a progress note for the running turn, which writes the row.
+    pub(crate) fn mono_note(
+        &mut self,
+        card: serde_json::Value,
+        limit: u32,
+    ) -> Result<u32, Refusal> {
+        match &self.mono_ui.notes {
+            Some(notes) if self.busy && !self.stopping => notes.push(card, limit),
+            _ => Err(Refusal::Closed),
+        }
+    }
+    /// A running turn without a provider, for tests of what the app does
+    /// while one is live.
+    #[cfg(test)]
+    pub(crate) fn mono_fake_turn(&mut self, unprompted: bool) -> NoteInbox {
+        self.busy = true;
+        self.settings.internal_message = unprompted;
+        self.mono_ui.notes.insert(NoteInbox::default()).clone()
+    }
+    /// A run that ended well, without a provider behind it.
+    #[cfg(test)]
+    pub(crate) fn mono_fake_success(&mut self) {
+        self.status = "Ready".into();
     }
     pub(crate) fn mono_stop(&mut self, cx: &mut Context<Self>) {
         self.stop_if_busy(cx);

@@ -130,7 +130,8 @@ pub fn list_from_rows(
         .filter(|(_, row)| row.role == "mono-card")
         .filter_map(|(index, row)| {
             let mut value: Value = serde_json::from_str(&row.text).ok()?;
-            if value["dismissed"] == true {
+            // Progress notes are chat lines, not cards to manage.
+            if value["dismissed"] == true || value["type"] == super::proactivity::PROGRESS_CARD {
                 return None;
             }
             let id = value["id"].as_str()?.to_owned();
@@ -160,9 +161,10 @@ pub fn list_from_rows(
 
 /// Finds a card row by ID and reports whether retiring it needs a write.
 pub fn dismiss_row(rows: &[crate::transcript::Row], card_id: &str) -> Result<CardDismiss, String> {
+    // The newest row of an id is the live one.
     let index = rows
         .iter()
-        .position(|row| {
+        .rposition(|row| {
             row.role == "mono-card"
                 && serde_json::from_str::<Value>(&row.text)
                     .ok()

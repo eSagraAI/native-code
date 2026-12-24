@@ -28,6 +28,24 @@ struct ActivityStats {
     cancelled: usize,
 }
 
+/// What the newest running tool works on: a path, a command or a query.
+fn running_detail(rows: &[Row]) -> Option<String> {
+    let start = rows
+        .iter()
+        .rposition(|row| row.first && row.role == "tool")?;
+    let text: String = std::iter::once(&rows[start])
+        .chain(rows[start + 1..].iter().take_while(|row| !row.first))
+        .map(|row| row.text.as_str())
+        .collect();
+    let call = serde_json::from_str::<ToolCall>(&text).ok()?;
+    if call.state != ToolState::Running {
+        return None;
+    }
+    let (_, target) = call.summary();
+    let line = target.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.chars().take(160).collect())
+}
+
 impl ActivityStats {
     fn from_rows(rows: &[Row], live: bool) -> (Self, ActivityStatus) {
         let mut stats = Self::default();
@@ -159,7 +177,7 @@ impl TranscriptView {
             .collect()
     }
 
-    fn activity_live(&self, turn: usize) -> bool {
+    pub(super) fn activity_live(&self, turn: usize) -> bool {
         self.streaming
             && self
                 .active_turn()
@@ -328,6 +346,107 @@ impl TranscriptView {
             }
         }
         best
+    }
+
+    /// The running step of a live Bot turn, as a compact card that expands into
+    /// the full activity panel. It reads the rows the runtime streams.
+    pub(super) fn live_step_row(&mut self, turn: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, label)) = self.mono_activity().filter(|(group, _)| *group == turn) else {
+            return div().into_any_element();
+        };
+        let rows = self.activity_rows_for(turn);
+        let (stats, _) = ActivityStats::from_rows(&rows, true);
+        let detail = running_detail(&rows).filter(|detail| !label.contains(detail.as_str()));
+        let duration = self
+            .turn_duration(turn, true)
+            .filter(|duration| duration.as_millis() > 0)
+            .map(format_duration);
+        let steps = stats.steps_label();
+        let reduced = cx.reduce_motion();
+        let indicator: AnyElement = if reduced {
+            div()
+                .debug_selector(|| "mono-live-step-static".into())
+                .child(icon("circle-dashed", 12.).text_color(content(0.68)))
+                .into_any_element()
+        } else {
+            div()
+                .debug_selector(|| "mono-live-step-spinner".into())
+                .size(px(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::session_mark::spinner(
+                    SharedString::from(format!("live-step-spinner-{turn}")),
+                    crate::pulse::Rate::Half,
+                ))
+                .into_any_element()
+        };
+        let text: AnyElement = if reduced {
+            div().child(label.clone()).into_any_element()
+        } else {
+            crate::activity::shimmer(
+                label.clone(),
+                self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+            )
+        };
+        div()
+            .id(("mono-live-step", turn))
+            .debug_selector(move || format!("mono-live-step-{turn}"))
+            .role(Role::Button)
+            .aria_label(format!("{label} · {steps}. Show activity"))
+            .aria_expanded(false)
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .w_full()
+            .max_w(px(520.))
+            .min_w_0()
+            .h(px(34.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.025))
+            .hover(|s| s.bg(content(0.05)))
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .child(indicator)
+            .child(
+                div()
+                    .debug_selector(|| "mono-live-step-label".into())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(content(0.7))
+                    .child(text),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_color(content(0.38))
+                    .children(detail),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(content(0.38))
+                    .font_features(crate::right_panel::tabular())
+                    .child(match duration {
+                        Some(duration) => format!("{steps} · {duration}"),
+                        None => steps,
+                    }),
+            )
+            .child(
+                icon("chevron-right", 12.)
+                    .text_color(content(0.35))
+                    .flex_shrink_0(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_activity(turn, cx)))
+            .into_any_element()
     }
 
     pub(super) fn activity_panel_row(

@@ -30,6 +30,41 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     para la cabecera de los toasts y los ajustes de notificaciones.
   - `gpui::SystemNotification` gana `image: Option<PathBuf>`; solo Windows la
     muestra (`appLogoOverride`), macOS y Linux la ignoran.
+- **Bots conversacionales y proactivos sin ruido (2026-12-24)**
+  (`crates/native-code-core/src/mono/proactivity.rs`,
+  `crates/native-code-gpui/src/monos/proactive.rs`,
+  `crates/native-code-gpui/src/{runtime.rs,transcript.rs,transcript/progress.rs,transcript/activity_panel.rs,monos/panels.rs}`,
+  `docs/{BOTS,ARCHITECTURE,VERIFICATION}.md`):
+  - **Progreso en vivo**: nueva acción/tool `chat.note {text, kind?:"progress"}`
+    (app, MCP y CLI) que publica notas cortas (1–200 caracteres, redactadas)
+    como filas `mono-card` tipo `progress` escritas y persistidas por el runtime
+    del turno. En el chat son burbujas discretas que se pliegan en «N updates»
+    al terminar el turno (botón accesible por clic, Enter y Espacio; una nota
+    suelta queda como burbuja) y respetan reduced motion; en móvil se muestran
+    como `notice`. `cards.list` no las mezcla con las tarjetas y una nota final
+    no oculta las acciones de la respuesta.
+  - **Tarjeta de actividad en vivo**: el paso actual del turno («Leyendo…»,
+    «Ejecutando…» y el objetivo si aplica) se actualiza desde los eventos de
+    tools y se expande al panel de actividad con clic o teclado; sin spinner ni
+    shimmer con reduced motion.
+  - **Política por Bot**: `proactivity: off | milestones | narrated` (por
+    defecto `milestones`), `notesPerTurn` (1–5, por defecto 3) y `quietHours`
+    (`{from,to}` local, cruza medianoche), editables en Settings → Messages,
+    por `monos.create`/`monos.update` y en plantillas portables; guía generada
+    en las instrucciones del Bot (`## Progress and follow-ups`). Los rechazos
+    de `chat.note` se responden como `posted:false` con motivo.
+  - **Seguimientos**: guía para ofrecer `chat.card` tipo `choices` al cerrar un
+    turno largo; solo se mantiene pendiente una oferta de respuestas a la vez.
+  - **Avisos proactivos con mensaje**: webhooks, eventos de app y runs de
+    automatización llegan con un mensaje breve del Bot junto a su tarjeta
+    (fallos siempre; éxitos de automatización solo en `narrated`; cooldown de
+    10 min por Bot y origen, sin notificación en quiet hours); las tarjetas de
+    hábitos/heartbeats sin texto también se entregan y los heartbeats esperan
+    fuera del horario de silencio. Las tarjetas de automatización retiran la
+    anterior del mismo id y las retiradas no se refrescan.
+  - Tests core y GPUI deterministas (notas, plegado, actividad viva, política,
+    quiet hours, avisos, dedupe, persistencia de notas en el runtime y
+    reduced-motion).
 
 ## [0.7.0] - 2026-12-23
 

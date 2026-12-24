@@ -560,6 +560,7 @@ pub fn app_activity(action: &str, running: bool) -> (&'static str, &'static str)
         "soul.update" => ("Updating", "Updated", "instructions"),
         "soul.read" => ("Checking", "Checked", "instructions"),
         "models.list" => ("Checking", "Checked", "models"),
+        "chat.note" => ("Noting", "Noted", "progress"),
         "chat.card" => ("Preparing", "Prepared", "a card"),
         a if a.starts_with("worktrees.") || a.starts_with("folders.") => {
             ("Organizing", "Organized", "the project")

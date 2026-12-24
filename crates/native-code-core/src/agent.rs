@@ -125,6 +125,9 @@ pub struct Settings {
     pub mono_sent_at: Option<u64>,
     #[serde(skip)]
     pub internal_message: bool,
+    /// Progress notes queued for this turn (transport-only).
+    #[serde(skip)]
+    pub notes: Option<crate::mono::proactivity::NoteInbox>,
     #[serde(skip)]
     pub attachments: Vec<std::path::PathBuf>,
     pub revision: u64,
