@@ -137,8 +137,8 @@ Acciones disponibles:
 - `habits.list/add/update/run/remove`
 - `automations.list/read/create/update/pause/resume/run/delete/undo`
 - `webhooks.list/read/create/update/delete/rotate_secret/test/deliveries` (webhooks entrantes con scoping por Bot/eventos; nunca devuelven secretos; `native-code webhooks docs` tiene la guía con `curl` y verificación HMAC en Python/Node)
-- `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
-- `monos.list {includeArchived?}`, `monos.read {id}`, `monos.create`, `monos.update`, `monos.archive`, `monos.restore`
+- `chat.note {text, kind?: "progress"}` (nota breve de progreso en el turno en curso), `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
+- `monos.list {includeArchived?}`, `monos.read {id}`, `monos.create`, `monos.update` (incluye `proactivity`, `notesPerTurn`, `quietHours`), `monos.archive`, `monos.restore`
 - `monos.send {id|name, text, threadId?}`: envía un mensaje visible a otro Bot como delegación
 - `monos.groups.list/read/create/update/delete`: gestiona Salas de Bots (miembros no archivados, líder, instrucciones compartidas, transcript y enrutado por `@`/líder)
 
@@ -367,7 +367,9 @@ equipos por categoría, no salas.
   4 h).
 - Los heartbeats que no tienen nada que reportar ni tarjetas se descartan sin
   dejar sesión ni historial; los que proponen algo responden con un mensaje
-  breve y, como mucho, tarjetas de opciones.
+  breve y, como mucho, tarjetas de opciones. Sus tarjetas se entregan aunque el
+  run no deje texto (con una línea breve del Bot si su política lo permite) y
+  esperan fuera del horario de silencio (`quietHours`).
 
 ## Automatizaciones
 
@@ -430,6 +432,76 @@ transcript y aparecen en el chat y en la app móvil. `cards.list` devuelve el
 catálogo actual (más reciente primero, con `answered` en `choices` y `started`
 en `habit`); `cards.dismiss` marca la tarjeta como retirada y el chat deja de
 mostrarla sin borrar la fila histórica.
+
+## Progreso en vivo, actividad y proactividad
+
+Cada Bot tiene una política de mensajes (`Mono.proactivity`, `notes_per_turn`
+y `quiet_hours`), editable en **Settings → Messages** del Bot y por
+`monos.create`/`monos.update` (`proactivity`, `notesPerTurn`, `quietHours`) o
+en sus plantillas portables:
+
+- `proactivity`: `off` (solo respuestas y tarjetas), `milestones` (por
+  defecto; notas solo en hitos de turnos largos y mensajes de eventos o
+  fallos) o `narrated` (nota en cada paso relevante y mensajes también cuando
+  una automatización acierta).
+- `notesPerTurn`: tope de notas por turno (1–5, por defecto 3).
+- `quietHours`: `{from, to}` en `HH:MM` local (puede cruzar medianoche, inicio
+  incluido y fin excluido; `null` para desactivar). En horario de silencio no
+  salen notas de turnos iniciados por la app, mensajes de eventos ni
+  heartbeats; los hábitos y automatizaciones siguen ejecutándose, y el Bot
+  sigue respondiendo lo que le pediste y sus notas en esos turnos.
+
+Las instrucciones del Bot incluyen `## Progress and follow-ups` generadas
+desde esa política: qué hitos narrar, cómo usar `chat.note` y cuándo ofrecer
+seguimientos con `chat.card` tipo `choices` (hasta 3 respuestas cortas como
+«¿Abro el PR?»; solo se mantiene pendiente una tarjeta de elecciones a la vez
+por turno).
+
+`chat.note {text, kind?: "progress"}` (tool de app, MCP y CLI) encola una nota
+de 1–200 caracteres (espacios colapsados, secretos redactados) en el turno en
+curso del Bot. El runtime del turno —único escritor de sus filas— la guarda
+como fila `mono-card` tipo `progress` (`id: note-…`, `at`) antes del siguiente
+lote de eventos, o al cerrar el turno si aún estaba en cola, así que persiste
+y se recarga con el chat. No es una respuesta final y `cards.list` no la
+lista. La respuesta es `{"posted":true,"note":id,"remaining":n}` o un rechazo
+informativo `{"posted":false,"reason":…}` cuando la proactividad está apagada,
+el turno ya alcanzó su tope, corre en horario de silencio sin que el usuario lo
+pidiera o es un run programado; fuera de un turno en curso (o si el turno ya
+cerró o se está deteniendo) devuelve error.
+
+En el chat las notas de un grupo de turno se muestran como burbujas discretas
+(`mono-progress-note-{turn}-{k}`): mientras el turno trabaja aparecen una a
+una; al terminar, si hay dos o más se pliegan en un botón «N updates»
+(`mono-progress-toggle-{turn}`, accesible por clic, Enter y Espacio) que las
+despliega; una sola nota queda como burbuja. Su aparición anima solo con
+motion activo (respetan reduced motion). En móvil se presentan como `notice`.
+Una nota al final no oculta las acciones de la respuesta del turno.
+
+La **tarjeta de actividad en vivo** (`mono-live-step-{turn}`) sigue el paso
+actual del turno del Bot a partir de los mismos eventos de tools del runtime
+(«Leyendo…», «Ejecutando…» más ruta o comando si aplica), con los pasos y el
+tiempo transcurrido, y se expande a la tarjeta de actividad completa al hacer
+clic o pulsar Enter/Space (`mono-activity-header-{turn}`); comparte clave con
+el panel para cambiar en el sitio y desaparece al asentarse el turno. Con
+reduced motion no muestra spinner ni shimmer (`mono-live-step-static`).
+
+Los avisos proactivos llegan también como mensaje del Bot junto a su tarjeta:
+
+- Webhooks entrantes: mensaje breve antes de la tarjeta cuando la política lo
+  permite y fuera de quiet hours, sin notificación independiente.
+- Eventos de app/automatizaciones (`app_event`): mensaje que presenta la
+  tarjeta nueva, con notificación; un cambio de estado de la misma tarjeta o
+  una ráfaga del mismo origen no repite mensaje (cooldown de 10 min por Bot y
+  origen).
+- Runs de automatización: las tarjetas de un fallo avisan siempre que el Bot
+  pueda hablar; las de éxito solo en `narrated`; al llegar la tarjeta nueva se
+  retira la anterior del mismo id (`dismissed`).
+- Heartbeats y hábitos: sus tarjetas se entregan aunque el run no deje texto
+  (en ese caso con una línea breve si la política y las quiet hours lo
+  permiten) y un heartbeat no se reclama dentro del horario de silencio.
+
+Con `quiet hours` activo los mensajes de aviso se guardan sin notificación; en
+`off` solo llegan las tarjetas.
 
 ## Revisiones de memoria, historial y revert
 

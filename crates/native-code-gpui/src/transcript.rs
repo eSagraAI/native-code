@@ -23,6 +23,7 @@ mod outline;
 mod perf_probes;
 mod perf_scroll;
 pub(crate) mod phases;
+mod progress;
 mod provider_switch;
 mod remote_plans;
 pub(crate) mod selection;
@@ -224,6 +225,14 @@ enum Body {
     Actions {
         turn: usize,
         complete: bool,
+    },
+    /// A Bot turn group's progress notes, in one row.
+    Progress {
+        turn: usize,
+    },
+    /// The running step of a live Bot turn, until its panel is opened.
+    LiveStep {
+        turn: usize,
     },
     /// A Bot turn's expanded inline activity panel.
     Activity {
@@ -470,7 +479,7 @@ pub(crate) fn mono_spoke(source: &[Row], from: usize, to: usize) -> bool {
     for (at, row) in source[from.min(to)..to].iter().enumerate() {
         if row.is_prompt() {
             working = false;
-        } else if row.first && row.role != "reasoning" {
+        } else if row.first && row.role != "reasoning" && !progress::is_note(row) {
             if !working && row.role == "assistant" {
                 // One message spans its first row and the continuations after it.
                 let at = from.min(to) + at;
@@ -834,6 +843,10 @@ pub(crate) struct TranscriptView {
     show_activity: bool,
     /// Bot turns whose inline activity panel is expanded.
     activity_open: HashSet<usize>,
+    /// Settled turn groups whose progress notes are unfolded.
+    progress_open: HashSet<usize>,
+    /// The turn group showing a live step card instead of the header ticker.
+    live_card: Option<usize>,
     /// Each open panel's child transcript, keyed by the turn row index.
     activity_panels: HashMap<usize, Entity<TranscriptView>>,
     side_question: bool,
@@ -1399,7 +1412,7 @@ impl TranscriptView {
         }
         let typing = (latest..self.source.len())
             .rev()
-            .find(|&at| self.source[at].first)
+            .find(|&at| self.source[at].first && !progress::is_note(&self.source[at]))
             .is_some_and(|message| {
                 self.source[message].role == "assistant"
                     && self.source[message..]
@@ -1534,37 +1547,39 @@ impl TranscriptView {
                 )
             });
         if let Some(label) = label {
-            row = row.child(dot()).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .flex_1()
-                    .child(crate::primitives::working_dots(
-                        ("mono-working-dots", turn),
-                        rgb(color).into(),
-                        4.,
-                        2.5,
-                    ))
-                    .child(
-                        div()
-                            .id(("mono-turn-ticker", turn))
-                            .debug_selector(|| "mono-turn-ticker".into())
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_color(content(0.52))
-                            .child(if cx.reduce_motion() {
-                                div().child(label).into_any_element()
-                            } else {
-                                crate::activity::shimmer(
-                                    label,
-                                    self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
-                                )
-                            }),
-                    ),
-            );
+            row = row.when(self.live_card != Some(turn), |row| {
+                row.child(dot()).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .flex_1()
+                        .child(crate::primitives::working_dots(
+                            ("mono-working-dots", turn),
+                            rgb(color).into(),
+                            4.,
+                            2.5,
+                        ))
+                        .child(
+                            div()
+                                .id(("mono-turn-ticker", turn))
+                                .debug_selector(|| "mono-turn-ticker".into())
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_color(content(0.52))
+                                .child(if cx.reduce_motion() {
+                                    div().child(label).into_any_element()
+                                } else {
+                                    crate::activity::shimmer(
+                                        label,
+                                        self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
+                                    )
+                                }),
+                        ),
+                )
+            });
         } else if let Some(duration) = duration {
             row = row.child(dot()).child(
                 div()
@@ -2139,6 +2154,53 @@ impl TranscriptView {
                     .unwrap_or(self.source.len()),
             ) == self.mono_group_start(turn)
     }
+    /// While a Bot works, its current step closes the running turn: as a card,
+    /// or as the panel once opened. Added apart from the actions row so that a
+    /// trailing note or card never hides it.
+    fn push_live_step(&mut self) {
+        if !self.mono || self.document || !self.show_activity || !self.streaming {
+            return;
+        }
+        let Some(run) = self.active_turn() else {
+            return;
+        };
+        let turn = self.mono_group_start(run);
+        // There is no current step until this run has used a tool; before that
+        // the header's ticker says it is thinking.
+        if !self.source[run.min(self.source.len())..]
+            .iter()
+            .any(|row| row.role == "tool")
+            || self
+                .rows
+                .iter()
+                .any(|row| matches!(row.body, Body::Activity { turn: shown } if shown == turn))
+        {
+            return;
+        }
+        let Some(message) = self
+            .messages
+            .iter()
+            .rposition(|message| message.turn == turn && message.role != "user")
+        else {
+            return;
+        };
+        let body = if self.activity_open.contains(&turn) {
+            Body::Activity { turn }
+        } else {
+            Body::LiveStep { turn }
+        };
+        self.rows.push(UiRow {
+            // Shares the panel's key, so opening it swaps in place.
+            key: (turn, usize::MAX),
+            body,
+            message,
+            first: false,
+            last: false,
+            work: false,
+            work_tail: false,
+            thought_phase: None,
+        });
+    }
     /// The first row of the prompt block that opens `turn`.
     fn prompt_start(&self, turn: usize) -> usize {
         prompt_start(&self.source, turn)
@@ -2166,7 +2228,7 @@ impl TranscriptView {
         if !internal
             && self.source[turn..start]
                 .iter()
-                .all(|r| !r.first || r.role == "reasoning")
+                .all(|r| !r.first || r.role == "reasoning" || progress::is_note(r))
         {
             return !complete;
         }
@@ -2601,6 +2663,11 @@ impl TranscriptView {
                 38.
             };
             if self.mono {
+                let height = if self.live_card == Some(turn) {
+                    4.
+                } else {
+                    height
+                };
                 return div().h(px(height)).into_any_element();
             }
             let latest = self
@@ -3024,6 +3091,8 @@ impl TranscriptView {
             inline_activity: false,
             show_activity: true,
             activity_open: HashSet::new(),
+            progress_open: HashSet::new(),
+            live_card: None,
             activity_panels: HashMap::new(),
             side_question: false,
             file_link_base: None,
@@ -3640,6 +3709,9 @@ impl TranscriptView {
             let now = Instant::now();
             for ix in start.max(known)..self.source.len() {
                 let row = &self.source[ix];
+                if row.first && progress::is_note(row) {
+                    self.entrances.insert(ix, now);
+                }
                 if !row.first || !matches!(row.role.as_str(), "user" | "assistant") {
                     continue;
                 }
@@ -3706,6 +3778,10 @@ impl TranscriptView {
         {
             self.rebuild_passes += 1;
         }
+        // A live step card outside the rebuilt suffix would outlive its turn.
+        let start = self
+            .live_card
+            .map_or(start, |turn| start.min(self.prompt_start(turn)));
         self.phase_layouts.clear();
         let now = Instant::now();
         let following = self.list.is_following_tail();
@@ -3988,7 +4064,10 @@ impl TranscriptView {
                     || self.source[..at]
                         .iter()
                         .rev()
-                        .find(|row| row.role != native_code_core::transcript::attachments::ROLE)
+                        .find(|row| {
+                            row.role != native_code_core::transcript::attachments::ROLE
+                                && !progress::is_note(row)
+                        })
                         .is_some_and(Row::is_prompt)
                     // A run on a later day, such as a habit report, signs
                     // again under its own day.
@@ -4187,6 +4266,25 @@ impl TranscriptView {
                             thought_phase: None,
                         });
                     }
+                }
+            } else if self.mono && progress::is_note(&self.source[at]) {
+                // The group's notes share the row of its first one.
+                let group = self.mono_group_start(turn);
+                if self
+                    .progress_notes(group)
+                    .first()
+                    .is_some_and(|(first, _)| *first == at)
+                {
+                    self.rows.push(UiRow {
+                        key: (0, 0),
+                        body: Body::Progress { turn: group },
+                        message,
+                        first: false,
+                        last: false,
+                        work: false,
+                        work_tail: false,
+                        thought_phase: None,
+                    });
                 }
             } else if matches!(role.as_str(), "mono-card" | "mono-note") {
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
@@ -4529,12 +4627,15 @@ impl TranscriptView {
                     });
                 }
             }
+            // Progress notes trail their turn without ending it.
+            let ends_turn = end == turn_end
+                || (self.mono && self.source[end..turn_end].iter().all(progress::is_note));
             if !self.document
                 && !is_prompt
                 && self.source[at].role != "mono-card"
                 && self.source[at].role != native_code_core::transcript::attachments::ROLE
                 && !reaction
-                && end == turn_end
+                && ends_turn
                 && !(self.mono && self.mono_next_run_continues(turn, turn_end))
             {
                 let action_turn = if self.mono {
@@ -4543,7 +4644,11 @@ impl TranscriptView {
                     turn
                 };
                 self.rows.push(UiRow {
-                    key: (at, usize::MAX - 1),
+                    // Below any notes that trail the answer.
+                    key: (
+                        if end == turn_end { at } else { turn_end - 1 },
+                        usize::MAX - 1,
+                    ),
                     body: Body::Actions {
                         turn: action_turn,
                         complete: !self.streaming || end < self.source.len(),
@@ -4573,6 +4678,7 @@ impl TranscriptView {
             }
             at = end;
         }
+        self.push_live_step();
         self.prepared_parsers.clear();
         if self.mono && !self.rows.iter().any(|r| matches!(r.body, Body::Pending(_))) {
             self.push_pending(self.source.len());
@@ -4593,7 +4699,7 @@ impl TranscriptView {
             self.rows[display_start..].sort_by_key(|row| {
                 let message = messages.get(row.message);
                 let pending = matches!(row.body, Body::Pending(_));
-                let activity = matches!(row.body, Body::Activity { .. });
+                let activity = matches!(row.body, Body::Activity { .. } | Body::LiveStep { .. });
                 let group = message
                     .map(|m| m.turn)
                     .or_else(|| pending.then_some(pending_group).flatten())
@@ -4692,6 +4798,10 @@ impl TranscriptView {
                     _ => None,
                 })
                 .collect();
+            self.live_card = self.rows.iter().rev().find_map(|row| match row.body {
+                Body::LiveStep { turn } => Some(turn),
+                _ => None,
+            });
             self.activity_panels.retain(|turn, _| {
                 self.activity_open.contains(turn) || visible_panels.contains(turn)
             });
@@ -4961,6 +5071,7 @@ impl TranscriptView {
                     | Body::Pending(_)
                     | Body::Launch(_)
                     | Body::SavedDraft
+                    | Body::LiveStep { .. }
             ) {
                 return false;
             }
@@ -5664,6 +5775,8 @@ impl TranscriptView {
                 self.response_actions(turn, complete, before_user, cx)
             }
             Body::Activity { turn } => self.activity_panel_row(turn, message_start, cx),
+            Body::Progress { turn } => self.progress_row(turn, cx),
+            Body::LiveStep { turn } => self.live_step_row(turn, cx),
             Body::WorkLine { turn, .. } if self.mono => self.mono_turn_header(turn, cx),
             Body::WorkLine { turn, expandable } => {
                 let live = self.streaming

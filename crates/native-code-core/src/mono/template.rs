@@ -9,10 +9,12 @@
 //! launch history or API keys — those fields do not exist in the schema and
 //! unknown JSON fields are rejected.
 
+use super::proactivity::{DEFAULT_NOTES_PER_TURN, MAX_NOTES_PER_TURN};
 use super::{
     files, habits, memory, new_id, Mono, Roster, Subsessions, COLORS_MONO,
     DEFAULT_MAX_ACTIVE_SESSIONS, DEFAULT_SOUL, MAX_ACTIVE_SESSIONS, MAX_ROLE_CHARS,
 };
+use super::{Proactivity, QuietHours};
 use crate::agent::FallbackTarget;
 use crate::capabilities::CapabilityOverrides;
 use crate::project_appearance::resolve_mascot_id;
@@ -98,6 +100,13 @@ pub struct TemplateBot {
 #[serde(deny_unknown_fields, default, rename_all = "camelCase")]
 pub struct TemplateSettings {
     pub heartbeat_minutes: u32,
+    /// Omitted at their defaults, so older apps still read such templates.
+    #[serde(skip_serializing_if = "is_default_proactivity")]
+    pub proactivity: Proactivity,
+    #[serde(skip_serializing_if = "is_default_notes")]
+    pub notes_per_turn: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
     pub max_active_sessions: u32,
     pub show_started_sessions_in_sidebar: bool,
     pub use_sidebar_folders: bool,
@@ -113,6 +122,9 @@ impl Default for TemplateSettings {
     fn default() -> Self {
         Self {
             heartbeat_minutes: crate::mono::heartbeat::DEFAULT_MINUTES,
+            proactivity: Proactivity::default(),
+            notes_per_turn: DEFAULT_NOTES_PER_TURN,
+            quiet_hours: None,
             max_active_sessions: default_max_active_sessions(),
             show_started_sessions_in_sidebar: false,
             use_sidebar_folders: false,
@@ -121,6 +133,14 @@ impl Default for TemplateSettings {
             capabilities: CapabilityOverrides::default(),
         }
     }
+}
+
+fn is_default_proactivity(level: &Proactivity) -> bool {
+    *level == Proactivity::default()
+}
+
+fn is_default_notes(notes: &u32) -> bool {
+    *notes == DEFAULT_NOTES_PER_TURN
 }
 
 /// A skill reference or an embedded portable definition for one Bot.
@@ -491,6 +511,21 @@ impl TemplateBot {
                 "bots[{index}].settings.heartbeatMinutes must be 0 (off) or 5–1440"
             )));
         }
+        if !(1..=MAX_NOTES_PER_TURN).contains(&self.settings.notes_per_turn) {
+            return Err(invalid(format!(
+                "bots[{index}].settings.notesPerTurn must be 1–{MAX_NOTES_PER_TURN}"
+            )));
+        }
+        if self
+            .settings
+            .quiet_hours
+            .as_ref()
+            .is_some_and(|window| !window.is_valid())
+        {
+            return Err(invalid(format!(
+                "bots[{index}].settings.quietHours must be two different HH:MM times"
+            )));
+        }
         if !(1..=MAX_ACTIVE_SESSIONS).contains(&self.settings.max_active_sessions) {
             return Err(invalid(format!(
                 "bots[{index}].settings.maxActiveSessions must be 1–{MAX_ACTIVE_SESSIONS}"
@@ -791,6 +826,9 @@ fn template_from_mono(
         color: mono.color,
         settings: TemplateSettings {
             heartbeat_minutes: mono.heartbeat_minutes,
+            proactivity: mono.proactivity,
+            notes_per_turn: mono.notes_per_turn,
+            quiet_hours: mono.quiet_hours.clone(),
             max_active_sessions: mono.max_active_sessions,
             show_started_sessions_in_sidebar: mono.show_started_sessions_in_sidebar,
             use_sidebar_folders: mono.use_sidebar_folders,
@@ -1307,6 +1345,9 @@ pub fn apply_import(
         mono.mascot = mascot;
         mono.color = bot.color.min(0xffffff);
         mono.heartbeat_minutes = bot.settings.heartbeat_minutes;
+        mono.proactivity = bot.settings.proactivity;
+        mono.notes_per_turn = bot.settings.notes_per_turn;
+        mono.quiet_hours = bot.settings.quiet_hours.clone();
         mono.max_active_sessions = bot.settings.max_active_sessions;
         mono.show_started_sessions_in_sidebar = bot.settings.show_started_sessions_in_sidebar;
         mono.use_sidebar_folders = bot.settings.use_sidebar_folders;

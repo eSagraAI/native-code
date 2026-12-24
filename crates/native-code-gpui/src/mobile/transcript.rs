@@ -274,6 +274,11 @@ fn mono_card(rows: &[Row], at: usize, end: usize) -> Option<Value> {
             Some(Value::Object(item))
         }
         "document" => document_item(&value, &format!("r{at}")),
+        "progress" => Some(json!({
+            "type": "notice",
+            "id": format!("r{at}"),
+            "text": value["text"].as_str()?,
+        })),
         _ => None,
     }
 }

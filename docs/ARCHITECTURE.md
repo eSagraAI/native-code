@@ -211,6 +211,24 @@
   menú de la tarjeta. El chat vacío ofrece chips de sugerencias generados por
   sus proyectos o su workspace (`greeting_suggestions`) que rellenan y enfocan
   el composer.
+- **Progreso, actividad en vivo y proactividad de Bots**
+  (`crates/native-code-core/src/mono/proactivity.rs`,
+  `crates/native-code-gpui/src/monos/proactive.rs`,
+  `runtime.rs`, `transcript/progress.rs`,
+  `transcript/activity_panel.rs`, `monos/panels.rs`): `Mono.proactivity`
+  (`off`/`milestones`/`narrated`), `notes_per_turn` (1–5) y `quiet_hours`
+  (`{from,to}` local, opcional) se persisten en el roster y en las plantillas
+  portables y se editan en **Settings → Messages** del Bot. `chat.note`
+  (app/MCP/CLI) valida la nota y la encola en el `NoteInbox` del turno, que el
+  runtime escribe en el transcript (también las tardías al cerrar) como filas
+  `mono-card` tipo `progress`. `TranscriptView` agrupa las notas del turno en
+  `Body::Progress` (burbujas discretas plegables «N updates», con
+  reduced-motion) y añade `Body::LiveStep`, una tarjeta viva del paso actual
+  que se expande al panel de actividad. `Monos::post_note` aplica la política
+  (apagado, tope, quiet hours en turnos no pedidos, runs programados);
+  `monos/proactive.rs` añade mensajes breves con cooldown junto a las tarjetas
+  de webhooks, eventos de app y runs de automatización (`mono-announce:` en
+  `pending_reports`), y la app móvil presenta las notas como `notice`.
 - **Delegación visible entre Bots** (`monos/delegation.rs`,
   `mono/delegation.rs`, `monos/cards.rs`): `monos.send {id|name, text,
   threadId?}` encola en el outbox del destino un mensaje interno con

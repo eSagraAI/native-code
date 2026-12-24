@@ -1,6 +1,7 @@
 use super::floating::Floating;
 use super::*;
 use gpui::{TestAppContext, WindowHandle};
+use native_code_core::mono::Proactivity;
 use native_code_core::store::Store;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, mpsc};
@@ -7136,4 +7137,253 @@ fn a_bots_chat_and_notices_go_by_its_current_name_not_the_stored_title(cx: &mut 
         assert!(std::fs::read(avatar).unwrap().starts_with(b"\x89PNG"));
         assert_eq!(m.notification_avatar(9_002, &renderer), None);
     });
+}
+
+fn set_bot(s: &Setup, cx: &mut TestAppContext, change: impl FnOnce(&mut Mono)) {
+    s.manager.update(cx, |m, _| {
+        change(m.roster.get_mut(&s.id).unwrap());
+    });
+}
+
+/// A quiet window from an hour before now to an hour after it.
+fn quiet_now() -> native_code_core::mono::QuietHours {
+    let now = chrono::Local::now();
+    let at = |hours: i64| {
+        (now + chrono::Duration::hours(hours))
+            .format("%H:%M")
+            .to_string()
+    };
+    native_code_core::mono::QuietHours::new(&at(-1), &at(1)).unwrap()
+}
+
+/// The Bot chat's rows, as `(role, text)`.
+fn bot_rows(s: &Setup, cx: &mut TestAppContext) -> Vec<(String, String)> {
+    s.manager.read_with(cx, |m, cx| {
+        m.chats[&s.id]
+            .read(cx)
+            .mono_rows(cx)
+            .iter()
+            .map(|row| (row.role.clone(), row.text.clone()))
+            .collect()
+    })
+}
+
+fn said(rows: &[(String, String)], needle: &str) -> Vec<usize> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, (role, text))| role == "assistant" && text.contains(needle))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+#[gpui::test]
+fn progress_notes_follow_the_bots_policy(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let mut request = 0;
+    let mut note = |cx: &mut TestAppContext, text: &str| {
+        request += 1;
+        call(
+            &s,
+            &format!("note-{request}"),
+            "chat.note",
+            json!({"text": text}),
+            cx,
+        )
+        .try_recv()
+        .unwrap()
+    };
+    let idle = note(cx, "Reviewing the diff").unwrap_err();
+    assert!(idle.contains("turn"), "{idle}");
+
+    let turn = |cx: &mut TestAppContext, unprompted: bool| {
+        s.manager.update(cx, |m, cx| {
+            m.chats[&s.id].update(cx, |chat, _| chat.mono_fake_turn(unprompted))
+        })
+    };
+    let inbox = turn(cx, false);
+    for remaining in [2, 1, 0] {
+        let posted = note(cx, "Reviewing the diff").unwrap();
+        assert_eq!(posted["posted"], true);
+        assert_eq!(posted["remaining"], remaining);
+    }
+    let over = note(cx, "One too many").unwrap();
+    assert_eq!(over["posted"], false);
+    let queued = inbox.drain();
+    assert_eq!(queued.len(), 3);
+    assert_eq!(queued[0]["type"], "progress");
+    assert_eq!(queued[0]["text"], "Reviewing the diff");
+
+    set_bot(&s, cx, |mono| mono.proactivity = Proactivity::Off);
+    let inbox = turn(cx, false);
+    assert_eq!(note(cx, "Silenced").unwrap()["posted"], false);
+    assert!(inbox.is_empty());
+
+    // Quiet hours hold back only what nobody asked for.
+    set_bot(&s, cx, |mono| {
+        mono.proactivity = Proactivity::Milestones;
+        mono.quiet_hours = Some(quiet_now());
+    });
+    let inbox = turn(cx, true);
+    assert_eq!(note(cx, "Overnight work").unwrap()["posted"], false);
+    assert!(inbox.is_empty());
+    let inbox = turn(cx, false);
+    assert_eq!(note(cx, "You asked for this").unwrap()["posted"], true);
+    inbox.close();
+    let closed = note(cx, "Too late").unwrap_err();
+    assert!(closed.contains("turn"), "{closed}");
+}
+
+#[gpui::test]
+fn event_cards_arrive_with_a_message_when_the_bot_may_speak(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let event = |id: &str, automation: &str| {
+        json!({
+            "id": id,
+            "type": "app_event",
+            "automationId": automation,
+            "automationName": "Watch commits",
+            "trigger": "GITHUB_COMMIT_EVENT",
+            "untrusted": true,
+        })
+    };
+    let deliver = |cx: &mut TestAppContext, card: Value| {
+        cx.update(|cx| {
+            s.manager
+                .update(cx, |m, cx| m.deliver_app_event_card(&s.id, card, cx))
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    deliver(cx, event("app-event-1", "auto-1"));
+    let rows = bot_rows(&s, cx);
+    let message = said(&rows, "Watch commits");
+    assert_eq!(message.len(), 1, "{rows:?}");
+    let card = rows
+        .iter()
+        .position(|(role, text)| role == "mono-card" && text.contains("app-event-1"))
+        .unwrap();
+    assert!(message[0] < card, "the message introduces its card");
+
+    // A status update of the same card, and a burst from the same source,
+    // add no more messages.
+    deliver(cx, event("app-event-1", "auto-1"));
+    deliver(cx, event("app-event-2", "auto-1"));
+    assert_eq!(said(&bot_rows(&s, cx), "Watch commits").len(), 1);
+    assert!(automation_card(&s, cx, "app-event-2").is_some());
+
+    set_bot(&s, cx, |mono| mono.proactivity = Proactivity::Off);
+    deliver(cx, event("app-event-3", "auto-3"));
+    assert!(automation_card(&s, cx, "app-event-3").is_some());
+    set_bot(&s, cx, |mono| {
+        mono.proactivity = Proactivity::Milestones;
+        mono.quiet_hours = Some(quiet_now());
+    });
+    deliver(cx, event("app-event-4", "auto-4"));
+    assert!(automation_card(&s, cx, "app-event-4").is_some());
+    assert_eq!(said(&bot_rows(&s, cx), "Watch commits").len(), 1);
+}
+
+#[gpui::test]
+fn automation_runs_speak_up_on_failure_and_on_success_only_when_narrating(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let run = |cx: &mut TestAppContext, id: &str, status: &str| {
+        let card = json!({
+            "id": format!("automation-{id}"),
+            "type": "automation",
+            "automationId": id,
+            "title": format!("Nightly {id}"),
+            "lastRunStatus": status,
+        });
+        cx.update(|cx| {
+            s.manager
+                .update(cx, |m, cx| m.automation_run_finished(&s.id, card, cx))
+        });
+        cx.run_until_parked();
+    };
+    run(cx, "build", "succeeded");
+    assert!(said(&bot_rows(&s, cx), "Nightly build").is_empty());
+
+    run(cx, "tests", "failed");
+    let rows = bot_rows(&s, cx);
+    assert_eq!(said(&rows, "Nightly tests").len(), 1, "{rows:?}");
+    assert!(automation_card(&s, cx, "automation-tests").is_some());
+
+    set_bot(&s, cx, |mono| mono.proactivity = Proactivity::Narrated);
+    run(cx, "build", "succeeded");
+    assert_eq!(said(&bot_rows(&s, cx), "Nightly build").len(), 1);
+
+    set_bot(&s, cx, |mono| mono.proactivity = Proactivity::Off);
+    run(cx, "deploy", "failed");
+    assert!(said(&bot_rows(&s, cx), "Nightly deploy").is_empty());
+}
+
+#[gpui::test]
+fn only_one_offer_of_replies_waits_at_a_time(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, _| {
+            chat.mono_fake_turn(false);
+        });
+    });
+    for (request, option) in [("offer-1", "Open a PR?"), ("offer-2", "Continue with Y?")] {
+        call(
+            &s,
+            request,
+            "chat.card",
+            json!({"type": "choices", "options": [option]}),
+            cx,
+        )
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    }
+    s.manager.read_with(cx, |m, _| {
+        let held: Vec<_> = m
+            .roster
+            .get(&s.id)
+            .unwrap()
+            .pending_reports
+            .iter()
+            .filter(|report| report.contains("\"choices\""))
+            .collect();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert!(held[0].contains("Continue with Y?"));
+    });
+}
+
+#[gpui::test]
+fn a_check_in_that_only_leaves_a_card_still_delivers_it(cx: &mut TestAppContext) {
+    for level in [Proactivity::Off, Proactivity::Milestones] {
+        let s = setup(cx);
+        set_bot(&s, cx, |mono| mono.proactivity = level);
+        s.manager.update(cx, |m, cx| {
+            m.chats[&s.id].update(cx, |chat, _| {
+                // Stop before a provider starts.
+                chat.settings.usage_limit = Some(Default::default());
+            });
+            m.start_heartbeat(&s.id, "Check for follow-ups".into(), cx);
+        });
+        cx.run_until_parked();
+        s.manager.update(cx, |m, cx| {
+            let session = m.active_run.expect("heartbeat session was created");
+            m.hold_card(
+                session,
+                &s.id,
+                json!({"id": "beat-card", "type": "choices", "options": ["Review it?"]}),
+            );
+            let run = m.running.get_mut(&session).unwrap();
+            run.mailbox.clear();
+            run.failure = None;
+            run.view.update(cx, |view, _| view.mono_fake_success());
+            m.habit_changed(session, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            automation_card(&s, cx, "beat-card").is_some(),
+            "{level:?}: {:?}",
+            bot_rows(&s, cx)
+        );
+        let line = said(&bot_rows(&s, cx), "I checked in").len();
+        assert_eq!(line, usize::from(level != Proactivity::Off), "{level:?}");
+    }
 }

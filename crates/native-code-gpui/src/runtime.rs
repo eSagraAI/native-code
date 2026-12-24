@@ -20,6 +20,8 @@ mod follow_up_tests;
 mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
+#[cfg(test)]
+mod note_tests;
 mod persistence;
 pub(crate) mod remote;
 mod visual_discovery;
@@ -78,6 +80,12 @@ pub(crate) struct Update {
     pub(crate) handoff: Option<Option<native_code_core::agent::Handoff>>,
     pub(crate) status: String,
     pub(crate) finished: bool,
+}
+/// A progress note is one card row, like the other cards a Bot posts.
+fn append_note(transcript: &mut Transcript, note: &serde_json::Value) -> usize {
+    let at = transcript.begin("mono-card");
+    transcript.rows[at].text = note.to_string();
+    at
 }
 fn publish(
     tx: &async_channel::Sender<Update>,
@@ -217,6 +225,8 @@ fn run_turn_using(
         .and_then(|s| s.context_usage(summary.id).ok().flatten())
         .unwrap_or_default();
     let mut usage_limit = None;
+    // Progress notes the app queues for this turn; only this thread writes rows.
+    let notes = settings.notes.clone();
     let result = (|| {
         if let Some(reason) = locked(&store)?.edit_recovery_reason(summary.id)? {
             return Err(reason);
@@ -1037,7 +1047,10 @@ fn run_turn_using(
                             .as_ref()
                             .map(|bridge| bridge.drain())
                             .unwrap_or_default();
-                        if events.is_empty() && publications.is_empty() {
+                        if events.is_empty()
+                            && publications.is_empty()
+                            && notes.as_ref().is_none_or(|notes| notes.is_empty())
+                        {
                             return Ok(());
                         }
                         let mut start = transcript.rows.len();
@@ -1060,6 +1073,14 @@ fn run_turn_using(
                         let mut boundary = false;
                         let mut commands = None;
                         let mut provider_turn_id = None;
+                        // Ahead of this batch, so a note never splits the reply
+                        // that follows the call which posted it.
+                        for note in notes.iter().flat_map(|notes| notes.drain()) {
+                            let at = append_note(&mut transcript, &note);
+                            start = start.min(at);
+                            pending.changed(at);
+                            boundary = true;
+                        }
                         for event in events {
                             match event {
                                 Event::Commands(discovered) => commands = Some(discovered),
@@ -1600,6 +1621,17 @@ fn run_turn_using(
             Some(ready)
         }
     });
+    // Notes still queued when the provider finished belong to this turn; later
+    // ones are refused. A stopped turn drops them with the rest of its output.
+    let late_notes = notes.map(|notes| notes.close()).unwrap_or_default();
+    let mut first_late_note = None;
+    if history_loaded && !cancelled {
+        for note in late_notes {
+            let at = append_note(&mut transcript, &note);
+            pending.changed(at);
+            first_late_note.get_or_insert(at);
+        }
+    }
     let handoff_save = if let Some(ready) = &handoff {
         locked(&store).and_then(|store| {
             let mut persisted = store.agent_settings(summary.id)?.unwrap_or_default();
@@ -1616,7 +1648,7 @@ fn run_turn_using(
     let mut final_start = if result.is_err() {
         turn_start
     } else {
-        transcript.rows.len()
+        first_late_note.unwrap_or(transcript.rows.len())
     };
     for (ix, row) in transcript.rows.iter_mut().enumerate().skip(turn_start) {
         if row.role != "tool" {

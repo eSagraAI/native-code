@@ -1540,6 +1540,10 @@ impl Conversation {
             .try_global::<crate::settings::Preferences>()
             .is_some_and(|p| !p.claude_hooks);
         settings.model = self.model.clone();
+        // A Bot's turn takes progress notes while it runs.
+        self.mono_ui.notes = (settings.mono.is_some() && !self.is_remote())
+            .then(native_code_core::mono::proactivity::NoteInbox::default);
+        settings.notes = self.mono_ui.notes.clone();
         settings.environment.extend(self.app_environment.clone());
         if settings.remote_action.as_ref().is_none_or(|action| {
             (action["type"] == "send"

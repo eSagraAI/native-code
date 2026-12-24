@@ -729,10 +729,34 @@ impl Shell {
                 previous.await;
             }
             let work = cx.background_executor().spawn(async move {
-                service_lock(&service)?.update_run(&run_id, &status, session, error, now())
+                let mut service = service_lock(&service)?;
+                let run = service.update_run(&run_id, &status, session, error, now())?;
+                // A Bot's automation that settled may be worth telling in its chat.
+                let settled = matches!(run.status.as_str(), "succeeded" | "failed");
+                let owned = match settled {
+                    true => service.get(&run.automation_id)?.and_then(|automation| {
+                        let mono = automation.mono_id.clone()?;
+                        let mut card = native_code_core::mono::automations::card_view(&automation);
+                        card["lastRunStatus"] = run.status.clone().into();
+                        Some((mono, card))
+                    }),
+                    false => None,
+                };
+                Ok::<_, String>(owned)
             });
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
+                if let Ok(Some((mono_id, card))) = &result
+                    && let Some(monos) = &this.monos
+                {
+                    let (monos, mono_id, card) = (monos.clone(), mono_id.clone(), card.clone());
+                    // Deferred like the card refresh below: posting reads the Shell.
+                    cx.defer(move |cx| {
+                        monos.update(cx, |monos, cx| {
+                            monos.automation_run_finished(&mono_id, card, cx)
+                        });
+                    });
+                }
                 if let Err(error) = result {
                     this.error = Some(format!("Could not save automation result: {error}"));
                 }

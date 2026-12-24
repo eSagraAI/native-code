@@ -80,6 +80,60 @@ cambio de código).**
   `node scripts/gpui-fork/sync.mjs verify`: OK (upstream 0.3.9 + 5 parches
   reproducen `vendor/`).
 
+## Bots conversacionales y proactivos sin ruido (2026-12-24)
+
+Rama `nc/native-8224826784230731-1798133974282` sobre `dev` (`650d3a3`),
+worktree `NativeCode-worktrees/nc-native-8224826784230731-1798133974282`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama).**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de core (`-p native-code-core --profile native-dev --lib
+  <filtro> -- --test-threads=1`):
+  - `mono::proactivity::tests`: **5/5** (niveles de proactividad y fallback,
+    quiet hours que cruzan medianoche, tope de notas y rechazo tras cerrar el
+    turno, notas de una línea redactadas, nombres citados sin markup).
+  - `mono::api::tests`: **5/5**.
+  - `mono::cards`: **3/3**.
+  - `mono::template`: **7/7**.
+  - `external_bridge::tests`: **11/11**.
+- Tests dirigidos de GPUI (`-p native-code-gpui --bin native-code --profile
+  native-dev -- <filtro> -- --test-threads=1`):
+  - `runtime::note_tests::notes_queued_for_a_turn_are_saved_with_it_and_the_turn_then_refuses_more`:
+    **1/1** (una nota encolada se escribe y persiste en la sesión del turno y el
+    turno deja de aceptar notas al cerrarse).
+  - `monos::tests::progress_notes_follow_the_bots_policy`: **1/1** (tope,
+    proactividad `off`, quiet hours solo en turnos no pedidos, cierre).
+  - `monos::tests::event_cards_arrive_with_a_message_when_the_bot_may_speak`:
+    **1/1** (mensaje antes de la tarjeta, dedupe de estado y cooldown, `off` y
+    quiet hours sin mensaje).
+  - `monos::tests::automation_runs_speak_up_on_failure_and_on_success_only_when_narrating`:
+    **1/1**.
+  - `monos::tests::only_one_offer_of_replies_waits_at_a_time`: **1/1**.
+  - `monos::tests::a_check_in_that_only_leaves_a_card_still_delivers_it`:
+    **1/1** (tarjeta de heartbeat sin texto, con y sin línea del Bot).
+  - `transcript::follow_tests::bot_progress_notes_show_while_working_and_fold_once_settled`:
+    **1/1** (burbujas en vivo, plegado «N updates» al asentar, Enter/Espacio y
+    ambas variantes de reduced motion).
+  - `transcript::follow_tests::a_single_bot_note_stays_a_bubble_and_keeps_the_reply_actions`:
+    **1/1**.
+  - `transcript::follow_tests::the_live_step_card_follows_the_running_tool_and_opens_from_the_keyboard`:
+    **1/1** (paso actual actualizado por tools, apertura al panel y sin spinner
+    con reduced motion).
+- `node scripts/check-repo.mjs`: OK (6 comprobaciones).
+- `npm run check:fast`: OK (23 pruebas Node aprobadas, 2 omitidas de macOS).
+
+No se ejecutó la suite completa de Rust: la verificación de este cambio es la
+dirigida listada arriba, además de `cargo check`/`clippy` sobre todos los
+ targets.
+
 ## Memoria de Bots con revisiones/revert y notas por hilo (P2-5) (2026-12-23)
 
 Rama `nc/native-860668815117602-1798053179314` sobre `dev` (`ea17873`),

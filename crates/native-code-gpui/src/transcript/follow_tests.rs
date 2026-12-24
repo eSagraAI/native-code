@@ -1205,11 +1205,19 @@ fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext)
             .unwrap();
         render(window, cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        assert!(visual.debug_bounds("mono-turn-ticker").is_some());
+        // Once a tool runs, the live step card carries the status instead.
+        assert_eq!(
+            visual.debug_bounds("mono-turn-ticker").is_some(),
+            role != "tool"
+        );
+        assert_eq!(
+            visual.debug_bounds("mono-live-step-3").is_some(),
+            role == "tool"
+        );
         assert!(visual.debug_bounds("mono-signature-pill").is_some());
         assert!(visual.debug_bounds("mono-status").is_none());
     }
-    // The ticker stays beside the badge above the opening reply.
+    // The live step card closes the turn, under the opening reply.
     for (name, input, label) in [
         (
             "exec_command",
@@ -1242,12 +1250,13 @@ fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext)
             .unwrap();
         render(window, cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let ticker = visual.debug_bounds("mono-turn-ticker").unwrap();
+        let card = visual.debug_bounds("mono-live-step-3").unwrap();
         let opening = visual.debug_bounds("mono-prose-3-16").unwrap();
         assert!(
-            ticker.bottom() <= opening.top(),
-            "activity stays in the header above the reply"
+            card.top() >= opening.bottom(),
+            "the current step sits below the reply"
         );
+        assert!(visual.debug_bounds("mono-turn-ticker").is_none());
     }
     window
         .update(cx, |view, _, cx| {
@@ -2978,14 +2987,24 @@ fn mono_activity_opens_inline_updates_live_and_toggles_per_turn(cx: &mut TestApp
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    let ticker = visual
-        .debug_bounds("mono-turn-ticker")
-        .expect("live ticker");
-    visual.simulate_click(ticker.center(), Default::default());
+    let card = visual
+        .debug_bounds("mono-live-step-1")
+        .expect("live step card");
+    assert!(
+        visual.debug_bounds("mono-live-step-static").is_some()
+            && visual.debug_bounds("mono-live-step-spinner").is_none(),
+        "reduced motion keeps the card still"
+    );
+    assert!(visual.debug_bounds("mono-turn-ticker").is_none());
+    visual.simulate_click(card.center(), Default::default());
     visual.run_until_parked();
     assert!(
         visual.debug_bounds("mono-activity-panel-1").is_some(),
-        "clicking the ticker opens the inline panel in that turn"
+        "clicking the card opens the inline panel in that turn"
+    );
+    assert!(
+        visual.debug_bounds("mono-live-step-1").is_none(),
+        "the panel takes the card's place"
     );
     assert!(visual.debug_bounds("mono-activity-count-1").is_some());
     let body = visual.debug_bounds("mono-activity-body-1").unwrap();
@@ -3151,8 +3170,8 @@ fn bot_activity_setting_hides_inline_activity_but_keeps_the_ticker(cx: &mut Test
         })
         .unwrap();
     render(window, cx);
-    let ticker = visual.debug_bounds("mono-turn-ticker").unwrap();
-    visual.simulate_click(ticker.center(), Default::default());
+    let card = visual.debug_bounds("mono-live-step-1").unwrap();
+    visual.simulate_click(card.center(), Default::default());
     visual.run_until_parked();
     assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
 }
@@ -3484,4 +3503,204 @@ fn mono_user_bubble_uses_identity_color_and_regular_chats_keep_theme_accent(
         "a regular chat keeps the theme accent bubble"
     );
     assert_ne!(mono_fill, classic_fill);
+}
+
+fn progress_note(text: &str) -> Row {
+    row(
+        "mono-card",
+        &serde_json::json!({"id": format!("note-{text}"), "type": "progress", "text": text})
+            .to_string(),
+    )
+}
+
+/// Press and release, as a keyboard does; GPUI clicks on the release.
+fn press(visual: &mut gpui::VisualTestContext, key: &str) {
+    let keystroke = gpui::Keystroke::parse(key).unwrap();
+    visual.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    visual.simulate_event(gpui::KeyUpEvent { keystroke });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn bot_progress_notes_show_while_working_and_fold_once_settled(cx: &mut TestAppContext) {
+    for reduced in [false, true] {
+        cx.update(|cx| cx.set_reduce_motion(reduced));
+        let window = chat(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.smooth_reveal = false;
+                view.visible = true;
+                view.streaming(true, cx);
+                view.patch(
+                    0,
+                    vec![
+                        row("user", "Ship it"),
+                        connector_tool_row("mail", "GMAIL_FETCH_EMAILS", ToolState::Running, ""),
+                        progress_note("Reviewing the diff"),
+                        progress_note("Found a bug; fixing it"),
+                    ],
+                    cx,
+                );
+                assert_eq!(
+                    view.entrances.contains_key(&2) && view.entrances.contains_key(&3),
+                    !reduced,
+                    "notes only animate in with motion enabled"
+                );
+                view.entrances.clear();
+            })
+            .unwrap();
+        render(window, cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let first = visual.debug_bounds("mono-progress-note-1-0").unwrap();
+        let second = visual.debug_bounds("mono-progress-note-1-1").unwrap();
+        let card = visual.debug_bounds("mono-live-step-1").unwrap();
+        assert!(first.bottom() <= second.top() && second.bottom() <= card.top());
+        assert!(visual.debug_bounds("mono-progress-toggle-1").is_none());
+        assert_eq!(
+            visual.debug_bounds("mono-live-step-spinner").is_some(),
+            !reduced
+        );
+        assert_eq!(
+            visual.debug_bounds("mono-live-step-static").is_some(),
+            reduced
+        );
+
+        window
+            .update(visual, |view, _, cx| {
+                view.patch(4, vec![row("assistant", "Fixed and verified.")], cx);
+                view.streaming(false, cx);
+                view.entrances.clear();
+                assert_eq!(
+                    view.rows
+                        .iter()
+                        .filter(|row| matches!(row.body, Body::Progress { .. }))
+                        .count(),
+                    1,
+                    "one row holds the group's notes"
+                );
+                assert!(
+                    !view
+                        .rows
+                        .iter()
+                        .any(|row| matches!(row.body, Body::MonoCard(_) | Body::LiveStep { .. }))
+                );
+            })
+            .unwrap();
+        render(window, visual);
+        visual.run_until_parked();
+        let toggle = visual.debug_bounds("mono-progress-toggle-1").unwrap();
+        assert!(visual.debug_bounds("mono-progress-note-1-0").is_none());
+        assert!(visual.debug_bounds("mono-live-step-1").is_none());
+        assert!(visual.debug_bounds("mono-prose-4-16").unwrap().top() >= toggle.bottom());
+
+        visual.simulate_click(toggle.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("mono-progress-note-1-1").is_some());
+        // The clicked control holds focus: the keyboard toggles it once.
+        press(visual, "enter");
+        assert!(visual.debug_bounds("mono-progress-note-1-1").is_none());
+        press(visual, "space");
+        assert!(visual.debug_bounds("mono-progress-note-1-1").is_some());
+    }
+}
+
+#[gpui::test]
+fn a_single_bot_note_stays_a_bubble_and_keeps_the_reply_actions(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            // Saved history: a note trails the reply.
+            view.patch(
+                0,
+                vec![
+                    row("user", "Check the queue"),
+                    row("assistant", "All clear."),
+                    progress_note("Queue checked"),
+                ],
+                cx,
+            );
+            let actions = view
+                .rows
+                .iter()
+                .position(|row| matches!(row.body, Body::Actions { .. }))
+                .expect("a trailing note keeps the reply's actions");
+            let notes = view
+                .rows
+                .iter()
+                .position(|row| matches!(row.body, Body::Progress { .. }))
+                .unwrap();
+            assert!(notes < actions);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-progress-note-1-0").is_some());
+    assert!(visual.debug_bounds("mono-progress-toggle-1").is_none());
+    assert!(visual.debug_bounds("mono-turn-meta-1").is_some());
+}
+
+#[gpui::test]
+fn the_live_step_card_follows_the_running_tool_and_opens_from_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    let tool = |name: &str, input: &str| {
+        let call = ToolCall {
+            id: "work".into(),
+            name: name.into(),
+            input: input.into(),
+            output: String::new(),
+            state: ToolState::Running,
+            panel: None,
+            display: None,
+        };
+        row("tool", &serde_json::to_string(&call).unwrap())
+    };
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.streaming(true, cx);
+            view.patch(0, vec![row("user", "Check the notes")], cx);
+            assert!(view.live_card.is_none(), "thinking has no step to show");
+            view.patch(1, vec![tool("Read", r#"{"file_path":"notes.md"}"#)], cx);
+            assert_eq!(view.live_card, Some(1));
+            assert_eq!(view.mono_activity(), Some((1, "Reading file…".into())));
+            view.patch(1, vec![tool("Write", r#"{"file_path":"notes.md"}"#)], cx);
+            assert_eq!(view.mono_activity(), Some((1, "Editing file…".into())));
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let card = visual.debug_bounds("mono-live-step-1").unwrap();
+    assert!(visual.debug_bounds("mono-live-step-label").is_some());
+    visual.simulate_click(card.center(), Default::default());
+    visual.run_until_parked();
+    let header = visual.debug_bounds("mono-activity-header-1").unwrap();
+    visual.simulate_click(header.center(), Default::default());
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("mono-live-step-1").is_some());
+    window
+        .update(visual, |view, _, cx| {
+            view.streaming(false, cx);
+            assert!(view.live_card.is_none());
+            assert!(
+                !view
+                    .rows
+                    .iter()
+                    .any(|row| matches!(row.body, Body::LiveStep { .. }))
+            );
+        })
+        .unwrap();
 }

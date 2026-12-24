@@ -41,6 +41,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "habits.add" => "name instructions schedule",
         "habits.update" => "id name instructions schedule enabled",
         "habits.run" | "habits.remove" => "id",
+        "chat.note" => "text kind",
         "chat.card" => "type repo number note sessionId options name instructions schedule",
         "cards.list" => "limit",
         "cards.dismiss" => "id",
@@ -48,8 +49,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "diary.add" => "text",
         "monos.list" => "includeArchived",
         "monos.read" | "monos.archive" | "monos.restore" => "id",
-        "monos.create" => "name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category",
-        "monos.update" => "id name role mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category",
+        "monos.create" => "name role mascot color projects proactivity notesPerTurn quietHours heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category",
+        "monos.update" => "id name role mascot color projects proactivity notesPerTurn quietHours heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category",
         "monos.categories.list" => "",
         "monos.categories.create" => "name",
         "monos.categories.rename" => "id name newName",
@@ -121,6 +122,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "number",
             "heartbeatMinutes",
             "maxActiveSessions",
+            "notesPerTurn",
             "importance",
             "missedRunGraceMinutes",
         ]
@@ -196,6 +198,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "number",
             "heartbeatMinutes",
             "maxActiveSessions",
+            "notesPerTurn",
+            "quietHours",
             "importance",
             "missedRunGraceMinutes",
             "id",
@@ -440,6 +444,27 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
                 crate::mono::MAX_ACTIVE_SESSIONS
             ));
         }
+    }
+    if action == "chat.note" {
+        crate::mono::proactivity::note_card(input, 0)?;
+    }
+    if let Some(level) = input.get("proactivity") {
+        if level
+            .as_str()
+            .and_then(crate::mono::Proactivity::parse)
+            .is_none()
+        {
+            return Err("proactivity must be off, milestones or narrated".into());
+        }
+    }
+    if let Some(notes) = input.get("notesPerTurn").and_then(Value::as_u64) {
+        let max = crate::mono::proactivity::MAX_NOTES_PER_TURN;
+        if !(1..=u64::from(max)).contains(&notes) {
+            return Err(format!("notesPerTurn must be from 1 to {max}"));
+        }
+    }
+    if let Some(window) = input.get("quietHours").filter(|value| !value.is_null()) {
+        crate::mono::QuietHours::from_json(window)?;
     }
     if action == "monos.send" {
         if input

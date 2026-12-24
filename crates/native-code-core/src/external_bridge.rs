@@ -435,10 +435,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.list" => "includeArchived",
         "bots.read" | "bots.archive" | "bots.restore" => "id",
         "bots.create" => {
-            "name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category"
+            "name mascot color projects proactivity notesPerTurn quietHours heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category"
         }
         "bots.update" => {
-            "id name mascot color projects heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category"
+            "id name mascot color projects proactivity notesPerTurn quietHours heartbeatMinutes maxActiveSessions showStartedSessionsInSidebar useSidebarFolders subsessions fallback pinned category"
         }
         "bots.categories.list" => "",
         "bots.categories.create" => "name",
@@ -480,6 +480,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "charOffset",
             "heartbeatMinutes",
             "maxActiveSessions",
+            "notesPerTurn",
             "timeoutMs",
         ]
         .contains(&key.as_str())
@@ -537,6 +538,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "charOffset",
             "heartbeatMinutes",
             "maxActiveSessions",
+            "notesPerTurn",
+            "quietHours",
             "timeoutMs",
             "id",
             "sessionId",
@@ -1023,6 +1026,18 @@ fn tool_definitions() -> Vec<Value> {
             (
                 "projects",
                 json!({"type":"array","items":{"type":"string"},"maxItems":20,"description":"Known project paths (see projects_list); omitted inherits all known projects on create"}),
+            ),
+            (
+                "proactivity",
+                json!({"type":"string","enum":["off","milestones","narrated"],"description":"How much the Bot says while working and unprompted"}),
+            ),
+            (
+                "notesPerTurn",
+                json!({"type":"integer","minimum":1,"maximum":5,"description":"Progress notes it may post in one turn"}),
+            ),
+            (
+                "quietHours",
+                json!({"type":["object","null"],"description":"Local {from,to} as HH:MM with no unprompted messages; null clears it"}),
             ),
             (
                 "heartbeatMinutes",

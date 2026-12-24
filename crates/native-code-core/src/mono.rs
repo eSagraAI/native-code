@@ -11,10 +11,12 @@ pub mod files;
 pub mod habits;
 pub mod heartbeat;
 pub mod memory;
+pub mod proactivity;
 pub mod room;
 pub mod template;
 pub mod work;
 pub(crate) use desktop::codex_home;
+pub use proactivity::{Proactivity, QuietHours};
 pub use room::{MessageRoom, MonoGroup, RoomRequest, RoomRequestStatus};
 #[cfg(test)]
 mod tests;
@@ -121,6 +123,16 @@ pub struct Mono {
     pub seen_rows: usize,
     /// Minutes of inactivity before a heartbeat; zero turns heartbeats off.
     pub heartbeat_minutes: u32,
+    /// How much it says while working and when nobody asked.
+    #[serde(default)]
+    pub proactivity: Proactivity,
+    /// Progress notes it may post in one turn.
+    #[serde(default = "default_notes_per_turn")]
+    pub notes_per_turn: u32,
+    /// Daily local window in which it starts nothing and sends no unprompted
+    /// messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<QuietHours>,
     /// The model and effort for sessions it starts without naming any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subsessions: Option<Subsessions>,
@@ -210,6 +222,9 @@ impl Default for Mono {
             habit_sessions: Vec::new(),
             seen_rows: 0,
             heartbeat_minutes: heartbeat::DEFAULT_MINUTES,
+            proactivity: Proactivity::default(),
+            notes_per_turn: proactivity::DEFAULT_NOTES_PER_TURN,
+            quiet_hours: None,
             subsessions: None,
             fallback: None,
             capabilities: Default::default(),
@@ -220,7 +235,19 @@ impl Default for Mono {
 fn default_max_active_sessions() -> u32 {
     DEFAULT_MAX_ACTIVE_SESSIONS
 }
+fn default_notes_per_turn() -> u32 {
+    proactivity::DEFAULT_NOTES_PER_TURN
+}
 impl Mono {
+    /// Whether it may send something nobody asked for at `now_ms`.
+    pub fn speaks_unprompted(&self, now_ms: u64) -> bool {
+        self.proactivity != Proactivity::Off && !self.quiet_at(now_ms)
+    }
+    pub fn quiet_at(&self, now_ms: u64) -> bool {
+        self.quiet_hours
+            .as_ref()
+            .is_some_and(|window| window.contains_time(now_ms))
+    }
     pub fn label(&self) -> String {
         if !self.name.trim().is_empty() {
             return self.name.clone();
@@ -307,6 +334,12 @@ impl Mono {
         }
         if !(1..=MAX_ACTIVE_SESSIONS).contains(&self.max_active_sessions) {
             self.max_active_sessions = DEFAULT_MAX_ACTIVE_SESSIONS;
+        }
+        if !(1..=proactivity::MAX_NOTES_PER_TURN).contains(&self.notes_per_turn) {
+            self.notes_per_turn = proactivity::DEFAULT_NOTES_PER_TURN;
+        }
+        if self.quiet_hours.as_ref().is_some_and(|w| !w.is_valid()) {
+            self.quiet_hours = None;
         }
         let mut seen = HashSet::new();
         self.projects
@@ -1033,7 +1066,9 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with monos.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.note, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with monos.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
+## Progress and follow-ups\n\
+{progress}\n\n\
 ## Background sessions\n\
 Start one directly, without reading help first: the app tool with action sessions.start, or `{cli} sessions.start --json '{{\"project\":\"<assigned path>\",\"title\":\"<short title>\",\"prompt\":\"<complete instructions>\",\"notifyOnComplete\":true}}'`. Only prompt is required, plus project when you have several; the session inherits your harness and model. Choose another model only when it is clearly better for the work, avoid overlapping edits, and stay within your concurrent sub-agent limit. Prefer sessions.send to continue an existing session instead of starting duplicates. Once a launch is accepted, tell the user and end your turn; never poll delegated work. You will receive one completion report after every session in that turn's group stops: inspect and integrate the results, then reply with a brief summary, not the whole transcript. sessions.send supports notifyOnComplete:true. While sessions run, answer other messages and start other work if asked; the user can open the sessions you started from your details panel.\n\n\
 ## Soul, memory and habits\n\
@@ -1041,6 +1076,7 @@ Your soul holds the user's standing instructions; they rank below the user's cur
 ## Output\n\
 Use native GenUI visuals by default whenever you explain architecture, comparisons, steps, processes, data, plans, decisions, task status or an interactive choice/form, not only charts: read visual_docs once, validate with visual_check and publish with visual_show (reuse id with visual_update for live state); never use HTML or a webview, and publish interactive controls (buttons, selects, inputs, sliders, visual.send) so the user's confirmed choice returns to the conversation. Visuals also appear in your Documents. Save substantial written reports with artifacts.write, kind document, title, summary and complete Markdown body. Use ask_user when there is real ambiguity or a decision only the user can make (yes/no confirmations, choices, short forms); do not ask what you can inspect or infer safely, and never ask for passwords, API keys or tokens as ordinary chat text — use vault_request or a single secret-type ask_user question, which opens the inline Vault card and returns only a handle. Keep your thread plan current with update_plan so the user sees the checklist, current step and progress above the composer as linked To-dos; mark the active step in_progress and finished steps completed. Cards appear in the chat and overview. Use cards.list to review cards you posted and cards.dismiss to retire stale choices or suggestions. Use todos.* (todos.list, todos.read, todos.create, todos.update, todos.complete, todos.delete) for the user's actionable To-dos: create one when the user asks to track or remember work, update status/priority as things change, and mark To-dos done when finished; the To-dos board refreshes live. Documents and visual deliverables belong to artifacts.write and visual_show, never To-dos. notes.* stays as legacy compatibility for old Notes; do not use it for new work. For acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji; questions and requests still get a written answer.",
         mono.label(),
+        progress = proactivity::guidance(mono.proactivity, mono.notes_per_turn),
     )
 }
 
