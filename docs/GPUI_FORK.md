@@ -47,6 +47,7 @@ materializador además aplica dos políticas que no son parches de texto:
 | `src/app.rs` | `clear_sprite_atlases`, `take_asset`, `notify_paint`/`notify_windows` | Control de memoria de atlases, eviction de imágenes y repintado sin relayout para animaciones. |
 | `src/app/context.rs` | `Context::notify_paint` | API para invalidar solo pintura. |
 | `src/window.rs` | `notify_paint`, `invalidate_view_paint`, `layout_views`, `take_layout_views`/`replace_layout_views`, `view_layout_dirty`, `set_content_zoom`/`content_zoom`, mapeo de eventos con zoom, `content_zoom` en `scale_factor`/viewport/IME, aviso de redraw reentrante | Zoom de interfaz completo (layout, pintura e IME) y optimización de frames de animación sin relayout. |
+| `src/platform.rs`, `src/app/test_context.rs` | `SystemNotification::image: Option<PathBuf>` y sus literales en las pruebas | Permite que un toast muestre la imagen del remitente (avatar de un Bot). |
 | `src/interactive.rs` | `PlatformInput::unzoomed(zoom)` | Invierte el zoom de coordenadas de puntero, rueda, pinch, touch y drop. |
 | `src/platform.rs` | `Atlas::clear`, `Atlas::tiles`/`tile`, `clear()` en atlas de plataforma, zoom en `bounds_for_range`/`character_index_for_point`/IME, fixture EXIF movido a `tests/assets` | Diagnóstico/limpieza de atlases y coordenadas correctas con zoom. |
 | `src/elements/div.rs` | `role_cursor()` para roles accesibles clicables | Cursor de mano en controles accesibles sin cursor explícito. |
@@ -95,6 +96,7 @@ materializador además aplica dos políticas que no son parches de texto:
 | `src/events.rs` | `WM_MOUSEACTIVATE` devuelve `MA_NOACTIVATE` para ventanas con `WS_EX_NOACTIVATE`; `WM_MOUSELEAVE` emite `PlatformInput::MouseExited` con la posición real del cursor fuera de la ventana | Permite overlays que no roban foco al hacer clic (dock) y que `on_hover(false)` funcione al salir del dock en Windows. |
 | `src/window.rs` | `WindowKind::PopUp` usa `WS_POPUP` (y `WS_THICKFRAME` si redimensionable); `resize` usa `SWP_NOACTIVATE` y `SWP_NOZORDER`; `activate()` pide el foreground sin `SetActiveWindow` previo y solo usa el fallback de Alt si falla | Elimina el marco negro de los popups transparentes y evita que redimensionar el dock/streams robe foco o reordene la ventana. |
 | `src/platform.rs` | `ExplorerApartment`/`ExplorerItem`, `open_target_in_explorer` con COM en hilo de trabajo, normalización de rutas Git y tres pruebas | `Reveal` en Explorer desde workers seguros, con manejo correcto de apartamentos COM. |
+| `src/system_notifications.rs` | `<image placement="appLogoOverride">` cuando la notificación trae `image`, `file_uri` (URI `file:` a partir de una ruta absoluta: ASCII especial escapado, Unicode literal) y dos pruebas | Avatar del Bot en el toast; una app sin paquete solo puede referenciar ficheros locales, y Windows resuelve rutas Unicode sin codificar. |
 | `src/shaders.hlsl` | `BackdropParams`, `backdrop_blur_*` y `backdrop_composite_*` | Shaders HLSL del blur/composición con bordes redondeados. |
 
 ### Estado de los parches

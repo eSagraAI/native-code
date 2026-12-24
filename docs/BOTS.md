@@ -199,6 +199,15 @@ Notas de seguridad y alcance:
   costes descontrolados; el error indica cuántos hay activos, el límite y que
   se puede esperar o usar `sessions.stop`.
 
+### Quién firma una notificación
+
+Las notificaciones de sistema del chat de un Bot y de sus ejecuciones de
+hábitos (fin de turno, preguntas y aprobaciones) se titulan con el nombre
+actual del Bot. En Windows llevan además su avatar en reposo. El título que la
+sesión del chat guarda en la base es el nombre que tenía el Bot al crearlo y no
+se usa para presentarlo. Las sesiones que un Bot lanza son hilos normales y se
+notifican con su propio título.
+
 ## Delegación entre Bots
 
 `monos.send {id|name, text, threadId?}` permite que un Bot delegue un mensaje

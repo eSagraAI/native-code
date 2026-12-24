@@ -150,8 +150,9 @@ Advertencias:
   perfil real de Windows (solo hay cobertura con fixtures sintéticos), el cierre
   a la bandeja (close-to-tray) y pruebas manuales de la UI más allá de las
   cubiertas por la suite. En Windows los paneles HTML usan un fallback de texto
-  y la entrega de notificaciones nativas no está disponible; el alojamiento de
-  medios necesita soporte de plataforma.
+  y el alojamiento de medios necesita soporte de plataforma. Las notificaciones
+  son toasts: el nombre de la app sale del AppUserModelID y la imagen propia
+  (avatar de un Bot) es un PNG local; macOS y Linux no muestran esa imagen.
 - **macOS (puerto futuro)**: fue la plataforma de referencia histórica del
   proyecto original, pero en esta etapa no es objetivo de trabajo ni de
   verificación. Quedan pendientes: accesibilidad, IME, perfilado de scroll,
