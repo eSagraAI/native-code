@@ -2079,7 +2079,11 @@ impl Monos {
         launches: HashMap<i64, crate::transcript::LaunchView>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(chat) = self.chats.get(mono_id).cloned() {
+        let chats: Vec<_> = self
+            .bot_chats(mono_id)
+            .map(|(_, chat)| chat.clone())
+            .collect();
+        for chat in chats {
             let transcript = chat.read(cx).transcript.clone();
             transcript.update(cx, |t, cx| t.set_launches(launches.clone(), cx));
         }
@@ -2141,17 +2145,22 @@ impl Monos {
             run.cards.retain(|card| !is_choices(card));
             run.cards.push(value);
         } else if let Some(mono) = self.roster.get_mut(mono) {
-            mono.pending_reports.retain(|report| {
+            let thread = mono.thread_of_session(session).unwrap_or(MAIN_THREAD);
+            let thread = mono.route_thread(Some(thread)).to_owned();
+            let reports = mono.thread_reports_mut(&thread);
+            reports.retain(|report| {
                 !report
                     .strip_prefix("mono-card:")
                     .and_then(|text| serde_json::from_str::<Value>(text).ok())
                     .is_some_and(|card| is_choices(&card))
             });
-            mono.pending_reports.push(format!("mono-card:{value}"));
+            reports.push(format!("mono-card:{value}"));
         }
     }
 
-    pub(super) fn card_action(&mut self, mono: &str, value: &Value, cx: &mut Context<Self>) {
+    /// Runs a control of a card in the chat `key` (a Bot thread).
+    pub(super) fn card_action(&mut self, key: &str, value: &Value, cx: &mut Context<Self>) {
+        let mono = split_key(key).0;
         if value["type"] != "choice" {
             self.make_active(mono, cx);
             if let Some(handle) = self.parent_window {
@@ -2164,7 +2173,7 @@ impl Monos {
         match value["type"].as_str().unwrap_or_default() {
             "choice" => {
                 if let Some(text) = value["text"].as_str() {
-                    self.enqueue(mono, text.into(), Vec::new(), false, cx);
+                    self.enqueue(key, text.into(), Vec::new(), false, cx);
                 }
             }
             "session" => {
@@ -2248,7 +2257,7 @@ impl Monos {
                     self.open_from_card(id.to_owned(), cx);
                 }
             }
-            "automation" => self.automation_card_action(mono, value, cx),
+            "automation" => self.automation_card_action(key, value, cx),
             _ => (),
         }
         cx.notify();

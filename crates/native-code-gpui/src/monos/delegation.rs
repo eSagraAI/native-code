@@ -77,11 +77,14 @@ fn trim_delegations(mono: &mut Mono) {
 }
 
 impl Monos {
-    /// `monos.send {id|name, text, threadId?}`: queue a visible delegation on
-    /// another Bot's outbox and record both sides of the thread.
+    /// `monos.send {id|name, text, threadId?, botThread?}`: queue a visible
+    /// delegation on another Bot's outbox and record both sides of it.
+    /// `threadId` names the delegation chain; `botThread` the recipient's
+    /// conversation thread. `caller_thread` is the one asking.
     pub(super) fn send_delegation(
         &mut self,
         caller_id: &str,
+        caller_thread: &str,
         input: &Value,
         request_id: &str,
         cx: &mut Context<Self>,
@@ -184,6 +187,11 @@ impl Monos {
                 return Ok(json!({
                     "accepted": true,
                     "queued": existing.status != DelegationStatus::Failed,
+                    "botThread": target
+                        .delegations
+                        .iter()
+                        .find(|record| record.thread_id == thread_id)
+                        .map_or(MAIN_THREAD, Delegation::bot_thread_id),
                     "id": target.id,
                     "name": target.label(),
                     "threadId": existing.thread_id,
@@ -195,6 +203,37 @@ impl Monos {
             (thread_id, 1)
         };
 
+        // The recipient answers in the requested thread, else where this chain
+        // already lives, else in its main thread.
+        let target_thread = match input
+            .get("botThread")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|thread| !thread.is_empty())
+        {
+            Some(requested) => {
+                let found = target.find_thread(requested)?;
+                if found.archived {
+                    return Err(format!(
+                        "That thread of {} is archived; choose another one",
+                        target.label()
+                    ));
+                }
+                found.id.clone()
+            }
+            None => target
+                .route_thread(
+                    target
+                        .delegations
+                        .iter()
+                        .rev()
+                        .find(|record| {
+                            record.thread_id == thread_id && record.side == DelegationSide::Incoming
+                        })
+                        .map(Delegation::bot_thread_id),
+                )
+                .to_owned(),
+        };
         let from = DelegationPeer::of(&caller);
         let to = DelegationPeer::of(&target);
         let now = native_code_core::time::now_ms();
@@ -218,6 +257,7 @@ impl Monos {
                 is_reply: false,
             }),
             room: None,
+            thread: stored_thread(&target_thread),
         };
         if let Some(mono) = self.roster.get_mut(caller_id) {
             mono.delegations.push(Delegation {
@@ -236,6 +276,7 @@ impl Monos {
                 started_at: None,
                 replied_at: None,
                 error: None,
+                bot_thread: stored_thread(caller_thread),
             });
             trim_delegations(mono);
         }
@@ -257,19 +298,22 @@ impl Monos {
                 started_at: None,
                 replied_at: None,
                 error: None,
+                bot_thread: stored_thread(&target_thread),
             });
             trim_delegations(mono);
         }
-        self.ensure_chat(&target_id, cx);
-        self.enqueue_message(&target_id, message, cx);
-        self.sync_delegation_cards(caller_id, cx);
-        self.sync_delegation_cards(&target_id, cx);
+        let target_key = chat_key(&target_id, &target_thread);
+        self.ensure_chat(&target_key, cx);
+        self.enqueue_message(&target_key, message, cx);
+        self.sync_delegation_cards(&chat_key(caller_id, caller_thread), cx);
+        self.sync_delegation_cards(&target_key, cx);
         Ok(json!({
             "accepted": true,
             "queued": true,
             "id": target_id,
             "name": to.name,
             "threadId": thread_id,
+            "botThread": target_thread,
             "hop": hop,
             "status": "sent",
         }))
@@ -292,7 +336,7 @@ impl Monos {
         }
         let now = native_code_core::time::now_ms();
         let mut changed = false;
-        if let Some(mono) = self.roster.get_mut(id)
+        if let Some(mono) = self.roster.get_mut(split_key(id).0)
             && let Some(record) = mono.delegations.iter_mut().rev().find(|record| {
                 record.message_id == message.id && record.side == DelegationSide::Incoming
             })
@@ -316,7 +360,8 @@ impl Monos {
         if !self.delegation_sync.insert(id.to_string()) {
             return;
         }
-        let Some(mono) = self.roster.get(id).cloned() else {
+        let (bot, thread) = split_key(id);
+        let Some(mono) = self.roster.get(bot).cloned() else {
             self.delegation_sync.remove(id);
             return;
         };
@@ -333,7 +378,12 @@ impl Monos {
             return;
         }
         let mut desired = Vec::new();
-        for record in &mono.delegations {
+        // Each thread shows only the delegations made in it.
+        for record in mono
+            .delegations
+            .iter()
+            .filter(|record| record.bot_thread_id() == thread)
+        {
             desired.push(card_value(record));
             if let Some(card) = reply_card_value(record) {
                 desired.push(card);
@@ -381,9 +431,10 @@ impl Monos {
         reason: &str,
         cx: &mut Context<Self>,
     ) {
+        let bot = split_key(id).0;
         let Some(record) = self
             .roster
-            .get(id)
+            .get(bot)
             .and_then(|mono| mono.delegations.get(index))
             .cloned()
         else {
@@ -396,7 +447,7 @@ impl Monos {
             error
         };
         let now = native_code_core::time::now_ms();
-        if let Some(mono) = self.roster.get_mut(id)
+        if let Some(mono) = self.roster.get_mut(bot)
             && let Some(record) = mono.delegations.get_mut(index)
         {
             record.status = DelegationStatus::Failed;
@@ -404,7 +455,8 @@ impl Monos {
             record.replied_at = Some(now);
         }
         let sender_id = record.from.id.clone();
-        if sender_id != id
+        let mut sender_key = None;
+        if sender_id != bot
             && let Some(sender) = self.roster.get_mut(&sender_id)
             && let Some(outgoing) = sender.delegations.iter_mut().rev().find(|outgoing| {
                 outgoing.thread_id == record.thread_id
@@ -415,11 +467,32 @@ impl Monos {
             outgoing.status = DelegationStatus::Failed;
             outgoing.error = Some(error);
             outgoing.replied_at = Some(now);
+            sender_key = Some(chat_key(&sender_id, outgoing.bot_thread_id()));
         }
         self.save(cx);
         self.sync_delegation_cards(id, cx);
-        if sender_id != id {
-            self.sync_delegation_cards(&sender_id, cx);
+        if let Some(sender_key) = sender_key {
+            self.sync_delegation_cards(&sender_key, cx);
+        }
+    }
+
+    /// Fails the delegations a thread was still answering, before it goes.
+    pub(super) fn fail_delegations_of(&mut self, key: &str, reason: &str, cx: &mut Context<Self>) {
+        let (bot, thread) = split_key(key);
+        let working: Vec<usize> = self.roster.get(bot).map_or_else(Vec::new, |mono| {
+            mono.delegations
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| {
+                    record.side == DelegationSide::Incoming
+                        && record.status == DelegationStatus::Working
+                        && record.bot_thread_id() == thread
+                })
+                .map(|(index, _)| index)
+                .collect()
+        });
+        for index in working {
+            self.fail_delegation_turn(key, index, reason, cx);
         }
     }
 
@@ -435,7 +508,8 @@ impl Monos {
         let Some(view) = self.chats.get(id).cloned() else {
             return;
         };
-        let Some((index, record)) = self.roster.get(id).and_then(|mono| {
+        let (bot, bot_thread) = split_key(id);
+        let Some((index, record)) = self.roster.get(bot).and_then(|mono| {
             mono.delegations
                 .iter()
                 .enumerate()
@@ -443,6 +517,7 @@ impl Monos {
                 .find(|(_, record)| {
                     record.side == DelegationSide::Incoming
                         && record.status == DelegationStatus::Working
+                        && record.bot_thread_id() == bot_thread
                 })
                 .map(|(index, record)| (index, record.clone()))
         }) else {
@@ -503,7 +578,7 @@ impl Monos {
         let thread_id = record.thread_id.clone();
         let from = record.from.clone();
         let to = record.to.clone();
-        if let Some(mono) = self.roster.get_mut(id)
+        if let Some(mono) = self.roster.get_mut(bot)
             && let Some(current) = mono.delegations.get_mut(index)
         {
             current.status = DelegationStatus::Replied;
@@ -511,8 +586,23 @@ impl Monos {
             current.replied_at = Some(now);
         }
         let sender_id = from.id.clone();
+        let mut sender_key = sender_id.clone();
         let reply_message = if let Some(sender) = self.roster.get_mut(&sender_id) {
             let archived = sender.archived;
+            // The reply goes back to the thread that asked, or to the main
+            // one if that thread is gone by now.
+            let asked = sender
+                .delegations
+                .iter()
+                .rev()
+                .find(|outgoing| {
+                    outgoing.thread_id == thread_id
+                        && outgoing.hop == record.hop
+                        && outgoing.side == DelegationSide::Outgoing
+                })
+                .and_then(|outgoing| outgoing.bot_thread.clone());
+            let reply_thread = sender.route_thread(asked.as_deref()).to_owned();
+            sender_key = chat_key(&sender_id, &reply_thread);
             let outgoing = sender.delegations.iter_mut().rev().find(|outgoing| {
                 outgoing.thread_id == thread_id
                     && outgoing.hop == record.hop
@@ -523,6 +613,7 @@ impl Monos {
                 outgoing.status = DelegationStatus::Replied;
                 outgoing.reply = Some(reply.clone());
                 outgoing.replied_at = Some(now);
+                outgoing.bot_thread = stored_thread(&reply_thread);
                 if outgoing.reply_message_id.is_none() && !archived {
                     let message_id = format!(
                         "reply-{}",
@@ -547,6 +638,7 @@ impl Monos {
                             is_reply: true,
                         }),
                         room: None,
+                        thread: stored_thread(&reply_thread),
                     });
                 }
             }
@@ -556,10 +648,10 @@ impl Monos {
         };
         self.save(cx);
         self.sync_delegation_cards(id, cx);
-        if sender_id != id {
-            self.sync_delegation_cards(&sender_id, cx);
+        if sender_id != bot {
+            self.sync_delegation_cards(&sender_key, cx);
             if let Some(message) = reply_message {
-                self.enqueue_message(&sender_id, message, cx);
+                self.enqueue_message(&sender_key, message, cx);
             }
         }
     }
@@ -579,7 +671,8 @@ impl Monos {
             });
         } else {
             self.make_active(&id, cx);
-            self.ensure_chat(&id, cx);
+            let key = self.selected_key(&id);
+            self.ensure_chat(&key, cx);
             cx.emit(TabOpened(id));
             self.save(cx);
             self.changed(cx);

@@ -1116,6 +1116,7 @@ fn failed_completion_focus_scrolls_after_moving_between_windows(cx: &mut TestApp
                         attachments: Vec::new(),
                         delegation: None,
                         room: None,
+                        thread: None,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1548,6 +1549,7 @@ fn internal_completion_queue_stays_hidden_until_delivery_fails(cx: &mut TestAppC
                     attachments: Vec::new(),
                     delegation: None,
                     room: None,
+                    thread: None,
                 });
                 // Keep the notification queued without starting a provider.
                 m.configure_chat(&s.id, cx);
@@ -1594,6 +1596,7 @@ fn long_completion_error_keeps_composer_in_view(cx: &mut TestAppContext) {
                     attachments: Vec::new(),
                     delegation: None,
                     room: None,
+                    thread: None,
                 });
                 m.configure_chat(&s.id, cx);
             });
@@ -1630,6 +1633,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
                         attachments: Vec::new(),
                         delegation: None,
                         room: None,
+                        thread: None,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1700,6 +1704,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             attachments: Vec::new(),
             delegation: None,
             room: None,
+            thread: None,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -1833,6 +1838,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             attachments: Vec::new(),
             delegation: None,
             room: None,
+            thread: None,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -1945,6 +1951,7 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
                 attachments: Vec::new(),
                 delegation: None,
                 room: None,
+                thread: None,
             });
             m.save(cx);
             m.configure_chat(&s.id, cx);
@@ -3791,6 +3798,7 @@ fn completion_report_flags_an_interrupted_child_and_names_its_project(cx: &mut T
             completed_at: None,
             failed: false,
             error: None,
+            thread: None,
         });
         m.check_completions(cx);
     });
@@ -3889,6 +3897,7 @@ fn completion_is_held_until_the_child_settles(
                 completed_at: None,
                 failed: false,
                 error: None,
+                thread: None,
             });
         m.check_completions(cx);
         view.update(cx, |chat, _| disturb(chat));
@@ -3990,6 +3999,7 @@ fn completion_report_flags_a_child_stopped_before_a_restart(cx: &mut TestAppCont
                 completed_at: None,
                 failed: false,
                 error: None,
+                thread: None,
             });
         m.check_completions(cx);
     });
@@ -6907,6 +6917,7 @@ fn room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped(cx: &mu
                 instructions: "Sé breve.".into(),
                 members: vec!["Atlas".into(), "Marea".into()],
             }),
+            thread: None,
         });
         m.persisted_messages.insert(hop_id.clone());
         m.dispatch(&marea, cx);
@@ -7386,4 +7397,306 @@ fn a_check_in_that_only_leaves_a_card_still_delivers_it(cx: &mut TestAppContext)
         let line = said(&bot_rows(&s, cx), "I checked in").len();
         assert_eq!(line, usize::from(level != Proactivity::Off), "{level:?}");
     }
+}
+
+/// Creates a chat of `bot` through the app action and returns its id.
+fn create_chat(s: &Setup, request: &str, input: Value, cx: &mut TestAppContext) -> String {
+    let created = call(s, request, "monos.threads.create", input, cx)
+        .try_recv()
+        .unwrap()
+        .unwrap();
+    created["id"].as_str().unwrap().to_owned()
+}
+
+fn show_chat(s: &Setup, bot: &str, thread: &str, cx: &mut TestAppContext) {
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.dismiss_settings(window, cx);
+                m.select_thread(bot, thread, window, cx);
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn visible(s: &Setup, selector: String, cx: &mut TestAppContext) -> bool {
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    visual
+        .debug_bounds(Box::leak(selector.into_boxed_str()))
+        .is_some()
+}
+
+#[gpui::test]
+fn a_bot_keeps_several_chats_each_with_its_own_session(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    {
+        let db = locked(&s.store).unwrap();
+        let provider = db.mono_session(s.session).unwrap().unwrap().provider;
+        let settings = Settings {
+            access: AccessMode::ReadOnly,
+            ..db.agent_settings(s.session).unwrap().unwrap_or_default()
+        };
+        db.configure_agent(s.session, &provider, &settings).unwrap();
+    }
+    assert!(
+        !visible(&s, format!("mono-chats-{}", s.id), cx),
+        "a Bot with one chat keeps its plain row"
+    );
+    assert!(visible(&s, "mono-chat-selector".into(), cx));
+
+    let thread = create_chat(&s, "chat-create", json!({"title": "Release"}), cx);
+    assert!(visible(&s, format!("mono-chat-{}-main", s.id), cx));
+    assert!(visible(&s, format!("mono-chat-{}-{thread}", s.id), cx));
+
+    show_chat(&s, &s.id, &thread, cx);
+    let key = format!("{}/{thread}", s.id);
+    let side = s.manager.read_with(cx, |m, cx| {
+        assert_eq!(m.selected_key(&s.id), key);
+        assert!(m.chats.contains_key(&s.id), "the main chat stays loaded");
+        let chat = m.chat().expect("the selected chat").read(cx);
+        assert!(chat.summary.title.ends_with("· Release"));
+        chat.summary.id
+    });
+    assert_ne!(side, s.session);
+    assert_eq!(
+        locked(&s.store)
+            .unwrap()
+            .agent_settings(side)
+            .unwrap()
+            .unwrap()
+            .access,
+        AccessMode::ReadOnly,
+        "a new chat never gets more access than the main one"
+    );
+    assert!(s.manager.read_with(cx, |m, _| m.is_mono_session(side)));
+
+    // A message queued in one chat stays out of the other.
+    block_bot(&s, &key, cx);
+    s.manager.update(cx, |m, cx| {
+        m.enqueue(&key, "Draft the notes".into(), Vec::new(), false, cx)
+    });
+    cx.run_until_parked();
+    let mono = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().clone());
+    assert!(mono.for_thread("main").outbox.is_empty());
+    assert_eq!(mono.for_thread(&thread).outbox.len(), 1);
+
+    let saved = Roster::load(&locked(&s.store).unwrap()).unwrap();
+    let saved = saved.get(&s.id).unwrap();
+    assert_eq!(saved.thread_session(&thread), Some(side));
+    assert_eq!(saved.session_id, Some(s.session));
+    assert_eq!(saved.selected_thread(), thread);
+
+    // Resetting one chat leaves the others alone.
+    s.manager.update(cx, |m, cx| m.clear_conversation(&key, cx));
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, _| {
+        let mono = m.roster.get(&s.id).unwrap();
+        assert_eq!(mono.session_id, Some(s.session));
+        assert_ne!(mono.thread_session(&thread), Some(side));
+        assert!(mono.outbox.is_empty());
+    });
+}
+
+#[gpui::test]
+fn chat_actions_rename_file_archive_and_restore(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let thread = create_chat(&s, "chat-create", json!({"title": "Draft"}), cx);
+    let run = |request: &str, action: &str, input: Value, cx: &mut TestAppContext| {
+        call(&s, request, action, input, cx).try_recv().unwrap()
+    };
+    let renamed = run(
+        "rename",
+        "monos.threads.rename",
+        json!({"thread": thread, "title": "Notes"}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(renamed["title"], "Notes");
+
+    let folder = run(
+        "folder",
+        "monos.threads.folders.create",
+        json!({"name": "Releases"}),
+        cx,
+    )
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(visible(
+        &s,
+        format!("mono-chat-folder-empty-{}-{folder}", s.id),
+        cx
+    ));
+    let moved = run(
+        "move",
+        "monos.threads.move",
+        json!({"thread": "Notes", "folder": "releases"}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(moved["folder"], "Releases");
+    assert!(!visible(
+        &s,
+        format!("mono-chat-folder-empty-{}-{folder}", s.id),
+        cx
+    ));
+
+    // Collapsing the folder hides its chats. The settings dialog a new Bot
+    // opens with would swallow the click.
+    show_chat(&s, &s.id, "main", cx);
+    let row = format!("mono-chat-{}-{thread}", s.id);
+    assert!(visible(&s, row.clone(), cx));
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let header = visual
+        .debug_bounds(Box::leak(
+            format!("mono-chat-folder-{}-{folder}", s.id).into_boxed_str(),
+        ))
+        .unwrap();
+    visual.simulate_click(header.center(), Default::default());
+    assert!(!visible(&s, row.clone(), cx));
+
+    let home = run(
+        "archive-main",
+        "monos.threads.archive",
+        json!({"thread": "main"}),
+        cx,
+    );
+    assert!(home.unwrap_err().contains("replying in"));
+
+    show_chat(&s, &s.id, &thread, cx);
+    let archived = run(
+        "archive",
+        "monos.threads.archive",
+        json!({"thread": thread}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(archived["archived"], true);
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, _| {
+        assert_eq!(m.selected_key(&s.id), s.id);
+        assert!(!m.chats.contains_key(&format!("{}/{thread}", s.id)));
+    });
+    let listed = run("list", "monos.threads.list", json!({}), cx).unwrap();
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
+    let all = run(
+        "list-all",
+        "monos.threads.list",
+        json!({"includeArchived": true}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(all["threads"].as_array().unwrap().len(), 2);
+    let restored = run(
+        "restore",
+        "monos.threads.archive",
+        json!({"thread": thread, "archived": false}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(restored["archived"], false);
+    assert_eq!(restored["folder"], "Releases");
+
+    run(
+        "delete-folder",
+        "monos.threads.folders.delete",
+        json!({"folder": "Releases"}),
+        cx,
+    )
+    .unwrap();
+    s.manager.read_with(cx, |m, _| {
+        let found = m.roster.get(&s.id).unwrap().thread(&thread).unwrap();
+        assert_eq!(found.folder, None);
+        assert!(!found.archived);
+    });
+}
+
+#[gpui::test]
+fn delegations_go_to_the_chosen_chat_and_show_only_there(cx: &mut TestAppContext) {
+    use native_code_core::mono::delegation::{DelegationSide, DelegationStatus};
+    let s = setup(cx);
+    block_bot(&s, &s.id, cx);
+    let correo = create_test_bot(&s, "create-correo", "Correo", cx);
+    block_bot(&s, &correo, cx);
+    let triage = create_chat(
+        &s,
+        "correo-chat",
+        json!({"id": correo, "title": "Triage"}),
+        cx,
+    );
+    let key = format!("{correo}/{triage}");
+    // Load and block the target chat before anything is queued in it.
+    s.manager.update(cx, |m, cx| m.ensure_chat(&key, cx));
+    cx.run_until_parked();
+    block_bot(&s, &key, cx);
+
+    let sent = call(
+        &s,
+        "send-triage",
+        "monos.send",
+        json!({"name": "Correo", "text": "Check the inbox", "botThread": "Triage"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(sent["botThread"], triage);
+    cx.run_until_parked();
+    assert_eq!(delegation_cards(&s, &key, cx).len(), 1);
+    assert!(delegation_cards(&s, &correo, cx).is_empty());
+    assert_eq!(delegation_cards(&s, &s.id, cx).len(), 1);
+    let target = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(&correo).unwrap().clone());
+    assert!(target.for_thread("main").outbox.is_empty());
+    assert_eq!(target.for_thread(&triage).outbox.len(), 1);
+    assert!(target.delegations.iter().any(|record| {
+        record.side == DelegationSide::Incoming
+            && record.status == DelegationStatus::Sent
+            && record.bot_thread_id() == triage
+    }));
+
+    // Archiving the chat moves the waiting message to the main one.
+    call(
+        &s,
+        "archive-triage",
+        "monos.threads.archive",
+        json!({"id": correo, "thread": triage}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    cx.run_until_parked();
+    let target = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(&correo).unwrap().clone());
+    assert_eq!(target.for_thread("main").outbox.len(), 1);
+    assert!(
+        target
+            .delegations
+            .iter()
+            .any(|record| record.bot_thread_id() == "main")
+    );
+    assert_eq!(delegation_cards(&s, &correo, cx).len(), 1);
+
+    let gone = call(
+        &s,
+        "send-archived",
+        "monos.send",
+        json!({"name": "Correo", "text": "Again", "botThread": triage}),
+        cx,
+    )
+    .try_recv()
+    .unwrap();
+    assert!(gone.unwrap_err().contains("archived"));
 }

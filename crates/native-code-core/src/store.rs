@@ -1482,6 +1482,7 @@ mod tests {
                 attachments: Vec::new(),
                 delegation: None,
                 room: None,
+                thread: None,
             });
         roster.save(&store).unwrap();
         drop(store);

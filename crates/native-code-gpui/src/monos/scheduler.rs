@@ -60,7 +60,13 @@ fn prepare_heartbeat(
             .map(|id| db.mono_session(id))
             .transpose()?
             .flatten();
-        let activity = chat.as_ref().map_or(0, |s| s.updated_at);
+        // Talking in any thread counts: the Bot is not idle.
+        let mut activity = chat.as_ref().map_or(0, |s| s.updated_at);
+        for session in mono.thread_sessions() {
+            if let Some(summary) = db.mono_session(session)? {
+                activity = activity.max(summary.updated_at);
+            }
+        }
         if !heartbeat::due(mono.heartbeat_minutes, &state, activity, now) {
             return Ok(None);
         }
@@ -1337,7 +1343,7 @@ impl Monos {
     fn heartbeat_candidates(&self, cx: &App) -> Vec<HeartbeatCandidate> {
         let mut skip: HashSet<i64> = self.roster.hidden_sessions.iter().copied().collect();
         for m in &self.roster.monos {
-            skip.extend(m.session_id);
+            skip.extend(m.thread_sessions());
             skip.extend(m.habit_sessions.iter().copied());
         }
         self.roster
@@ -1348,14 +1354,14 @@ impl Monos {
             // A heartbeat is the Bot's own idea, so it waits out quiet hours.
             .filter(|m| !m.quiet_at(now_ms()))
             .filter(|m| !self.running.values().any(|run| run.mono == m.id))
-            .filter(|m| !self.chats.get(&m.id).is_some_and(|v| v.read(cx).busy))
+            .filter(|m| !self.bot_busy(&m.id, cx))
             .filter(|m| {
                 !self
                     .chats
                     .get(&m.id)
                     .is_some_and(|v| v.read(cx).settings.usage_limit.is_some())
             })
-            .filter(|m| !self.inflight.contains_key(&m.id))
+            .filter(|m| !self.inflight.keys().any(|key| split_key(key).0 == m.id))
             .map(|m| HeartbeatCandidate {
                 mono: m.clone(),
                 skip: skip.clone(),
@@ -1694,6 +1700,7 @@ impl Monos {
                             attachments: Vec::new(),
                             delegation: None,
                             room: None,
+                            thread: None,
                         };
                         view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
                     }
@@ -1729,6 +1736,7 @@ impl Monos {
                 attachments: Vec::new(),
                 delegation: None,
                 room: None,
+                thread: None,
             };
             view.update(cx, |v, cx| v.mono_dispatch(&message, cx));
             return;

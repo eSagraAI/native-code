@@ -202,7 +202,7 @@ impl Monos {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = mono.id.clone();
-        let chat = self.chats.get(&id).cloned();
+        let chat = self.selected_chat(&id);
         let state = chat
             .as_ref()
             .map(|chat| chat.read(cx).bot_state())
@@ -769,6 +769,8 @@ impl Monos {
             .flex_col()
             .gap(px(14.))
             .child(header)
+            .child(divider())
+            .child(self.profile_chats(mono, cx))
             .child(divider())
             .child(edit)
             .child(divider())

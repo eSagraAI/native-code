@@ -132,9 +132,7 @@ impl Shell {
         if let Some(monos) = &monos {
             hidden_sessions.extend(monos.roster.hidden_sessions.iter().copied());
             for mono in &monos.roster.monos {
-                if let Some(session) = mono.session_id {
-                    bot_chats.insert(session);
-                }
+                bot_chats.extend(mono.thread_sessions());
                 bot_owned.extend(mono.launches.iter().map(|launch| launch.session_id));
                 bot_owned.extend(mono.habit_sessions.iter().copied());
                 bots.push(crate::ask_screen::BotCandidate {

@@ -1203,12 +1203,26 @@ que el proveedor entrante no llegó a aceptar).
   `mono/heartbeat.rs` decide chequeos de inactividad con backoff. La UI de
   Memoria (`monos/memory_ui.rs`) tiene pestañas Facts/History con diff y Revert
   con confirmación.
+- `crates/native-code-core/src/mono/threads.rs` añade varios hilos de
+  conversación por Bot (`BotThread`, `ThreadFolder`, `MAIN_THREAD`) agrupados en
+  carpetas por Bot o globales. `Mono.threads`, `active_thread`,
+  `threads_collapsed`/`collapsed_folders` y `Roster.thread_folders` se
+  persisten dentro del roster (`mono-roster`); los rosters anteriores se
+  normalizan a un único hilo `main` que conserva `sessionId`, `seenRows` y
+  `pendingReports`. Cada hilo tiene su propia sesión, cursor de leídos, outbox
+  y preview; la clave de chat es el id del Bot (`main`) o `bot/thread`
+  (`chat_key`/`split_key`) y las sesiones de todos los hilos siguen ocultas y
+  atribuidas al Bot (`thread_sessions`, `of_session`, `owner_of_session`).
+  `Launch.thread` y `Delegation.bot_thread` dirigen los informes y tarjetas al
+  hilo dueño; `apply_thread_work` reconcilia documentos y launches de todos los
+  hilos.
 - `crates/native-code-core/src/mono/api.rs` valida todas las acciones antes de
   mutar y `mono/bridge.rs` expone la tool MCP `app` / CLI `native-code app`
   (`models.list`, `sessions.*`, `sessions.notes.*`, `worktrees.*`, `folders.*`,
   `todos.*`, `notes.*`, `artifacts.*`, `soul.*`, `memory.*` incluido
   `memory.history/show_revision/diff/revert`, `diary.*`, `habits.*`,
-  `chat.card`, `cards.*`, `monos.*`). El puente del Bot
+  `chat.card`, `cards.*`, `monos.*` incluidos `monos.threads.*` y
+  `monos.send {..., botThread?}`). El puente del Bot
   (`crates/native-code-gpui/src/monos/host.rs`) revalida la capability de
   sesión, el alcance de proyectos, los límites de sub-agentes concurrentes y
   la idempotencia por `requestId` con recibos persistidos.
@@ -1222,7 +1236,21 @@ que el proveedor entrante no llegó a aceptar).
   chat del Bot (`transcript/activity_panel.rs`), no en una pestaña del
   overview; `shell/monos.rs` conecta el manager con el shell (sesiones ocultas,
   grupos, lanzamientos de la app) y `settings/pages/monos.rs` expone bots
-  activos y archivados.
+  activos y archivados. Los hilos de conversación viven en `monos/threads.rs`
+  (claves de chat, acciones `monos.threads.*`, metadatos de lista sin cargar el
+  chat, delegación por hilo y selección/archivado) y en `monos/thread_ui.rs`
+  (selector de chat en la cabecera, lista de chats y carpetas plegables en el
+  sidebar, sección Chats del perfil, menús de chat/carpeta y editor inline de
+  nombres). El manager carga chats por `chat_key` (`ensure_chat`), calcula
+  no leídos/estado por hilo y agrega el estado del Bot en rail/dock; las
+  notificaciones abren el hilo de la sesión correspondiente
+  (`monos/notifications.rs`).
+- Con hilos, `Mono::refresh_work`/`apply_thread_work` reconcilian los
+  documentos y launches de todas las sesiones de hilo y conservan el hilo que
+  inició cada launch; `monos/scheduler.rs` cuenta la actividad de cualquier
+  hilo para el intervalo de heartbeat y comprueba si cualquier chat del Bot
+  está ocupado o en vuelo; `monos/delegation.rs` enruta `monos.send` con
+  `botThread` y deduplica la cadena por hilo.
 - La orquestación de sub-agentes agrupa `Launch`s por turno de origen y emite
   un único informe combinado cuando terminan todas las sesiones del grupo;
   `monos.archive`/`monos.restore` detienen y reanudan actividad sin perder

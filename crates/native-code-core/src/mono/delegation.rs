@@ -96,6 +96,10 @@ pub struct Delegation {
     pub started_at: Option<u64>,
     pub replied_at: Option<u64>,
     pub error: Option<String>,
+    /// The thread of the owning Bot this record's card lives in; `None` is
+    /// the main one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_thread: Option<String>,
 }
 
 impl Delegation {
@@ -116,6 +120,10 @@ impl Delegation {
     /// Stable transcript card id for the reply delivery card (sender side).
     pub fn reply_card_id(&self) -> String {
         format!("{}:{}:reply", self.thread_id, self.hop)
+    }
+    /// The owning Bot's thread this record belongs to.
+    pub fn bot_thread_id(&self) -> &str {
+        self.bot_thread.as_deref().unwrap_or(super::MAIN_THREAD)
     }
     /// Whether another reply/continuation is still expected.
     pub fn active(&self) -> bool {

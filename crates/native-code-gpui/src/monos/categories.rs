@@ -29,8 +29,17 @@ impl CategoryEditor {
             CategoryEdit::Create { .. } => "New category",
             CategoryEdit::Rename { .. } => "Category name",
         };
+        Self::named(initial, "Category name", placeholder, cx)
+    }
+    /// The same field for anything else named inline.
+    pub(super) fn named(
+        initial: &str,
+        label: &'static str,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| {
-            let mut field = Input::field("Category name", placeholder, content(0.45), cx);
+            let mut field = Input::field(label, placeholder, content(0.45), cx);
             field.set_text(initial.to_owned(), cx);
             field
         });
@@ -48,10 +57,10 @@ impl CategoryEditor {
             _events: events,
         }
     }
-    fn input_focus(&self, cx: &App) -> gpui::FocusHandle {
+    pub(super) fn input_focus(&self, cx: &App) -> gpui::FocusHandle {
         self.input.read(cx).focus_handle(cx)
     }
-    fn set_error(&mut self, error: String, cx: &mut Context<Self>) {
+    pub(super) fn set_error(&mut self, error: String, cx: &mut Context<Self>) {
         self.error = Some(error);
         cx.notify();
     }

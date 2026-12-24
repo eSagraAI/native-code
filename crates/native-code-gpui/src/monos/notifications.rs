@@ -45,7 +45,7 @@ impl Monos {
         self.roster
             .monos
             .iter()
-            .find(|m| m.session_id == Some(id) || m.habit_sessions.contains(&id))
+            .find(|m| m.thread_of_session(id).is_some() || m.habit_sessions.contains(&id))
     }
     /// Who a session's notifications come from, when that is a Bot: its current
     /// name. The session's stored title is what the Bot was called when its
@@ -101,11 +101,19 @@ impl Monos {
         if !self.prefs.monos {
             return false;
         }
-        let Some(mono) = self.roster.of_session(id).map(|mono| mono.id.clone()) else {
+        let Some((mono, thread)) = self.roster.of_session(id).map(|mono| {
+            let thread = mono.thread_of_session(id).map(str::to_owned);
+            (mono.id.clone(), thread)
+        }) else {
             return false;
         };
         self.settings = None;
         self.route = None;
+        if let Some(thread) = thread
+            && let Some(found) = self.roster.get_mut(&mono)
+        {
+            found.select_thread(&thread);
+        }
         self.open(&mono, window, cx);
         true
     }

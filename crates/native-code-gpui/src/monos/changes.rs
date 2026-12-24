@@ -207,9 +207,13 @@ impl Monos {
     /// The badge reads one session recording, not the full indexes of all its
     /// assigned repositories. Coalesced, cached and always off the UI thread.
     pub(super) fn ensure_changes_summary(&mut self, mono: &Mono, cx: &mut Context<Self>) {
-        let chat = self.chats.get(&mono.id).map(|v| v.read(cx));
+        let chat = self.selected_chat(&mono.id);
+        let chat = chat.as_ref().map(|v| v.read(cx));
         let source = Source {
-            session: chat.as_ref().map(|v| v.summary.id).or(mono.session_id),
+            session: chat
+                .as_ref()
+                .map(|v| v.summary.id)
+                .or_else(|| mono.thread_session(mono.selected_thread())),
             cwd: chat
                 .as_ref()
                 .map(|v| {

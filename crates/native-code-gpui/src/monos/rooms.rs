@@ -617,6 +617,7 @@ impl Monos {
                     instructions: instructions.clone(),
                     members: member_names.clone(),
                 }),
+                thread: None,
             };
             if let Some(slot) = self.roster.get_mut(bot_id) {
                 slot.outbox.push(message);

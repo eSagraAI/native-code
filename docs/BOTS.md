@@ -2,10 +2,11 @@
 
 Un **Bot** (en el código, `Mono`) es un agente persistente con identidad propia
 —avatar, color, nombre y, opcionalmente, proyectos asignados— con el que el
-usuario habla como en una aplicación de mensajería. Vive en el sidebar, en
-pestañas, en ventanas flotantes y en el dock; puede delegar trabajo en sesiones
+usuario habla como en una aplicación de mensajería. Vive en el sidebar, en pestañas, en ventanas flotantes y en el dock; puede delegar trabajo en sesiones
 en segundo plano, hablar con otros Bots (`monos.send`), programar hábitos,
 revisar su entorno con *heartbeats* y mantener memoria y diario entre turnos.
+Cada Bot puede mantener varios hilos de conversación (chats) agrupados en
+carpetas, con su chat original como hilo principal.
 
 Los Bots **nacen sin proyectos asignados** y trabajan en su **propio workspace
 persistente**, creado bajo demanda en `<datos>/monos/<id>/workspace`. Ese
@@ -42,6 +43,17 @@ Campos relevantes de `Mono`:
 - `delegations`: libreta persistente de hilos de delegación con otros Bots
   (lado saliente/entrante, remitente y destinatario, texto, respuesta, estado
   `sent`/`working`/`replied`/`failed`, salto, timestamps y mensajes de outbox).
+  Cada registro recuerda en `botThread` el hilo del Bot dueño donde vive su
+  tarjeta (`None` es el principal).
+- `threads`, `activeThread`, `threadsCollapsed` y `collapsedFolders`: hilos de
+  conversación del Bot (`BotThread`: id, título, carpeta, timestamps, no
+  leídos, estado `idle`/`working`/`waiting`/`blocked`, archivado, preview,
+  `sessionId`, `unavailableSession`, `seenRows` y `pendingReports`), hilo
+  seleccionado y estado plegado del sidebar. El primer hilo es `main`, el chat
+  original; los rosters guardados antes de existir hilos se normalizan con un
+  único `main` que conserva `sessionId`, `seenRows` y `pendingReports`.
+- `Roster.threadFolders`: carpetas de hilos (`ThreadFolder`: id, nombre y
+  `botId` opcional; sin `botId` son globales y visibles para todos los Bots).
 - `archived`: un Bot archivado conserva archivos, memoria, historial y
   proyectos, pero no aparece en el rail, no se puede abrir ni ejecutar, y no
   programa hábitos ni heartbeats. Se detienen su turno abierto, sus runs
@@ -56,6 +68,79 @@ Campos relevantes de `Mono`:
 - `role` (opcional, hasta 120 caracteres): qué hace el Bot. Lo aceptan
   `monos.create`/`monos.update`, se edita en el perfil y se muestra bajo el
   nombre en la cabecera del chat, la tarjeta del rail y el saludo vacío.
+
+## Hilos de conversación y carpetas
+
+- **Modelo**: cada Bot puede tener hasta 200 hilos (títulos de hasta 60
+  caracteres) y el roster hasta 100 carpetas (nombres de hasta 40). El primer
+  hilo, `main`, es su chat original —donde aterrizan salas, hábitos,
+  heartbeats y webhooks— y se puede renombrar y mover, pero nunca archivar.
+  Cada hilo es una sesión independiente con su historial, `sessionId`, cursor
+  de leídos y outbox propios; alma, memoria, diario, hábitos y ajustes del Bot
+  se comparten. Las notas (`sessions.notes.*`) siguen siendo de cada sesión y,
+  por tanto, de cada hilo. Las capacidades se resuelven hilo → Bot → global.
+  Un hilo nuevo hereda harness, modelo y permisos del chat principal (nunca
+  más acceso) y arranca en el workspace persistente del Bot.
+- **Claves y sesiones**: la clave de chat en runtime es el id del Bot para el
+  hilo principal y `bot/thread` para los demás (`chat_key`/`split_key`), de
+  modo que dos hilos de un mismo Bot se cargan a la vez sin pisarse. Las
+  sesiones de cualquier hilo se ocultan del listado normal de sesiones y se
+  resuelven al Bot dueño (`Roster.of_session`/`owner_of_session`). Los
+  documentos y sesiones lanzadas se reconcilian desde todos los hilos; cada
+  `Launch` recuerda el hilo que lo originó y su informe combinado vuelve a ese
+  hilo.
+- **Archivar y restaurar**: archivar un hilo conserva su historial, detiene su
+  turno abierto y descarga su chat. Los mensajes internos en cola, las
+  delegaciones entrantes en espera y los informes pendientes de ese hilo pasan
+  al principal para que nada quede huérfano; los mensajes del usuario sin
+  enviar permanecen con su hilo y vuelven si se restaura. Un hilo archivado no
+  admite mensajes nuevos; la UI y `monos.threads.archive {archived:false}` lo
+  restauran. El hilo principal no se archiva y un Bot no puede archivar el hilo
+  en el que está respondiendo.
+- **Carpetas**: agrupan hilos por Bot (`botId`) o para todos los Bots
+  (`global:true`). Un nombre no puede repetirse entre las carpetas visibles
+  para un mismo Bot. Borrar una carpeta solo desfila sus hilos (ni se archivan
+  ni se borran); borrar un Bot elimina sus carpetas propias y deja las
+  globales. Al cargar, el roster descarta carpetas o hilos inválidos y desfila
+  los hilos cuya carpeta ya no existe.
+- **UI (tema monocromo)**:
+  - Selector de chat en la cabecera del Bot (`mono-chat-selector`) con el
+    hilo activo, punto si otro hilo tiene no leídos y menú agrupado para
+    cambiar de hilo, crear, renombrar, mover a carpeta, archivar, restaurar y
+    gestionar carpetas. Sigue visible aunque el Bot solo tenga un chat.
+  - Sección **Chats** en el perfil del Bot (`mono-profile-chats`): lista de
+    hilos vivos, archivados con botón **Restore** y **New chat**.
+  - Lista por Bot en el sidebar (`mono-chats-*`): aparece cuando el Bot tiene
+    más de un hilo vivo, alguno en carpeta o carpetas propias. Cabecera
+    plegable «Chats · N» (con insignia de no leídos al plegar), filas con
+    título, preview de la última línea, insignia de no leídos y punto de
+    actividad/estado; carpetas plegables con contador, marca de compartida,
+    botón «+» y menú propio. Menú por clic derecho o `F10` en filas y
+    carpetas. Búsqueda: si la consulta coincide con títulos de hilos, la lista
+    se filtra y despliega las carpetas para mostrar las coincidencias.
+  - Estados vacíos: «No messages yet» en hilos sin mensajes, «Empty folder»
+    en carpetas sin hilos y «No archived chats» (deshabilitado) en el menú
+    cuando no hay archivados.
+  - Responsive: filas y selector truncan su texto con `min-width: 0`; los
+    menús miden 260 px y se anclan al selector o al punto del clic. La paleta
+    sale de `content()`/`background_base()` para respetar el tema monocromo.
+- **Acciones `monos.threads.*`** (app/CLI; `id` es un Bot, por defecto el
+  llamante; `thread` es un hilo por id o título único sin distinguir
+  mayúsculas; `folder` es una carpeta por id o nombre):
+  - `monos.threads.list {id?, includeArchived?}` → `{threads, folders}`;
+    `includeArchived:true` añade los archivados. El preview solo se incluye
+    para los hilos del Bot llamante.
+  - `monos.threads.create {id?, title?, folder?}` → hilo creado;
+    `monos.threads.rename {id?, thread, title}`;
+    `monos.threads.archive {id?, thread, archived?}` (por defecto archiva);
+    `monos.threads.move {id?, thread, folder|null}` (`null` o vacío desfila).
+  - `monos.threads.folders.list {id?}`;
+    `monos.threads.folders.create {id?, name, global?}`;
+    `monos.threads.folders.rename {id?, folder, newName}`;
+    `monos.threads.folders.delete {id?, folder}`.
+  - Validación en `mono/api.rs` (campos, tipos y cadenas no vacías de hasta
+    256 bytes), recibos idempotentes por `requestId` y rechazo de mutaciones
+    sobre un Bot archivado (solo `list`/`folders.list` están permitidas).
 
 ## Perfil y conversación
 
@@ -139,7 +224,8 @@ Acciones disponibles:
 - `webhooks.list/read/create/update/delete/rotate_secret/test/deliveries` (webhooks entrantes con scoping por Bot/eventos; nunca devuelven secretos; `native-code webhooks docs` tiene la guía con `curl` y verificación HMAC en Python/Node)
 - `chat.note {text, kind?: "progress"}` (nota breve de progreso en el turno en curso), `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
 - `monos.list {includeArchived?}`, `monos.read {id}`, `monos.create`, `monos.update` (incluye `proactivity`, `notesPerTurn`, `quietHours`), `monos.archive`, `monos.restore`
-- `monos.send {id|name, text, threadId?}`: envía un mensaje visible a otro Bot como delegación
+- `monos.send {id|name, text, threadId?, botThread?}`: envía un mensaje visible a otro Bot como delegación; `botThread` elige su hilo por id o título
+- `monos.threads.list/create/rename/archive/move` y `monos.threads.folders.list/create/rename/delete`: gestiona los hilos y carpetas de conversación de un Bot (ver «Hilos de conversación y carpetas»)
 - `monos.groups.list/read/create/update/delete`: gestiona Salas de Bots (miembros no archivados, líder, instrucciones compartidas, transcript y enrutado por `@`/líder)
 
 Notas de seguridad y alcance:
@@ -163,7 +249,10 @@ Notas de seguridad y alcance:
 - Un Bot archivado no puede usar su capability de app ni recibir `monos.send`.
 - `monos.send` rechaza enviarse a sí mismo, resuelve el destino por `id` o por
   nombre único sin distinguir mayúsculas y encola el mensaje en el outbox del
-  destinatario con atribución del remitente.
+  destinatario con atribución del remitente. `botThread` resuelve un hilo del
+  destinatario por id o título único y rechaza los archivados; sin `botThread`
+  la delegación responde en el hilo donde ya vive la cadena o en el principal.
+  La tarjeta y la respuesta quedan en el hilo del remitente donde se inició.
 - `automations.*` solo ve y gestiona automatizaciones cuyo `cwd` esté en los
   proyectos asignados al Bot o en su workspace propio; el `runtimeMode` pedido
   nunca puede superar el permiso efectivo del Bot y las automatizaciones con un
@@ -189,7 +278,12 @@ Notas de seguridad y alcance:
   el outbox hasta que termine su turno.
 - `check_completions` espera a que las sesiones no estén ocupadas y descarta
   el informe si una sesión arrancó un turno nuevo mientras se leía, para
-  reconstruirlo con los datos definitivos.
+  reconstruirlo con los datos definitivos. El informe vuelve al hilo del Bot
+  que lanzó la sesión (`Launch.thread`).
+- Las notificaciones de un Bot abren el hilo de la sesión notificada
+  (`mono_notification_open`), no siempre el principal; el estado del rail/dock
+  (`working`, `waiting`, `blocked`, no leídos) agrega todos los hilos vivos del
+  Bot y el punto de un hilo concreto refleja su propio chat.
 - `sessions.send` con `notifyOnComplete:true` re-arma el seguimiento de una
   sesión existente sin crear otra (útil para continuar trabajo).
 - Tarjetas de sesión lanzada (`mono-launch-card-*`) y tarjetas `session` en el
@@ -210,14 +304,17 @@ notifican con su propio título.
 
 ## Delegación entre Bots
 
-`monos.send {id|name, text, threadId?}` permite que un Bot delegue un mensaje
-en otro Bot del roster:
+`monos.send {id|name, text, threadId?, botThread?}` permite que un Bot delegue
+un mensaje en otro Bot del roster:
 
 - **Entrega y atribución**: el destino se resuelve por `id` o por nombre único
   (sin distinguir mayúsculas); se rechazan el propio Bot y los archivados. El
   mensaje se encola en el outbox del destinatario como mensaje interno con
   metadatos `MessageDelegation` (hilo, remitente, destinatario, salto,
-  `is_reply`) y se registra en la libreta `delegations` de ambos Bots.
+  `is_reply`) y se registra en la libreta `delegations` de ambos Bots. Con
+  `botThread` la entrega y la respuesta van al hilo indicado del destinatario
+  (rechazando hilos archivados); la tarjeta saliente y el mensaje de
+  integración viven en el hilo del remitente donde se originó la delegación.
 - **Chat del destinatario**: antes de arrancar el turno se añade una tarjeta
   `mono-card` de tipo `delegation` (`direction: incoming`) con avatar y nombre
   del remitente, el texto y un chip de estado. El prompt del turno avisa de que
@@ -239,10 +336,12 @@ en otro Bot del roster:
   `requestId`/hilo y un reintento no encola duplicados. Un turno interrumpido
   por cierre se marca `failed` al recargar en vez de relayar una respuesta
   vieja.
-- **Persistencia**: la libreta vive en el roster (`Mono.delegations`) y las
-  tarjetas son filas `mono-card` del transcript; ambas sobreviven a recargas y
-  se reconcilian al cargar el chat (`Monos::sync_delegation_cards`). Los estados
-  se reflejan en el dock/sidebar a través del estado normal del Bot.
+- **Persistencia**: la libreta vive en el roster (`Mono.delegations`, con
+  `botThread` para el hilo dueño de cada tarjeta) y las tarjetas son filas
+  `mono-card` del transcript; ambas sobreviven a recargas y se reconcilian al
+  cargar el chat (`Monos::sync_delegation_cards`). Los estados se reflejan en
+  el dock/sidebar a través del estado normal del Bot. Al archivar un hilo, las
+  delegaciones entrantes en espera y sus mensajes pasan al hilo principal.
 
 ## Salas de Bots (Rooms)
 
@@ -369,7 +468,11 @@ equipos por categoría, no salas.
   dejar sesión ni historial; los que proponen algo responden con un mensaje
   breve y, como mucho, tarjetas de opciones. Sus tarjetas se entregan aunque el
   run no deje texto (con una línea breve del Bot si su política lo permite) y
-  esperan fuera del horario de silencio (`quietHours`).
+  esperan fuera del horario de silencio (`quietHours`). Hablar en cualquier
+  hilo de un Bot cuenta como actividad para su intervalo de heartbeat, y los
+  heartbeats y hábitos siguen ejecutándose y publicando en el hilo principal.
+  Si un Bot tiene cualquier hilo ocupado o en vuelo, no se le reclaman
+  heartbeats nuevos.
 
 ## Automatizaciones
 
@@ -576,6 +679,12 @@ native-code app monos.update --json '{"id":"<bot-id>","maxActiveSessions":2}'
 native-code app monos.archive --json '{"id":"<bot-id>"}'
 native-code app monos.restore --json '{"id":"<bot-id>"}'
 native-code app monos.send --json '{"name":"Correo","text":"Revisa el PR 42 y resume hallazgos"}'
+native-code app monos.threads.list --json '{"id":"<bot-id>"}'
+native-code app monos.threads.create --json '{"id":"<bot-id>","title":"Release notes","folder":"Releases"}'
+native-code app monos.threads.folders.create --json '{"id":"<bot-id>","name":"Releases"}'
+native-code app monos.threads.move --json '{"id":"<bot-id>","thread":"Release notes","folder":"Releases"}'
+native-code app monos.threads.archive --json '{"id":"<bot-id>","thread":"Release notes"}'
+native-code app monos.send --json '{"name":"Correo","text":"Prepara el triage","botThread":"Triage"}'
 native-code app diary.add --json '{"text":"Revisado el PR #42; queda un test pendiente."}'
 native-code app diary.read --json '{"limit":10}'
 native-code app automations.create --json '{"name":"Morning digest","prompt":"Summarize the repository","project":"/ruta/al/repo","schedule":{"kind":"weekdays","time":"09:00"}}'
@@ -600,6 +709,12 @@ native-code app sessions.start --json '{"project":"/ruta/al/repo","title":"Revis
   abrirlo.
 - Archivar no borra el historial ni las sesiones que el Bot creó; solo detiene
   su actividad.
+- Las plantillas portables (`monos.export_template`/`import_template`) no
+  incluyen los hilos ni carpetas del Bot: al importar, la plantilla crea un Bot
+  con un único hilo principal.
+- La memoria, el alma y el diario son del Bot, no de cada hilo; lo específico
+  de un hilo son su sesión, su historial, sus notas (`sessions.notes.*`) y su
+  outbox.
 
 
 ## Plantillas portables de Bots y equipos

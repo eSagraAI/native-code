@@ -121,7 +121,7 @@ impl Monos {
                     .filter(|m| include || !m.archived)
                     .map(|m| {
                         let mut view = mono_view(m, &self.roster);
-                        let busy = self.chats.get(&m.id).is_some_and(|chat| chat.read(cx).busy);
+                        let busy = self.bot_busy(&m.id, cx);
                         view["busy"] = json!(busy);
                         view
                     })
