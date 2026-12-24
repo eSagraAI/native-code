@@ -152,6 +152,22 @@ procedência e as obrigações de licença estão documentadas em
 
 A arquitetura detalhada está em [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+- **Rooms e chat social**: salas de até 8 Bots com líder opcional,
+  instruções compartilhadas e menções com `@` que roteiam para os Bots
+  que você nomear, com proteção contra loops; e no chat, reações,
+  mensagens fixadas, exportar para Markdown/JSON e ramificar a conversa
+  a partir de qualquer mensagem.
+- **Memória de Bots versionada e notas por thread**: cada escrita de
+  memória deixa uma revisão imutável com snapshots, histórico com diff
+  e revert com confirmação; e cada thread pode levar notas próprias que
+  viajam como contexto ao executar ou retomar.
+- **Triggers de apps conectados e imagens nativas**: as automações
+  acordam com eventos de apps via Composio (e-mail novo, issue,
+  pagamento), com dedupe e payload tratado como não confiável, sondando
+  só com uma automação `app_event` ativa e o app aberto; e agentes e
+  Bots geram e editam imagens com tools nativas (OpenAI, OpenRouter,
+  Gemini), chaves só como referências `vault:`.
+
 ## Requisitos
 
 | Ferramenta | Versão | Notas |

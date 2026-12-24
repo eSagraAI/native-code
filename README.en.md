@@ -150,6 +150,22 @@ and license obligations are documented in
 
 The detailed architecture is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+- **Rooms and social chat**: rooms of up to 8 Bots with an optional
+  leader, shared instructions and `@` mentions that route to the Bots
+  you name, with loop protection; and in chat, reactions, pinned
+  messages, Markdown/JSON export and branching a conversation from any
+  message.
+- **Versioned Bot memory and thread notes**: every memory write leaves
+  an immutable revision with snapshots, a history with diffs and
+  confirmed revert; and each thread can carry its own notes, travelling
+  as context when the thread runs or resumes.
+- **Connected-app triggers and native images**: automations wake up on
+  app events via Composio (new email, issue, payment), deduplicated and
+  with the payload treated as untrusted, polling only while an
+  `app_event` automation is active and the app is open; and agents and
+  Bots generate and edit images with native tools (OpenAI, OpenRouter,
+  Gemini), keys only as `vault:` references.
+
 ## Requirements
 
 | Tool | Version | Notes |
