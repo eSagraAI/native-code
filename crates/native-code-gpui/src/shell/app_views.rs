@@ -11,6 +11,7 @@ impl Shell {
 
     pub(super) fn app_view_label(&self) -> Option<&'static str> {
         self.active_app_view.map(|view| match view {
+            AppView::NeedsYou => "Needs you",
             AppView::Inbox => "Inbox",
             AppView::Todos => "To-dos",
             AppView::Artifacts => "Artifacts",
@@ -235,7 +236,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn prepare_app_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn prepare_app_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_app_search(cx);
         self.close_preview(cx);
         self.close_menu(cx);
@@ -250,7 +251,12 @@ impl Shell {
         self.pending_composer_focus = None;
     }
 
-    fn show_app_view(&mut self, view: AppView, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_app_view(
+        &mut self,
+        view: AppView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.active_app_view != Some(view) {
             self.leave_app_views(cx);
         }
@@ -270,6 +276,11 @@ impl Shell {
     pub(super) fn app_view_body(&self) -> Option<AnyElement> {
         match self.active_app_view? {
             AppView::Todos => self.todos.clone().map(IntoElement::into_any_element),
+            AppView::NeedsYou => self
+                .needs_you
+                .view
+                .clone()
+                .map(IntoElement::into_any_element),
             AppView::Inbox => self.inbox.clone().map(IntoElement::into_any_element),
             AppView::Email => self.email.clone().map(IntoElement::into_any_element),
             AppView::Artifacts => self
@@ -288,6 +299,11 @@ impl Shell {
     pub(super) fn focus_app_view(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let focus = match self.active_app_view {
             Some(AppView::Todos) => self.todos.as_ref().map(|view| view.focus_handle(cx)),
+            Some(AppView::NeedsYou) => self
+                .needs_you
+                .view
+                .as_ref()
+                .map(|view| view.focus_handle(cx)),
             Some(AppView::Inbox) => self.inbox.as_ref().map(|view| view.focus_handle(cx)),
             Some(AppView::Email) => self.email.as_ref().map(|view| view.focus_handle(cx)),
             Some(AppView::Artifacts) => self

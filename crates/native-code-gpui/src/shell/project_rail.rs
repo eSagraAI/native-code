@@ -618,6 +618,7 @@ impl Shell {
             .children(
                 [
                     ("Projects & threads", "folder-tree"),
+                    ("Needs you", "alert-circle"),
                     ("Inbox", "inbox"),
                     ("Email", "mail"),
                     ("To-dos", "check-circle-2"),
@@ -640,6 +641,9 @@ impl Shell {
                 })
                 .map(|(label, glyph)| {
                     let selected = self.app_view_label() == Some(label);
+                    let waiting = (label == "Needs you")
+                        .then(|| self.needs_you_count())
+                        .filter(|count| *count > 0);
                     let unread = label == "Inbox"
                         && self
                             .inbox
@@ -672,7 +676,17 @@ impl Shell {
                         .when(unread, |d| {
                             d.child(div().size(px(8.)).rounded_full().bg(accent_color()))
                         })
+                        .when_some(waiting, |d, count| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "sidebar-needs-you-count".into())
+                                    .text_size(px(11.))
+                                    .text_color(content(0.9))
+                                    .child(count.to_string()),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, w, cx| match label {
+                            "Needs you" => this.open_needs_you(w, cx),
                             "Projects & threads" => this.open_projects(w, cx),
                             "Inbox" => this.open_inbox(w, cx),
                             "Email" => this.open_email(w, cx),
@@ -693,6 +707,7 @@ impl Shell {
             .inbox
             .as_ref()
             .is_some_and(|v| v.read(cx).unread_count() > 0);
+        let needs_you_count = self.needs_you_count();
         let mut tabs = Vec::new();
         for id in self
             .workspace
@@ -848,6 +863,7 @@ impl Shell {
             .children(
                 [
                     (workspace::AppView::Projects, true),
+                    (workspace::AppView::NeedsYou, true),
                     (
                         workspace::AppView::Inbox,
                         self.workspace.sidebar_inbox_visible,
@@ -874,6 +890,7 @@ impl Shell {
                     icon_button(
                         match view {
                             workspace::AppView::Projects => "rail-projects",
+                            workspace::AppView::NeedsYou => "rail-needs-you",
                             workspace::AppView::Inbox => "rail-inbox",
                             workspace::AppView::Email => "rail-email",
                             workspace::AppView::Todos => "rail-todos",
@@ -888,9 +905,14 @@ impl Shell {
                     .relative()
                     .debug_selector(move || match view {
                         workspace::AppView::Projects => "rail-view-projects".into(),
+                        workspace::AppView::NeedsYou => "rail-view-needs-you".into(),
                         _ => format!("rail-view-{}", view.label().to_lowercase()),
                     })
                     .when(selected, |d| d.bg(content(0.1)))
+                    .when(
+                        view == workspace::AppView::NeedsYou && needs_you_count > 0,
+                        |d| d.child(icon_rail::needs_you_badge("needs-you", needs_you_count)),
+                    )
                     .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
                         d.child(
                             div()
@@ -908,6 +930,7 @@ impl Shell {
                         } else {
                             match view {
                                 workspace::AppView::Projects => this.open_projects(w, cx),
+                                workspace::AppView::NeedsYou => this.open_needs_you(w, cx),
                                 workspace::AppView::Inbox => this.open_inbox(w, cx),
                                 workspace::AppView::Email => this.open_email(w, cx),
                                 workspace::AppView::Todos => this.open_todos(w, cx),

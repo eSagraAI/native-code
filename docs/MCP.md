@@ -272,6 +272,13 @@ error que apunta a las tools `bots_*`.
 | `bots_cards_dismiss` | `{id, cardId, requestId?}` | Retira una tarjeta obsoleta sin borrar historial. |
 | `bots_diary_read` | `{id, limit?}` | Últimas entradas del diario del Bot. |
 
+### Needs you
+
+| Tool | Entrada | Qué hace |
+| --- | --- | --- |
+| `inbox_list` | `{kind?, botId?, sessionId?, limit?}` | Todo lo que espera respuesta del usuario en hilos y Bots, con las acciones que este cliente puede tomar. |
+| `inbox_resolve` | `{id, action, answers?, option?, requestId?}` | Resuelve un elemento. `deny`, `choose` y `dismiss` siempre; `allow` y `answer` solo con el ajuste **Let agents answer Needs you**. Los secretos solo los introduce el usuario. Ver [INBOX.md](INBOX.md). |
+
 ## Límites y comportamiento
 
 - Las notas por hilo se guardan por sesión (`thread-notes:<sessionId>`), se

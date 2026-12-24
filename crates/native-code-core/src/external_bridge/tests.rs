@@ -380,7 +380,7 @@ fn mcp_protocol_serves_initialize_tools_and_calls() {
         .reply(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
         .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 32);
+    assert_eq!(tools.len(), 34);
     assert!(tools
         .iter()
         .any(|tool| tool["name"].as_str() == Some("bots_categories_reorder")));
@@ -543,4 +543,25 @@ fn grant_candidates_prefer_explicit_paths() {
         deduped.iter().all(|p| seen.insert(p.clone())),
         "candidates are deduplicated"
     );
+}
+
+#[test]
+fn inbox_tools_reach_the_app_with_only_their_own_fields() {
+    assert!(validate("inbox.list", &json!({"kind":"choice","limit":5})).is_ok());
+    assert!(validate(
+        "inbox.resolve",
+        &json!({"id":"provider:1:a","action":"deny"})
+    )
+    .is_ok());
+    assert!(validate(
+        "inbox.resolve",
+        &json!({"id":"a","action":"deny","force":true})
+    )
+    .is_err());
+    for (tool, action) in [
+        ("inbox_list", "inbox.list"),
+        ("inbox_resolve", "inbox.resolve"),
+    ] {
+        assert_eq!(tool_action(tool, &json!({})).unwrap().0, action);
+    }
 }

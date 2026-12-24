@@ -123,6 +123,10 @@ impl QuestionCard {
     pub(crate) fn id(&self) -> &str {
         &self.request.id
     }
+    /// Leaves the keyboard where it is when the card appears.
+    pub(crate) fn hold_focus(&mut self) {
+        self.focused = true;
+    }
     /// What the agent asked, for a paired phone to show.
     pub(crate) fn request(&self) -> &Question {
         &self.request

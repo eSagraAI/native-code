@@ -33,6 +33,7 @@ folders.move {sessionId,folderId?,newFolderName?,project?}
 notes.list {limit?,offset?}; notes.read {id}; notes.write {id?,title?,body?,tags?}  (legacy Notes; prefer todos.* for work)
 todos.list {status?,project?,limit?,offset?}; todos.read {id}; todos.create {title,body?,status?,priority?,project?,tags?}
 todos.update {id,title?,body?,status?,priority?,project?,tags?}; todos.complete {id,done?}; todos.delete {id}
+inbox.list {kind?,botId?,sessionId?,limit?}; inbox.resolve {id,action:"allow"|"deny"|"answer"|"choose"|"dismiss",answers?,option?}  (what waits on the user; each item lists the actions open to you; never your own requests)
 artifacts.list {kind?,limit?,offset?}; artifacts.read {id}; artifacts.write {id?,kind:"document",title,body,summary?}
 soul.read {}; soul.update {text,expectedHash}
 memory.read {topic?}; memory.search {query,since?,limit?}; memory.add {fact,topic?,until?,kind?,tags?,pin?,importance?,source?,scope?}; memory.replace {find,fact,topic?,until?,kind?,tags?,pin?,importance?,source?,scope?}; memory.remove {find,topic?}; memory.pin {find,topic?,pin}; memory.fit {topic?}

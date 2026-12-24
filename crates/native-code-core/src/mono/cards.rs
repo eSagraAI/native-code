@@ -117,6 +117,16 @@ pub enum CardDismiss {
     Dismissed { index: usize, value: Value },
 }
 
+/// Whether `row` is a reply of the user's own, which answers every choices card
+/// above it. Delegation results, habits and heartbeats are the app talking.
+pub fn answers_choices(row: &crate::transcript::Row) -> bool {
+    row.role == "user"
+        && row.first
+        && !row.text.starts_with("[Delegated work completed]")
+        && !row.text.starts_with("[Scheduled habit")
+        && !row.text.starts_with("[Heartbeat]")
+}
+
 /// Cards saved in a Bot's chat rows, newest first, without dismissed ones.
 /// `started` holds the IDs of habits already running, to annotate habit cards.
 pub fn list_from_rows(
@@ -137,13 +147,7 @@ pub fn list_from_rows(
             let id = value["id"].as_str()?.to_owned();
             match value["type"].as_str().unwrap_or_default() {
                 "choices" => {
-                    let answered = rows[index + 1..].iter().any(|r| {
-                        r.role == "user"
-                            && r.first
-                            && !r.text.starts_with("[Delegated work completed]")
-                            && !r.text.starts_with("[Scheduled habit")
-                            && !r.text.starts_with("[Heartbeat]")
-                    });
+                    let answered = rows[index + 1..].iter().any(answers_choices);
                     value["answered"] = json!(answered);
                 }
                 "habit" => {

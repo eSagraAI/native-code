@@ -102,6 +102,22 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     (`mono::threads::tests`), y tests GPUI de chats simultáneos con sesiones
     propias, acciones/archivado/restaurado/carpetas y delegación por hilo.
     Documentado en `docs/BOTS.md` y `docs/ARCHITECTURE.md`.
+- **Needs you: un inbox de todo lo que espera respuesta** (2026-12-24)
+  (`crates/native-code-core/src/needs_you.rs`,
+  `crates/native-code-gpui/src/{needs_you.rs,shell/needs_you.rs,monos/needs_you.rs,conversation/needs_you.rs}`,
+  `docs/INBOX.md`):
+  - Reúne aprobaciones y preguntas del harness, `ask_user`, peticiones del
+    Vault y tarjetas `choices` de los Bots, agrupadas por Bot o hilo, con
+    contexto, antigüedad, respuesta en el sitio y salto al hilo.
+  - Entrada en el rail y el sidebar con contador, `Ctrl/Cmd+Shift+I`, menú
+    View, command palette y fila en el top dock; las peticiones que antes no
+    avisaban generan notificación.
+  - `inbox.list` e `inbox.resolve` en la herramienta `app`, MCP
+    (`inbox_list`, `inbox_resolve`) y CLI (`native-code inbox`).
+  - Por defecto los agentes no pueden conceder permisos ni contestar: solo
+    denegar, elegir una sugerencia o descartar, y nunca lo suyo. El ajuste
+    **Let agents answer Needs you** lo amplía; un secreto solo lo introduce el
+    usuario.
 
 ## [0.7.0] - 2026-12-23
 

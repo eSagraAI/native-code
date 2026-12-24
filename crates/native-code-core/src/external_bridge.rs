@@ -456,6 +456,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.diary.read" => "id limit",
         "events.wait" => "sessionId timeoutMs",
         "automations.read" | "automations.run" => "id",
+        "inbox.list" => "kind botId sessionId limit",
+        "inbox.resolve" => "id action answers option",
         _ => return Err("Unknown external action".into()),
     };
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
@@ -1251,6 +1253,47 @@ fn tool_definitions() -> Vec<Value> {
         properties,
         &[],
     );
+    let mut properties = Map::new();
+    properties.insert(
+        "kind".into(),
+        json!({"type":"string","enum":["approval","question","choice","secret"]}),
+    );
+    properties.insert("botId".into(), bot_id());
+    properties.insert("sessionId".into(), session_id());
+    properties.insert(
+        "limit".into(),
+        json!({"type":"integer","minimum":1,"maximum":200,"default":100}),
+    );
+    add(
+        "inbox_list",
+        "List everything waiting on the user across threads and Bots (\"Needs you\"): approvals, questions, card choices and Vault requests. Each item carries the actions this client may take.",
+        properties,
+        &[],
+    );
+    let mut properties = Map::new();
+    properties.insert(
+        "id".into(),
+        json!({"type":"string","description":"Item id from inbox_list"}),
+    );
+    properties.insert(
+        "action".into(),
+        json!({"type":"string","enum":["allow","deny","answer","choose","dismiss"]}),
+    );
+    properties.insert(
+        "answers".into(),
+        json!({"description":"For answer: a string, a list per question, or an object keyed by question id"}),
+    );
+    properties.insert(
+        "option".into(),
+        json!({"type":"string","description":"For choose: the reply to send"}),
+    );
+    request_id_property(&mut properties);
+    add(
+        "inbox_resolve",
+        "Resolve one item from inbox_list. Deny and dismiss are always available; allow and answer need the user's \"Let agents answer Needs you\" setting. Secrets are only typed by the user.",
+        properties,
+        &["id", "action"],
+    );
     tools
 }
 
@@ -1299,6 +1342,8 @@ fn tool_action(name: &str, arguments: &Value) -> Result<(String, Value, bool), S
         "bots_groups_create" => "bots.groups.create",
         "bots_groups_update" => "bots.groups.update",
         "bots_groups_delete" => "bots.groups.delete",
+        "inbox_list" => "inbox.list",
+        "inbox_resolve" => "inbox.resolve",
         _ => return Err(format!("Unknown tool {name}")),
     };
     let watch = watch && name == "threads_create" && input["draft"] != true;

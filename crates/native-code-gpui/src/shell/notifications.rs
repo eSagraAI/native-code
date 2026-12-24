@@ -362,6 +362,7 @@ impl Shell {
         }
         self.notification_state.badge = 0;
         self.process_notification_inputs(cx);
+        self.start_needs_you(cx);
         self.notification_state.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -434,7 +435,7 @@ impl Shell {
         Some((name, avatar))
     }
 
-    fn notification_chats(&self, cx: &App) -> Vec<Entity<Conversation>> {
+    pub(super) fn notification_chats(&self, cx: &App) -> Vec<Entity<Conversation>> {
         let mut views: Vec<_> = self.sessions.values().cloned().collect();
         if let Some(monos) = &self.monos {
             views.extend(monos.read(cx).all_notification_chats(cx));
@@ -474,11 +475,7 @@ impl Shell {
         self.notification_state.approvals.update(cx, |notices, _| {
             notices.track_pending(&snapshots);
         });
-        let badge = delivery::dock_badge_count(
-            snapshots
-                .iter()
-                .filter_map(|s| Some((s.session_id.parse().ok()?, !s.pending.is_empty()))),
-        );
+        let badge = self.needs_you_badge(&snapshots);
         if badge != self.notification_state.badge {
             self.notification_state.badge = badge;
             platform::set_dock_badge(badge);
@@ -587,11 +584,7 @@ impl Shell {
         for id in quiet {
             self.mobile_turn_ended(id);
         }
-        let badge = delivery::dock_badge_count(
-            snapshots
-                .iter()
-                .filter_map(|s| Some((s.session_id.parse().ok()?, !s.pending.is_empty()))),
-        );
+        let badge = self.needs_you_badge(&snapshots);
         if self.notification_state.badge != badge {
             self.notification_state.badge = badge;
             platform::set_dock_badge(badge);
@@ -729,7 +722,9 @@ impl Shell {
             prefs.notifications,
             self.notification_state.permission,
             self.window_active,
-            category != "reminders" && self.notice_session_visible(summary.id, cx),
+            category != "reminders"
+                && (self.notice_session_visible(summary.id, cx)
+                    || (category == "agentInput" && self.needs_you_on_screen())),
         );
         if !notify {
             if prefs.sounds
@@ -793,7 +788,7 @@ impl Shell {
         .detach();
     }
 
-    fn open_notice_target(&mut self, target: Target, cx: &mut Context<Self>) {
+    pub(super) fn open_notice_target(&mut self, target: Target, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let _ = this.update_in(cx, |this, window, cx| {
                 let id = match target {

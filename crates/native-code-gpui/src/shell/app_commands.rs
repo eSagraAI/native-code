@@ -185,6 +185,7 @@ impl Shell {
                     | "notes.read"
                     | "todos.list"
                     | "todos.read"
+                    | "inbox.list"
                     | "worktrees.list"
                     | "webhooks.list"
                     | "webhooks.read"
@@ -786,6 +787,7 @@ impl Shell {
                 );
                 return;
             }
+            "inbox.list" | "inbox.resolve" => self.needs_you_api(call.session, &action, &input, cx),
             _ => Err("Unknown Operator action".into()),
         };
         self.finish_app_call(call, result, cx);
@@ -803,6 +805,7 @@ fn mutating(action: &str) -> bool {
             | "notes.read"
             | "todos.list"
             | "todos.read"
+            | "inbox.list"
             | "worktrees.list"
             | "webhooks.list"
             | "webhooks.read"

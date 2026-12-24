@@ -57,6 +57,7 @@ fn command(binding: &KeyBinding) -> Option<&'static str> {
         "workspace::OpenSettings" => "App: Settings",
         "workspace::OpenMarketplace" => "App: Marketplace",
         "workspace::OpenProjects" => "App: Projects & threads",
+        "workspace::OpenNeedsYou" => "App: Needs you",
         "workspace::FocusSearch" => "App: Search",
         "workspace::FocusPrompt" => "App: Focus Prompt",
         "workspace::OpenProject" => "App: Open Project",
