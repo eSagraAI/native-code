@@ -1345,6 +1345,8 @@ impl Monos {
             .iter()
             .filter(|m| !m.archived)
             .filter(|m| m.heartbeat_minutes > 0 && m.session_id.is_some() && m.outbox.is_empty())
+            // A heartbeat is the Bot's own idea, so it waits out quiet hours.
+            .filter(|m| !m.quiet_at(now_ms()))
             .filter(|m| !self.running.values().any(|run| run.mono == m.id))
             .filter(|m| !self.chats.get(&m.id).is_some_and(|v| v.read(cx).busy))
             .filter(|m| {
@@ -1824,13 +1826,27 @@ impl Monos {
                 cx,
             );
         }
-        if let Some(report) = report {
+        // Cards from a run that said nothing still reach the chat, with a line
+        // from the Bot when it may speak unprompted.
+        let report = report.map(|report| {
+            if beat {
+                report
+            } else {
+                format!("**Habit report**\n\n{report}")
+            }
+        });
+        if report.is_some() || (ok && !run.cards.is_empty()) {
             if let Some(m) = self.roster.get_mut(&run.mono) {
-                m.pending_reports.push(if beat {
-                    report
-                } else {
-                    format!("**Habit report**\n\n{report}")
+                let note = report.or_else(|| {
+                    m.speaks_unprompted(now_ms()).then(|| {
+                        if beat {
+                            "I checked in and left this for you.".to_owned()
+                        } else {
+                            "A scheduled habit left this for you.".to_owned()
+                        }
+                    })
                 });
+                m.pending_reports.extend(note);
                 for card in &run.cards {
                     m.pending_reports.push(format!("mono-card:{card}"));
                 }

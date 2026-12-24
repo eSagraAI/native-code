@@ -1943,6 +1943,10 @@ impl Monos {
             let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
                 continue;
             };
+            // A retired card stays retired; refreshing it would bring it back.
+            if value["dismissed"] == true {
+                continue;
+            }
             let original = value.clone();
             let Some(id) = value["id"].as_str().map(str::to_owned) else {
                 continue;
@@ -2130,9 +2134,19 @@ impl Monos {
         }
     }
     pub(super) fn hold_card(&mut self, session: i64, mono: &str, value: Value) {
+        // One offer of replies at a time: a newer one replaces one still held.
+        let choices = value["type"] == "choices";
+        let is_choices = |card: &Value| choices && card["type"] == "choices";
         if let Some(run) = self.running.get_mut(&session) {
+            run.cards.retain(|card| !is_choices(card));
             run.cards.push(value);
         } else if let Some(mono) = self.roster.get_mut(mono) {
+            mono.pending_reports.retain(|report| {
+                !report
+                    .strip_prefix("mono-card:")
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .is_some_and(|card| is_choices(&card))
+            });
             mono.pending_reports.push(format!("mono-card:{value}"));
         }
     }

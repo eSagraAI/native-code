@@ -6,7 +6,7 @@ use crate::{
     project_settings::{BackgroundDialog, Event as BackgroundEvent},
 };
 use gpui::{AnyView, Div, FontWeight, Stateful};
-use native_code_core::mono::heartbeat;
+use native_code_core::mono::{Proactivity, QuietHours, heartbeat, proactivity::MAX_NOTES_PER_TURN};
 use native_code_core::project_appearance::{MASCOTS, ProjectAppearance};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum OverviewTab {
@@ -2496,6 +2496,8 @@ impl Monos {
                     self.switch("mono-heartbeat",mono.heartbeat_minutes>0,false,|m,on|m.heartbeat_minutes=if on {heartbeat::DEFAULT_MINUTES} else {0},cx)))
                 .child(setting("After it has been quiet for",None,self.heartbeat_intervals(mono,cx))
                     .when(mono.heartbeat_minutes==0,|d|d.opacity(0.4)).border_t_1().border_color(content(0.04))))
+            .child(heading("Messages",Some("What it tells you while it works, and when you haven't asked.")))
+            .child(self.messaging_settings(mono,cx))
             .child(heading("Conversation",None))
             .child(card().child(setting("Reset conversation",Some("Clear all messages and start fresh. Its soul, memory and habits stay."),
                 div().id("mono-reset").role(Role::Button).aria_label("Reset").flex().items_center().px_3().py_1p5().rounded_md().text_size(px(12.)).border_1().border_color(content(0.04)).text_color(rgb(0xff6467)).hover(|s|s.bg(rgb(0xfb2c36).opacity(0.1))).child("Reset")
@@ -2661,6 +2663,154 @@ impl Monos {
                             cx.notify();
                         }
                     }))
+            }))
+            .into_any_element()
+    }
+    /// The Bot's proactivity: how much it says, the note cap and quiet hours.
+    fn messaging_settings(&self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
+        let off = mono.proactivity == Proactivity::Off;
+        let explain = match mono.proactivity {
+            Proactivity::Off => "Only replies and cards. It adds no notes or messages of its own.",
+            Proactivity::Milestones => {
+                "A short note when something worth knowing happens, and a message when an event or a failed automation needs you."
+            }
+            Proactivity::Narrated => {
+                "A note at each meaningful step, and messages for successful automations too."
+            }
+        };
+        let levels = div().flex().gap_1().children(Proactivity::ALL.map(|level| {
+            self.mono_choice(
+                format!("mono-proactivity-{}", level.id()),
+                level.label(),
+                mono.proactivity == level,
+                move |m| m.proactivity = level,
+                cx,
+            )
+        }));
+        let caps = div()
+            .flex()
+            .gap_1()
+            .children((1..=MAX_NOTES_PER_TURN).map(|cap| {
+                self.mono_choice(
+                    format!("mono-notes-per-turn-{cap}"),
+                    &cap.to_string(),
+                    mono.notes_per_turn == cap,
+                    move |m| m.notes_per_turn = cap,
+                    cx,
+                )
+            }));
+        let quiet = self.switch(
+            "mono-quiet-hours",
+            mono.quiet_hours.is_some(),
+            false,
+            |m, on| m.quiet_hours = on.then(|| QuietHours::new("22:00", "08:00").ok()).flatten(),
+            cx,
+        );
+        card()
+            .child(setting("How much it says", Some(explain), levels.into_any_element()))
+            .child(
+                setting("Progress notes per turn", None, caps.into_any_element())
+                    .when(off, |d| d.opacity(0.4))
+                    .border_t_1()
+                    .border_color(content(0.04)),
+            )
+            .child(
+                switch_setting(
+                    "Quiet hours",
+                    "Nothing unprompted in this window. It still answers you, and habits and automations still run.",
+                    false,
+                    quiet,
+                )
+                .border_t_1()
+                .border_color(content(0.04)),
+            )
+            .when_some(mono.quiet_hours.as_ref(), |card, window| {
+                card.child(
+                    setting("From", None, self.quiet_stepper(true, window, cx))
+                        .border_t_1()
+                        .border_color(content(0.04)),
+                )
+                .child(
+                    setting("Until", None, self.quiet_stepper(false, window, cx))
+                        .border_t_1()
+                        .border_color(content(0.04)),
+                )
+            })
+            .into_any_element()
+    }
+    fn quiet_stepper(
+        &self,
+        start: bool,
+        window: &QuietHours,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let end = if start { "from" } else { "to" };
+        let step = |id: &str, label: &str, minutes: i32, cx: &mut Context<Self>| {
+            self.mono_choice(
+                format!("mono-quiet-{end}-{id}"),
+                label,
+                false,
+                move |m| {
+                    m.quiet_hours = m
+                        .quiet_hours
+                        .as_ref()
+                        .map(|window| window.nudged(start, minutes));
+                },
+                cx,
+            )
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(step("earlier", "−", -30, cx))
+            .child(
+                div()
+                    .font_features(crate::right_panel::tabular())
+                    .child(if start {
+                        window.from.clone()
+                    } else {
+                        window.to.clone()
+                    }),
+            )
+            .child(step("later", "+", 30, cx))
+            .into_any_element()
+    }
+    /// One option of a segmented Bot setting.
+    fn mono_choice(
+        &self,
+        id: String,
+        label: &str,
+        selected: bool,
+        change: impl Fn(&mut Mono) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selector = id.clone();
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || selector.clone())
+            .role(Role::Button)
+            .aria_label(id)
+            .aria_selected(selected)
+            .px_2()
+            .py_0p5()
+            .rounded_md()
+            .text_size(px(12.))
+            .border_1()
+            .border_color(content(if selected { 0.2 } else { 0.06 }))
+            .when(selected, |d| d.bg(content(0.08)).text_color(content(1.)))
+            .when(!selected, |d| d.text_color(content(0.55)))
+            .hover(|s| s.bg(content(0.05)))
+            .child(label.to_string())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(id) = this.active.clone() {
+                    if let Some(m) = this.roster.get_mut(&id) {
+                        change(m);
+                    }
+                    this.configure_chat(&id, cx);
+                    this.save(cx);
+                    cx.notify();
+                }
             }))
             .into_any_element()
     }

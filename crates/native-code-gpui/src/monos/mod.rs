@@ -20,6 +20,7 @@ mod notifications;
 mod overview;
 mod panel_stack;
 mod panels;
+mod proactive;
 mod profile;
 mod rooms;
 mod scheduler;
@@ -192,6 +193,8 @@ pub(crate) struct Monos {
     failed_reports: HashSet<String>,
     inflight: HashMap<String, Message>,
     card_refresh: HashMap<String, u64>,
+    /// When each proactive source last had a message, per Bot.
+    announced: HashMap<String, u64>,
     session_filters: filters::Filters,
     session_filter_anchor: AnchorSlot,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
@@ -578,6 +581,7 @@ impl Monos {
             failed_reports: HashSet::new(),
             inflight: HashMap::new(),
             card_refresh: HashMap::new(),
+            announced: HashMap::new(),
             session_filters,
             session_filter_anchor: AnchorSlot::default(),
             app_results: HashMap::new(),
@@ -882,6 +886,9 @@ impl Monos {
         let card_id = card["id"].as_str().unwrap_or_default().to_string();
         self.ensure_chat(mono_id, cx);
         let report = format!("mono-card:{card}");
+        if !self.has_card(mono_id, &card_id, cx) {
+            self.queue_announcement(mono_id, &card, true);
+        }
         if let Some(mono) = self.roster.get_mut(mono_id) {
             let previous = mono.pending_reports.iter_mut().find(|report| {
                 report
@@ -898,6 +905,25 @@ impl Monos {
         self.save(cx);
         self.dispatch(mono_id, cx);
         Ok(())
+    }
+
+    /// Whether a card with this id is already in the Bot's chat or on its way.
+    fn has_card(&self, mono_id: &str, card_id: &str, cx: &App) -> bool {
+        let same = |text: &str| {
+            serde_json::from_str::<serde_json::Value>(text)
+                .is_ok_and(|value| value["id"].as_str() == Some(card_id))
+        };
+        self.roster.get(mono_id).is_some_and(|mono| {
+            mono.pending_reports
+                .iter()
+                .filter_map(|report| report.strip_prefix("mono-card:"))
+                .any(same)
+        }) || self.chats.get(mono_id).is_some_and(|chat| {
+            chat.read(cx)
+                .mono_rows(cx)
+                .iter()
+                .any(|row| row.role == "mono-card" && same(&row.text))
+        })
     }
 
     /// Delivers a verified incoming webhook to a Bot: queues an internal turn
@@ -923,6 +949,7 @@ impl Monos {
             );
         }
         self.ensure_chat(&target, cx);
+        self.queue_announcement(&target, &card, false);
         if let Some(mono) = self.roster.get_mut(&target) {
             mono.pending_reports.push(format!("mono-card:{card}"));
         }
@@ -1437,16 +1464,20 @@ impl Monos {
                         failed.push(report);
                         continue;
                     }
+                    let quiet = report.strip_prefix(proactive::QUIET_MESSAGE);
                     let (role, text) = report
                         .strip_prefix("mono-card:")
                         .map(|s| ("mono-card", s.to_string()))
-                        .unwrap_or_else(|| ("assistant", report.clone()));
-                    let body = (role == "assistant").then(|| {
+                        .unwrap_or_else(|| ("assistant", quiet.unwrap_or(&report).to_string()));
+                    let body = (role == "assistant" && quiet.is_none()).then(|| {
                         text.strip_prefix("**Habit report**")
                             .unwrap_or(&text)
                             .trim()
                             .to_owned()
                     });
+                    if role == "mono-card" {
+                        retire_older_automation_cards(&view, &text, cx);
+                    }
                     if let Err(error) = view.update(cx, |v, cx| v.mono_post(role, text, cx)) {
                         self.error = Some(error);
                         self.failed_reports.insert(id.into());
@@ -3430,5 +3461,37 @@ impl gpui::Render for Monos {
                 }),
             )
             .into_any_element()
+    }
+}
+
+/// An automation keeps one card in a chat: when a fresh one is posted lower
+/// down, the earlier ones leave.
+fn retire_older_automation_cards(view: &Entity<Conversation>, card: &str, cx: &mut App) {
+    let Ok(card) = serde_json::from_str::<serde_json::Value>(card) else {
+        return;
+    };
+    if card["type"] != "automation" {
+        return;
+    }
+    let Some(id) = card["id"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let older: Vec<(usize, serde_json::Value)> = view
+        .read(cx)
+        .mono_rows(cx)
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.role == "mono-card")
+        .filter_map(|(index, row)| {
+            let value: serde_json::Value = serde_json::from_str(&row.text).ok()?;
+            (value["id"].as_str() == Some(id.as_str()) && value["dismissed"] != true)
+                .then_some((index, value))
+        })
+        .collect();
+    for (index, mut value) in older {
+        value["dismissed"] = true.into();
+        view.update(cx, |view, cx| {
+            let _ = view.mono_patch_card(index, &id, value, cx);
+        });
     }
 }
