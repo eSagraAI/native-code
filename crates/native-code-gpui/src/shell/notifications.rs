@@ -355,6 +355,8 @@ impl Shell {
     pub(super) fn start_native_notifications(&mut self, cx: &mut Context<Self>) {
         platform::set_dock_badge(0);
         if platform::initialize(cx) {
+            #[cfg(target_os = "windows")]
+            self.register_notification_icon(cx);
             self.notification_state.permission = Permission::Prompt;
             self.notification_state.permission_probe = Some(platform::permission());
         }
@@ -402,6 +404,34 @@ impl Shell {
                 }
             }
         }));
+    }
+
+    #[cfg(target_os = "windows")]
+    fn register_notification_icon(&self, cx: &mut Context<Self>) {
+        let Some(directory) = locked(&self.store)
+            .ok()
+            .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
+        else {
+            return;
+        };
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = platform::register_app_icon(&directory) {
+                    eprintln!("Notification icon not registered: {error}");
+                }
+            })
+            .detach();
+    }
+
+    /// The Bot a session's notifications come from: its name, and on Windows
+    /// its avatar. An ordinary thread has neither.
+    fn notice_sender(&self, id: i64, cx: &App) -> Option<(String, Option<std::path::PathBuf>)> {
+        let monos = self.monos.as_ref()?.read(cx);
+        let name = monos.notification_sender(id)?;
+        let avatar = cfg!(target_os = "windows")
+            .then(|| monos.notification_avatar(id, &cx.svg_renderer()))
+            .flatten();
+        Some((name, avatar))
     }
 
     fn notification_chats(&self, cx: &App) -> Vec<Entity<Conversation>> {
@@ -658,6 +688,11 @@ impl Shell {
 
     pub(super) fn deliver_reminder_notice(&mut self, id: i64, due_at: u64, cx: &mut Context<Self>) {
         if let Some(summary) = self.session_summaries.get(&id).cloned() {
+            let body = self
+                .monos
+                .as_ref()
+                .and_then(|monos| monos.read(cx).notification_sender(id))
+                .unwrap_or_else(|| summary.title.clone());
             self.dispatch_notice(
                 &summary,
                 "reminders",
@@ -665,7 +700,7 @@ impl Shell {
                     session_id: id,
                     due_at,
                 },
-                &summary.title,
+                &body,
                 None,
                 cx,
             );
@@ -714,17 +749,22 @@ impl Shell {
         } else {
             body.to_owned()
         };
+        // A Bot is named and pictured; a thread goes by its title.
+        let (subtitle, image) = if category == "reminders" {
+            ("Session reminder".into(), None)
+        } else {
+            self.notice_sender(summary.id, cx)
+                .unwrap_or_else(|| (summary.title.clone(), None))
+        };
+        let sound = prefs.sounds;
         let receiver = platform::show(
             cx,
             platform::Notification {
                 tag: target.tag(self.notification_state.sequence),
-                subtitle: if category == "reminders" {
-                    "Session reminder".into()
-                } else {
-                    summary.title.clone()
-                },
+                subtitle,
                 body: delivery::clip_body(&body),
-                sound: prefs.sounds,
+                image,
+                sound,
             },
         );
         let directory = summary.cwd.clone();
@@ -1607,10 +1647,16 @@ mod tests {
             })
             .unwrap();
         visual.run_until_parked();
-        let (mono_id, mono_summary) = manager.read_with(visual, |monos, cx| {
+        let (mono_id, mut mono_summary) = manager.read_with(visual, |monos, cx| {
             let mono = monos.current().expect("Bot created");
             let chat = monos.open_chat(&mono.id).expect("Bot chat loaded");
             (mono.id.clone(), chat.read(cx).summary.clone())
+        });
+        // The Bot was renamed after its chat was created: the stored title
+        // still carries the old label.
+        mono_summary.title = "MonoInvader".into();
+        manager.update(visual, |monos, _| {
+            monos.rename_for_test(&mono_id, "Leader - NativeCode");
         });
         let thread_summary = window
             .update(visual, |shell, _, _| {
@@ -1637,8 +1683,10 @@ mod tests {
         visual.run_until_parked();
         let notifications = cx.delivered_system_notifications();
         assert_eq!(notifications.len(), 1);
-        assert_eq!(notifications[0].title.to_string(), mono_summary.title);
+        assert_eq!(notifications[0].title, "Leader - NativeCode");
         assert_eq!(notifications[0].body, "Digest ready");
+        let avatar = notifications[0].image.clone().expect("Bot avatar");
+        assert!(std::fs::read(&avatar).unwrap().starts_with(b"\x89PNG"));
         let bot_tag = notifications[0].tag.to_string();
 
         cx.simulate_system_notification_response(SystemNotificationResponse {
@@ -1694,12 +1742,13 @@ mod tests {
         visual.run_until_parked();
         let notifications = cx.delivered_system_notifications();
         assert_eq!(notifications.len(), 2);
-        let thread_tag = notifications
+        let thread = notifications
             .iter()
             .find(|notification| notification.body == "Thread ready")
-            .expect("thread toast delivered")
-            .tag
-            .to_string();
+            .expect("thread toast delivered");
+        assert_eq!(thread.title, thread_summary.title);
+        assert_eq!(thread.image, None);
+        let thread_tag = thread.tag.to_string();
         cx.simulate_system_notification_response(SystemNotificationResponse {
             tag: thread_tag.into(),
             action_id: None,

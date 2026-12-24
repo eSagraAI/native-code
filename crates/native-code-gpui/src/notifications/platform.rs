@@ -1,7 +1,10 @@
 //! OS bridge. Call initialization and Dock updates on the UI thread. All other
 //! results are channels so authorization/dispatch never block the UI thread.
 
-use std::sync::mpsc::{self, Receiver};
+use std::{
+    path::PathBuf,
+    sync::mpsc::{self, Receiver},
+};
 
 use super::delivery::{Permission, Target};
 
@@ -10,6 +13,9 @@ pub struct Notification {
     pub tag: String,
     pub subtitle: String,
     pub body: String,
+    /// The sender's picture, shown by Windows in place of the app's logo.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub image: Option<PathBuf>,
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub sound: bool,
 }

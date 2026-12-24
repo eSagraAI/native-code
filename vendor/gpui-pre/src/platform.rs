@@ -657,6 +657,10 @@ pub struct SystemNotification {
     /// Buttons offered on the notification. Platforms that cannot display
     /// action buttons show the notification without them.
     pub actions: Vec<SystemNotificationAction>,
+    /// An image file shown in place of the app's logo, such as the avatar of
+    /// whoever sent the message. Only Windows toasts display it; other
+    /// platforms ignore it.
+    pub image: Option<PathBuf>,
 }
 
 /// A button offered on a [`SystemNotification`].

@@ -28,7 +28,14 @@ impl Conversation {
     }
     /// Tauri's sessionDisplayTitle: the harness prefix belongs to persistence,
     /// while every conversation headline shows only the user's title.
+    /// A Bot's own chat goes by the Bot's current name instead: its stored
+    /// title is whatever the Bot was called when the chat was created.
     pub(crate) fn display_title(&self) -> String {
+        if let Some(context) = &self.settings.mono
+            && context.mono.session_id == Some(self.summary.id)
+        {
+            return context.mono.label();
+        }
         display_title(&self.summary.title, &self.summary.provider).replace('\n', " ")
     }
     pub(crate) fn rename(&mut self, title: String, cx: &mut Context<Self>) {

@@ -14,7 +14,71 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
- Última actualización: **2026-12-23**.
+ Última actualización: **2026-12-24**.
+
+## Notificaciones de un Bot: nombre actual y avatar en Windows (2026-12-24)
+
+Rama `nc/native-321867755395699-1798134414223` sobre `dev` (`650d3a3`),
+worktree `NativeCode-worktrees/nc-native-321867755395699-1798134414223`,
+Windows 11 x64.
+
+**Comprobaciones ejecutadas (worktree de la rama, posteriores al último
+cambio de código).**
+- `runtime` de Rust usado: `stable-x86_64-pc-windows-msvc`; los avisos
+  externos de `imap-proto` se mantienen.
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check`:
+  OK. `rustfmt --edition 2024 --check
+  vendor/gpui-pre-windows/src/system_notifications.rs`: OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK.
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests del crate vendorizado (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p gpui-pre-windows --lib
+  system_notifications --profile native-dev`): **2/2**. `file_uri` conserva
+  los caracteres Unicode literales (`C:\Users\José\…` → `file:///C:/Users/José/…`)
+  y escapa `%`, `#` y espacios ASCII; el toast añade `appLogoOverride` solo si
+  hay imagen.
+- Tests dirigidos de GPUI (`native-code-gpui --profile native-dev --
+  --test-threads=1 --exact`): **11/11**.
+  - `shell::notifications::tests::windows_completion_toast_routes_clicks_to_the_bot_and_session`:
+    título actual del Bot ("Leader - NativeCode") pese al título guardado
+    "MonoInvader", avatar PNG guardado y click que abre el chat/sesión; hilo
+    normal sin cambio y reintentos/dedupe conservados.
+  - `monos::avatar::tests::still_images_tint_the_body_and_keep_the_background_clear`:
+    PNG 192×192 con fondo transparente para formas, personajes y expresiones.
+  - `monos::tests::a_bots_chat_and_notices_go_by_its_current_name_not_the_stored_title`:
+    cabecera y avisos usan el nombre actual tras renombrar sin tocar la base.
+  - `notifications::platform::implementation::tests::the_app_logo_is_written_once_for_the_toast_header`:
+    logo de Native Code escrito una vez para `IconUri`.
+  - `notifications::platform::implementation::tests::toasts_use_the_platform_identity_dedupe_rate_limit_and_route_clicks`,
+    `os_settings_decision_respects_master_and_per_app_switches`,
+    `permission_reports_granted_and_denied_for_os_settings`, los 3 de
+    `notifications::delivery::tests` y
+    `conversation::title::tests::presentation_removes_only_the_sessions_own_canonical_provider_prefix`:
+    regresión de identidad, permisos, dedupe, límite por ráfagas y título.
+- Suite completa de `native-code-gpui` (`--test-threads=1`, ejecutada antes
+  del ajuste de `file_uri`; el ajuste solo toca el vendor y sus dos pruebas,
+  reejecutadas después): **1189 passed, 12 failed**. Los 12 también fallan en
+  la base `650d3a3` sin este cambio (maquetación de transcript, settings,
+  terminal, attachments y composer), así que son fallos preexistentes ajenos.
+- Prueba real en Windows 11 con una notificación ToastGeneric y un AppUserModelID
+  de prueba (capturas fuera del repo):
+  - Ruta con acento codificada (`file:///…/Jos%C3%A9/…`): **sin avatar**;
+    Windows no resuelve el UTF-8 percent-encoded. Origen del fallo corregido.
+  - Ruta con acento literal y `%`, `#` y espacios ASCII escapados
+    (`file:///…/prueba%20José%20%2541%20%231/avatar.png`): cabecera
+    "Native Code (prueba)", avatar visible a la izquierda y texto del toast
+    correctos.
+  - Ruta con `%41` crudo (`…/a%41b/…`): **sin avatar**; confirma que `%` debe
+    escaparse. Las variantes raw de acento y las escapadas de `#` y espacio
+    también mostraron el avatar.
+- `node scripts/check-repo.mjs`: OK (6/6). `npm run check:fast`: OK (23 pass,
+  2 skip, 0 fail). `npm run gpui:check`: OK (8 fuentes y 194 archivos de vendor).
+  `node scripts/gpui-fork/sync.mjs verify`: OK (upstream 0.3.9 + 5 parches
+  reproducen `vendor/`).
 
 ## Memoria de Bots con revisiones/revert y notas por hilo (P2-5) (2026-12-23)
 
