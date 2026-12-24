@@ -7103,3 +7103,37 @@ fn room_editor_sidebar_and_delete_flow_render_and_persist(cx: &mut TestAppContex
     let persisted = Roster::load(&locked(&s.store).unwrap()).unwrap();
     assert!(persisted.groups.is_empty());
 }
+
+#[gpui::test]
+fn a_bots_chat_and_notices_go_by_its_current_name_not_the_stored_title(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().name = "Leader - NativeCode".into();
+        m.roster.get_mut(&s.id).unwrap().habit_sessions.push(9_001);
+        m.chats[&s.id].update(cx, |chat, _| chat.summary.title = "MonoInvader".into());
+        m.configure_chat(&s.id, cx);
+    });
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, cx| {
+        let chat = m.chats[&s.id].read(cx);
+        assert_eq!(chat.display_title(), "Leader - NativeCode");
+        // The stored title is left as it was.
+        assert_eq!(chat.summary.title, "MonoInvader");
+        for session in [s.session, 9_001] {
+            assert_eq!(
+                m.notification_sender(session).as_deref(),
+                Some("Leader - NativeCode")
+            );
+        }
+        // An ordinary thread has no Bot sender.
+        assert_eq!(m.notification_sender(9_002), None);
+        let renderer = cx.svg_renderer();
+        let avatar = m.notification_avatar(s.session, &renderer).expect("avatar");
+        assert_eq!(
+            m.notification_avatar(9_001, &renderer),
+            Some(avatar.clone())
+        );
+        assert!(std::fs::read(avatar).unwrap().starts_with(b"\x89PNG"));
+        assert_eq!(m.notification_avatar(9_002, &renderer), None);
+    });
+}

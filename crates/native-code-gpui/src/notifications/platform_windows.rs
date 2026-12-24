@@ -8,7 +8,11 @@
 
 #[cfg(test)]
 use std::cell::Cell;
-use std::{cell::RefCell, collections::VecDeque};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 use super::{Notification, Permission, Target, resolved};
 use crate::notifications::delivery::NotificationGate;
@@ -87,6 +91,47 @@ pub fn initialize(app: &gpui::App) -> bool {
     true
 }
 
+/// Gives the app's toasts and notification settings the Native Code logo: an
+/// unpackaged app's AppUserModelID takes its icon from an image file named in
+/// the registry. The logo is kept in `directory`.
+pub fn register_app_icon(directory: &Path) -> Result<PathBuf, String> {
+    let icon = directory.join("notification-icon.png");
+    let logo = include_bytes!("../../assets/native-code.png");
+    if std::fs::metadata(&icon).map(|file| file.len()).ok() != Some(logo.len() as u64) {
+        std::fs::write(&icon, logo).map_err(|error| error.to_string())?;
+    }
+    // Tests must not point the user's registry at their temporary folders.
+    if !cfg!(test) {
+        set_app_icon_uri(&icon)?;
+    }
+    Ok(icon)
+}
+
+fn set_app_icon_uri(icon: &Path) -> Result<(), String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
+    use windows::core::PCWSTR;
+
+    let subkey = wide(&format!(r"Software\Classes\AppUserModelId\{APP_ID}"));
+    let name = wide("IconUri");
+    let data = wide(&icon.to_string_lossy());
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            REG_SZ.0,
+            Some(data.as_ptr().cast()),
+            std::mem::size_of_val(data.as_slice()) as u32,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!("Windows error {}", status.0))
+    }
+}
+
 pub fn permission() -> std::sync::mpsc::Receiver<Permission> {
     resolved(if os_notifications_enabled() {
         Permission::Granted
@@ -127,6 +172,7 @@ pub fn show(
         title: title.into(),
         body: notification.body.into(),
         actions: Vec::new(),
+        image: notification.image,
     });
     resolved(Ok(()))
 }
@@ -198,6 +244,7 @@ mod tests {
                     tag: "native-code-session:42:1".into(),
                     subtitle: "Review PR".into(),
                     body: "The review finished".into(),
+                    image: None,
                     sound: true,
                 },
             );
@@ -222,6 +269,7 @@ mod tests {
                     tag: "native-code-session:42:2".into(),
                     subtitle: "Review PR".into(),
                     body: "The review finished".into(),
+                    image: None,
                     sound: true,
                 },
             );
@@ -237,6 +285,7 @@ mod tests {
                     tag: "native-code-session:43:1".into(),
                     subtitle: "Other thread".into(),
                     body: "Needs approval".into(),
+                    image: None,
                     sound: true,
                 },
             );
@@ -252,6 +301,7 @@ mod tests {
                     tag: "native-code-session:44:1".into(),
                     subtitle: "Blocked".into(),
                     body: "Should not show".into(),
+                    image: None,
                     sound: false,
                 },
             );
@@ -268,6 +318,26 @@ mod tests {
         assert_eq!(drain_clicks(), vec![Target::Session(42)]);
         assert!(drain_clicks().is_empty());
         reset();
+    }
+
+    #[test]
+    fn the_app_logo_is_written_once_for_the_toast_header() {
+        let directory = std::env::temp_dir().join(format!(
+            "native-code-notification-icon-{}-{}",
+            std::process::id(),
+            native_code_core::time::now_ms()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let icon = register_app_icon(&directory).unwrap();
+        assert_eq!(icon.parent(), Some(directory.as_path()));
+        assert!(std::fs::read(&icon).unwrap().starts_with(b"\x89PNG"));
+        let written = std::fs::metadata(&icon).unwrap().modified().unwrap();
+        assert_eq!(register_app_icon(&directory).unwrap(), icon);
+        assert_eq!(
+            std::fs::metadata(&icon).unwrap().modified().unwrap(),
+            written
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[gpui::test]

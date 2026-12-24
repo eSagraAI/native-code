@@ -481,6 +481,49 @@ diff --git a/src/app/context.rs b/src/app/context.rs
      /// Spawn the future returned by the given function.
      /// The function is provided a weak handle to the entity owned by this context and a context that can be held across await points.
      /// The returned task must be held or detached.
+diff --git a/src/app/test_context.rs b/src/app/test_context.rs
+--- a/src/app/test_context.rs
++++ b/src/app/test_context.rs
+@@ -1292,6 +1292,7 @@
+                 title: "Task started".into(),
+                 body: "Running tests".into(),
+                 actions: Vec::new(),
++                image: None,
+             });
+         });
+         assert!(cx.shown_system_notifications().is_empty());
+@@ -1304,6 +1305,7 @@
+                 title: "Task started".into(),
+                 body: "Running tests".into(),
+                 actions: Vec::new(),
++                image: None,
+             });
+             cx.show_system_notification(SystemNotification {
+                 tag: "thread-1".into(),
+@@ -1313,6 +1315,7 @@
+                     id: "open".into(),
+                     label: "Open".into(),
+                 }],
++                image: None,
+             });
+         });
+
+@@ -1331,6 +1334,7 @@
+                     id: "open".into(),
+                     label: "Open".into(),
+                 }],
++                image: None,
+             }]
+         );
+
+@@ -1407,6 +1411,7 @@
+                 title: "Task finished".into(),
+                 body: "All tests passed".into(),
+                 actions: Vec::new(),
++                image: None,
+             });
+             cx.on_system_notification_response(|response, cx| {
+                 cx.dismiss_system_notification(&response.tag);
 diff --git a/src/elements/div.rs b/src/elements/div.rs
 --- a/src/elements/div.rs
 +++ b/src/elements/div.rs
@@ -951,7 +994,18 @@ diff --git a/src/interactive.rs b/src/interactive.rs
 diff --git a/src/platform.rs b/src/platform.rs
 --- a/src/platform.rs
 +++ b/src/platform.rs
-@@ -1749,6 +1749,10 @@
+@@ -657,6 +657,10 @@
+     /// Buttons offered on the notification. Platforms that cannot display
+     /// action buttons show the notification without them.
+     pub actions: Vec<SystemNotificationAction>,
++    /// An image file shown in place of the app's logo, such as the avatar of
++    /// whoever sent the message. Only Windows toasts display it; other
++    /// platforms ignore it.
++    pub image: Option<PathBuf>,
+ }
+
+ /// A button offered on a [`SystemNotification`].
+@@ -1749,6 +1753,10 @@
      ) -> Result<Option<AtlasTile>>;
      fn remove(&self, key: &AtlasKey);
 
@@ -962,7 +1016,7 @@ diff --git a/src/platform.rs b/src/platform.rs
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, _key: &AtlasKey) -> bool {
          false
-@@ -1785,6 +1789,16 @@
+@@ -1785,6 +1793,16 @@
          self.tiles_by_key.contains_key(key)
      }
 
@@ -979,7 +1033,7 @@ diff --git a/src/platform.rs b/src/platform.rs
      pub fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend)) {
          self.tiles_by_key.clear();
          reset_backend(&mut self.backend);
-@@ -1879,6 +1893,10 @@
+@@ -1879,6 +1897,10 @@
          self.0.lock().remove(key);
      }
 
@@ -990,7 +1044,7 @@ diff --git a/src/platform.rs b/src/platform.rs
      #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
      fn contains(&self, key: &AtlasKey) -> bool {
          self.0.lock().contains(key)
-@@ -2077,7 +2095,12 @@
+@@ -2077,7 +2099,12 @@
 
      pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
          self.cx
@@ -1004,7 +1058,7 @@ diff --git a/src/platform.rs b/src/platform.rs
              .ok()
              .flatten()
      }
-@@ -2129,8 +2152,11 @@
+@@ -2129,8 +2156,11 @@
      pub fn selected_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
          let marked_range = self.handler.marked_text_range(window, cx);
          let selection = self.handler.selected_text_range(true, window, cx)?;
@@ -1017,7 +1071,7 @@ diff --git a/src/platform.rs b/src/platform.rs
          })
      }
 
-@@ -2145,7 +2171,10 @@
+@@ -2145,7 +2175,10 @@
      #[allow(unused)]
      pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
          self.cx
@@ -1029,7 +1083,7 @@ diff --git a/src/platform.rs b/src/platform.rs
              .ok()
              .flatten()
      }
-@@ -3433,6 +3462,7 @@
+@@ -3433,6 +3466,7 @@
      }
  }
 
@@ -1037,7 +1091,7 @@ diff --git a/src/platform.rs b/src/platform.rs
  #[cfg(test)]
  mod image_tests {
      use super::*;
-@@ -3442,7 +3472,7 @@
+@@ -3442,7 +3476,7 @@
      fn test_image_to_image_data_applies_exif_orientation() {
          let image = Image::from_bytes(
              ImageFormat::Jpeg,

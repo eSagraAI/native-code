@@ -31,8 +31,9 @@
 //! not ported.
 
 use gpui::{
-    AnyElement, App, Bounds, Corners, Global, Hsla, Pixels, RenderImage, SharedString,
-    TransformationMatrix, Window, canvas, div, point, prelude::*, px, radians, rgb, size,
+    AnyElement, App, Bounds, Corners, DevicePixels, Global, Hsla, Pixels, RenderImage,
+    SharedString, SvgRenderer, SvgSize, TransformationMatrix, Window, canvas, div, point,
+    prelude::*, px, radians, rgb, size,
 };
 use native_code_core::bloub::{
     BloubAvatar, DotRender, Expression, EyeCfg, FlatState, HeadGaze, NOTIF_BLUE, NotifBadge,
@@ -87,9 +88,8 @@ fn plush_body_image(file: &str, color: u32, cx: &mut App) -> Option<Arc<RenderIm
     image
 }
 
-/// Decode the embedded WebP body, recolor it with the tint ramp for `color`
-/// and wrap it as a [`RenderImage`]. Runs once per `(file, color)`.
-fn build_plush_image(file: &str, color: u32, _cx: &App) -> Option<Arc<RenderImage>> {
+/// Decode the embedded WebP body and recolor it with the tint ramp for `color`.
+fn tinted_body(file: &str, color: u32) -> Option<image::RgbaImage> {
     let bytes = bloub_assets::body_bytes(file)?;
     let decoder =
         image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::WebP)
@@ -100,6 +100,12 @@ fn build_plush_image(file: &str, color: u32, _cx: &App) -> Option<Arc<RenderImag
         .into_rgba8();
     let ramp = tint_ramp(color);
     apply_tint(rgba.as_mut(), &ramp);
+    Some(rgba)
+}
+
+/// The tinted body wrapped as a [`RenderImage`]. Runs once per `(file, color)`.
+fn build_plush_image(file: &str, color: u32, _cx: &App) -> Option<Arc<RenderImage>> {
+    let mut rgba = tinted_body(file, color)?;
     // GPUI frames are BGRA: swap red and blue like decode_static_image does.
     for pixel in rgba.as_mut().as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -256,6 +262,98 @@ fn zs_svg(zs: &[native_code_core::bloub::SleepZ]) -> String {
         ));
     }
     svg_doc(&content)
+}
+
+// ---------------------------------------------------------------------------
+// Still picture for system notifications
+// ---------------------------------------------------------------------------
+
+/// Side of the picture a notification shows, in pixels: enough for the 48px
+/// logo slot of a Windows toast on a 400% display.
+const STILL_SIDE: u32 = 192;
+
+/// The Bot's resting avatar as a bitmap: the same body, tint, eyes and
+/// expression [`paint`] draws, without motion, rings or badges.
+pub(crate) fn still_image(
+    mascot: &str,
+    color: u32,
+    renderer: &SvgRenderer,
+) -> Option<image::RgbaImage> {
+    let (avatar_id, expression_id) =
+        native_code_core::project_appearance::split_mascot_expression(mascot);
+    let expression = expression_id
+        .and_then(native_code_core::bloub::ExpressionId::from_id)
+        .unwrap_or(native_code_core::bloub::ExpressionId::Neutral)
+        .expression();
+    let mut picture = image::RgbaImage::new(STILL_SIDE, STILL_SIDE);
+    let mut pose = FlatState::Idle.pose(0.0);
+    pose.gaze = expression.gaze;
+    pose.split = expression.split;
+    pose.eyes = expression.eyes;
+    match resolve_bloub_avatar(avatar_id).unwrap_or_else(|| default_bloub_avatar(avatar_id)) {
+        BloubAvatar::Flat(shape) => {
+            pose.sil.radii = shape.radii();
+            let tint = if color == 0 {
+                bot_color(shape.id())
+            } else {
+                color
+            };
+            stamp(&mut picture, renderer, &body_svg(&pose.sil), tint)?;
+        }
+        BloubAvatar::Plush(character) => {
+            let cat = character.character();
+            let tint = if color == 0 { cat.ink } else { color };
+            if let Some(body) = tinted_body(cat.body_file, tint) {
+                // The texture spans 3.16 body radii, more than the viewBox.
+                let side = (STILL_SIDE as f32 * 3.16 / (VIEWBOX_HALF * 2.0)).round() as u32;
+                let body = image::imageops::resize(
+                    &body,
+                    side,
+                    side,
+                    image::imageops::FilterType::Triangle,
+                );
+                let inset = (i64::from(STILL_SIDE) - i64::from(side)) / 2;
+                image::imageops::overlay(&mut picture, &body, inset, inset);
+            } else {
+                let sil = Silhouette {
+                    radii: cat.shape.radii(),
+                    ..Silhouette::circle(1.0)
+                };
+                stamp(&mut picture, renderer, &body_svg(&sil), tint)?;
+            }
+        }
+    }
+    let gaze = HeadGaze {
+        yaw: 0.0,
+        pitch: 0.0,
+        roll: 0.0,
+    };
+    stamp(&mut picture, renderer, &eyes_svg(&pose, gaze, 1.0).0, INK)?;
+    Some(picture)
+}
+
+/// Fill one mask layer with `color` over the picture, like `paint_svg` does.
+fn stamp(
+    picture: &mut image::RgbaImage,
+    renderer: &SvgRenderer,
+    svg: &str,
+    color: u32,
+) -> Option<()> {
+    let side = DevicePixels(STILL_SIDE as i32);
+    let layer = renderer
+        .render_parsed(
+            &renderer.parse_svg(svg.as_bytes()).ok()?,
+            SvgSize::ExactSize(size(side, side)),
+        )
+        .ok()?;
+    let [_, red, green, blue] = color.to_be_bytes();
+    for (pixel, mask) in picture
+        .pixels_mut()
+        .zip(layer.as_bytes(0)?.as_chunks::<4>().0)
+    {
+        image::Pixel::blend(pixel, &image::Rgba([red, green, blue, mask[3]]));
+    }
+    Some(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1396,6 +1494,22 @@ mod tests {
     use native_code_core::bloub::{
         ExpressionId, PlushCharacterId, ShapeId, flat_state_for_status, plush_state_for_status,
     };
+
+    #[gpui::test]
+    fn still_images_tint_the_body_and_keep_the_background_clear(cx: &mut gpui::TestAppContext) {
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        let color = 0x3366cc;
+        for mascot in ["flat:circle", "invader", "plush:nexo", "plush:nexo~happy"] {
+            let picture = still_image(mascot, color, &renderer).expect(mascot);
+            assert_eq!(picture.dimensions(), (STILL_SIDE, STILL_SIDE), "{mascot}");
+            assert_eq!(picture.get_pixel(0, 0)[3], 0, "{mascot} corner");
+            let opaque = picture.pixels().filter(|p| p[3] == 255);
+            let bluish = opaque.clone().filter(|p| p[2] > p[0]).count();
+            assert!(bluish > 2_000, "{mascot} tinted body: {bluish}");
+            let ink = opaque.filter(|p| p[0] < 40 && p[1] < 40 && p[2] < 40);
+            assert!(ink.count() > 50, "{mascot} eyes");
+        }
+    }
 
     #[test]
     fn every_legacy_and_bloub_id_resolves_and_paints_a_valid_svg() {

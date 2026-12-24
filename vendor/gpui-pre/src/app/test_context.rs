@@ -1292,6 +1292,7 @@ mod tests {
                 title: "Task started".into(),
                 body: "Running tests".into(),
                 actions: Vec::new(),
+                image: None,
             });
         });
         assert!(cx.shown_system_notifications().is_empty());
@@ -1304,6 +1305,7 @@ mod tests {
                 title: "Task started".into(),
                 body: "Running tests".into(),
                 actions: Vec::new(),
+                image: None,
             });
             cx.show_system_notification(SystemNotification {
                 tag: "thread-1".into(),
@@ -1313,6 +1315,7 @@ mod tests {
                     id: "open".into(),
                     label: "Open".into(),
                 }],
+                image: None,
             });
         });
 
@@ -1331,6 +1334,7 @@ mod tests {
                     id: "open".into(),
                     label: "Open".into(),
                 }],
+                image: None,
             }]
         );
 
@@ -1407,6 +1411,7 @@ mod tests {
                 title: "Task finished".into(),
                 body: "All tests passed".into(),
                 actions: Vec::new(),
+                image: None,
             });
             cx.on_system_notification_response(|response, cx| {
                 cx.dismiss_system_notification(&response.tag);

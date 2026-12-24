@@ -5,6 +5,32 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Corregido
+
+- **Las notificaciones de un Bot llevan su nombre, no el título guardado de su
+  chat (2026-12-24)** (`crates/native-code-gpui/src/{shell/notifications,
+  monos/notifications,conversation/title}.rs`):
+  - El toast de un Bot (su chat y sus ejecuciones de hábitos) se titula con el
+    nombre actual del Bot. Antes usaba el título de la sesión, que conserva el
+    nombre que tenía el Bot al crear el chat (p. ej. «MonoInvader»). Los hilos
+    normales, incluidos los que lanza un Bot, siguen usando su propio título.
+  - La cabecera del chat de un Bot y los avisos dentro de la app muestran
+    también el nombre actual; el título guardado en la base no se modifica.
+
+### Añadido
+
+- **Avatar del Bot y logo de Native Code en los toasts de Windows (2026-12-24)**
+  (`crates/native-code-gpui/src/{monos/avatar,notifications/platform_windows}.rs`,
+  `vendor/gpui-pre{,-windows}`, `docs/{BOTS,GPUI_FORK,LIMITATIONS,VERIFICATION}.md`):
+  - El toast de un Bot muestra su avatar en reposo (forma o personaje, color y
+    expresión), generado como PNG en `<datos>/notification-avatars/`.
+  - El AppUserModelID de la app registra el logo de Native Code (`IconUri`)
+    para la cabecera de los toasts y los ajustes de notificaciones.
+  - `gpui::SystemNotification` gana `image: Option<PathBuf>`; solo Windows la
+    muestra (`appLogoOverride`), macOS y Linux la ignoran.
+
 ## [0.7.0] - 2026-12-23
 
 ### Añadido
