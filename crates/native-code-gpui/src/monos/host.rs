@@ -1438,6 +1438,31 @@ impl Monos {
                     }
                 }
             }
+            "inbox.list" | "inbox.resolve" => {
+                if action == "inbox.resolve"
+                    && self.effective_access(&mono, source.as_ref(), cx) == AccessMode::ReadOnly
+                {
+                    self.finish_call(
+                        call,
+                        Err("This Bot's access policy allows read-only app actions.".into()),
+                        cx,
+                    );
+                    return;
+                }
+                // The store reads this entity, so it answers after this update.
+                let owner = self.owner.clone();
+                let caller = call.session;
+                cx.spawn(async move |this, cx| {
+                    let result = owner
+                        .update(cx, |shell, cx| {
+                            shell.needs_you_api(caller, &action, &input, cx)
+                        })
+                        .unwrap_or_else(|error| Err(error.to_string()));
+                    let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
+                })
+                .detach();
+                return;
+            }
             "monos.list" => {
                 let include = flag(&input, "includeArchived", false);
                 let monos: Vec<_> = self

@@ -188,6 +188,7 @@ impl Shell {
         match tab {
             TitleTab::Search => self.open_app_search(window, cx),
             TitleTab::App(view) => match view {
+                app_views::AppView::NeedsYou => self.open_needs_you(window, cx),
                 app_views::AppView::Inbox => self.open_inbox(window, cx),
                 app_views::AppView::Todos => self.open_todos(window, cx),
                 app_views::AppView::Artifacts => self.open_artifacts(window, cx),

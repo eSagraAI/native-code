@@ -16,6 +16,8 @@ mod host;
 mod html;
 mod memory_ui;
 mod mobile;
+mod needs_you;
+pub(crate) use needs_you::BotCards;
 mod notifications;
 mod overview;
 mod panel_stack;
@@ -200,6 +202,8 @@ pub(crate) struct Monos {
     card_refresh: HashMap<String, u64>,
     /// When each proactive source last had a message, per Bot.
     announced: HashMap<String, u64>,
+    /// Bumped when a stored chat's card changes, so "Needs you" reads it again.
+    pub(crate) cards_revision: u64,
     session_filters: filters::Filters,
     session_filter_anchor: AnchorSlot,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
@@ -588,6 +592,7 @@ impl Monos {
             inflight: HashMap::new(),
             card_refresh: HashMap::new(),
             announced: HashMap::new(),
+            cards_revision: 0,
             session_filters,
             session_filter_anchor: AnchorSlot::default(),
             app_results: HashMap::new(),

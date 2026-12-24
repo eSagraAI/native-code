@@ -32,6 +32,7 @@ fn external_mutating(action: &str) -> bool {
             | "sessions.notes.list"
             | "worktrees.list"
             | "automations.read"
+            | "inbox.list"
     )
 }
 
@@ -325,6 +326,7 @@ impl Shell {
         let action = call.action.clone();
         let input = call.input.clone();
         let result: Result<Value, String> = match action.as_str() {
+            "inbox.list" | "inbox.resolve" => self.needs_you_api(call.session, &action, &input, cx),
             "ping" => Ok(
                 json!({"app":"native-code","version":env!("CARGO_PKG_VERSION"),"pid":std::process::id()}),
             ),

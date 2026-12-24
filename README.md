@@ -412,6 +412,7 @@ Las reglas completas, plantillas y convenciones están en
 | [`docs/VAULT.md`](docs/VAULT.md) | Vault cifrado: secretos que los agentes usan sin ver. |
 | [`docs/RELEASES.md`](docs/RELEASES.md) | Instalador NSIS, feed firmado y auto-update. |
 | [`docs/INSTALL.md`](docs/INSTALL.md) | Compilación e instalación desde código fuente por sistema operativo. |
+| [`docs/INBOX.md`](docs/INBOX.md) | Needs you: todo lo que espera respuesta del usuario, acciones `inbox.*`, permisos de agentes y atajos. |
 | [`docs/TODOS.md`](docs/TODOS.md) | To-dos nativos: modelo, tablero, acciones `todos.*`, hilos vinculados, migración de Notes y capturas. |
 | [`docs/ARTIFACTS.md`](docs/ARTIFACTS.md) | Artifacts nativos: tipos, publicación desde hilos, tarjetas, visor, versiones y límites. |
 | [`docs/BROWSER.md`](docs/BROWSER.md) | Navegador integrado, tools CDP, PiP, anotaciones y seguridad. |

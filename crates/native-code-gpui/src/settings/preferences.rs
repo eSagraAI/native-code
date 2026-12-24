@@ -21,6 +21,9 @@ pub(crate) struct Preferences {
     pub quick_composer: bool,
     /// System-wide Ask the screen capture shortcut (Windows; default Alt+Q).
     pub ask_screen: bool,
+    /// Let agents, Bots, MCP clients and the CLI answer and approve items in
+    /// "Needs you". Off, only the user grants; they can still deny or dismiss.
+    pub inbox_agent_grants: bool,
     /// Global search floats as a command panel instead of opening a page.
     pub search_panel: bool,
     pub working_agents: bool,
@@ -188,6 +191,7 @@ impl Default for Preferences {
             todos: true,
             quick_composer: true,
             ask_screen: true,
+            inbox_agent_grants: false,
             search_panel: false,
             working_agents: true,
             browser_enabled: true,

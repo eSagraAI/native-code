@@ -303,6 +303,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "todo to-do task tasks board checklist kanban rail notes legacy",
     ),
     (
+        "inbox-agent-grants",
+        Section::General,
+        "Let agents answer Needs you",
+        "inbox approvals permissions questions agents bots cli mcp allow answer pending",
+    ),
+    (
         "quick-composer",
         Section::General,
         "Quick composer",

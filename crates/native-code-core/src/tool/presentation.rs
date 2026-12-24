@@ -546,6 +546,8 @@ pub fn app_activity(action: &str, running: bool) -> (&'static str, &'static str)
         "todos.create" => ("Adding", "Added", "a to-do"),
         "todos.update" | "todos.complete" | "todos.delete" => ("Updating", "Updated", "a to-do"),
         "todos.list" | "todos.read" => ("Reading", "Read", "to-dos"),
+        "inbox.list" => ("Checking", "Checked", "what needs you"),
+        "inbox.resolve" => ("Resolving", "Resolved", "a pending request"),
         "habits.list" => ("Checking", "Checked", "habits"),
         "habits.run" => ("Running", "Ran", "a habit"),
         a if a.starts_with("habits.") => ("Updating", "Updated", "habits"),

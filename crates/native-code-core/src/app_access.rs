@@ -40,6 +40,8 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
             | "todos.update"
             | "todos.complete"
             | "todos.delete"
+            | "inbox.list"
+            | "inbox.resolve"
             | "worktrees.list"
             | "worktrees.create"
             | "webhooks.list"

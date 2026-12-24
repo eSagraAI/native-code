@@ -160,7 +160,7 @@
   Bots (el sidebar de siempre, `Workspace::sidebar_width`, 300 px por defecto
   en el layout Focused). El rail (52 px) solo existe fuera del layout clásico y
   lleva la marca arriba, los destinos reales como iconos (Bots/Hilos, Projects
-  & threads, Search, Inbox, Email, To-dos, Artifacts, Automations,
+  & threads, Search, Needs you, Inbox, Email, To-dos, Artifacts, Automations,
   Marketplace), dos anillos compactos de uso local —hoy/semana/mes derivados
   del usage ledger (`icon_rail::rail_usage_from`)—, el engranaje de Settings y
   el avatar vivo del Bot activo al pie, con tooltip, estado activo monocromo e
@@ -1122,6 +1122,19 @@ que el proveedor entrante no llegó a aceptar).
   actualizan en vivo. Chat, Artifacts y Documents de Bot comparten
   `VisualView`/QuickJS. Detalle en [`VISUALS.md`](VISUALS.md) y
   [`ARTIFACTS.md`](ARTIFACTS.md).
+
+## Needs you: lo que espera respuesta del usuario
+
+Vista y API que agregan las peticiones pendientes de todos los hilos y Bots
+([INBOX.md](INBOX.md)). `native_code_core::needs_you` define el elemento, el
+tablero (`Board`: primera vez visto, revisión y deltas), las reglas de quién
+puede tomar cada acción y la lectura de tarjetas `choices` pendientes. No
+persiste nada: `shell/needs_you.rs` reconstruye el tablero desde sus fuentes
+(conversaciones, brokers de `ask_user` y del Vault, chats de Bot) cada 500 ms y
+resuelve cada elemento por el mismo camino que su tarjeta en la conversación.
+`inbox.list` e `inbox.resolve` llegan desde la herramienta `app`, MCP y la CLI
+a ese mismo punto; el host de Bots los difiere porque el tablero lee la
+entidad `Monos`.
 
 ## Nuevo hilo: selector de proyecto y modo
 

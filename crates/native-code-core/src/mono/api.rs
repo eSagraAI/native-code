@@ -25,6 +25,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "todos.update" => "id title body status priority project tags",
         "todos.complete" => "id done",
         "todos.delete" => "id",
+        "inbox.list" => "kind botId sessionId limit",
+        "inbox.resolve" => "id action answers option",
         "artifacts.list" => "kind limit offset",
         "artifacts.read" => "id",
         "artifacts.write" => "id kind title body summary",

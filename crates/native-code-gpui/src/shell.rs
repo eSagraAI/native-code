@@ -24,6 +24,9 @@ mod live_agents;
 mod mobile_host;
 mod mono_panes;
 pub(crate) mod monos;
+mod needs_you;
+#[cfg(test)]
+mod needs_you_tests;
 mod new_chat_choice;
 #[cfg(test)]
 mod new_chat_choice_tests;
@@ -164,6 +167,7 @@ actions!(
         OpenSettings,
         GoToFile,
         OpenCommandPalette,
+        OpenNeedsYou,
         OpenInbox,
         OpenEmail,
         OpenTodos,
@@ -248,6 +252,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(&format!("{modifier}-,"), OpenSettings, context),
         KeyBinding::new(&format!("{modifier}-shift-m"), OpenMarketplace, context),
         KeyBinding::new(&format!("{modifier}-shift-t"), OpenProjects, context),
+        KeyBinding::new(&format!("{modifier}-shift-i"), OpenNeedsYou, context),
         KeyBinding::new(&format!("{modifier}-w"), CloseTab, context),
         KeyBinding::new(&format!("{modifier}-shift-w"), CloseAllTabs, context),
         KeyBinding::new(
@@ -791,6 +796,7 @@ pub(crate) struct Shell {
     todo_count: Option<usize>,
     artifacts_page: Option<Entity<crate::artifacts::Artifacts>>,
     artifact_count: Option<usize>,
+    needs_you: needs_you::State,
     inbox: Option<Entity<crate::inbox::Inbox>>,
     email: Option<Entity<crate::email::Email>>,
     automations: Option<Entity<crate::automations::Automations>>,
@@ -1287,6 +1293,7 @@ impl Shell {
             todo_count: None,
             artifacts_page: None,
             artifact_count: None,
+            needs_you: Default::default(),
             inbox: None,
             email: None,
             automations: None,
@@ -9527,6 +9534,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(crate::settings::Section::General, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &OpenNeedsYou, window, cx| this.open_needs_you(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
             .on_action(cx.listener(|this, _: &OpenEmail, window, cx| this.open_email(window, cx)))
             .on_action(cx.listener(|this, _: &OpenTodos, window, cx| this.open_todos(window, cx)))

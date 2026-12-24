@@ -7700,3 +7700,114 @@ fn delegations_go_to_the_chosen_chat_and_show_only_there(cx: &mut TestAppContext
     .unwrap();
     assert!(gone.unwrap_err().contains("archived"));
 }
+
+#[gpui::test]
+fn needs_you_lists_a_bots_choices_and_the_picked_reply_reaches_its_chat(cx: &mut TestAppContext) {
+    use native_code_core::needs_you::Kind as Waiting;
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, cx| {
+            // Stop before a provider is asked for anything.
+            chat.settings.usage_limit = Some(Default::default());
+            chat.mono_append_card(
+                json!({"id":"needs-you-card","type":"choices","options":["Ship it","Wait"]}),
+                cx,
+            )
+            .unwrap();
+        });
+    });
+    cx.run_until_parked();
+    let id = format!("chat_card:{}:needs-you-card", s.session);
+    let listed = call(
+        &s,
+        "inbox-list-1",
+        "inbox.list",
+        json!({"kind":"choice"}),
+        cx,
+    );
+    cx.run_until_parked();
+    let listed = listed.try_recv().unwrap().unwrap();
+    let item = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id.as_str())
+        .expect("the Bot sees its own open choices")
+        .clone();
+    assert_eq!(item["bot"]["id"], s.id.as_str());
+    assert_eq!(item["group"]["key"], format!("bot:{}", s.id));
+    let resolved = s
+        .window
+        .update(cx, |shell, _, cx| {
+            let (items, _) = shell.needs_you_for_test();
+            let item = items.iter().find(|item| item.id == id).expect("the card");
+            assert_eq!(item.kind, Waiting::Choice);
+            shell.needs_you_api(
+                0,
+                "inbox.resolve",
+                &json!({"id": id, "action": "choose", "option": "Ship it"}),
+                cx,
+            )
+        })
+        .unwrap();
+    assert_eq!(resolved.unwrap()["resolved"], true);
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, cx| {
+        let queued = m
+            .roster
+            .get(&s.id)
+            .is_some_and(|mono| mono.outbox.iter().any(|x| x.text == "Ship it"));
+        let shown = m.chats[&s.id]
+            .read(cx)
+            .mono_rows(cx)
+            .iter()
+            .any(|row| row.role == "user" && row.text.contains("Ship it"));
+        assert!(queued || shown, "the reply reaches the Bot's chat");
+    });
+}
+
+#[gpui::test]
+fn needs_you_never_lets_a_bot_approve_its_own_request(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    let received = s.manager.update(cx, |m, cx| {
+        m.chats[&s.id].update(cx, |chat, cx| {
+            chat.seed_provider_requests(
+                vec![native_code_core::agent::Approval {
+                    id: "needs-you-own".into(),
+                    title: "Run a command?".into(),
+                    detail: "git push".into(),
+                    can_remember: false,
+                }],
+                Vec::new(),
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    s.window
+        .update(cx, |shell, _, _| {
+            shell.workspace.preferences.inbox_agent_grants = true;
+        })
+        .unwrap();
+    let id = format!("provider:{}:needs-you-own", s.session);
+    let listed = call(&s, "inbox-list-2", "inbox.list", json!({}), cx);
+    cx.run_until_parked();
+    let listed = listed.try_recv().unwrap().unwrap();
+    let item = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id.as_str())
+        .expect("its own request is visible");
+    assert_eq!(item["actions"], json!([]), "not even with the grant");
+    let refused = call(
+        &s,
+        "inbox-resolve-1",
+        "inbox.resolve",
+        json!({"id": id, "action": "allow"}),
+        cx,
+    );
+    cx.run_until_parked();
+    assert!(refused.try_recv().unwrap().is_err());
+    assert!(received.try_recv().is_err(), "nothing reached the provider");
+}

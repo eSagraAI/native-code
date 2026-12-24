@@ -51,6 +51,7 @@ impl Shell {
                     Command::Settings => window.dispatch_action(Box::new(OpenSettings), cx),
                     Command::Marketplace => window.dispatch_action(Box::new(OpenMarketplace), cx),
                     Command::Projects => window.dispatch_action(Box::new(OpenProjects), cx),
+                    Command::NeedsYou => window.dispatch_action(Box::new(OpenNeedsYou), cx),
                     Command::Sidebar => window.dispatch_action(Box::new(ToggleSidebar), cx),
                     Command::Panel => window.dispatch_action(Box::new(ToggleRightPanel), cx),
                     Command::Terminal => window.dispatch_action(Box::new(ToggleTerminal), cx),

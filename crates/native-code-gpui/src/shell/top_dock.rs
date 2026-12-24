@@ -33,6 +33,7 @@ const DOCK_THREADS: usize = 4;
 const DOCK_HEADER_HEIGHT: f32 = 56.;
 const DOCK_THREAD_HEIGHT: f32 = 60.;
 const DOCK_THREAD_GAP: f32 = 6.;
+const DOCK_NEEDS_YOU_HEIGHT: f32 = 34.;
 const DOCK_BOT_CHIP: f32 = 46.;
 const DOCK_BOT_AVATAR: f32 = 36.;
 /// Tailwind amber-400 and emerald-400, as the live agents card uses.
@@ -210,6 +211,8 @@ struct DockCardView<'a> {
     bots_busy: usize,
     bots_unread: usize,
     composer_focused: bool,
+    /// Items waiting on the user across threads and Bots.
+    needs_you: usize,
     width: f32,
 }
 
@@ -523,6 +526,7 @@ impl TopDockView {
             bots_busy,
             bots_unread,
             composer_focused,
+            needs_you,
             width,
         } = view;
         let now = native_code_core::time::now_ms();
@@ -626,6 +630,9 @@ impl TopDockView {
             .pt_1()
             .pb_3()
             .child(header);
+        if needs_you > 0 {
+            card = card.child(self.dock_needs_you(needs_you, cx));
+        }
         if rows.is_empty() {
             card = card.child(
                 div()
@@ -671,6 +678,46 @@ impl TopDockView {
                 .child(self.dock_composer(bots, composer_focused, cx));
         }
         card.into_any()
+    }
+
+    /// The way into "Needs you" while something waits on the user.
+    fn dock_needs_you(&mut self, count: usize, cx: &mut Context<Self>) -> AnyElement {
+        let owner = self.owner.clone();
+        let label = if count == 1 {
+            "1 thing needs you".to_owned()
+        } else {
+            format!("{count} things need you")
+        };
+        div()
+            .id("top-dock-needs-you")
+            .debug_selector(|| "top-dock-needs-you".into())
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .cursor_pointer()
+            .mx_3()
+            .mb_1()
+            .px_3()
+            .h(px(DOCK_NEEDS_YOU_HEIGHT))
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_full()
+            .bg(content(0.08))
+            .hover(|s| s.bg(content(0.14)))
+            .child(icon("alert-circle", 14.).text_color(status_warn()))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.5))
+                    .text_color(content(0.9))
+                    .child(label),
+            )
+            .child(icon("chevron-right", 13.).text_color(content(0.45)))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                let _ = owner.update(cx, |shell, cx| shell.dock_open_needs_you(cx));
+            }))
+            .into_any_element()
     }
 
     /// The thread rows: title, project and status, with open and stop.
@@ -1379,7 +1426,7 @@ impl Render for TopDockView {
         let Some(owner) = self.owner.upgrade() else {
             return div().into_any_element();
         };
-        let (threads, bots, prefs, mut decor) = {
+        let (threads, bots, prefs, mut decor, needs_you) = {
             let shell = owner.read(cx);
             let threads = shell.live_agents(cx);
             let bots = if shell.workspace.preferences.monos {
@@ -1407,6 +1454,7 @@ impl Render for TopDockView {
                 bots,
                 shell.workspace.preferences.clone(),
                 DockDecor { labels, marks },
+                shell.needs_you_count(),
             )
         };
         if !prefs.top_dock {
@@ -1503,6 +1551,9 @@ impl Render for TopDockView {
             // window to it, so this only needs to be close.
             let bot_rows = bots.len().div_ceil(6).max(1) as f32;
             let mut h = 4. + DOCK_HEADER_HEIGHT;
+            if needs_you > 0 {
+                h += DOCK_NEEDS_YOU_HEIGHT + 4.;
+            }
             h += if rows == 0 {
                 35.
             } else {
@@ -1542,6 +1593,7 @@ impl Render for TopDockView {
                     bots_busy,
                     bots_unread,
                     composer_focused,
+                    needs_you,
                     width,
                 },
                 &mut decor,

@@ -118,6 +118,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Toggle Layout", ToggleLayout),
             MenuItem::action("Toggle Workspace Style", ToggleWorkspaceStyle),
             MenuItem::action("Projects & threads", OpenProjects),
+            MenuItem::action("Needs you", OpenNeedsYou),
             MenuItem::action("Inbox", OpenInbox),
             MenuItem::action("Email", OpenEmail),
             MenuItem::action("To-dos", OpenTodos),

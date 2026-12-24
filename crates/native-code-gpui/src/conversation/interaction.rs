@@ -51,6 +51,28 @@ pub(crate) fn pending_snapshot(session: i64) -> Option<(Request, usize)> {
         .map(|request| (request, queue_len))
 }
 
+/// The pending `ask_user` or Vault request `id` of `session`, for a card shown
+/// outside its conversation.
+pub(crate) fn request_for(session: i64, id: &str) -> Option<Request> {
+    if let Some(view) = native_code_core::interact::ask_service()
+        .pending_requests()
+        .into_iter()
+        .find(|view| view.session == session && view.id == id)
+    {
+        return Some(Request::Ask { view });
+    }
+    let service = native_code_core::vault::global()?;
+    let view = service
+        .pending_requests()
+        .into_iter()
+        .find(|view| view.session == session && view.id == id)?;
+    Some(Request::Vault {
+        view,
+        entries: service.list(None, None, None).unwrap_or_default(),
+        service: Some(service),
+    })
+}
+
 #[derive(Clone)]
 pub(crate) enum Request {
     Ask {
@@ -236,6 +258,12 @@ impl InteractionCard {
 
     pub(crate) fn id(&self) -> &str {
         self.request.id()
+    }
+
+    /// Leaves the keyboard where it is when the card appears, for a list that
+    /// shows it next to its own selection.
+    pub(crate) fn hold_focus(&mut self) {
+        self.focused = true;
     }
 
     #[cfg(test)]
