@@ -1240,7 +1240,7 @@ impl Monos {
     /// without a heavy border.
     pub(super) fn topbar(&mut self, mono: &Mono, cx: &mut Context<Self>) -> AnyElement {
         let profile = mono.id.clone();
-        let chat = self.chats.get(&mono.id).cloned();
+        let chat = self.selected_chat(&mono.id);
         let state = chat
             .as_ref()
             .map(|view| view.read(cx).bot_state())
@@ -1344,6 +1344,7 @@ impl Monos {
             .gap_2()
             .bg(chat_surface())
             .child(profile_button)
+            .child(self.chat_selector(mono, cx))
             .child(
                 div()
                     .id("mono-topbar-new")

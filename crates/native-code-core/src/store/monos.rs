@@ -241,6 +241,7 @@ impl Store {
                     completed_at: None,
                     failed: false,
                     error: None,
+                    thread: None,
                 });
             }
         }

@@ -25,6 +25,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "todos.update" => "id title body status priority project tags",
         "todos.complete" => "id done",
         "todos.delete" => "id",
+        "inbox.list" => "kind botId sessionId limit",
+        "inbox.resolve" => "id action answers option",
         "artifacts.list" => "kind limit offset",
         "artifacts.read" => "id",
         "artifacts.write" => "id kind title body summary",
@@ -60,7 +62,16 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "monos.groups.read" | "monos.groups.delete" => "id name",
         "monos.groups.create" => "name mascot color botIds leadBotId instructions",
         "monos.groups.update" => "id name mascot color botIds leadBotId instructions",
-        "monos.send" => "id name text threadId",
+        "monos.send" => "id name text threadId botThread",
+        "monos.threads.list" => "id includeArchived",
+        "monos.threads.create" => "id title folder",
+        "monos.threads.rename" => "id thread title",
+        "monos.threads.archive" => "id thread archived",
+        "monos.threads.move" => "id thread folder",
+        "monos.threads.folders.list" => "id",
+        "monos.threads.folders.create" => "id name global",
+        "monos.threads.folders.rename" => "id folder newName",
+        "monos.threads.folders.delete" => "id folder",
         "monos.export_template" => "id ids name description markdown",
         "monos.import_template" => "template preview overwrite importSkills",
         "skills.list" => "",
@@ -108,6 +119,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "overwrite",
             "importSkills",
             "reuseSession",
+            "archived",
+            "global",
         ]
         .contains(&key.as_str())
             && !value.is_boolean()
@@ -188,6 +201,9 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             "overwrite",
             "importSkills",
             "reuseSession",
+            "archived",
+            "global",
+            "folder",
             "category",
             "order",
             "before",
@@ -237,6 +253,17 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
             })
         {
             return Err("projects must be an array of up to 20 project paths".into());
+        }
+        if matches!(key.as_str(), "folder" | "thread" | "botThread" | "title")
+            && action.starts_with("monos.")
+            && !(key == "folder" && value.is_null())
+            && value
+                .as_str()
+                .is_none_or(|target| target.trim().is_empty() || target.len() > 256)
+        {
+            return Err(format!(
+                "{key} must be a non-empty string of at most 256 bytes"
+            ));
         }
         if key == "category"
             && !value.is_null()
@@ -492,6 +519,32 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err("threadId must be a non-empty string of at most 128 bytes".into());
         }
+    }
+    if matches!(
+        action,
+        "monos.threads.rename" | "monos.threads.archive" | "monos.threads.move"
+    ) && input.get("thread").is_none()
+    {
+        return Err(format!("{action} needs thread (id or title)"));
+    }
+    if action == "monos.threads.rename" && input.get("title").is_none() {
+        return Err("monos.threads.rename needs title".into());
+    }
+    if action == "monos.threads.move" && input.get("folder").is_none() {
+        return Err("monos.threads.move needs folder (id or name, or null)".into());
+    }
+    if action == "monos.threads.folders.create" && input.get("name").is_none() {
+        return Err("monos.threads.folders.create needs a folder name".into());
+    }
+    if matches!(
+        action,
+        "monos.threads.folders.rename" | "monos.threads.folders.delete"
+    ) && input.get("folder").is_none_or(Value::is_null)
+    {
+        return Err(format!("{action} needs folder (id or name)"));
+    }
+    if action == "monos.threads.folders.rename" && input.get("newName").is_none() {
+        return Err("monos.threads.folders.rename needs newName".into());
     }
     if action == "diary.add"
         && input

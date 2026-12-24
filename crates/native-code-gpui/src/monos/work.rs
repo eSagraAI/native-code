@@ -1,6 +1,7 @@
 //! Read selected Mono work metadata in the background, once per source revision.
 use super::*;
-type Revision = (u64, u64, u64);
+/// Each thread session's revision.
+type Revision = Vec<(i64, (u64, u64, u64))>;
 #[derive(Default)]
 pub(super) struct Cache {
     revisions: HashMap<String, Revision>,
@@ -86,24 +87,36 @@ impl Monos {
         {
             return;
         }
-        let Some(session) = self.roster.get(id).and_then(|m| m.session_id) else {
+        let sessions: Vec<i64> = self
+            .roster
+            .get(id)
+            .map_or_else(Vec::new, |m| m.thread_sessions().collect());
+        if sessions.is_empty() {
             return;
-        };
+        }
         self.work.pending.insert(id.into());
         self.work
             .checked
             .insert(id.into(), std::time::Instant::now());
-        let previous = self.work.revisions.get(id).copied();
+        let previous = self.work.revisions.get(id).cloned();
         let store = self.store.clone();
         let id = id.to_owned();
         let work = cx.background_executor().spawn(async move {
             let db = locked(&store)?;
-            let revision = db.mono_work_revision(session)?;
-            let data = if revision.is_some() && revision != previous {
-                db.mono_work(session)?
-            } else {
-                None
-            };
+            let mut revision = Revision::new();
+            for &session in &sessions {
+                if let Some(found) = db.mono_work_revision(session)? {
+                    revision.push((session, found));
+                }
+            }
+            let mut data = Vec::new();
+            if !revision.is_empty() && previous.as_ref() != Some(&revision) {
+                for &(session, _) in &revision {
+                    if let Some(work) = db.mono_work(session)? {
+                        data.push((session, work));
+                    }
+                }
+            }
             Ok::<_, String>((revision, data))
         });
         cx.spawn(async move |this, cx| {
@@ -118,21 +131,24 @@ impl Monos {
                         return;
                     }
                 };
-                if let Some(revision) = revision {
+                if !revision.is_empty() {
                     this.work.revisions.insert(id.clone(), revision);
                 }
-                let Some((documents, launches)) = data else {
+                if data.is_empty() {
+                    return;
+                }
+                let Some(mono) = this.roster.get_mut(&id) else {
                     return;
                 };
-                let Some(mono) = this
-                    .roster
-                    .get_mut(&id)
-                    .filter(|m| m.session_id == Some(session))
-                else {
+                // A thread reset while loading makes this read stale.
+                if data
+                    .iter()
+                    .any(|(session, _)| mono.thread_of_session(*session).is_none())
+                {
                     return;
-                };
+                }
                 let old_documents = mono.desktop_document_ids.clone();
-                let changed = mono.apply_work(documents, launches).unwrap_or(false);
+                let changed = mono.apply_thread_work(data).unwrap_or(false);
                 if changed {
                     // Replace readers whose body changed while they were open.
                     for id in old_documents

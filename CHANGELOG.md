@@ -65,6 +65,59 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   - Tests core y GPUI deterministas (notas, plegado, actividad viva, política,
     quiet hours, avisos, dedupe, persistencia de notas en el runtime y
     reduced-motion).
+- **Varios hilos de conversación por Bot organizados en carpetas (2026-12-24)**
+  (`crates/native-code-core/src/mono/{threads,api,bridge,delegation,work}.rs`,
+  `crates/native-code-core/src/mono.rs`,
+  `crates/native-code-gpui/src/monos/{threads,thread_ui,mod,host,panels,profile,delegation,scheduler,notifications,files,tests}.rs`,
+  `crates/native-code-gpui/src/shell/top_dock.rs`,
+  `docs/{BOTS,ARCHITECTURE,VERIFICATION}.md`):
+  - Modelo `BotThread` (id, título, carpeta, timestamps, no leídos, estado
+    `idle`/`working`/`waiting`/`blocked`, archivado, preview, sesión, cursor
+    leído y pendientes) y `ThreadFolder` por Bot o global; persistidos en el
+    roster (`mono-roster`). Migración compatible: un roster anterior se
+    normaliza a un único hilo `main` que conserva su sesión, leídos y reportes;
+    el chat original no se puede archivar y absorbe salas, hábitos, heartbeats
+    y webhooks.
+  - Cada hilo tiene su propia sesión y clave de chat (`bot` o `bot/thread`),
+    se carga en paralelo con los demás y hereda harness, modelo y permisos del
+    chat principal sin elevar acceso. Se reconcilian documentos y launches de
+    todos los hilos; `Launch.thread` devuelve cada informe al hilo que lo
+    originó. El estado del Bot en rail/dock agrega sus hilos y las
+    notificaciones abren el hilo de la sesión notificada.
+  - Acciones `monos.threads.list/create/rename/archive/move` y
+    `monos.threads.folders.list/create/rename/delete` (validación de campos y
+    límites en `mono/api.rs`, recibos idempotentes por `requestId`, rechazo de
+    mutaciones sobre Bot archivado); `monos.send` acepta `botThread` para
+    entregar en un hilo del destinatario y las tarjetas/respuestas de
+    delegación viven en el hilo de cada Bot. Archivar un hilo mueve mensajes
+    internos, reportes y delegaciones entrantes en espera al principal y
+    conserva el historial y los mensajes propios del usuario para restaurar.
+  - UI monocroma: selector de chat en la cabecera del Bot, sección **Chats**
+    del perfil (con archivados y **Restore**/**New chat**), lista de chats y
+    carpetas plegables por Bot en el sidebar (título, preview, no leídos,
+    actividad, contador de carpeta, estado «Empty folder», búsqueda por título)
+    y menús para crear, renombrar, mover, archivar, restaurar y gestionar
+    carpetas con edición inline de nombres.
+  - Tests core de migración, estado por hilo, archivado, carpetas y validación
+    (`mono::threads::tests`), y tests GPUI de chats simultáneos con sesiones
+    propias, acciones/archivado/restaurado/carpetas y delegación por hilo.
+    Documentado en `docs/BOTS.md` y `docs/ARCHITECTURE.md`.
+- **Needs you: un inbox de todo lo que espera respuesta** (2026-12-24)
+  (`crates/native-code-core/src/needs_you.rs`,
+  `crates/native-code-gpui/src/{needs_you.rs,shell/needs_you.rs,monos/needs_you.rs,conversation/needs_you.rs}`,
+  `docs/INBOX.md`):
+  - Reúne aprobaciones y preguntas del harness, `ask_user`, peticiones del
+    Vault y tarjetas `choices` de los Bots, agrupadas por Bot o hilo, con
+    contexto, antigüedad, respuesta en el sitio y salto al hilo.
+  - Entrada en el rail y el sidebar con contador, `Ctrl/Cmd+Shift+I`, menú
+    View, command palette y fila en el top dock; las peticiones que antes no
+    avisaban generan notificación.
+  - `inbox.list` e `inbox.resolve` en la herramienta `app`, MCP
+    (`inbox_list`, `inbox_resolve`) y CLI (`native-code inbox`).
+  - Por defecto los agentes no pueden conceder permisos ni contestar: solo
+    denegar, elegir una sugerencia o descartar, y nunca lo suyo. El ajuste
+    **Let agents answer Needs you** lo amplía; un secreto solo lo introduce el
+    usuario.
 
 ## [0.7.0] - 2026-12-23
 

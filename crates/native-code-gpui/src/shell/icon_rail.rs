@@ -96,6 +96,37 @@ fn usage_ring_canvas(usage: Option<RailUsage>) -> AnyElement {
     .into_any_element()
 }
 
+/// The pill counting what waits on the user, on the rail and compact buttons.
+pub(super) fn needs_you_badge(slug: &'static str, count: usize) -> AnyElement {
+    let ink = {
+        let mut ink = shell_fill();
+        ink.a = 1.;
+        ink
+    };
+    div()
+        .debug_selector(move || format!("icon-rail-{slug}-count"))
+        .absolute()
+        .top(px(1.))
+        .right(px(1.))
+        .min_w(px(15.))
+        .h(px(15.))
+        .px(px(3.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(content(0.95))
+        .text_color(ink)
+        .text_size(px(9.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(if count > 99 {
+            "99+".to_owned()
+        } else {
+            count.to_string()
+        })
+        .into_any_element()
+}
+
 /// The rail's text tooltip, shaped like the project rail's.
 pub(crate) struct RailTooltip(pub(crate) String);
 
@@ -121,6 +152,7 @@ enum RailDestination {
     Bots,
     Projects,
     Search,
+    NeedsYou,
     Inbox,
     Email,
     Todos,
@@ -130,10 +162,11 @@ enum RailDestination {
 }
 
 impl RailDestination {
-    const MAIN: [Self; 9] = [
+    const MAIN: [Self; 10] = [
         Self::Bots,
         Self::Projects,
         Self::Search,
+        Self::NeedsYou,
         Self::Inbox,
         Self::Email,
         Self::Todos,
@@ -147,6 +180,7 @@ impl RailDestination {
             Self::Bots => "bots",
             Self::Projects => "projects",
             Self::Search => "search",
+            Self::NeedsYou => "needs-you",
             Self::Inbox => "inbox",
             Self::Email => "email",
             Self::Todos => "todos",
@@ -161,6 +195,7 @@ impl RailDestination {
             Self::Bots => "Bots",
             Self::Projects => "Projects & threads",
             Self::Search => "Search",
+            Self::NeedsYou => "Needs you",
             Self::Inbox => "Inbox",
             Self::Email => "Email",
             Self::Todos => "To-dos",
@@ -175,6 +210,7 @@ impl RailDestination {
             Self::Bots => "chatting",
             Self::Projects => "folder-01",
             Self::Search => "search-01",
+            Self::NeedsYou => AppView::NeedsYou.icon(),
             Self::Inbox => AppView::Inbox.icon(),
             Self::Email => AppView::Email.icon(),
             Self::Todos => AppView::Todos.icon(),
@@ -188,6 +224,7 @@ impl RailDestination {
         match self {
             Self::Bots => Some(format!("{MOD}B")),
             Self::Projects => Some(format!("{MOD}⇧T")),
+            Self::NeedsYou => Some(format!("{MOD}⇧I")),
             Self::Search => Some(format!("{MOD}K")),
             Self::Marketplace => Some(format!("{MOD}⇧M")),
             _ => None,
@@ -205,9 +242,12 @@ impl RailDestination {
     /// navigation rows honored, so hiding a destination there hides its icon.
     fn visible(self, shell: &Shell) -> bool {
         match self {
-            Self::Bots | Self::Projects | Self::Search | Self::Artifacts | Self::Marketplace => {
-                true
-            }
+            Self::Bots
+            | Self::Projects
+            | Self::Search
+            | Self::NeedsYou
+            | Self::Artifacts
+            | Self::Marketplace => true,
             Self::Inbox => shell.workspace.sidebar_inbox_visible,
             Self::Email => shell.workspace.sidebar_email_visible,
             Self::Todos => {
@@ -219,6 +259,7 @@ impl RailDestination {
 
     fn app_view(self) -> Option<AppView> {
         match self {
+            Self::NeedsYou => Some(AppView::NeedsYou),
             Self::Inbox => Some(AppView::Inbox),
             Self::Email => Some(AppView::Email),
             Self::Todos => Some(AppView::Todos),
@@ -250,6 +291,7 @@ impl Shell {
             return;
         }
         match view {
+            AppView::NeedsYou => self.open_needs_you(window, cx),
             AppView::Inbox => self.open_inbox(window, cx),
             AppView::Email => self.open_email(window, cx),
             AppView::Todos => self.open_todos(window, cx),
@@ -274,6 +316,9 @@ impl Shell {
     fn rail_badge(&self, destination: RailDestination, cx: &App) -> Option<AnyElement> {
         let slug = destination.slug();
         match destination {
+            RailDestination::NeedsYou if self.needs_you_count() > 0 => {
+                Some(needs_you_badge(slug, self.needs_you_count()))
+            }
             RailDestination::Inbox
                 if self
                     .inbox

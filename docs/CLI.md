@@ -37,6 +37,10 @@ native-code thread-notes list <session> [--json] [--grant PATH]
 native-code thread-notes add <session> <text> [--json] [--grant PATH]
 native-code thread-notes update <session> <note-id> <text> [--json] [--grant PATH]
 native-code thread-notes delete <session> <note-id> [--json] [--grant PATH]
+native-code inbox list [--kind K] [--bot ID] [--session ID] [--limit N] [--json] [--grant PATH]
+native-code inbox allow|deny|dismiss <item-id> [--json] [--grant PATH]
+native-code inbox choose <item-id> <reply> [--json] [--grant PATH]
+native-code inbox answer <item-id> <text> | --answers JSON [--json] [--grant PATH]
 ```
 
 Todos los comandos aceptan `--help` / `-h` (imprime la ayuda y sale con 0 sin
@@ -132,6 +136,13 @@ independientes de la memoria de un Bot) sobre las acciones
 `native-code thread-notes update --session 7 --id tnote-1 --text "..."`). Los
 hilos de Bot se rechazan igual que en las demás tools de hilos: su memoria es
 `memory.*`.
+
+### `inbox`
+
+Lee y resuelve lo que espera respuesta del usuario (**Needs you**) sobre las
+acciones `inbox.list` e `inbox.resolve`. Sin el ajuste **Let agents answer
+Needs you**, `allow` y `answer` fallan; `deny`, `choose` y `dismiss` funcionan.
+Formato, reglas y límites en [INBOX.md](INBOX.md).
 
 ## Salida JSON estable
 

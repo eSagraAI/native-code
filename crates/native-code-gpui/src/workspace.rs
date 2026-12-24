@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) enum AppView {
+    NeedsYou,
     Inbox,
     Todos,
     Artifacts,
@@ -19,6 +20,7 @@ pub(crate) enum AppView {
 impl AppView {
     pub fn label(self) -> &'static str {
         match self {
+            Self::NeedsYou => "Needs you",
             Self::Inbox => "Inbox",
             Self::Todos => "To-dos",
             Self::Artifacts => "Artifacts",
@@ -30,6 +32,7 @@ impl AppView {
     }
     pub fn icon(self) -> &'static str {
         match self {
+            Self::NeedsYou => "alert-circle",
             Self::Inbox => "inbox",
             Self::Todos => "check-circle-2",
             Self::Artifacts => "sticky-note",

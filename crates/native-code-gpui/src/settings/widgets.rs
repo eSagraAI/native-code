@@ -478,6 +478,7 @@ impl SettingsView {
                     | "todos"
                     | "quick-composer"
                     | "working-agents"
+                    | "inbox-agent-grants"
                     | "action-opens-terminal"
                     | "top-dock"
                     | "top-dock-autohide"

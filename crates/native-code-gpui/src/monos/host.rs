@@ -62,6 +62,7 @@ pub(super) fn mono_view(mono: &Mono, roster: &mono::Roster) -> Value {
         "subsessions": mono.subsessions,
         "fallback": mono.fallback,
         "sessionId": mono.session_id,
+        "threads": mono.live_threads().count(),
         "launches": mono.launches.len(),
         "capabilities": mono.capabilities,
     })
@@ -527,7 +528,8 @@ impl Monos {
                             this.save(cx);
                         }
                         Effect::CardDismissed { index, id, value } => {
-                            if let Some(chat) = this.chats.get(&mono_id).cloned() {
+                            let key = this.caller_key(&mono_id, call.session);
+                            if let Some(chat) = this.chats.get(&key).cloned() {
                                 let _ = chat.update(cx, |chat, cx| {
                                     chat.mono_patch_card(index, &id, value, cx)
                                 });
@@ -550,7 +552,8 @@ impl Monos {
                         }
                         Effect::Automation { card, launch } => {
                             if let Some(card) = card {
-                                this.upsert_automation_card(Some(call.session), &mono_id, card, cx);
+                                let key = this.caller_key(&mono_id, call.session);
+                                this.upsert_automation_card(Some(call.session), &key, card, cx);
                             }
                             if let Some(due) = launch
                                 && let Some(owner) = this.owner.upgrade()
@@ -571,7 +574,9 @@ impl Monos {
                                 .map(|v| v.read(cx).mono_turn)
                                 .unwrap_or(0);
                             if let Some(mono) = this.roster.get_mut(&mono_id) {
+                                let thread = mono.thread_of_session(caller).and_then(stored_thread);
                                 mono.launches.push(Launch {
+                                    thread,
                                     session_id: id,
                                     cwd: summary.cwd.clone(),
                                     title: summary.title.clone(),
@@ -735,9 +740,13 @@ impl Monos {
             String::new()
         };
         let hidden = self.roster.hidden_sessions.clone();
+        let caller_thread = mono
+            .thread_of_session(call.session)
+            .unwrap_or(MAIN_THREAD)
+            .to_owned();
         let source = self
             .chats
-            .get(&mono.id)
+            .get(&chat_key(&mono.id, &caller_thread))
             .or_else(|| self.running.get(&call.session).map(|r| &r.view))
             .cloned();
         let result = match action.as_str() {
@@ -1118,9 +1127,11 @@ impl Monos {
                             if flag(&input, "notifyOnComplete", false) {
                                 if let Some(m) = self.roster.get_mut(&mono.id) {
                                     let origin = source.map(|v| v.read(cx).mono_turn).unwrap_or(0);
+                                    let thread = stored_thread(&caller_thread);
                                     if let Some(launch) =
                                         m.launches.iter_mut().find(|l| l.session_id == session)
                                     {
+                                        launch.thread = thread;
                                         launch.completed = false;
                                         launch.completed_at = None;
                                         launch.failed = false;
@@ -1132,6 +1143,7 @@ impl Monos {
                                     } else {
                                         let summary = &view.read(cx).summary;
                                         m.launches.push(Launch {
+                                            thread,
                                             session_id: session,
                                             cwd: summary.cwd.clone(),
                                             title: summary.title.clone(),
@@ -1426,6 +1438,31 @@ impl Monos {
                     }
                 }
             }
+            "inbox.list" | "inbox.resolve" => {
+                if action == "inbox.resolve"
+                    && self.effective_access(&mono, source.as_ref(), cx) == AccessMode::ReadOnly
+                {
+                    self.finish_call(
+                        call,
+                        Err("This Bot's access policy allows read-only app actions.".into()),
+                        cx,
+                    );
+                    return;
+                }
+                // The store reads this entity, so it answers after this update.
+                let owner = self.owner.clone();
+                let caller = call.session;
+                cx.spawn(async move |this, cx| {
+                    let result = owner
+                        .update(cx, |shell, cx| {
+                            shell.needs_you_api(caller, &action, &input, cx)
+                        })
+                        .unwrap_or_else(|error| Err(error.to_string()));
+                    let _ = this.update(cx, |this, cx| this.finish_call(call, result, cx));
+                })
+                .detach();
+                return;
+            }
             "monos.list" => {
                 let include = flag(&input, "includeArchived", false);
                 let monos: Vec<_> = self
@@ -1701,7 +1738,27 @@ impl Monos {
             "monos.send" => {
                 let caller_id = mono.id.clone();
                 let request = call.request_id.clone();
-                let result = self.send_delegation(&caller_id, &input, &request, cx);
+                let result = self.send_delegation(&caller_id, &caller_thread, &input, &request, cx);
+                self.finish_call(call, result, cx);
+                return;
+            }
+            "monos.threads.list"
+            | "monos.threads.create"
+            | "monos.threads.rename"
+            | "monos.threads.archive"
+            | "monos.threads.move"
+            | "monos.threads.folders.list"
+            | "monos.threads.folders.create"
+            | "monos.threads.folders.rename"
+            | "monos.threads.folders.delete" => {
+                let result = self.thread_action(
+                    &mono.id,
+                    &caller_thread,
+                    action.trim_start_matches("monos.threads."),
+                    &input,
+                    cx,
+                );
+                self.changed(cx);
                 self.finish_call(call, result, cx);
                 return;
             }
@@ -1932,7 +1989,7 @@ impl Monos {
                 return;
             }
             "cards.list" => {
-                let Some(session) = mono.session_id else {
+                let Some(session) = mono.thread_session(&caller_thread) else {
                     self.finish_call(call, Ok(json!({"cards": []})), cx);
                     return;
                 };
@@ -1958,7 +2015,7 @@ impl Monos {
                 return;
             }
             "cards.dismiss" => {
-                let Some(session) = mono.session_id else {
+                let Some(session) = mono.thread_session(&caller_thread) else {
                     self.finish_call(call, Err("This Bot has no conversation yet".into()), cx);
                     return;
                 };
@@ -2197,7 +2254,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
     pub(super) fn upsert_automation_card(
         &mut self,
         source: Option<i64>,
-        mono_id: &str,
+        key: &str,
         card: Value,
         cx: &mut Context<Self>,
     ) {
@@ -2216,7 +2273,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             }
             return;
         }
-        if let Some(chat) = self.chats.get(mono_id).cloned() {
+        if let Some(chat) = self.chats.get(key).cloned() {
             let existing = {
                 let rows = chat.read(cx).mono_rows(cx);
                 rows.iter().enumerate().rev().find_map(|(index, row)| {
@@ -2238,8 +2295,11 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             }
         }
         let report = format!("mono-card:{card}");
-        if let Some(mono) = self.roster.get_mut(mono_id) {
-            let previous = mono.pending_reports.iter_mut().find(|report| {
+        let (bot, thread) = split_key(key);
+        if let Some(mono) = self.roster.get_mut(bot) {
+            let thread = mono.route_thread(Some(thread)).to_owned();
+            let reports = mono.thread_reports_mut(&thread);
+            let previous = reports.iter_mut().find(|report| {
                 report
                     .strip_prefix("mono-card:")
                     .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -2248,11 +2308,11 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             if let Some(previous) = previous {
                 *previous = report;
             } else {
-                mono.pending_reports.push(report);
+                reports.push(report);
             }
         }
         self.save(cx);
-        self.dispatch(mono_id, cx);
+        self.dispatch(key, cx);
     }
 
     fn open_automation_card(&mut self, id: String, cx: &mut Context<Self>) {
@@ -2264,7 +2324,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
     /// Runs a real control from a live automation card in a Bot's chat.
     pub(super) fn automation_card_action(
         &mut self,
-        mono_id: &str,
+        key: &str,
         value: &Value,
         cx: &mut Context<Self>,
     ) {
@@ -2280,13 +2340,13 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             self.open_automation_card(automation_id, cx);
             return;
         }
-        let Some(mono) = self.roster.get(mono_id).cloned() else {
+        let Some(mono) = self.roster.get(split_key(key).0).cloned() else {
             return;
         };
         if mono.archived {
             return;
         }
-        let source = self.chats.get(mono_id).cloned();
+        let source = self.chats.get(key).cloned();
         let source_session = source.as_ref().map(|view| view.read(cx).summary.id);
         let default_harness = source
             .as_ref()
@@ -2295,7 +2355,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
         let access = self.effective_access(&mono, source.as_ref(), cx);
         let root = self.root.clone();
         let store = self.store.clone();
-        let target = mono_id.to_string();
+        let target = key.to_string();
         let work = cx.background_executor().spawn(async move {
             let path = {
                 let db = locked(&store)?;
@@ -2447,8 +2507,12 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                     })
                     && !self.completion_work.contains(&(mono.id.clone(), group))
                 {
+                    // The update goes back to the thread that started them.
+                    let thread =
+                        mono.route_thread(children.first().and_then(|l| l.thread.as_deref()));
                     ready.push((
                         mono.id.clone(),
+                        chat_key(&mono.id, thread),
                         group,
                         children
                             .iter()
@@ -2474,7 +2538,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                 }
             }
         }
-        for (id, group, children) in ready {
+        for (id, key, group, children) in ready {
             self.completion_work.insert((id.clone(), group));
             let generations: Vec<(i64, Option<u64>)> =
                 children.iter().map(|c| (c.0, c.3)).collect();
@@ -2512,7 +2576,7 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
                     if let Some(mono)=this.roster.get_mut(&id){for launch in &mut mono.launches{if launch.origin_turn==group{launch.completed=true;}}}
                     let message=format!("[Delegated work completed]\nAll sessions in this group have stopped. Inspect their results and give an integrated update.\n\n{report}");
                     let source=(group>>32) as i64;
-                    if let Some(run)=this.running.get_mut(&source){run.mailbox.push(message);this.save(cx);this.habit_changed(source,cx);}else{this.enqueue(&id,message,Vec::new(),true,cx);this.ensure_chat(&id,cx);}
+                    if let Some(run)=this.running.get_mut(&source){run.mailbox.push(message);this.save(cx);this.habit_changed(source,cx);}else{this.enqueue(&key,message,Vec::new(),true,cx);this.ensure_chat(&key,cx);}
                 });
             }).detach();
         }

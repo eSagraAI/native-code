@@ -102,6 +102,24 @@ impl SettingsView {
                 ],
             ),
             self.row(
+                Some("inbox-agent-grants"),
+                false,
+                "Let agents answer Needs you",
+                Some(
+                    "Agents, Bots, MCP and the CLI may approve and answer other sessions' \
+                     requests. Off, they can only deny or dismiss."
+                        .into(),
+                ),
+                vec![self.toggle(
+                    "inbox-agent-grants",
+                    "Let agents answer Needs you",
+                    p.inbox_agent_grants,
+                    false,
+                    cx,
+                    |this, on, cx| this.update(cx, |p| p.inbox_agent_grants = on),
+                )],
+            ),
+            self.row(
                 Some("working-agents"),
                 false,
                 "Working agents",

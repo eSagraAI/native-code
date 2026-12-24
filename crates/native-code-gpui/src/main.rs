@@ -64,6 +64,7 @@ mod metal_tests;
 mod mobile;
 mod modal;
 mod monos;
+mod needs_you;
 mod notifications;
 mod onboarding;
 mod pane_layout;

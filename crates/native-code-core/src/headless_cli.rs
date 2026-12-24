@@ -41,6 +41,10 @@ Usage:
   native-code thread-notes add <session> <text> [--json] [--grant PATH]
   native-code thread-notes update <session> <note-id> <text> [--json] [--grant PATH]
   native-code thread-notes delete <session> <note-id> [--json] [--grant PATH]
+  native-code inbox list [--kind approval|question|choice|secret] [--bot ID] [--session ID] [--limit N] [--json] [--grant PATH]
+  native-code inbox allow|deny|dismiss <item-id> [--json] [--grant PATH]
+  native-code inbox choose <item-id> <reply> [--json] [--grant PATH]
+  native-code inbox answer <item-id> <text> | --answers JSON [--json] [--grant PATH]
 
 The app must be open; its grant file (external-access.json next to the database)
 is discovered automatically, or pass --grant PATH / set NATIVE_CODE_MCP_GRANT.
@@ -174,6 +178,15 @@ pub struct ThreadNotesOptions {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct InboxOptions {
+    /// `inbox.list` or `inbox.resolve`.
+    pub action: &'static str,
+    pub input: Value,
+    pub json: bool,
+    pub grant: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Run(RunOptions),
     Wait(WaitOptions),
@@ -182,6 +195,7 @@ pub enum Command {
     Export(ExportOptions),
     AutomationsRun(AutomationsRunOptions),
     ThreadNotes(ThreadNotesOptions),
+    Inbox(InboxOptions),
     Help(String),
 }
 
@@ -195,6 +209,7 @@ impl Command {
             Self::Export(options) => options.json,
             Self::AutomationsRun(options) => options.json,
             Self::ThreadNotes(options) => options.json,
+            Self::Inbox(options) => options.json,
             Self::Help(_) => false,
         }
     }
@@ -208,6 +223,7 @@ impl Command {
             Self::Export(options) => options.grant.as_deref(),
             Self::AutomationsRun(options) => options.grant.as_deref(),
             Self::ThreadNotes(options) => options.grant.as_deref(),
+            Self::Inbox(options) => options.grant.as_deref(),
             Self::Help(_) => None,
         }
     }
@@ -692,8 +708,171 @@ pub fn parse_command(command: &str, args: &[String]) -> Result<Command, Failure>
         "export" => parse_export(args),
         "automations" => parse_automations(args),
         "thread-notes" => parse_thread_notes(args),
+        "inbox" => parse_inbox(args),
         _ => Err(usage(format!("Unknown headless command: {command}"))),
     }
+}
+
+fn parse_inbox(args: &[String]) -> Result<Command, Failure> {
+    let mut input = Map::new();
+    let mut json = false;
+    let mut grant = None;
+    let mut positionals = Vec::new();
+    let mut end_options = false;
+    let mut iter = args.iter();
+    while let Some(raw) = iter.next() {
+        if end_options || !raw.starts_with('-') || raw.len() == 1 {
+            positionals.push(raw.clone());
+            continue;
+        }
+        if raw == "--" {
+            end_options = true;
+            continue;
+        }
+        if matches!(raw.as_str(), "--help" | "-h") {
+            return Ok(Command::Help(HELP.to_owned()));
+        }
+        let (flag, inline) = split_long(raw);
+        match flag.as_str() {
+            "--json" => {
+                no_value(&flag, inline)?;
+                json = true;
+            }
+            "--grant" => grant = Some(PathBuf::from(flag_value(&flag, inline, &mut iter)?)),
+            "--kind" => {
+                input.insert("kind".into(), json!(flag_value(&flag, inline, &mut iter)?));
+            }
+            "--bot" => {
+                input.insert("botId".into(), json!(flag_value(&flag, inline, &mut iter)?));
+            }
+            "--session" => {
+                let value = flag_value(&flag, inline, &mut iter)?;
+                input.insert("sessionId".into(), session_value(&value));
+            }
+            "--limit" => {
+                let value: u64 = flag_value(&flag, inline, &mut iter)?
+                    .parse()
+                    .map_err(|_| usage("--limit needs a number"))?;
+                input.insert("limit".into(), json!(value));
+            }
+            "--answers" => {
+                let value = flag_value(&flag, inline, &mut iter)?;
+                let answers: Value = serde_json::from_str(&value)
+                    .map_err(|e| usage(format!("--answers needs JSON: {e}")))?;
+                input.insert("answers".into(), answers);
+            }
+            _ => return Err(usage(format!("Unknown option: {raw}"))),
+        }
+    }
+    let mut positionals = positionals.into_iter();
+    let verb = positionals
+        .next()
+        .ok_or_else(|| usage("inbox needs list, allow, deny, dismiss, choose or answer"))?;
+    let action = if verb == "list" {
+        if positionals.next().is_some() {
+            return Err(usage("inbox list takes only options"));
+        }
+        if input.contains_key("answers") {
+            return Err(usage("--answers belongs to inbox answer"));
+        }
+        "inbox.list"
+    } else {
+        if !matches!(
+            verb.as_str(),
+            "allow" | "deny" | "dismiss" | "choose" | "answer"
+        ) {
+            return Err(usage(format!(
+                "Unknown inbox action: {verb} (expected list, allow, deny, dismiss, choose or answer)"
+            )));
+        }
+        if ["kind", "botId", "sessionId", "limit"]
+            .iter()
+            .any(|key| input.contains_key(*key))
+        {
+            return Err(usage("Filters belong to inbox list"));
+        }
+        let id = positionals
+            .next()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| usage(format!("inbox {verb} needs an item id from inbox list")))?;
+        let rest: Vec<String> = positionals.collect();
+        let rest = (!rest.is_empty()).then(|| rest.join(" "));
+        let flagged = input.contains_key("answers");
+        match (verb.as_str(), rest) {
+            ("choose", Some(text)) if !flagged => {
+                input.insert("option".into(), json!(text));
+            }
+            ("choose", _) => return Err(usage("inbox choose needs the reply to send")),
+            ("answer", Some(text)) if !flagged => {
+                input.insert("answers".into(), json!(text));
+            }
+            ("answer", None) if flagged => {}
+            ("answer", _) => return Err(usage("inbox answer needs text or --answers, not both")),
+            (_, None) if !flagged => {}
+            _ => return Err(usage(format!("inbox {verb} takes only the item id"))),
+        }
+        input.insert("id".into(), json!(id));
+        input.insert("action".into(), json!(verb));
+        "inbox.resolve"
+    };
+    Ok(Command::Inbox(InboxOptions {
+        action,
+        input: Value::Object(input),
+        json,
+        grant,
+    }))
+}
+
+fn execute_inbox(options: &InboxOptions, access: &dyn Access) -> Result<(Value, String), Failure> {
+    let value = call(access, options.action, options.input.clone())?;
+    let text = if options.action == "inbox.resolve" {
+        format!(
+            "Resolved {} ({})",
+            value["id"].as_str().unwrap_or_default(),
+            value["action"].as_str().unwrap_or_default()
+        )
+    } else {
+        inbox_text(&value)
+    };
+    Ok((value, text))
+}
+
+fn inbox_text(value: &Value) -> String {
+    let items = value["items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if items.is_empty() {
+        return "Nothing needs you.".to_owned();
+    }
+    let mut lines = Vec::new();
+    for item in items {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let actions: Vec<&str> = item["actions"]
+            .as_array()
+            .map(|actions| actions.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        lines.push(format!(
+            "{}  [{}] {} ({}, {})",
+            text(&item["id"]),
+            text(&item["kind"]),
+            text(&item["title"]),
+            text(&item["group"]["label"]),
+            text(&item["age"]),
+        ));
+        let summary = text(&item["summary"]);
+        if !summary.is_empty() {
+            lines.push(format!("    {summary}"));
+        }
+        if !actions.is_empty() {
+            lines.push(format!("    actions: {}", actions.join(", ")));
+        }
+    }
+    let total = value["total"].as_u64().unwrap_or(items.len() as u64);
+    if total > items.len() as u64 {
+        lines.push(format!("{} more not shown", total - items.len() as u64));
+    }
+    lines.join("\n")
 }
 
 fn parse_thread_notes(args: &[String]) -> Result<Command, Failure> {
@@ -1683,6 +1862,7 @@ fn execute_command(
         Command::Export(options) => execute_export(options, access),
         Command::AutomationsRun(options) => execute_automations_run(options, access, timing),
         Command::ThreadNotes(options) => execute_thread_notes(options, access),
+        Command::Inbox(options) => execute_inbox(options, access),
         Command::Help(help) => Ok((json!({"ok":true,"help":help}), help.clone())),
     }
 }
@@ -2822,5 +3002,55 @@ mod tests {
         let value = parse_json(&runner.stdout);
         assert_eq!(value["deleted"], true);
         assert_eq!(value["sessionId"], 9);
+    }
+
+    #[test]
+    fn inbox_commands_map_to_the_two_actions() {
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            parse_command("inbox", &args)
+        };
+        let Ok(Command::Inbox(list)) = parse(&["list", "--kind", "approval", "--session", "7"])
+        else {
+            panic!("inbox list should parse");
+        };
+        assert_eq!(list.action, "inbox.list");
+        assert_eq!(list.input, json!({"kind":"approval","sessionId":7}));
+        let Ok(Command::Inbox(choose)) = parse(&["choose", "chat_card:1:c", "Ship", "it"]) else {
+            panic!("inbox choose should parse");
+        };
+        assert_eq!(
+            choose.input,
+            json!({"id":"chat_card:1:c","action":"choose","option":"Ship it"})
+        );
+        let Ok(Command::Inbox(answer)) = parse(&[
+            "answer",
+            "ask_user:1:q",
+            "--answers",
+            r#"{"channel":"beta"}"#,
+        ]) else {
+            panic!("inbox answer should parse");
+        };
+        assert_eq!(answer.input["answers"], json!({"channel":"beta"}));
+        for bad in [
+            &[][..],
+            &["approve", "x"],
+            &["allow"],
+            &["allow", "x", "extra"],
+            &["answer", "x"],
+            &["choose", "x"],
+            &["list", "extra"],
+            &["deny", "x", "--kind", "approval"],
+        ] {
+            assert!(matches!(parse(bad), Err(Failure::Usage(_))), "{bad:?}");
+        }
+        assert_eq!(inbox_text(&json!({"items":[]})), "Nothing needs you.");
+        let text = inbox_text(&json!({"total":2,"items":[{
+            "id":"provider:1:a","kind":"approval","title":"Run a command?","age":"4m",
+            "group":{"label":"Deploy"},"summary":"git push","actions":["deny"]
+        }]}));
+        assert!(text.contains("provider:1:a  [approval] Run a command? (Deploy, 4m)"));
+        assert!(text.contains("actions: deny"));
+        assert!(text.contains("1 more not shown"));
     }
 }

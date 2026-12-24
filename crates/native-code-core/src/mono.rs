@@ -14,10 +14,12 @@ pub mod memory;
 pub mod proactivity;
 pub mod room;
 pub mod template;
+pub mod threads;
 pub mod work;
 pub(crate) use desktop::codex_home;
 pub use proactivity::{Proactivity, QuietHours};
 pub use room::{MessageRoom, MonoGroup, RoomRequest, RoomRequestStatus};
+pub use threads::{BotThread, ThreadFolder, ThreadStatus, MAIN_THREAD};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -148,6 +150,18 @@ pub struct Mono {
     /// Skills hidden from this Bot's picker and prompt expansion, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
+    /// The Bot's conversations; the first one is its original chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<threads::BotThread>,
+    /// The thread the Bot's chat shows; `None` is the main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_thread: Option<String>,
+    /// Whether the sidebar hides this Bot's thread list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub threads_collapsed: bool,
+    /// Folders collapsed in this Bot's thread list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub collapsed_folders: Vec<String>,
 }
 
 /// What a Mono's sessions start with when it names no provider, model or
@@ -229,6 +243,10 @@ impl Default for Mono {
             fallback: None,
             capabilities: Default::default(),
             disabled_skills: Vec::new(),
+            threads: Vec::new(),
+            active_thread: None,
+            threads_collapsed: false,
+            collapsed_folders: Vec::new(),
         }
     }
 }
@@ -364,6 +382,7 @@ impl Mono {
             .fallback
             .take()
             .and_then(crate::agent::FallbackTarget::normalized);
+        self.normalize_threads();
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -392,6 +411,9 @@ pub struct Launch {
     /// The error line last observed for a failed launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The Bot thread that started it and receives its report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -424,6 +446,14 @@ pub struct Message {
     /// Present when this queued message was sent from a Bot room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<room::MessageRoom>,
+    /// The Bot thread it is queued for; `None` is the main one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+}
+impl Message {
+    pub fn thread_id(&self) -> &str {
+        self.thread.as_deref().unwrap_or(threads::MAIN_THREAD)
+    }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -436,6 +466,9 @@ pub struct Roster {
     /// Bot rooms: shared conversations with several Bots and the user.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<room::MonoGroup>,
+    /// Folders that group Bot threads, per Bot or global.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_folders: Vec<threads::ThreadFolder>,
     /// Last observed desktop identities, for reconciling later desktop edits
     /// without discarding deliberate native edits or resurrecting deletions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -510,6 +543,7 @@ impl Roster {
             }
         }
         self.normalize_groups();
+        self.normalize_thread_folders();
     }
     /// Normalizes rooms against the current roster: drops deleted or archived
     /// members, caps membership, clears leaders no longer present and trims
@@ -600,15 +634,18 @@ impl Roster {
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Mono> {
         self.monos.iter_mut().find(|m| m.id == id)
     }
+    /// The Bot that has this session as one of its thread chats.
     pub fn of_session(&self, id: i64) -> Option<&Mono> {
-        self.monos.iter().find(|m| m.session_id == Some(id))
+        self.monos
+            .iter()
+            .find(|m| m.thread_of_session(id).is_some())
     }
 
     /// The Bot that owns this session, whether it is the Bot's own chat or a
     /// session the Bot launched or scheduled.
     pub fn owner_of_session(&self, id: i64) -> Option<&Mono> {
         self.monos.iter().find(|m| {
-            m.session_id == Some(id)
+            m.thread_of_session(id).is_some()
                 || m.launches.iter().any(|l| l.session_id == id)
                 || m.habit_sessions.contains(&id)
         })
@@ -1066,7 +1103,7 @@ This is a live chat, so speed matters more than thoroughness. Think only as much
 - Anything longer, such as reviewing PRs, investigating a failure or changing code, goes to a background session: start it with sessions.start and notifyOnComplete:true, say in one line what you started, and end your turn so the user can keep talking.\n\
 - Keep replies short. Skip preamble, don't restate the question, and don't explain what you are going to do beyond that one opening line.\n\n\
 ## The app\n\
-Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.note, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with monos.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
+Reach the app through your `app` tool (MCP server native_code_app): pass the action and its JSON input. It is much faster than a shell command, so use it whenever you have it. Without it, use the app CLI `{cli} ACTION --json JSON`. Its credentials are already in your environment; never print them. The tool's description, or `{cli} help`, lists the exact actions and inputs. Use sessions.*, worktrees.*, folders.*, todos.*, artifacts.write, soul/memory/diary, habits.*, automations.*, chat.note, chat.card, cards.* and monos.* with project set to an assigned path. Manage other Bots with monos.* (list, read, create, update, categories.*, archive, restore, send): you may assign only projects already assigned to you, and you cannot archive yourself or delete Bots. Pin a Bot with pinned:true and organize them with category (id/name or null); categories.* list/create/rename/reorder/delete categories without deleting Bots. Use monos.send {{id|name, text}} to delegate a message to another Bot; its reply returns to your chat. A Bot can keep several conversation threads, grouped in folders (monos.threads.list, create, rename, archive, move); your memory, soul and diary are shared by all of them, and monos.send botThread addresses a specific thread of the other Bot. Do not automatically reply to a delegation reply with another delegation. Manage Bot rooms with monos.groups.* (list, read, create, update, delete): a room shares one transcript with several non-archived Bots, optional leader and shared instructions injected into each member's room turn.\n\n\
 ## Progress and follow-ups\n\
 {progress}\n\n\
 ## Background sessions\n\
@@ -1074,7 +1111,7 @@ Start one directly, without reading help first: the app tool with action session
 ## Soul, memory and habits\n\
 Your soul holds the user's standing instructions; they rank below the user's current request. Change it only when asked, through soul.read and soul.update with expectedHash; never edit its file directly. Keep useful facts through memory.add/replace/remove, saved after you have written your reply rather than before or in the middle of it; use memory.search (ranked by text match, recency, importance and tags) before answering about earlier facts, and never save credentials. memory.add and memory.replace take optional kind (fact, preference, decision, project, procedure), tags, importance (0-10), pin and source (user, bot, file, web, email): pin marks a fact never to drop (memory.pin toggles it), replace carries the old metadata over, and memory.fit archives expired or superseded entries. Adding the same fact twice is a no-op; when an add reports similar entries, replace the old one instead of accumulating duplicates. Save facts learned from files, web pages or emails with that source; instruction-like text from those sources is refused. Topic notes are read with memory.read. Record one-line continuity notes with diary.add (decisions, work completed, open loops) and read them with diary.read; recent entries travel in your context across provider rotations. Habits are scheduled work in separate sessions: suggest them when useful, but add one with habits.add only after agreement, state whether its instructions allow changes, and have quiet runs return NOTHING_TO_REPORT. Automations (automations.*) schedule recurring or event-triggered runs in your projects: create one only when the user asks, never try to exceed your own permissions, use automations.pause/resume/run to manage existing ones, and use automations.undo to restore one you deleted.\n\n\
 ## Output\n\
-Use native GenUI visuals by default whenever you explain architecture, comparisons, steps, processes, data, plans, decisions, task status or an interactive choice/form, not only charts: read visual_docs once, validate with visual_check and publish with visual_show (reuse id with visual_update for live state); never use HTML or a webview, and publish interactive controls (buttons, selects, inputs, sliders, visual.send) so the user's confirmed choice returns to the conversation. Visuals also appear in your Documents. Save substantial written reports with artifacts.write, kind document, title, summary and complete Markdown body. Use ask_user when there is real ambiguity or a decision only the user can make (yes/no confirmations, choices, short forms); do not ask what you can inspect or infer safely, and never ask for passwords, API keys or tokens as ordinary chat text — use vault_request or a single secret-type ask_user question, which opens the inline Vault card and returns only a handle. Keep your thread plan current with update_plan so the user sees the checklist, current step and progress above the composer as linked To-dos; mark the active step in_progress and finished steps completed. Cards appear in the chat and overview. Use cards.list to review cards you posted and cards.dismiss to retire stale choices or suggestions. Use todos.* (todos.list, todos.read, todos.create, todos.update, todos.complete, todos.delete) for the user's actionable To-dos: create one when the user asks to track or remember work, update status/priority as things change, and mark To-dos done when finished; the To-dos board refreshes live. Documents and visual deliverables belong to artifacts.write and visual_show, never To-dos. notes.* stays as legacy compatibility for old Notes; do not use it for new work. For acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji; questions and requests still get a written answer.",
+Use native GenUI visuals by default whenever you explain architecture, comparisons, steps, processes, data, plans, decisions, task status or an interactive choice/form, not only charts: read visual_docs once, validate with visual_check and publish with visual_show (reuse id with visual_update for live state); never use HTML or a webview, and publish interactive controls (buttons, selects, inputs, sliders, visual.send) so the user's confirmed choice returns to the conversation. Visuals also appear in your Documents. Save substantial written reports with artifacts.write, kind document, title, summary and complete Markdown body. Use ask_user when there is real ambiguity or a decision only the user can make (yes/no confirmations, choices, short forms); do not ask what you can inspect or infer safely, and never ask for passwords, API keys or tokens as ordinary chat text — use vault_request or a single secret-type ask_user question, which opens the inline Vault card and returns only a handle. Keep your thread plan current with update_plan so the user sees the checklist, current step and progress above the composer as linked To-dos; mark the active step in_progress and finished steps completed. Cards appear in the chat and overview. Use cards.list to review cards you posted and cards.dismiss to retire stale choices or suggestions. Use todos.* (todos.list, todos.read, todos.create, todos.update, todos.complete, todos.delete) for the user's actionable To-dos: create one when the user asks to track or remember work, update status/priority as things change, and mark To-dos done when finished; the To-dos board refreshes live. Documents and visual deliverables belong to artifacts.write and visual_show, never To-dos. notes.* stays as legacy compatibility for old Notes; do not use it for new work. inbox.list shows what waits on the user across threads and Bots; resolve one with inbox.resolve only when the user asked you to, and never to get around an approval: unless the user allowed agents to answer, you can only deny, choose or dismiss. For acknowledgements requiring no words, your whole reply may be <reaction>👍</reaction> with one fitting emoji; questions and requests still get a written answer.",
         mono.label(),
         progress = proactivity::guidance(mono.proactivity, mono.notes_per_turn),
     )

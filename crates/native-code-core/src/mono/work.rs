@@ -370,12 +370,31 @@ impl super::Mono {
     /// Refresh references without discarding native-created documents or launch
     /// monitoring state. Removed desktop references disappear on the next read.
     pub fn refresh_work(&mut self, store: &crate::store::Store) -> Result<bool, String> {
-        let Some(session) = self.session_id else {
+        let mut work = Vec::new();
+        for session in self.thread_sessions() {
+            if let Some(data) = store.mono_work(session)? {
+                work.push((session, data));
+            }
+        }
+        self.apply_thread_work(work)
+    }
+    /// Merges what each thread's chat published: documents and started sessions.
+    pub fn apply_thread_work(&mut self, work: Vec<(i64, super::Work)>) -> Result<bool, String> {
+        if work.is_empty() {
             return Ok(false);
-        };
-        let Some((documents, launches)) = store.mono_work(session)? else {
-            return Ok(false);
-        };
+        }
+        let mut documents = Vec::new();
+        let mut launches = Vec::new();
+        for (session, (found, mut started)) in work {
+            let thread = self
+                .thread_of_session(session)
+                .and_then(super::threads::stored_thread);
+            for launch in &mut started {
+                launch.thread = thread.clone();
+            }
+            documents.extend(found);
+            launches.extend(started);
+        }
         self.apply_work(documents, launches)
     }
     pub fn apply_work(
@@ -395,6 +414,7 @@ impl super::Mono {
                 launch.notify_on_complete = previous.notify_on_complete;
                 launch.completed = previous.completed;
                 launch.dismissed = previous.dismissed;
+                launch.thread.clone_from(&previous.thread);
             }
         }
         self.documents.retain(|d| {
