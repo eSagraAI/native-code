@@ -5982,7 +5982,16 @@ mod menu_tests {
                 .unwrap_or_default()
                 .as_nanos()
         ));
-        let service = SandboxService::start(dir.clone()).unwrap();
+        let vault = std::sync::Arc::new(
+            native_code_core::vault::VaultService::start(dir.join("vault")).unwrap(),
+        );
+        vault
+            .initialize(
+                native_code_core::vault::KeyMode::Passphrase,
+                Some("fixture-passphrase"),
+            )
+            .unwrap();
+        let service = SandboxService::start_with(dir.join("sandbox"), Some(vault)).unwrap();
         assert!(!Conversation::sandbox_offer_from(&service.providers()));
         service
             .save(

@@ -180,6 +180,7 @@ impl Shell {
             &self.notification_state.updater,
             |this, _, event: &UpdaterEvent, cx| {
                 if let UpdaterEvent::Error(error) = event {
+                    log::error!("App update failed: {error}");
                     this.error = Some(error.clone());
                 }
                 this.invalidate_chrome(cx);
@@ -424,6 +425,7 @@ impl Shell {
         cx.background_executor()
             .spawn(async move {
                 if let Err(error) = platform::register_app_icon(&directory) {
+                    log::warn!("Notification icon not registered: {error}");
                     eprintln!("Notification icon not registered: {error}");
                 }
             })
@@ -912,6 +914,7 @@ impl Shell {
                         {
                             this.reminders.push(removed);
                         }
+                        log::error!("Could not clear a notification reminder: {error}");
                         this.notification_state.reminder_error = Some(error);
                     }
                     Ok(()) => this.notification_state.reminder_error = None,
@@ -962,6 +965,7 @@ impl Shell {
                     this.reload_notification_reminders(cx);
                 }
                 Err(error) => {
+                    log::error!("Could not snooze a notification reminder: {error}");
                     this.notification_state.reminder_error = Some(error);
                     cx.notify();
                 }
@@ -992,7 +996,10 @@ impl Shell {
                         this.notification_state.reminder_error = None;
                         this.poll_reminders(cx);
                     }
-                    Err(error) => this.notification_state.reminder_error = Some(error),
+                    Err(error) => {
+                        log::error!("Could not load notification reminders: {error}");
+                        this.notification_state.reminder_error = Some(error);
+                    }
                 }
                 this.invalidate_chrome(cx);
                 cx.notify();

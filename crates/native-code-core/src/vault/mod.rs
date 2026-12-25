@@ -13,7 +13,7 @@
 //! ask the user for a secret through a native approval form (`vault_request`),
 //! and run commands with an approved secret injected (`vault_exec`) — the
 //! value is never returned to the model and is redacted from output.
-mod crypto;
+pub(crate) mod crypto;
 mod file;
 mod service;
 mod tool_spec;

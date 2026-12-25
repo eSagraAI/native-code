@@ -515,11 +515,23 @@
 
 - `crates/native-code-core/src/sandbox/` es el motor: `types.rs` (registro de
   proveedores, estados normalizados, errores accionables), `config.rs`
-  (`providers.json` atómico con `0600` en Unix), `http.rs` (cliente `ureq`
-  compartido, cuerpos acotados y redacción), `service.rs` (servicio global con
-  una operación por método) y `adapters/` (un adaptador por proveedor; hoy solo
-  Instabox, validado contra su API real). Cada adaptador traduce sus rutas,
-  estados y cuerpos documentados al modelo común.
+  (`providers.json` atómico con `0600` en Unix, solo metadatos no secretos y
+  lectura compatible de `api_key` legacy para migrarlo), `http.rs` (cliente
+  `ureq` compartido, cuerpos acotados y redacción), `service.rs` (servicio
+  global con una operación por método; guarda/lee la API key del Vault como
+  entrada `Instabox API key` con tags `sandbox` y `provider:instabox`, migra
+  `providers.json` legacy con escritura atómica y resuelve la key del Vault en
+  memoria solo durante cada llamada HTTP) y `adapters/` (un adaptador por
+  proveedor; hoy solo Instabox, validado contra su API real). Cada adaptador
+  traduce sus rutas, estados y cuerpos documentados al modelo común.
+- Las API keys de proveedores viven en el Vault cifrado (DPAPI), no en
+  `providers.json`: `service.rs` crea/actualiza/borra la entrada por proveedor
+  con `VaultService`, el campo vacío del formulario conserva la key y un Vault
+  ausente, no listo o legacy con passphrase devuelve un error accionable. El
+  arranque (`shell.rs`) inicializa `vault::init_global` antes que
+  `sandbox::init_global` para que la migración de claves antiguas ocurra al
+  cargar; el CLI local abre el Vault hermano `<datos>/vault` y lee las
+  conexiones sin imprimir secretos.
 - `crates/native-code-core/src/sandbox_bridge.rs` expone por turno el servidor
   MCP stdio `sandbox-mcp` y el CLI `native-code sandbox …`, con el mismo patrón
   de capability efímera que el navegador: un socket loopback, token por sesión,
@@ -589,8 +601,9 @@
   Denegar/Escape/timeout limpios, cola `1 of N` y handle de vuelta al agente
   sin valor. El detalle está en [`VAULT.md`](VAULT.md).
 - El servicio global se inicializa en `shell.rs` bajo `<data dir>/vault`
-  (`vault::init_global`), junto a sandbox/browser/computer. El modelo de
-  amenaza, el formato de fichero, los permisos y los límites están en
+  (`vault::init_global`) antes que sandbox/browser/computer, porque sandbox,
+  email, connectors, webhooks e images guardan sus secretos en el Vault. El
+  modelo de amenaza, el formato de fichero, los permisos y los límites están en
   [`VAULT.md`](VAULT.md).
 
 ## Cliente de correo nativo (Email)
@@ -784,6 +797,12 @@
   Connectors se retiró de Settings: el catálogo y la API key de Composio viven
   en Marketplace → Apps, y la capacidad global + overrides de las capacidades
   restantes en Computer Use.
+- **Settings → Diagnostics** (`settings/pages/diagnostics.rs`, `app_log.rs`):
+  logs persistentes en `<datos>/logs/native-code.log` con rotación por tamaño
+  (5 MiB × 5 archivos), redacción de secretos y hook global de pánicos; la
+  página abre la carpeta/último log, copia un resumen de diagnóstico redactado
+  (versión, SO, estado y últimas 200 líneas) y la acción `app logs.path {}`
+  expone `{path,file}` a Operator/MCP/CLI. Detalle en [`LOGS.md`](LOGS.md).
 - **Settings → Providers (instalación gestionada):** encabezado "Agent CLIs" con
   **Check for updates** (fuerza la comprobación upstream) y estado de la última
   comprobación/caché diaria/offline; cada tarjeta muestra origen y versión del CLI

@@ -668,6 +668,26 @@ fn settings_navigation_has_no_connectors_section(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn diagnostics_page_exposes_log_actions(cx: &mut TestAppContext) {
+    let window = tall_window(Section::Diagnostics, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    for selector in [
+        "settings-row-diagnostics-folder",
+        "settings-row-diagnostics-current",
+        "settings-row-diagnostics-summary",
+        "diagnostics-open-folder",
+        "diagnostics-open-log",
+        "diagnostics-copy-summary",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered in Settings -> Diagnostics"
+        );
+    }
+}
+
+#[gpui::test]
 fn keybindings_page_lists_the_live_shortcut_table(cx: &mut TestAppContext) {
     let window = tall_window(Section::Keybindings, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -1126,4 +1146,330 @@ fn providers_page_shows_managed_install_update_progress_and_errors(cx: &mut Test
         "outdated managed runtimes show Update"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn backup_settle(visual: &mut VisualTestContext) {
+    for _ in 0..4 {
+        visual.run_until_parked();
+    }
+}
+
+fn backup_temp_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "nc-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[gpui::test]
+fn backup_page_creates_previews_stages_and_clears_passphrases(cx: &mut TestAppContext) {
+    let source = backup_temp_dir("backup-ui-source");
+    let target = backup_temp_dir("backup-ui-target");
+    let destination = backup_temp_dir("backup-ui-dest");
+    let archive = destination.join("fixture.ncbak");
+    std::fs::create_dir_all(source.join("monos/bot-1")).unwrap();
+    std::fs::write(source.join("monos/bot-1/SOUL.md"), "# Soul").unwrap();
+    std::fs::write(source.join("monos/bot-1/MEMORY.md"), "- remembered").unwrap();
+    std::fs::write(source.join("engines.json"), "{\"source\":true}").unwrap();
+    std::fs::create_dir_all(target.join("monos/old-bot")).unwrap();
+    std::fs::write(target.join("monos/old-bot/SOUL.md"), "# Old").unwrap();
+    std::fs::write(target.join("engines.json"), "{\"current\":true}").unwrap();
+
+    let context = SettingsContext {
+        data_dir: Some(source.clone()),
+        ..Default::default()
+    };
+    let window = cx.update(|cx| {
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)),
+                    size(px(1200.), px(900.)),
+                ))),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    let mut view =
+                        SettingsView::new(Section::Backup, Preferences::default(), context, cx);
+                    view.discovery_task = None;
+                    view.discovery_loading = false;
+                    view
+                })
+            },
+        )
+        .unwrap()
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-page-header").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-group-backup-create")
+            .is_some()
+    );
+    assert!(
+        visual
+            .debug_bounds("settings-group-backup-restore")
+            .is_some()
+    );
+    assert!(visual.debug_bounds("settings-group-backup-scope").is_some());
+    assert!(visual.debug_bounds("backup-create-open").is_some());
+    assert!(visual.debug_bounds("backup-restore-choose").is_some());
+
+    click_selector(visual, "backup-create-open");
+    assert!(visual.debug_bounds("backup-export-dialog").is_some());
+    for selector in [
+        "settings-backup-export-passphrase",
+        "settings-backup-export-confirm",
+        "backup-export-save",
+        "backup-export-cancel",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should render"
+        );
+    }
+
+    // Mismatched confirmation fails inside the dialog before any file is written.
+    window
+        .update(visual, |view, _, cx| {
+            for (key, text) in [
+                ("backup-export-passphrase", "passphrase-one"),
+                ("backup-export-confirm", "passphrase-two"),
+            ] {
+                if let Some(input) = view.fields.get(key) {
+                    input.update(cx, |input, cx| input.set_text(text.to_string(), cx));
+                }
+            }
+            view.backup_export_to(archive.clone(), cx);
+            cx.notify();
+        })
+        .unwrap();
+    backup_settle(visual);
+    window
+        .update(visual, |view, _, _| {
+            assert!(
+                view.backup
+                    .dialog_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("do not match"))
+            );
+            assert!(view.backup.busy.is_none());
+            assert!(view.backup.notice.is_none());
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("backup-export-error").is_some());
+    assert!(!archive.exists());
+
+    // Correct confirmation exports through the real core path.
+    window
+        .update(visual, |view, _, cx| {
+            if let Some(input) = view.fields.get("backup-export-confirm") {
+                input.update(cx, |input, cx| input.set_text("passphrase-one".into(), cx));
+            }
+            view.backup_export_to(archive.clone(), cx);
+            cx.notify();
+        })
+        .unwrap();
+    backup_settle(visual);
+    window
+        .update(visual, |view, _, cx| {
+            assert!(view.backup.busy.is_none(), "export should finish");
+            assert!(!view.backup.export_open);
+            assert!(
+                view.backup
+                    .notice
+                    .as_ref()
+                    .is_some_and(|(_, error)| !*error),
+                "notice: {:?}",
+                view.backup.notice
+            );
+            assert!(
+                view.fields
+                    .get("backup-export-passphrase")
+                    .unwrap()
+                    .read(cx)
+                    .content
+                    .is_empty()
+            );
+            assert!(
+                view.fields
+                    .get("backup-export-confirm")
+                    .unwrap()
+                    .read(cx)
+                    .content
+                    .is_empty()
+            );
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("backup-export-dialog").is_none());
+    assert!(visual.debug_bounds("backup-notice").is_some());
+    assert!(archive.is_file());
+    let info = native_code_core::backup::inspect(&archive).unwrap();
+    assert_eq!(info.summary.bots, 1);
+    assert_eq!(info.summary.threads, 0);
+
+    // The create dialog is dismissed with Escape before Settings closes.
+    click_selector(visual, "backup-create-open");
+    assert!(visual.debug_bounds("backup-export-dialog").is_some());
+    window
+        .update(visual, |view, window, cx| {
+            assert!(view.dismiss_transient(window, cx));
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("backup-export-dialog").is_none());
+
+    // Point the same page at the target data folder and preview the backup.
+    window
+        .update(visual, |view, _, cx| {
+            view.ctx.data_dir = Some(target.clone());
+            view.backup_inspect_path(archive.clone(), cx);
+            cx.notify();
+        })
+        .unwrap();
+    backup_settle(visual);
+    window
+        .update(visual, |view, _, cx| {
+            assert!(view.backup.busy.is_none());
+            assert!(
+                view.backup.inspected.is_some(),
+                "notice: {:?}",
+                view.backup.notice
+            );
+            assert_eq!(view.backup.inspected.as_ref().unwrap().summary.bots, 1);
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    for selector in [
+        "backup-restore-preview",
+        "backup-restore-warning",
+        "settings-backup-restore-passphrase",
+        "backup-restore-confirm",
+        "backup-restore-cancel",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should render"
+        );
+    }
+
+    // Wrong passphrase: error, preview kept, live data and pending dir untouched.
+    window
+        .update(visual, |view, _, cx| {
+            if let Some(input) = view.fields.get("backup-restore-passphrase") {
+                input.update(cx, |input, cx| {
+                    input.set_text("wrong-passphrase".into(), cx)
+                });
+            }
+            view.backup_confirm_restore(cx);
+            cx.notify();
+        })
+        .unwrap();
+    backup_settle(visual);
+    window
+        .update(visual, |view, _, cx| {
+            assert!(view.backup.busy.is_none());
+            assert!(view.backup.inspected.is_some());
+            assert!(view.backup.pending.is_none());
+            assert!(
+                view.backup.notice.as_ref().is_some_and(
+                    |(message, error)| *error && message.contains("Incorrect passphrase")
+                ),
+                "notice: {:?}",
+                view.backup.notice
+            );
+            assert_eq!(
+                std::fs::read_to_string(target.join("engines.json")).unwrap(),
+                "{\"current\":true}"
+            );
+            assert!(
+                native_code_core::backup::pending_restore(&target)
+                    .unwrap()
+                    .is_none()
+            );
+            if let Some(input) = view.fields.get("backup-restore-passphrase") {
+                input.update(cx, |input, cx| input.set_text("passphrase-one".into(), cx));
+            }
+            view.backup_confirm_restore(cx);
+            cx.notify();
+        })
+        .unwrap();
+    backup_settle(visual);
+    window
+        .update(visual, |view, _, cx| {
+            assert!(view.backup.busy.is_none());
+            assert!(view.backup.inspected.is_none());
+            assert!(
+                view.backup.pending.is_some(),
+                "notice: {:?}",
+                view.backup.notice
+            );
+            assert!(
+                view.backup
+                    .notice
+                    .as_ref()
+                    .is_some_and(|(message, error)| !*error && message.contains("Restart")),
+                "notice: {:?}",
+                view.backup.notice
+            );
+            assert_eq!(
+                std::fs::read_to_string(target.join("engines.json")).unwrap(),
+                "{\"current\":true}"
+            );
+            assert!(
+                native_code_core::backup::pending_restore(&target)
+                    .unwrap()
+                    .is_some()
+            );
+            let pass = view
+                .fields
+                .get("backup-restore-passphrase")
+                .unwrap()
+                .read(cx)
+                .content
+                .to_string();
+            assert!(pass.is_empty(), "restore passphrase must be wiped");
+            cx.notify();
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("backup-pending-banner").is_some());
+    assert!(visual.debug_bounds("backup-restart").is_some());
+    assert!(visual.debug_bounds("backup-pending-cancel").is_some());
+
+    // Discarding the pending restore leaves current data in place.
+    click_selector(visual, "backup-pending-cancel");
+    window
+        .update(visual, |_, _, _| {
+            assert!(
+                native_code_core::backup::pending_restore(&target)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                std::fs::read_to_string(target.join("engines.json")).unwrap(),
+                "{\"current\":true}"
+            );
+        })
+        .unwrap();
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("backup-pending-banner").is_none());
+    assert!(visual.debug_bounds("backup-notice").is_some());
+    let _ = std::fs::remove_dir_all(&source);
+    let _ = std::fs::remove_dir_all(&target);
+    let _ = std::fs::remove_dir_all(&destination);
 }

@@ -1,9 +1,11 @@
 //! One file per Settings page, each a port of its SettingsView.tsx function.
 mod appearance;
 mod archive;
+mod backup;
 mod chat;
 mod computer;
 mod connections;
+mod diagnostics;
 mod email;
 mod general;
 mod images;
@@ -26,6 +28,7 @@ mod worktrees;
 
 pub(super) use appearance::parse_hex;
 pub(crate) use appearance::{ACCENTS, swatch};
+pub(crate) use backup::BackupState;
 pub(crate) use computer::ComputerState;
 pub(super) use connections::ConnectionsState;
 pub(crate) use images::ImagesState;
@@ -54,6 +57,8 @@ impl SettingsView {
             Section::Usage => self.usage_page(cx),
             Section::Keybindings => self.keybindings_page(cx),
             Section::Vault => self.vault_page(window, cx),
+            Section::Diagnostics => self.diagnostics_page(cx),
+            Section::Backup => self.backup_page(window, cx),
             Section::Chat => self.chat_page(cx),
             Section::Instructions => self.instructions_page(cx),
             Section::ComputerUse => self.computer_page(cx),

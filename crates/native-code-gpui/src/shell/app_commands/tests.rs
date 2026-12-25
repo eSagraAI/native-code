@@ -846,3 +846,200 @@ fn operator_budgets_api_lists_sets_gates_sends_and_resumes(cx: &mut TestAppConte
     .unwrap();
     assert_eq!(list["budgets"]["global"]["state"], "active");
 }
+
+fn backup_operator_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "nc-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn backup_operator_window(
+    cx: &mut TestAppContext,
+    data_root: &std::path::Path,
+) -> (WindowHandle<Shell>, i64, i64) {
+    let store = Store::open_desktop(&data_root.join("native-code.db")).unwrap();
+    let caller = store.create("codex", "/work/native-code").unwrap();
+    let other = store.create("claude", "/work/other-project").unwrap();
+    store
+        .save_setting(
+            "mono-roster",
+            r#"{"version":1,"monos":[{"id":"bot-1","name":"Atlas"}],"categories":[],"threadFolders":[],"hiddenSessions":[]}"#,
+        )
+        .unwrap();
+    let mut state = crate::workspace::Workspace {
+        new_layout_boxy: false,
+        ..Default::default()
+    };
+    state.add_project("/work/native-code");
+    state.add_project("/work/other-project");
+    state.open(caller.id);
+    state.open(other.id);
+    let saved = serde_json::to_string(&state).unwrap();
+    let store = std::sync::Arc::new(std::sync::Mutex::new(store));
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                let mut shell = Shell::new(
+                    store,
+                    vec![caller.clone(), other.clone()],
+                    "/work/native-code".into(),
+                    Some(saved),
+                    cx,
+                );
+                shell.ensure_session(caller.id, cx);
+                shell
+            })
+        })
+        .unwrap()
+    });
+    cx.refresh().unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&caller.id].update(cx, |view, cx| {
+                view.install_transfer(
+                    native_code_core::agent::Settings {
+                        operator_enabled: true,
+                        ..Default::default()
+                    },
+                    None,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    (window, caller.id, other.id)
+}
+
+#[gpui::test]
+fn operator_backup_actions_export_inspect_and_stage_a_restore(cx: &mut TestAppContext) {
+    let data_root = backup_operator_dir("backup-operator-data");
+    let files = backup_operator_dir("backup-operator-files");
+    std::fs::create_dir_all(data_root.join("monos/bot-1")).unwrap();
+    std::fs::write(data_root.join("monos/bot-1/SOUL.md"), "# Soul").unwrap();
+    let (window, caller, other) = backup_operator_window(cx, &data_root);
+    let archive = files.join("operator.ncbak");
+    let passphrase = "operator-backup-passphrase";
+
+    // A thread without /operator cannot run backup actions.
+    let denied = call(
+        window,
+        other,
+        "backup-denied",
+        "backup.export",
+        json!({"path": archive, "passphrase": passphrase}),
+        cx,
+    )
+    .unwrap_err();
+    assert!(denied.contains("Operator is not enabled"), "{denied}");
+    assert!(!archive.exists());
+
+    // Relative or unreadable paths are rejected with actionable errors.
+    let error = call(
+        window,
+        caller,
+        "inspect-relative",
+        "backup.inspect",
+        json!({"path": "relative.ncbak"}),
+        cx,
+    )
+    .unwrap_err();
+    assert!(error.contains("absolute"), "{error}");
+    let missing = files.join("missing.ncbak");
+    let error = call(
+        window,
+        caller,
+        "inspect-missing",
+        "backup.inspect",
+        json!({"path": missing}),
+        cx,
+    )
+    .unwrap_err();
+    assert!(error.contains("Cannot read backup"), "{error}");
+
+    // Export snapshots the live store and writes one encrypted file.
+    let report = call(
+        window,
+        caller,
+        "backup-export-1",
+        "backup.export",
+        json!({"path": archive, "passphrase": passphrase}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(report["info"]["summary"]["threads"], 2);
+    assert_eq!(report["info"]["summary"]["bots"], 1);
+    assert_eq!(
+        report["bytes"],
+        json!(std::fs::metadata(&archive).unwrap().len())
+    );
+    assert_eq!(report["info"]["fileBytes"], report["bytes"]);
+    assert!(archive.is_file());
+    let bytes = std::fs::read(&archive).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("# Soul"));
+    assert!(!text.contains(passphrase));
+
+    // Inspect returns the same preview without a passphrase.
+    let info = call(
+        window,
+        caller,
+        "backup-inspect-1",
+        "backup.inspect",
+        json!({"path": archive}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(info["summary"], report["info"]["summary"]);
+    assert_eq!(info["fileBytes"], report["bytes"]);
+    assert!(info["createdAtMs"].as_i64().unwrap() > 0);
+
+    // Restore stages the verified backup without touching live data.
+    let staged = call(
+        window,
+        caller,
+        "backup-restore-1",
+        "backup.restore",
+        json!({"path": archive, "passphrase": passphrase}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(staged["staged"], true);
+    assert_eq!(staged["requiresRestart"], true);
+    assert_eq!(staged["info"]["summary"], info["summary"]);
+    assert!(
+        native_code_core::backup::pending_restore(&data_root)
+            .unwrap()
+            .is_some()
+    );
+    assert!(data_root.join("native-code.db").is_file());
+
+    // A wrong passphrase fails cleanly and keeps the pending restore.
+    let error = call(
+        window,
+        caller,
+        "backup-restore-wrong",
+        "backup.restore",
+        json!({"path": archive, "passphrase": "wrong-passphrase"}),
+        cx,
+    )
+    .unwrap_err();
+    assert!(error.contains("Incorrect passphrase"), "{error}");
+    assert!(
+        native_code_core::backup::pending_restore(&data_root)
+            .unwrap()
+            .is_some()
+    );
+
+    assert!(native_code_core::backup::discard_pending_restore(&data_root).unwrap());
+    let _ = std::fs::remove_dir_all(&data_root);
+    let _ = std::fs::remove_dir_all(&files);
+}

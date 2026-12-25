@@ -1474,6 +1474,13 @@ fn run_turn_using(
                 && !(target_kind.id() == summary.provider
                     && base_settings.model.as_deref() == Some(target.model.as_str()))
             {
+                log::warn!(
+                    target: "native_code_gpui::runtime",
+                    "Usage limit reached for session {} ({}); switching to fallback {} for this turn",
+                    summary.id,
+                    summary.provider,
+                    target.harness,
+                );
                 let from_kind = Kind::from_id(&summary.provider);
                 let notice = format!(
                     "Usage limit reached on {}; using {} as fallback for this turn.",
@@ -1592,6 +1599,16 @@ fn run_turn_using(
     })();
     let cancelled =
         cancel.load(Ordering::Relaxed) || result.as_ref().is_err_and(|error| error == "Stopped");
+    if let Err(error) = &result
+        && !cancelled
+    {
+        log::error!(
+            target: "native_code_gpui::runtime",
+            "Turn failed for session {} ({}): {error}",
+            summary.id,
+            summary.provider,
+        );
+    }
     // A stream left open by a publisher is finalized with the turn.
     let _ = locked(&store).and_then(|store| store.finish_streaming_artifacts(summary.id));
     let handoff = prepared_handoff.map(|mut ready| {

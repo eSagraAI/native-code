@@ -13,6 +13,19 @@ use std::{
     time::Duration,
 };
 
+/// Each integration test runs against a temporary unlocked Vault so every HTTP
+/// operation resolves its provider key from the Vault, exactly like the app.
+fn vaulted_service(dir: &tempfile::TempDir) -> SandboxService {
+    let vault = Arc::new(crate::vault::VaultService::start(dir.path().join("vault")).unwrap());
+    vault
+        .initialize(
+            crate::vault::KeyMode::Passphrase,
+            Some("fixture-passphrase"),
+        )
+        .unwrap();
+    SandboxService::start_with(dir.path().join("sandbox"), Some(vault)).unwrap()
+}
+
 #[derive(Clone, Debug)]
 struct Recorded {
     method: String,
@@ -316,7 +329,7 @@ fn instabox_speaks_its_documented_api() {
         ],
     );
     let dir = tempfile::tempdir().unwrap();
-    let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+    let service = vaulted_service(&dir);
     service
         .save(
             ProviderId::Instabox,
@@ -505,7 +518,7 @@ fn instabox_invalid_template_lists_creatable_templates() {
         ),
     ]);
     let dir = tempfile::tempdir().unwrap();
-    let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+    let service = vaulted_service(&dir);
     service
         .save(
             ProviderId::Instabox,
@@ -570,7 +583,7 @@ fn instabox_snapshot_template_creates_from_snapshot() {
         ),
     ]);
     let dir = tempfile::tempdir().unwrap();
-    let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+    let service = vaulted_service(&dir);
     service
         .save(
             ProviderId::Instabox,
@@ -631,7 +644,7 @@ fn instabox_failed_operation_is_actionable() {
         )],
     );
     let dir = tempfile::tempdir().unwrap();
-    let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+    let service = vaulted_service(&dir);
     service
         .save(
             ProviderId::Instabox,
@@ -671,7 +684,7 @@ fn provider_errors_become_actionable_messages_without_the_key() {
         r#"{"error":{"code":"invalid_key","message":"API key example_test_key_123456 is revoked"}}"#,
     )]);
     let dir = tempfile::tempdir().unwrap();
-    let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+    let service = vaulted_service(&dir);
     service
         .save(
             ProviderId::Instabox,

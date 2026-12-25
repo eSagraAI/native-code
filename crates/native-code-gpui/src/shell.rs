@@ -1000,21 +1000,23 @@ impl Shell {
         // The integrated browser lives beside the app data (isolated profile,
         // downloads, history and bookmarks) and is shared by every window.
         let browser_service = native_code_core::browser::init_global(remote_dir.join("browser"))
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|error| {
+                log::warn!("The integrated browser service is unavailable: {error}");
                 native_code_core::browser::BrowserService::start(std::env::temp_dir().join(
                     format!("native-code-browser-fallback-{}", std::process::id()),
                 ))
                 .expect("start integrated browser service")
             });
-        // Sandbox provider connections live beside the app data; the service is
-        // shared by Settings and by every turn's capability bridge.
-        if let Err(error) = native_code_core::sandbox::init_global(remote_dir.join("sandbox")) {
-            log::warn!("Sandbox providers are unavailable: {error}");
-        }
         // The encrypted vault lives beside the app data; the service is shared
-        // by Settings, the secret-request form and every turn's bridge.
+        // by Settings, the secret-request form and every turn's bridge. It is
+        // initialized before sandbox so provider API keys migrate into it.
         if let Err(error) = native_code_core::vault::init_global(remote_dir.join("vault")) {
             log::warn!("The vault is unavailable: {error}");
+        }
+        // Sandbox provider connections live beside the app data; their API keys
+        // live in the Vault above. Shared by Settings and every turn's bridge.
+        if let Err(error) = native_code_core::sandbox::init_global(remote_dir.join("sandbox")) {
+            log::warn!("Sandbox providers are unavailable: {error}");
         }
         // Connected apps: the service keeps the Composio key in the vault and
         // detects direct MCP credentials; shared by Settings and the bridge.
@@ -1041,7 +1043,8 @@ impl Shell {
             log::warn!("Incoming webhooks are unavailable: {error}");
         }
         let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|error| {
+                log::warn!("The Computer Use service is unavailable: {error}");
                 Arc::new(
                     native_code_core::computer::ComputerService::start(std::env::temp_dir().join(
                         format!("native-code-computer-fallback-{}", std::process::id()),
@@ -1867,6 +1870,7 @@ impl Shell {
                         this.show_archive_undo(id, title, archived, cx);
                     }
                     Err(error) => {
+                        log::error!("Could not update archive: {error}");
                         this.error = Some(format!("Could not update archive: {error}"));
                         this.invalidate_chrome(cx);
                         cx.notify();
@@ -4578,6 +4582,7 @@ impl Shell {
                     this.activate_session(id, window, cx);
                 }
                 Err(error) => {
+                    log::error!("Could not create a split pane: {error}");
                     this.error = Some(error);
                     cx.notify();
                 }
@@ -5082,6 +5087,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if let Err(error) = work.await {
                 let _ = this.update(cx, |this, cx| {
+                    log::error!("Could not save workspace: {error}");
                     this.error = Some(format!("Could not save workspace: {error}"));
                     cx.notify();
                 });
@@ -5517,6 +5523,7 @@ impl Shell {
             Ok(Ok(None)) => {}
             error => {
                 let _ = this.update(cx, |this, cx| {
+                    log::error!("Could not open folder: {error:?}");
                     this.error = Some(format!("Could not open folder: {error:?}"));
                     cx.notify();
                 });
@@ -5617,6 +5624,7 @@ impl Shell {
                         this.activate_session(id, window, cx);
                     }
                     Err(error) => {
+                        log::error!("Could not start a new session: {error}");
                         this.error = Some(error);
                         cx.notify();
                     }
