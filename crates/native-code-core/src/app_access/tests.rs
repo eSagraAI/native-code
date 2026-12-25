@@ -168,12 +168,55 @@ fn operator_rejects_unknown_fields_and_mono_only_capabilities() {
         );
     }
     assert!(prompt(&json!({"prompt":"/operator do something"})).is_err());
+    assert!(validate_operator("logs.path", &json!({})).is_ok());
+    assert!(validate_operator("logs.path", &json!({"extra": true})).is_err());
     assert!(validate_operator("sessions.archive", &json!({"sessionId":"desktop-uuid"})).is_ok());
     assert!(validate_operator(
         "sessions.start",
         &json!({"prompt":"x","placement":"down","besideSessionId":"uuid","effort":"high"})
     )
     .is_ok());
+}
+
+#[test]
+fn operator_backup_actions_require_absolute_paths_and_passphrases() {
+    let path = std::env::temp_dir()
+        .join("operator-backup-fixture.ncbak")
+        .to_string_lossy()
+        .into_owned();
+    assert!(validate_operator("backup.inspect", &json!({"path": path})).is_ok());
+    assert!(validate_operator(
+        "backup.export",
+        &json!({"path": path, "passphrase": "long-enough-passphrase"})
+    )
+    .is_ok());
+    assert!(validate_operator(
+        "backup.restore",
+        &json!({"path": path, "passphrase": "long-enough-passphrase"})
+    )
+    .is_ok());
+    for (action, input) in [
+        ("backup.inspect", json!({})),
+        ("backup.inspect", json!({"path": "relative.ncbak"})),
+        (
+            "backup.inspect",
+            json!({"path": path, "passphrase": "long-enough"}),
+        ),
+        (
+            "backup.export",
+            json!({"path": path, "passphrase": "short"}),
+        ),
+        ("backup.export", json!({"path": path})),
+        (
+            "backup.restore",
+            json!({"path": "relative.ncbak", "passphrase": "long-enough-passphrase"}),
+        ),
+    ] {
+        assert!(
+            validate_operator(action, &input).is_err(),
+            "{action}: {input}"
+        );
+    }
 }
 
 #[test]

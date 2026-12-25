@@ -797,6 +797,12 @@
   Connectors se retiró de Settings: el catálogo y la API key de Composio viven
   en Marketplace → Apps, y la capacidad global + overrides de las capacidades
   restantes en Computer Use.
+- **Settings → Diagnostics** (`settings/pages/diagnostics.rs`, `app_log.rs`):
+  logs persistentes en `<datos>/logs/native-code.log` con rotación por tamaño
+  (5 MiB × 5 archivos), redacción de secretos y hook global de pánicos; la
+  página abre la carpeta/último log, copia un resumen de diagnóstico redactado
+  (versión, SO, estado y últimas 200 líneas) y la acción `app logs.path {}`
+  expone `{path,file}` a Operator/MCP/CLI. Detalle en [`LOGS.md`](LOGS.md).
 - **Settings → Providers (instalación gestionada):** encabezado "Agent CLIs" con
   **Check for updates** (fuerza la comprobación upstream) y estado de la última
   comprobación/caché diaria/offline; cada tarjeta muestra origen y versión del CLI

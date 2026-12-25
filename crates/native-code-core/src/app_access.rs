@@ -16,7 +16,8 @@ mod tests;
 pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
     if !matches!(
         action,
-        "models.list"
+        "logs.path"
+            | "models.list"
             | "sessions.list"
             | "sessions.read"
             | "sessions.start"
@@ -58,6 +59,9 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
             | "mcp.remove"
             | "mcp.test"
             | "mcp.import"
+            | "backup.inspect"
+            | "backup.export"
+            | "backup.restore"
     ) {
         return Err("Unknown Operator action. Run app help for project actions; To-dos use todos.*, documents use artifacts, and memory, habits, chat cards and Bot documents require a Bot.".into());
     }

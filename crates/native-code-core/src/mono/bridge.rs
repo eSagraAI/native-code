@@ -18,6 +18,7 @@ pub const HELP: &str = r#"Native Code app access
 Usage: native-code app ACTION --json '{...}' [--request-id ID]
 Pass --input FILE or --input - to read a JSON object instead.
 Actions:
+logs.path {}   (app data logs folder and current log file; redacted, never secrets)
 models.list {}
 sessions.list {project?}
 sessions.read {sessionId,project?,before?,limit?,maxChars?,charOffset?}
@@ -82,6 +83,9 @@ notes.write requires body for a new note; existing notes accept title, body or t
 To-dos are actionable work: status is backlog|todo|in_progress|done (default todo), priority is none|low|medium|high|urgent; project must be an assigned project; an empty project clears it on update. todos.complete defaults done:true and done:false reopens.
 Artifacts, memory, soul, diary, habits, cards, bots and notifyOnComplete:true require a Bot. sessions.notes.* works on a regular project thread's session (or the Bot's own assigned sessions) and the thread-notes CLI/MCP tools target regular threads.
 The CLI returns {ok,result,requestId}. Retry uncertain mutations with the same request ID and identical input.
+backup.inspect {path} -> preview a .ncbak backup header (date, threads, messages, Bots, artifacts, files, size); no passphrase needed.
+backup.export {path, passphrase} -> write one AES-256-GCM encrypted .ncbak backup of threads, Bots, memory, skills, artifacts and settings (Vault secrets and provider credentials are excluded). Operator only.
+backup.restore {path, passphrase} -> verify a .ncbak backup and stage it; threads, Bots, memory, artifacts and settings are replaced on the next app restart (current data is untouched until then). Operator only.
 Assigned projects alone may be addressed. Credentials are provided in the environment; never print them.
 "#;
 #[derive(Serialize, Deserialize)]

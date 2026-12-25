@@ -16,6 +16,140 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-25**.
 
+## Logs de diagnóstico persistentes y Settings → Diagnostics (2026-12-25)
+
+Rama `nc/native-4565048807043509-1798197586531` sobre `dev` (`050ff28`),
+worktree `NativeCode-worktrees/nc-native-4565048807043509-1798197586531`,
+Windows 11 x64.
+
+**Cambios verificados** (`app_log.rs`, `main.rs`, `runtime.rs`,
+`browser.rs`, `computer_pip.rs`, `email/mod.rs`,
+`settings/{model,pages/diagnostics}.rs`,
+`shell/{app_commands,external_commands,mobile_host,ask_screen,notifications}.rs`,
+`monos/host.rs`, `crates/native-code-core/src/{app_access,mono/api,mono/bridge}.rs`).
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de GPUI (`-p native-code-gpui --bin native-code --profile
+  native-dev -- <filtro> -- --test-threads=1`):
+  - `app_log::tests`: **6/6** (directorio aislado vs. dev/instalada; formato
+    fecha/hora/nivel/módulo/mensaje; redacción de `Authorization`, `Cookie`,
+    API keys, passwords, credenciales en URL, JWT y token de GitHub; rotación
+    acotada a 3 archivos de 100 B con poda de copias extra; resumen con cola
+    redactada y estado; formato de pánico con hilo, ubicación y backtrace).
+  - `diagnostics`: **4/4** (los 2 propios:
+    `settings::layout_tests::diagnostics_page_exposes_log_actions` y
+    `settings::model::tests::diagnostics_section_is_searchable_by_logs_and_support`;
+    los otros 2 son tests preexistentes de editor que coinciden con el filtro).
+- Tests dirigidos de core (`-p native-code-core --lib --profile native-dev --
+  --test-threads=1`):
+  - `app_access::tests::operator_rejects_unknown_fields_and_mono_only_capabilities`:
+    **1/1** (incluye `logs.path` válido sin campos y rechazo de campos extra).
+  - `mono::api::tests::validates_before_mutation`: **1/1** (incluye validación
+    de `logs.path`).
+- Prueba real aislada en Windows 11 con `NATIVE_CODE_DATA_DIR` temporal bajo
+  `%TEMP%` y `--dev-data`, sin tocar el perfil real ni procesos ajenos:
+  - Binario `native-dev` compilado con `cargo build --locked --manifest-path
+    crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code
+    --profile native-dev`: OK.
+  - `--dev-data --check-data` sobre un directorio vacío: salida 1 por base
+    inexistente; `<aislado>/logs/native-code.log` contiene la línea
+    `INFO ... Native Code 0.7.0 starting ... data mode dev` y la línea
+    `ERROR ... Cannot open ...` (error fatal persistido con flush).
+  - Arranque real del binario aislado (`--dev-data --cwd <directorio aislado>`):
+    el log aislado registró `Workspace ready with 1 saved sessions`, la ruta
+    del log y un error real de UI (`Ask the screen shortcut unavailable...`).
+    Se detuvo solo el PID de ese proceso aislado; el `native-code.exe` del
+    usuario no se tocó.
+  - Segunda ejecución `--dev-data --check-data` sobre la base creada por el
+    arranque aislado: salida 0 y log con `Database checked ... (1 saved
+    sessions)` y `Native Code exiting` (cierre y flush). El directorio temporal
+    se eliminó al terminar.
+- `node scripts/check-repo.mjs`: OK (6/6; 806 archivos escaneados sin
+  patrones de secretos).
+- `npm run check:fast`: OK (23 pass, 2 skip, 0 fail).
+
+No verificado / límites: no se ejecutó la suite completa; no se probó el clic
+real de los botones de Settings → Diagnostics en la ventana aislada (sí su
+render/selectores en GPUI y la generación del resumen en tests unitarios); el
+hook de pánico se probó con el formateador, no provocando un pánico real en el
+proceso aislado; los fallos de email/browser/computer/sandbox se cubren por
+instrumentación y compilación, no por inyección real de cada fallo.
+
+## Copia de seguridad y restauración cifradas `.ncbak` (2026-12-25)
+
+Rama `nc/native-283434254277815-1798197595490` sobre `dev` (`bba99a2`),
+worktree `NativeCode-worktrees/nc-native-283434254277815-1798197595490`,
+Windows 11 x64.
+
+**Cambios verificados** (`crates/native-code-core/src/backup/{mod,format,collect,restore,tests}.rs`,
+`settings/pages/backup.rs`, `settings/{model,mod,pages/mod}.rs`,
+`settings/layout_tests.rs`, `shell/app_commands.rs` y sus tests,
+`shell/settings.rs`, `main.rs`, `app_access.rs`, `mono/{api,bridge}.rs`,
+`vault/mod.rs`, `docs/BACKUP.md`).
+
+- `cargo fmt --all -- --check`: OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de core (`-p native-code-core --profile native-dev --lib
+  <filtro> -- --test-threads=1`):
+  - `backup::`: **10/10** — ida y vuelta con `Store` abierto (WAL) y datos
+    reales de hilos, Bots/roster, SOUL/MEMORY/DIARY/hábitos/heartbeat/temas,
+    skills, ajustes, fondos/imágenes y artefactos; exclusión de `vault/`,
+    `provider-accounts/`, `sandbox/`, grants, correo, navegador, checkpoints y
+    `monos/<id>/workspace/` (sin centinelas en claro en el `.ncbak`);
+    passphrase incorrecta sin tocar datos y conservando una restauración
+    pendiente previa; archivo truncado, con bytes extra, ajeno, con cabecera
+    manipulada o ciphertext alterado rechazados limpiamente; versión futura
+    rechazada antes de descifrar; staging/aplicar/descartar; rollback ante un
+    fallo del swap (con `connectors` bloqueando la ruta) y recuperación por
+    journal de un swap interrumpido; manifiesto con rutas fuera de la
+    allowlist y validación de `../`, absolutas, unidad Windows y workspace;
+    límites de exportación y resumen JSON.
+  - `app_access::tests::operator_backup_actions_require_absolute_paths_and_passphrases`:
+    **1/1**.
+- Tests dirigidos de GPUI (`-p native-code-gpui --bin native-code --profile
+  native-dev -- <filtro> -- --test-threads=1`):
+  - `settings::layout_tests::backup_page_creates_previews_stages_and_clears_passphrases`:
+    **1/1** — página y grupos renderizados; diálogo de crear con error de
+    confirmación; exportación real a temporal; inspector con previsualización;
+    passphrase incorrecta con error y datos intactos; staging correcto con
+    banner de reinicio; descarte de la pendiente; campos de passphrase
+    vaciados tras cada operación; Escape cierra el diálogo.
+  - `settings::model::tests::backup_section_is_searchable_by_backup_terms`:
+    **1/1**.
+  - `shell::app_commands::tests::operator_backup_actions_export_inspect_and_stage_a_restore`:
+    **1/1** — hilo sin operador rechazado; `backup.export`/`backup.inspect`/
+    `backup.restore` con datos y archivos en directorios temporales; passphrase
+    incorrecta rechazada conservando la restauración pendiente.
+- `node scripts/check-repo.mjs`: OK (6/6).
+- `npm run check:fast`: OK (23 pass, 2 skip, 0 fail).
+- Humo con binario real y datos aislados:
+  `native-code.exe --dev-data --cwd <temp>` con `NATIVE_CODE_DATA_DIR=<temp>`
+  arrancó y siguió vivo 6 s, creó `native-code.db`, sidecar
+  `native-code.db.gpui.sqlite3`, `vault`, `sandbox`, `browser`, `computer`,
+  `email`, `webhooks`, `connectors` y `generated` bajo el temporal; se detuvo
+  solo ese PID hijo; después `--dev-data --check-data` salió 0 con «1 saved
+  sessions; Native Code schema». Perfil real no tocado; no se tocaron procesos
+  `native-code.exe` del usuario.
+
+No ejecutado: suite completa, release/instalador e inspección visual manual de
+la página en pantalla (la UI se cubre con los tests GPUI dirigidos). La
+aplicación de una restauración pendiente mediante un reinicio real del binario
+no se ejecutó de extremo a extremo: se cubre con los tests de core de
+`apply_pending_restore`/journal y con el test GPUI del flujo de staging; el
+arranque (`main.rs`) llama a `apply_pending_restore` antes de abrir el store.
+
+
 ## To-dos de planes de sesión en worktrees (2026-12-25)
 
 Rama `nc/native-6640798244756208-1798159183581` sobre `dev` (`777dee1`),

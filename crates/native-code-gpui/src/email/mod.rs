@@ -271,7 +271,10 @@ impl Email {
                         }
                         this.prefetch_avatars(cx);
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        log::error!("Email refresh failed: {error}");
+                        this.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -322,7 +325,10 @@ impl Email {
                         }
                         this.prefetch_avatars(cx);
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        log::error!("Email list reload failed: {error}");
+                        this.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -415,7 +421,10 @@ impl Email {
                     Ok(None) => {
                         this.detail_error = Some("The message is no longer available.".into())
                     }
-                    Err(error) => this.detail_error = Some(error),
+                    Err(error) => {
+                        log::error!("Email message load failed: {error}");
+                        this.detail_error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -454,7 +463,10 @@ impl Email {
                             this.show_remote_images(cx);
                         }
                     }
-                    Err(error) => this.detail_error = Some(error),
+                    Err(error) => {
+                        log::error!("Email body download failed: {error}");
+                        this.detail_error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -555,6 +567,7 @@ impl Email {
                         }
                     }
                     Err(error) => {
+                        log::error!("Email message action failed: {error}");
                         this.detail_error = Some(error);
                         this.refresh(cx);
                     }
@@ -689,6 +702,7 @@ impl Email {
                 match result {
                     Ok(report) => {
                         if let Some(error) = report.error {
+                            log::error!("Email sync failed: {error}");
                             this.error = Some(error);
                         } else {
                             this.notice = Some(format!(
@@ -698,7 +712,10 @@ impl Email {
                         }
                         this.refresh(cx);
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        log::error!("Email sync failed: {error}");
+                        this.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -722,7 +739,10 @@ impl Email {
                 this.acting = false;
                 match result {
                     Ok(path) => this.notice = Some(format!("Saved to {}", path.to_string_lossy())),
-                    Err(error) => this.detail_error = Some(error),
+                    Err(error) => {
+                        log::error!("Email attachment download failed: {error}");
+                        this.detail_error = Some(error);
+                    }
                 }
                 cx.notify();
             });
