@@ -5,6 +5,13 @@ Todos los cambios relevantes de Native Code se documentan en este archivo.
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Corregido
+
+- **omp**: ya puedes cambiar de preset varias veces con `/modelpreset switch`
+  en un hilo nuevo sin enviar antes un mensaje al modelo ni perder la sesión.
+
 ## [0.8.0] - 2026-12-25
 
 ### Añadido
