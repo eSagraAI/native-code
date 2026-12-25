@@ -165,6 +165,26 @@ The detailed architecture is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
   `app_event` automation is active and the app is open; and agents and
   Bots generate and edit images with native tools (OpenAI, OpenRouter,
   Gemini), keys only as `vault:` references.
+- **Needs you inbox and per-Bot threads**: everything waiting on you —
+  approvals, questions, Vault requests and Bot cards — in one place,
+  answerable without opening each chat; agents cannot grant permissions
+  or resolve their own requests by default, and a secret is only ever
+  typed by you. And each Bot can hold multiple conversation threads in
+  folders, each with its own session.
+- **Conversational, proactive Bots**: live progress notes, a
+  current-step activity card, per-Bot proactivity policy with quiet
+  hours and note limits, and Windows toasts carrying the Bot's current
+  name and avatar.
+- **Budgets, encrypted backup and safe logs**: global and per-Bot
+  spending caps with a warning and automatic pause at 100%; an
+  AES-256-GCM encrypted `.ncbak` backup of threads, Bots, memory,
+  skills and settings with rollback-safe restore; sandbox API keys in
+  the encrypted Vault; and persistent diagnostic logs with secrets
+  redacted before they touch disk.
+- **Status language and measured performance**: one visual vocabulary
+  (Running/Waiting/Needs you/Failed…) and premium process cards across
+  the app; scrolling a 10,000-row thread drops from 6.41 ms to 1.92 ms
+  per frame, with window CPU down 66%.
 
 ## Requirements
 
