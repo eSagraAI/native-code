@@ -75,6 +75,9 @@ resume el estado real; el registro de verificaciones está en
   empaquetada (`IApplicationActivationManager`) puede adelantarse a la
   restauración best-effort de foco de Cua Driver (observado en 0.76.3 y 0.81.1);
   las acciones background posteriores no roban foco.
+- **Escritorios de Bots**: el compartido no aísla a unos Bots de otros, los
+  contenedores tienen red y las teclas o el desplazamiento necesitan **Full
+  input**. Lista completa en [`BOT_DESKTOPS.md`](BOT_DESKTOPS.md#límites-conocidos).
 - **Capacidades**: Browser y Computer Use comparten overrides por hilo y Bot
   (`Inherit/On/Off`) con precedencia hilo → Bot → global. Los overrides se
   aplican al siguiente turno (no en caliente a un proveedor ya lanzado) y las

@@ -6,7 +6,9 @@ use super::{
     adapters::{self, Ctx},
     config::{self, Config, ProviderConfig},
     http::Http,
-    types::{CreateOptions, ExecOutput, ProviderId, ProviderView, Sandbox, SandboxError},
+    types::{
+        CreateOptions, DesktopAction, ExecOutput, ProviderId, ProviderView, Sandbox, SandboxError,
+    },
 };
 use crate::vault::VaultService;
 use std::{
@@ -548,6 +550,17 @@ impl SandboxService {
     ) -> Result<String, SandboxError> {
         self.with(provider, |ctx| {
             adapters::adapter(provider).url(ctx, id, port)
+        })
+    }
+
+    pub fn desktop(
+        &self,
+        provider: ProviderId,
+        id: &str,
+        action: DesktopAction,
+    ) -> Result<serde_json::Value, SandboxError> {
+        self.with(provider, |ctx| {
+            adapters::adapter(provider).desktop(ctx, id, action)
         })
     }
 }

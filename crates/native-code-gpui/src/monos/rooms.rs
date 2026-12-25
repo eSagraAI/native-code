@@ -605,6 +605,7 @@ impl Monos {
                 text: text.clone(),
                 sent_at: Some(now),
                 internal: true,
+                unattended: false,
                 error: None,
                 attachments: Vec::new(),
                 delegation: None,

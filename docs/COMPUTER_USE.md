@@ -13,6 +13,11 @@ el cursor real y sin cambiar la ventana en primer plano. El primer plano queda
 como escalado explícito, desactivado salvo que el usuario lo permita en
 Settings → Computer Use.
 
+> **Bots.** Esta guía describe Computer Use sobre este PC. Un Bot usa por
+> defecto un escritorio Linux en Docker con las mismas herramientas `computer_*`,
+> y solo llega a este PC si se le permite: ver
+> [`BOT_DESKTOPS.md`](BOT_DESKTOPS.md).
+
 ## Decisión arquitectónica (2026-12-16)
 
 ### Versión, licencia y procedencia verificadas

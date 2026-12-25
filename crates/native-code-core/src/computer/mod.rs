@@ -21,8 +21,8 @@ pub use driver::{
 };
 pub use mcp::{ImageBlock, McpError, ToolResult};
 pub use service::{
-    ComputerConfig, ComputerService, ComputerStatus, PreviewFrame, PreviewSnapshot, RuntimeInfo,
-    ToolOutput,
+    ComputerConfig, ComputerService, ComputerStatus, PreviewChannel, PreviewFrame, PreviewSnapshot,
+    RemoteDriver, RuntimeInfo, ToolOutput,
 };
 pub use tool_spec::{
     definitions as tool_definitions, documentation_text, COMPUTER_GUIDE, TOOL_NAMES,

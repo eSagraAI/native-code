@@ -125,6 +125,13 @@ pub struct Settings {
     pub mono_sent_at: Option<u64>,
     #[serde(skip)]
     pub internal_message: bool,
+    /// The Bot a scheduled run works for, when the thread is not its own chat.
+    #[serde(skip)]
+    pub bot_owner: Option<String>,
+    /// Nobody is in front of this turn, even though its message shows as one
+    /// from the user (automations, messages other apps send to a Bot).
+    #[serde(skip)]
+    pub unattended: bool,
     /// Progress notes queued for this turn (transport-only).
     #[serde(skip)]
     pub notes: Option<crate::mono::proactivity::NoteInbox>,

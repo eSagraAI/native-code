@@ -25,6 +25,7 @@ mod composer_runner;
 mod computer_pip;
 mod context_meter;
 mod conversation;
+mod desktop_view;
 #[cfg(debug_assertions)]
 mod dev_reload;
 mod diff_view;

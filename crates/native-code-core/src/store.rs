@@ -1487,6 +1487,7 @@ mod tests {
                 text: "Tomorrow".into(),
                 sent_at,
                 internal: false,
+                unattended: false,
                 error: None,
                 attachments: Vec::new(),
                 delegation: None,

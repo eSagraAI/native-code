@@ -34,6 +34,22 @@ pub(crate) struct Preferences {
     pub computer_use_enabled: bool,
     /// Cloud sandbox providers exposed to agents by default.
     pub sandbox_enabled: bool,
+    /// Docker desktops Bots work on, apart from the user's screen. On is safe:
+    /// nothing starts until their image was downloaded from Settings.
+    pub bot_desktops_enabled: bool,
+    /// Where Bots without a choice of their own work: a [`Workplace`] id.
+    ///
+    /// [`Workplace`]: native_code_core::desktops::Workplace
+    pub bot_workplace: String,
+    /// Keys, scrolling and raw pointer input inside Bot desktops.
+    pub bot_desktop_full_input: bool,
+    pub bot_desktop_cpus: u32,
+    pub bot_desktop_memory_mb: u32,
+    /// 0 keeps them running until the app closes.
+    pub bot_desktop_idle_minutes: u32,
+    pub bot_desktop_max_private: u32,
+    /// Close a Bot's apps before another takes the shared screen.
+    pub bot_desktop_reset: bool,
     /// Encrypted vault tools exposed to agents by default (opt-in: the vault
     /// lists secret metadata and brokers secret use).
     pub vault_enabled: bool,
@@ -177,6 +193,24 @@ pub(crate) const UI_SCALE_PERCENTS: [u32; 16] = [
 /// The chat text scale steps, 90..130 in steps of 5 (percent).
 pub(crate) const CHAT_TEXT_SCALE_PERCENTS: [u32; 9] = [90, 95, 100, 105, 110, 115, 120, 125, 130];
 
+impl Preferences {
+    pub(crate) fn desktop_config(&self) -> native_code_core::desktops::DesktopConfig {
+        use native_code_core::desktops::{DesktopConfig, Workplace};
+        DesktopConfig {
+            default_place: Workplace::from_id(&self.bot_workplace)
+                .unwrap_or_default()
+                .as_default(),
+            cpus: self.bot_desktop_cpus as f32,
+            memory_mb: self.bot_desktop_memory_mb,
+            idle_minutes: self.bot_desktop_idle_minutes,
+            max_private: self.bot_desktop_max_private,
+            reset_between_bots: self.bot_desktop_reset,
+            full_input: self.bot_desktop_full_input,
+            preview: self.computer_use_preview,
+        }
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -197,6 +231,14 @@ impl Default for Preferences {
             browser_enabled: true,
             computer_use_enabled: false,
             sandbox_enabled: true,
+            bot_desktops_enabled: true,
+            bot_workplace: "automatic".into(),
+            bot_desktop_full_input: false,
+            bot_desktop_cpus: 2,
+            bot_desktop_memory_mb: 3072,
+            bot_desktop_idle_minutes: 15,
+            bot_desktop_max_private: 3,
+            bot_desktop_reset: true,
             vault_enabled: false,
             email_enabled: false,
             connectors_enabled: false,
@@ -572,5 +614,32 @@ mod chat_delight_tests {
         assert!(!restored.show_bot_activity);
         let back: Preferences = serde_json::from_str("{\"show_bot_activity\":true}").unwrap();
         assert!(back.show_bot_activity);
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::Preferences;
+    use native_code_core::desktops::Workplace;
+
+    #[test]
+    fn settings_saved_before_bot_desktops_get_the_safe_defaults() {
+        let prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(prefs.bot_desktops_enabled);
+        let config = prefs.desktop_config();
+        assert_eq!(config.default_place, Workplace::Automatic);
+        assert!(!config.full_input, "background input unless asked");
+        assert!(config.reset_between_bots);
+        assert_eq!((config.memory_mb, config.idle_minutes), (3072, 15));
+        assert_eq!(config.max_private, 3);
+    }
+
+    #[test]
+    fn this_pc_is_never_a_default_for_every_bot() {
+        let prefs = Preferences {
+            bot_workplace: "host".into(),
+            ..Default::default()
+        };
+        assert_eq!(prefs.desktop_config().default_place, Workplace::Automatic);
     }
 }

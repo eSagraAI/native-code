@@ -5,6 +5,7 @@ mod backup;
 mod chat;
 mod computer;
 mod connections;
+mod desktops;
 mod diagnostics;
 mod email;
 mod general;
@@ -31,6 +32,7 @@ pub(crate) use appearance::{ACCENTS, swatch};
 pub(crate) use backup::BackupState;
 pub(crate) use computer::ComputerState;
 pub(super) use connections::ConnectionsState;
+pub(crate) use desktops::DesktopsState;
 pub(crate) use images::ImagesState;
 pub(crate) use keybindings::command_shortcut;
 pub(super) use mobile::MobileState;
@@ -62,6 +64,7 @@ impl SettingsView {
             Section::Chat => self.chat_page(cx),
             Section::Instructions => self.instructions_page(cx),
             Section::ComputerUse => self.computer_page(cx),
+            Section::Desktops => self.desktops_page(cx),
             Section::Providers => self.providers_page(cx),
             Section::Images => self.images_page(cx),
             Section::Sandbox => self.sandbox_page(cx),

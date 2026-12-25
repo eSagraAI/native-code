@@ -147,6 +147,13 @@ pub struct Mono {
         skip_serializing_if = "crate::capabilities::CapabilityOverrides::is_inherit"
     )]
     pub capabilities: crate::capabilities::CapabilityOverrides,
+    /// Where it works, and whether it may ever use this PC. Only the user sets
+    /// it: agents can read it but no tool or template changes it.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::desktops::BotWorkplace::is_default"
+    )]
+    pub workplace: crate::desktops::BotWorkplace,
     /// Skills hidden from this Bot's picker and prompt expansion, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
@@ -242,6 +249,7 @@ impl Default for Mono {
             subsessions: None,
             fallback: None,
             capabilities: Default::default(),
+            workplace: Default::default(),
             disabled_skills: Vec::new(),
             threads: Vec::new(),
             active_thread: None,
@@ -436,6 +444,10 @@ pub struct Message {
     pub sent_at: Option<u64>,
     #[serde(default)]
     pub internal: bool,
+    /// Sent by another app rather than by the person using this one, so the
+    /// turn gets the limits of one nobody watches.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]

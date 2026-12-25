@@ -2,7 +2,8 @@
 //! Global defaults live in the desktop preferences; each thread and each Bot
 //! can inherit, force on or force off. Computer Use is global-only: it has no
 //! thread or Bot override, so legacy `"computer"` keys in saved overrides are
-//! ignored on read.
+//! ignored on read. What a Bot may do with this PC is a separate, stricter
+//! choice: see [`crate::desktops::BotWorkplace`].
 use crate::mono::Mono;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
@@ -16,15 +17,26 @@ pub enum Capability {
     Vault,
     Email,
     Connectors,
+    /// Docker desktops for Bots. Threads without a Bot never use it.
+    Desktop,
 }
 
 impl Capability {
-    pub const ALL: [Self; 5] = [
+    /// Capabilities a thread without a Bot can override.
+    pub const THREAD: [Self; 5] = [
         Self::Browser,
         Self::Sandbox,
         Self::Vault,
         Self::Email,
         Self::Connectors,
+    ];
+    pub const ALL: [Self; 6] = [
+        Self::Browser,
+        Self::Sandbox,
+        Self::Vault,
+        Self::Email,
+        Self::Connectors,
+        Self::Desktop,
     ];
 
     pub fn id(self) -> &'static str {
@@ -34,6 +46,7 @@ impl Capability {
             Self::Vault => "vault",
             Self::Email => "email",
             Self::Connectors => "connectors",
+            Self::Desktop => "desktop",
         }
     }
 
@@ -44,6 +57,7 @@ impl Capability {
             Self::Vault => "Vault",
             Self::Email => "Email",
             Self::Connectors => "Connectors",
+            Self::Desktop => "Bot desktops",
         }
     }
 
@@ -54,6 +68,7 @@ impl Capability {
             "vault" => Some(Self::Vault),
             "email" => Some(Self::Email),
             "connectors" => Some(Self::Connectors),
+            "desktop" => Some(Self::Desktop),
             _ => None,
         }
     }
@@ -123,6 +138,8 @@ pub struct CapabilityOverrides {
     pub email: CapabilityOverride,
     #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
     pub connectors: CapabilityOverride,
+    #[serde(skip_serializing_if = "CapabilityOverride::is_inherit")]
+    pub desktop: CapabilityOverride,
 }
 
 impl CapabilityOverrides {
@@ -133,6 +150,7 @@ impl CapabilityOverrides {
             Capability::Vault => self.vault,
             Capability::Email => self.email,
             Capability::Connectors => self.connectors,
+            Capability::Desktop => self.desktop,
         }
     }
 
@@ -143,6 +161,7 @@ impl CapabilityOverrides {
             Capability::Vault => self.vault = value,
             Capability::Email => self.email = value,
             Capability::Connectors => self.connectors = value,
+            Capability::Desktop => self.desktop = value,
         }
     }
 
@@ -170,6 +189,9 @@ pub struct GlobalCapabilities {
     /// Workspace, Slack...), so they stay off until the user enables them in
     /// Settings -> Connectors.
     pub connectors: bool,
+    /// On by default: a Bot desktop is isolated in Docker, and nothing starts
+    /// until its image was built from Settings -> Bot desktops.
+    pub desktop: bool,
 }
 
 impl Default for GlobalCapabilities {
@@ -181,6 +203,7 @@ impl Default for GlobalCapabilities {
             vault: false,
             email: false,
             connectors: false,
+            desktop: true,
         }
     }
 }
@@ -211,12 +234,14 @@ pub struct EffectiveCapabilities {
     pub vault: bool,
     pub email: bool,
     pub connectors: bool,
+    pub desktop: bool,
     pub browser_source: CapabilitySource,
     pub computer_source: CapabilitySource,
     pub sandbox_source: CapabilitySource,
     pub vault_source: CapabilitySource,
     pub email_source: CapabilitySource,
     pub connectors_source: CapabilitySource,
+    pub desktop_source: CapabilitySource,
 }
 
 impl EffectiveCapabilities {
@@ -227,6 +252,7 @@ impl EffectiveCapabilities {
             Capability::Vault => self.vault,
             Capability::Email => self.email,
             Capability::Connectors => self.connectors,
+            Capability::Desktop => self.desktop,
         }
     }
 
@@ -237,6 +263,7 @@ impl EffectiveCapabilities {
             Capability::Vault => self.vault_source,
             Capability::Email => self.email_source,
             Capability::Connectors => self.connectors_source,
+            Capability::Desktop => self.desktop_source,
         }
     }
 }
@@ -273,6 +300,7 @@ pub fn resolve(
     let (email, email_source) = resolve_one(Capability::Email, global.email, thread, bot);
     let (connectors, connectors_source) =
         resolve_one(Capability::Connectors, global.connectors, thread, bot);
+    let (desktop, desktop_source) = resolve_one(Capability::Desktop, global.desktop, thread, bot);
     EffectiveCapabilities {
         browser,
         computer,
@@ -280,12 +308,14 @@ pub fn resolve(
         vault,
         email,
         connectors,
+        desktop,
         browser_source,
         computer_source,
         sandbox_source,
         vault_source,
         email_source,
         connectors_source,
+        desktop_source,
     }
 }
 
@@ -392,6 +422,7 @@ mod tests {
             vault: false,
             email: false,
             connectors: false,
+            desktop: true,
         };
         let inherit = CapabilityOverrides::default();
         let resolved = resolve(global, inherit, None);
@@ -430,7 +461,10 @@ mod tests {
             Some(Capability::Connectors)
         );
         assert_eq!(Capability::from_id("computer"), None);
-        assert_eq!(Capability::ALL.len(), 5);
+        assert_eq!(Capability::from_id("desktop"), Some(Capability::Desktop));
+        // Threads without a Bot have no Bot desktop to switch.
+        assert!(!Capability::THREAD.contains(&Capability::Desktop));
+        assert_eq!(Capability::ALL.len(), Capability::THREAD.len() + 1);
         // Vault is opt-in globally and resolvable per thread.
         assert!(!resolved.vault);
         let mut caps = CapabilityOverrides::default();

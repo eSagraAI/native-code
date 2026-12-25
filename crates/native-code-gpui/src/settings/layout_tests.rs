@@ -472,6 +472,67 @@ fn sandbox_page_lists_every_provider_with_its_connection_form(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn bot_desktops_page_shows_docker_limits_and_confirms_a_removal(cx: &mut TestAppContext) {
+    use crate::desktop_view::Desktops;
+    use native_code_core::desktops::{ContainerState, DesktopView, EngineState, Overview};
+    let mut overview = Overview {
+        checked: true,
+        ..Default::default()
+    };
+    overview.engine.state = EngineState::Ready;
+    overview.desktops.push(DesktopView {
+        name: "native-code-bot-gone".into(),
+        bot: "gone".into(),
+        state: ContainerState::Stopped,
+        ..Default::default()
+    });
+    let view = cx.update(|cx| Desktops::install_for_test(overview.clone(), cx));
+    let window = tall_window(Section::Desktops, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    for selector in [
+        "settings-page-header",
+        "settings-row-bot-workplace",
+        "settings-toggle-bot-desktops-enabled",
+        "settings-toggle-bot-desktop-full-input",
+        "settings-toggle-bot-desktop-reset",
+        "settings-row-bot-desktop-memory",
+        "settings-row-bot-desktop-cpus",
+        "settings-row-bot-desktop-idle",
+        "settings-row-bot-desktop-private",
+        "settings-desktops-check",
+        "settings-desktops-download",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
+    // The first click only asks; nothing is deleted yet.
+    click_selector(visual, "settings-desktop-remove-0");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(
+                view.desktops.confirm.as_deref(),
+                Some("native-code-bot-gone")
+            );
+        })
+        .unwrap();
+    click_selector(visual, "settings-toggle-bot-desktop-full-input");
+    window
+        .update(visual, |view, _, _| {
+            assert!(view.prefs.bot_desktop_full_input);
+            assert!(view.prefs.desktop_config().full_input);
+        })
+        .unwrap();
+    // Once the image is there the download is no longer the thing to do.
+    overview.image = Some(Default::default());
+    view.update(visual, |desktops, cx| {
+        desktops.overview = overview;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("settings-desktops-download").is_none());
+}
+
+#[gpui::test]
 fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppContext) {
     let window = window(Section::Monos, cx);
     window

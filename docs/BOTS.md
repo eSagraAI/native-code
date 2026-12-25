@@ -63,8 +63,12 @@ Campos relevantes de `Mono`:
   error accionable al alcanzarlo.
 - `subsessions`: harness/modelo/effort que heredan las sesiones que arranca
   cuando no elige otros.
-- `capabilities`: overrides de Browser, Computer Use y Cloud Sandboxes
-  (`inherit`/`on`/`off`). La resolución efectiva es hilo → Bot → global.
+- `capabilities`: overrides de Browser, Cloud Sandboxes, Bot desktops y el resto
+  de capacidades (`inherit`/`on`/`off`). La resolución efectiva es hilo → Bot →
+  global. Computer Use es solo global.
+- `workplace`: dónde trabaja (`place`) y sus permisos sobre este PC (`allowHost`,
+  `hostUnattended`). Sin él, hereda el valor global y no toca este PC. Ver
+  [`BOT_DESKTOPS.md`](BOT_DESKTOPS.md).
 - `role` (opcional, hasta 120 caracteres): qué hace el Bot. Lo aceptan
   `monos.create`/`monos.update`, se edita en el perfil y se muestra bajo el
   nombre en la cabecera del chat, la tarjeta del rail y el saludo vacío.

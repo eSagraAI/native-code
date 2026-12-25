@@ -17,6 +17,7 @@ pub(crate) enum Section {
     Chat,
     Instructions,
     ComputerUse,
+    Desktops,
     Providers,
     Images,
     Sandbox,
@@ -50,6 +51,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Chat,
             Section::Instructions,
             Section::ComputerUse,
+            Section::Desktops,
             Section::Providers,
             Section::Images,
             Section::Sandbox,
@@ -71,7 +73,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 22] = [
+    pub(crate) const ALL: [Section; 23] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
@@ -83,6 +85,7 @@ impl Section {
         Section::Chat,
         Section::Instructions,
         Section::ComputerUse,
+        Section::Desktops,
         Section::Providers,
         Section::Images,
         Section::Sandbox,
@@ -108,6 +111,7 @@ impl Section {
             Section::Chat => "chat",
             Section::Instructions => "instructions",
             Section::ComputerUse => "computer-use",
+            Section::Desktops => "bot-desktops",
             Section::Providers => "providers",
             Section::Images => "images",
             Section::Sandbox => "sandbox",
@@ -134,6 +138,7 @@ impl Section {
             Section::Chat => "Chat",
             Section::Instructions => "Agent instructions",
             Section::ComputerUse => "Computer Use",
+            Section::Desktops => "Bot desktops",
             Section::Providers => "Providers",
             Section::Images => "Images",
             Section::Sandbox => "Sandbox Providers",
@@ -160,6 +165,7 @@ impl Section {
             Section::Chat => "Transcript, composer, editor and review.",
             Section::Instructions => "Global and project instructions injected into every harness.",
             Section::ComputerUse => "Computer Use, browser and global capability switches.",
+            Section::Desktops => "Where Bots work, and their own desktops in Docker.",
             Section::Providers => "Accounts, CLIs and default models.",
             Section::Images => "Image generation providers, models, Vault key and limits.",
             Section::Sandbox => "Cloud sandboxes and provider keys.",
@@ -202,6 +208,9 @@ impl Section {
             Section::ComputerUse => {
                 "computer use cua driver desktop screen accessibility click type screenshot browser capabilities tools permissions doctor"
             }
+            Section::Desktops => {
+                "docker container vm virtual machine linux desktop private shared bot workplace where works image download novnc cua limits memory isolated"
+            }
             Section::Providers => {
                 "account sign in login model harness claude codex gemini cli default hooks"
             }
@@ -243,6 +252,7 @@ impl Section {
             Section::Chat => "message-square",
             Section::Instructions => "file-text",
             Section::ComputerUse => "cursor-magic",
+            Section::Desktops => "desktop",
             Section::Providers => "bot",
             Section::Images => "image-add",
             Section::Sandbox => "cloud-upload",
@@ -590,6 +600,72 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::ComputerUse,
         "Background only",
         "non intrusive focus cursor foreground fallback preview",
+    ),
+    (
+        "bot-workplace",
+        Section::Desktops,
+        "Where Bots work",
+        "default place automatic private shared desktop docker sandbox browser off this pc",
+    ),
+    (
+        "bot-desktops-enabled",
+        Section::Desktops,
+        "Bot desktops",
+        "docker linux desktop vm container toggle",
+    ),
+    (
+        "bot-desktop-full-input",
+        Section::Desktops,
+        "Full input inside Bot desktops",
+        "keys shortcuts scroll foreground pointer keyboard",
+    ),
+    (
+        "bot-desktop-reset",
+        Section::Desktops,
+        "Clear the shared desktop between Bots",
+        "handoff reset isolate shared",
+    ),
+    (
+        "desktop-engine",
+        Section::Desktops,
+        "Docker",
+        "docker engine status installed running",
+    ),
+    (
+        "desktop-image",
+        Section::Desktops,
+        "Desktop image",
+        "download build image docker cua xfce",
+    ),
+    (
+        "desktop-list",
+        Section::Desktops,
+        "Desktops",
+        "containers stop start open remove",
+    ),
+    (
+        "bot-desktop-memory",
+        Section::Desktops,
+        "Memory for each desktop",
+        "ram limit docker container",
+    ),
+    (
+        "bot-desktop-cpus",
+        Section::Desktops,
+        "Processors for each desktop",
+        "cpu limit docker container",
+    ),
+    (
+        "bot-desktop-idle",
+        Section::Desktops,
+        "Stop when unused",
+        "idle timeout auto stop docker desktop",
+    ),
+    (
+        "bot-desktop-private",
+        Section::Desktops,
+        "Private desktops at once",
+        "maximum private desktops",
     ),
     (
         "browser-enabled",
