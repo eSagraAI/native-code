@@ -685,18 +685,37 @@ impl TextLayout {
 
                 // Only use cached layout if:
                 // 1. We have a cached size
-                // 2. wrap_width matches (or both are None)
+                // 2. the cached wrap constraint answers this request: a constrained request
+                //    must match the cached wrap width, and an unconstrained request may only
+                //    reuse a cached layout that was measured unconstrained or that fit on a
+                //    single line under its constraint. A wrapped layout must never answer an
+                //    unconstrained probe: a zero-width min-content pass would otherwise
+                //    poison intrinsic sizing with a 0px-wide multi-line layout.
                 // 3. truncate_width is None (if truncate_width is Some, we need to re-layout
                 //    because the previous layout may have been computed without truncation)
                 // 4. the cached layout was not truncated (a truncated layout answers an
                 //    unconstrained probe with the truncated size, which poisons intrinsic
                 //    sizing with whatever width some earlier measure pass happened to use)
-                if let Some(text_layout) = element_state.0.borrow().as_ref()
-                    && let Some(size) = text_layout.size
-                    && (wrap_width.is_none() || wrap_width == text_layout.wrap_width)
-                    && truncate_width.is_none()
-                    && text_layout.truncate_width.is_none()
-                {
+                let cached_size = {
+                    let cached = element_state.0.borrow();
+                    cached.as_ref().and_then(|text_layout| {
+                        let size = text_layout.size?;
+                        if truncate_width.is_some() || text_layout.truncate_width.is_some() {
+                            return None;
+                        }
+                        let matches = match (wrap_width, text_layout.wrap_width) {
+                            (None, None) => true,
+                            (None, Some(width)) => {
+                                width > crate::Pixels(0.0)
+                                    && text_layout.lines.len() <= 1
+                                    && size.width <= width
+                            }
+                            (Some(width), cached_width) => Some(width) == cached_width,
+                        };
+                        matches.then_some(size)
+                    })
+                };
+                if let Some(size) = cached_size {
                     return size;
                 }
 
