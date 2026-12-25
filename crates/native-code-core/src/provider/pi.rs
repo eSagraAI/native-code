@@ -279,6 +279,20 @@ impl Protocol {
                 45,
                 stdin,
             )
+        } else if self.request.kind == Kind::Omp
+            && self.request.provider_id.is_none()
+            && !self.request.settings.text_only
+            && self.request.prompt.trim_start().starts_with('/')
+        {
+            // OMP's initial session is lazy: local commands can complete without
+            // an assistant message, leaving its ID impossible to resume.
+            // RPC new_session writes the session header before acknowledging.
+            self.pi_send(
+                "native-new-session",
+                json!({"type":"new_session"}),
+                45,
+                stdin,
+            )
         } else {
             self.pi_send("native-state", json!({"type":"get_state"}), 45, stdin)
         }
@@ -438,6 +452,12 @@ impl Protocol {
                     });
                     events.push(Event::Done);
                     self.done = true;
+                }
+                "native-new-session" => {
+                    if v["data"]["cancelled"] == true {
+                        return Err("OMP cancelled session creation.".into());
+                    }
+                    self.pi_send("native-state", json!({"type":"get_state"}), 45, stdin)?;
                 }
                 "native-state" => {
                     if !self.compact && !self.request.settings.text_only {
@@ -974,6 +994,63 @@ mod tests {
             }));
         }
     }
+    #[test]
+    fn omp_local_command_creates_a_resumable_session_before_running() {
+        let mut p = protocol(Kind::Omp);
+        p.request.prompt = "/modelpreset switch codex".into();
+        let mut out = Vec::new();
+        p.pi_start(&mut out).unwrap();
+        let initial: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(initial["type"], "new_session");
+        out.clear();
+        let mut receive = |p: &mut Protocol, id: &str, data: Value| {
+            p.frame(
+                json!({"type":"response","id":id,"success":true,"data":data}),
+                &mut out,
+            )
+            .unwrap()
+        };
+
+        receive(&mut p, "native-new-session", json!({"cancelled":false}));
+        let events = receive(&mut p, "native-state", json!({"sessionId":"durable"}));
+        assert!(events.contains(&Event::SessionId("durable".into())));
+        receive(&mut p, "native-fast", json!({}));
+        assert_eq!(
+            receive(&mut p, "native-prompt", json!({"agentInvoked":false})),
+            vec![Event::Done]
+        );
+        assert!(String::from_utf8(out).unwrap().contains(&p.request.prompt));
+
+        p.request.provider_id = Some("durable".into());
+        p.request.prompt = "/modelpreset switch codex-light".into();
+        let mut command = Command::new("omp");
+        configure(&mut command, &p.request, false);
+        let mut args = command.get_args();
+        assert!(args.any(|arg| arg == "--resume"));
+        assert_eq!(args.next(), Some(std::ffi::OsStr::new("durable")));
+        let mut out = Vec::new();
+        p.pi_start(&mut out).unwrap();
+        let request: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(request["type"], "get_state");
+    }
+
+    #[test]
+    fn cancelled_omp_session_creation_never_submits_the_local_command() {
+        let mut p = protocol(Kind::Omp);
+        p.request.prompt = "/modelpreset list".into();
+        let mut out = Vec::new();
+        p.pi_start(&mut out).unwrap();
+        out.clear();
+        let error = p
+            .frame(
+                json!({"type":"response","id":"native-new-session","success":true,"data":{"cancelled":true}}),
+                &mut out,
+            )
+            .unwrap_err();
+        assert!(error.contains("cancelled session creation"));
+        assert!(out.is_empty());
+    }
+
     #[test]
     fn streamed_text_and_completed_snapshots_do_not_duplicate_or_count_usage_twice() {
         let mut p = protocol(Kind::Pi);
