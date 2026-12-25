@@ -18,9 +18,10 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 ## Presupuestos de gasto con aviso y pausa automática (2026-12-25)
 
-Rama `nc/native-4520218560548629-1798197590247` sobre `dev` (`050ff28`),
+Rama `nc/native-4520218560548629-1798197590247` sobre `dev` (`050ff28`,
+fusionado después con `0389d64` para resolver los conflictos del PR),
 worktree `NativeCode-worktrees/nc-native-4520218560548629-1798197590247`,
-Windows 11 x64.
+Windows 11 x64. Verificación repetida tras la fusión.
 
 **Cambios verificados** (`usage_ledger/budget.rs`, `store/usage_budget.rs`,
 `store/usage_ledger.rs`, `app_access.rs`, `runtime/persistence.rs`,
@@ -48,8 +49,8 @@ Windows 11 x64.
     mensual, JSON compatible y validación, umbral/pausa/reanudación).
   - `store::usage_ledger`: **3/3** (upsert, agregados y sidecar desktop sin
     tocar el esquema compartido).
-  - `app_access::tests`: **18/18** (incluye validación de `budgets.list`/
-    `budgets.set`).
+  - `app_access::tests`: **19/19** (incluye validación de `budgets.list`/
+    `budgets.set` y las acciones de logs/backup integradas desde `dev`).
 - Tests dirigidos GPUI (`-p native-code-gpui --bin native-code --profile
   native-dev -- --test-threads=1`):
   - `conversation::submission_tests::budget_pause_refuses_send_keeps_draft_and_reports_clear_error`:
