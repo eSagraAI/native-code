@@ -92,6 +92,53 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     con versión, SO, estado del logger y últimas 200 líneas redactadas. La
     acción `app logs.path {}` (CLI/MCP/Operator, solo lectura) devuelve
     `{path,file}`. Detalle en `docs/LOGS.md`.
+- **Copia de seguridad y restauración cifradas en un solo `.ncbak` (2026-12-25)**
+  (`crates/native-code-core/src/backup/{mod,format,collect,restore,tests}.rs`,
+  `crates/native-code-gpui/src/settings/pages/backup.rs`,
+  `crates/native-code-gpui/src/settings/{model,mod,pages/mod}.rs`,
+  `crates/native-code-gpui/src/{main,shell/settings}.rs`,
+  `crates/native-code-core/src/{app_access,mono/api,mono/bridge}.rs`,
+  `crates/native-code-gpui/src/shell/app_commands.rs`,
+  `docs/BACKUP.md`):
+  - **Formato `.ncbak` v1**: magic + cabecera JSON clara (formato, versión,
+    KDF, nonce, tamaños, resumen y checksum) + AES-256-GCM con clave derivada
+    por PBKDF2-HMAC-SHA256 (600 000 iteraciones, sal y nonce aleatorios por
+    exportación), reutilizando `vault::crypto`; la cabecera completa es AAD,
+    hay SHA-256 del archivo comprimido y de cada miembro, y se rechazan
+    limpiamente archivos corruptos, truncados, con datos extra, con passphrase
+    incorrecta o de versión futura («Update Native Code»). Límites: 512 MiB,
+    256 MiB por archivo, 20 000 miembros.
+  - **Contenido**: snapshots consistentes con `VACUUM INTO` de
+    `native-code.db` (hilos/mensajes, artefactos, automatizaciones, notas) y
+    `native-code.db.gpui.sqlite3` (ajustes, preferencias, roster de Bots,
+    To-dos, ledger); `monos/<id>/` (SOUL, MEMORY, DIARY, hábitos,
+    heartbeat, memoria temática y journal de revisiones), `skills-library/`,
+    ajustes (`engines.json`, `mcp-servers.json`, `images.json`,
+    `remote-machines.json`, `connectors/connectors.json`,
+    `webhooks/webhooks.db`) y fondos/imágenes generadas. **Excluidos**:
+    `vault/`, `provider-accounts/`, `sandbox/`, `external-access.json`,
+    `mobile-access.json`, `monos/<id>/workspace/`, checkpoints, perfiles de
+    navegador/computer, runtimes, correo y cachés; los ajustes incluidos solo
+    viajan dentro del contenedor cifrado (nunca en claro).
+  - **Restauración atómica**: verificación/extracción en staging, manifiesto
+    autenticado contra la cabecera, comprobación de SHA-256 por archivo, swap
+    con journal y rollback (los datos previos se restauran ante cualquier
+    fallo) y recuperación automática de un swap interrumpido al arrancar. La UI
+    y `backup.restore` preparan la restauración en `.backup-pending/` y el
+    arranque la aplica antes de abrir el store (las bases abiertas no se
+    reemplazan en caliente); la API `backup::restore` la aplica de inmediato
+    para herramientas offline/tests.
+  - **Settings → Backup & Restore**: página monocroma y accesible con creación
+    (diálogo nativo de guardar + passphrase con confirmación, campos
+    enmascarados y limpiados), restauración con selector nativo,
+    previsualización (fecha, tamaño, hilos, mensajes, Bots, artefactos,
+    archivos, versión), aviso explícito de que sustituye los datos actuales,
+    estados de progreso/error/éxito, banner de restauración pendiente con
+    *Restart now* / *Discard restore* y cierre con Escape.
+  - **Acciones de operador**: `backup.inspect`, `backup.export` y
+    `backup.restore` en el puente `app`/MCP solo con permiso de operador
+    (validación de ruta absoluta y passphrase; `inspect` permitido en solo
+    lectura). Guía y límites en `docs/BACKUP.md`.
 - **Avatar del Bot y logo de Native Code en los toasts de Windows (2026-12-24)**
   (`crates/native-code-gpui/src/{monos/avatar,notifications/platform_windows}.rs`,
   `vendor/gpui-pre{,-windows}`, `docs/{BOTS,GPUI_FORK,LIMITATIONS,VERIFICATION}.md`):

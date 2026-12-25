@@ -171,6 +171,8 @@ pub(crate) enum SettingsEvent {
     WebhooksChanged,
     /// A managed provider CLI finished installing or updating.
     RuntimeInstalled(native_code_core::provider::Kind),
+    /// Apply a staged backup restore by restarting the app.
+    RestartApp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -313,6 +315,7 @@ pub(crate) struct SettingsView {
     images: pages::ImagesState,
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
+    backup: pages::BackupState,
     pub(super) webhooks: pages::WebhooksState,
     runtime_data_dir: Option<std::path::PathBuf>,
     runtime_phases:
@@ -477,6 +480,7 @@ impl SettingsView {
             images: pages::ImagesState::default(),
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
+            backup: pages::BackupState::default(),
             webhooks: pages::WebhooksState::default(),
             runtime_data_dir,
             runtime_phases: HashMap::new(),
@@ -489,6 +493,7 @@ impl SettingsView {
         this.watch_images(cx);
         this.watch_sandbox(cx);
         this.watch_vault(cx);
+        this.watch_backup(cx);
         this.watch_webhooks(cx);
         this.watch_engines(cx);
         if this.prefs.notifications {
@@ -571,6 +576,7 @@ impl SettingsView {
             self.leave_images(cx);
             self.leave_sandbox(cx);
             self.leave_vault(cx);
+            self.leave_backup(cx);
             self.leave_webhooks(cx);
             self.leave_engines(cx);
             self.mcp.clear_menu();
@@ -581,6 +587,7 @@ impl SettingsView {
             self.watch_images(cx);
             self.watch_sandbox(cx);
             self.watch_vault(cx);
+            self.watch_backup(cx);
             self.watch_webhooks(cx);
             self.watch_engines(cx);
             if section == Section::Mcp {
@@ -616,6 +623,9 @@ impl SettingsView {
             return true;
         }
         if self.dismiss_webhooks_transient(cx) {
+            return true;
+        }
+        if self.dismiss_backup_transient(cx) {
             return true;
         }
         if self.dismiss_mcp_transient(window, cx) {
@@ -1281,6 +1291,7 @@ impl Render for SettingsView {
             .children(self.management_overlay(window, cx))
             .children(self.notification_overlay(cx))
             .children(self.webhooks_overlay(window, cx))
+            .children(self.backup_overlay(window, cx))
             .children(self.mcp_overlay(cx))
     }
 }

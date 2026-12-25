@@ -152,6 +152,11 @@ fn quit(cx: &mut App) {
     .detach();
 }
 
+/// Applies a staged backup restore and requests a restart (Settings).
+pub(crate) fn restart_app(cx: &mut App) {
+    restart(cx);
+}
+
 /// Quit, then relaunch the same app once this process has exited.
 fn restart(cx: &mut App) {
     log::info!(target: "native_code_gpui::app_log", "Restart requested");
@@ -321,6 +326,20 @@ fn main() {
         eprintln!("{message}");
         app_log::flush();
         std::process::exit(2);
+    }
+    if !check_data {
+        let data_root = database
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        match native_code_core::backup::apply_pending_restore(&data_root) {
+            Ok(Some(report)) => eprintln!(
+                "Applied pending backup restore: {} threads, {} Bots.",
+                report.info.summary.threads, report.info.summary.bots
+            ),
+            Ok(None) => {}
+            Err(error) => eprintln!("Pending backup restore was not applied: {error}"),
+        }
     }
     let mut db = if check_data {
         Store::read_desktop(&database)

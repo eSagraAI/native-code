@@ -302,6 +302,7 @@ impl Shell {
                 SettingsEvent::MobilePair => this.pair_mobile(cx),
                 SettingsEvent::MobileCancelInvite => this.mobile_cancel_invite(cx),
                 SettingsEvent::MobileRevoke(id) => this.mobile_revoke(id, cx),
+                SettingsEvent::RestartApp => this.restart_for_backup(cx),
             },
         ));
         // This dialog is painted at the window root, like React's portal.
@@ -331,6 +332,18 @@ impl Shell {
         self.sidebar_fraction = 1.;
         window.focus(&view.focus_handle(cx), cx);
         this_update(self, cx);
+    }
+    /// Restarts the app after a staged backup restore. The next launch
+    /// applies `.backup-pending/` before opening the store.
+    fn restart_for_backup(&mut self, cx: &mut Context<Self>) {
+        let shutdown = cx
+            .background_executor()
+            .spawn(async { native_code_core::process::shutdown_all() });
+        cx.spawn(async move |_, cx| {
+            shutdown.await;
+            cx.update(crate::restart_app);
+        })
+        .detach();
     }
     pub(super) fn select_settings(&mut self, section: Section, cx: &mut Context<Self>) {
         if let Some(view) = &self.settings {
@@ -899,15 +912,19 @@ mod tests {
             "settings-nav-appearance",
             "settings-nav-keybindings",
             "settings-nav-vault",
+            "settings-nav-backup",
             "settings-nav-chat",
+            "settings-nav-instructions",
             "settings-nav-computer-use",
             "settings-nav-providers",
+            "settings-nav-images",
             "settings-nav-sandbox",
             "settings-nav-mcp",
             "settings-nav-skills",
             "settings-nav-monos",
             "settings-nav-inbox",
             "settings-nav-email",
+            "settings-nav-webhooks",
             "settings-nav-archive",
             "settings-nav-worktrees",
         ]) {

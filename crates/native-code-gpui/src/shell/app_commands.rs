@@ -196,6 +196,7 @@ impl Shell {
                     | "webhooks.deliveries"
                     | "mcp.list"
                     | "mcp.test"
+                    | "backup.inspect"
             )
         {
             return Err("This thread's access policy allows read-only app actions.".into());
@@ -796,6 +797,66 @@ impl Shell {
                 return;
             }
             "inbox.list" | "inbox.resolve" => self.needs_you_api(call.session, &action, &input, cx),
+            "backup.inspect" | "backup.export" | "backup.restore" => {
+                let action_name = action.clone();
+                let input = input.clone();
+                self.app_background(
+                    call,
+                    move |store| {
+                        let data_dir = {
+                            let db = locked(&store)?;
+                            db.data_dir()
+                                .ok_or("Backup requires an app data folder")?
+                                .to_path_buf()
+                        };
+                        let path_text = input["path"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|path| !path.is_empty())
+                            .ok_or("Provide an absolute .ncbak file path")?;
+                        let path = std::path::PathBuf::from(path_text);
+                        if !path.is_absolute() {
+                            return Err("Provide an absolute .ncbak file path".into());
+                        }
+                        let passphrase = input["passphrase"].as_str().unwrap_or_default();
+                        match action_name.as_str() {
+                            "backup.inspect" => {
+                                let info = native_code_core::backup::inspect(&path)?;
+                                Ok((
+                                    serde_json::to_value(info)
+                                        .map_err(|error| error.to_string())?,
+                                    Effect::None,
+                                ))
+                            }
+                            "backup.export" => {
+                                let report =
+                                    native_code_core::backup::export(&data_dir, &path, passphrase)?;
+                                Ok((
+                                    serde_json::to_value(report)
+                                        .map_err(|error| error.to_string())?,
+                                    Effect::None,
+                                ))
+                            }
+                            "backup.restore" => {
+                                let report = native_code_core::backup::stage_restore(
+                                    &data_dir, &path, passphrase,
+                                )?;
+                                Ok((
+                                    json!({
+                                        "staged": true,
+                                        "requiresRestart": report.requires_restart,
+                                        "info": report.info,
+                                    }),
+                                    Effect::None,
+                                ))
+                            }
+                            _ => Err("Unknown Operator action".into()),
+                        }
+                    },
+                    cx,
+                );
+                return;
+            }
             _ => Err("Unknown Operator action".into()),
         };
         self.finish_app_call(call, result, cx);
@@ -821,6 +882,7 @@ fn mutating(action: &str) -> bool {
             | "webhooks.deliveries"
             | "mcp.list"
             | "mcp.test"
+            | "backup.inspect"
     )
 }
 pub(super) fn worktree_json(tree: &native_code_core::git::Worktree) -> Value {

@@ -12,6 +12,7 @@ pub(crate) enum Section {
     Keybindings,
     Vault,
     Diagnostics,
+    Backup,
     Chat,
     Instructions,
     ComputerUse,
@@ -38,6 +39,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Keybindings,
             Section::Vault,
             Section::Diagnostics,
+            Section::Backup,
         ],
     ),
     (
@@ -67,13 +69,14 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 20] = [
+    pub(crate) const ALL: [Section; 21] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
         Section::Keybindings,
         Section::Vault,
         Section::Diagnostics,
+        Section::Backup,
         Section::Chat,
         Section::Instructions,
         Section::ComputerUse,
@@ -97,6 +100,7 @@ impl Section {
             Section::Keybindings => "keybindings",
             Section::Vault => "vault",
             Section::Diagnostics => "diagnostics",
+            Section::Backup => "backup",
             Section::Chat => "chat",
             Section::Instructions => "instructions",
             Section::ComputerUse => "computer-use",
@@ -121,6 +125,7 @@ impl Section {
             Section::Keybindings => "Keybindings",
             Section::Vault => "Vault",
             Section::Diagnostics => "Diagnostics",
+            Section::Backup => "Backup & Restore",
             Section::Chat => "Chat",
             Section::Instructions => "Agent instructions",
             Section::ComputerUse => "Computer Use",
@@ -145,6 +150,7 @@ impl Section {
             Section::Keybindings => "Shortcuts for every action.",
             Section::Vault => "Secrets ready at startup, encrypted with Windows DPAPI.",
             Section::Diagnostics => "Persistent diagnostic logs and redacted summary.",
+            Section::Backup => "Encrypted .ncbak backups of threads, Bots, memory and settings.",
             Section::Chat => "Transcript, composer, editor and review.",
             Section::Instructions => "Global and project instructions injected into every harness.",
             Section::ComputerUse => "Computer Use, browser and global capability switches.",
@@ -174,6 +180,9 @@ impl Section {
             }
             Section::Diagnostics => {
                 "logs log file diagnostic tracing panic debug support folder open copy summary redacted"
+            }
+            Section::Backup => {
+                "backup restore export import ncbak encrypted archive passphrase copy safety threads bots memory settings artifacts"
             }
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
@@ -220,6 +229,7 @@ impl Section {
             Section::Keybindings => "keyboard",
             Section::Vault => "square-lock",
             Section::Diagnostics => "bug",
+            Section::Backup => "shield",
             Section::Chat => "message-square",
             Section::Instructions => "file-text",
             Section::ComputerUse => "cursor-magic",
@@ -596,6 +606,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "secrets passwords api keys tokens add delete search protect dpapi",
     ),
     (
+        "backup",
+        Section::Backup,
+        "Encrypted backup",
+        "backup restore export import ncbak encrypted archive passphrase threads bots memory settings artifacts copy safety",
+    ),
+    (
         "agent-clis",
         Section::Providers,
         "Agent CLIs",
@@ -812,6 +828,26 @@ mod tests {
             pages
                 .iter()
                 .any(|r| r.section == Section::Archive && r.setting.is_none())
+        );
+    }
+
+    #[test]
+    fn backup_section_is_searchable_by_backup_terms() {
+        assert_eq!(Section::Backup.id(), "backup");
+        assert_eq!(Section::Backup.label(), "Backup & Restore");
+        assert!(Section::ALL.contains(&Section::Backup));
+        for query in ["backup", "restore", "ncbak", "passphrase"] {
+            assert!(
+                search(query, "Wayland")
+                    .iter()
+                    .any(|result| result.section == Section::Backup),
+                "{query} should reach the Backup & Restore page"
+            );
+        }
+        assert!(
+            search("restore", "Wayland")
+                .iter()
+                .any(|result| result.setting == Some("backup"))
         );
     }
 
