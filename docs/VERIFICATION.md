@@ -19,9 +19,10 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 ## Presupuestos de gasto con aviso y pausa automática (2026-12-25)
 
 Rama `nc/native-4520218560548629-1798197590247` sobre `dev` (`050ff28`,
-fusionado después con `0389d64` para resolver los conflictos del PR),
-worktree `NativeCode-worktrees/nc-native-4520218560548629-1798197590247`,
-Windows 11 x64. Verificación repetida tras la fusión.
+fusionado después con `0389d64` y `355b604` para resolver los conflictos del
+PR), worktree
+`NativeCode-worktrees/nc-native-4520218560548629-1798197590247`, Windows 11
+x64. Verificación repetida tras las fusiones.
 
 **Cambios verificados** (`usage_ledger/budget.rs`, `store/usage_budget.rs`,
 `store/usage_ledger.rs`, `app_access.rs`, `runtime/persistence.rs`,
