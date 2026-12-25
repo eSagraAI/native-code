@@ -3367,6 +3367,171 @@ fn mono_response_show_activity_action_opens_the_inline_panel(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn mono_hidden_comment_keeps_one_hover_revealed_decoration_pair(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let window = chat(cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.smooth_reveal = false;
+            view.visible = true;
+            view.patch(
+                0,
+                vec![
+                    row("mono-system", "[Scheduled Bot report]"),
+                    row("assistant", "Checking the report."),
+                    row("assistant", "**Final answer**"),
+                ],
+                cx,
+            );
+            assert!(
+                view.mono_prose_hidden(1),
+                "the opening commentary stays in the activity trail"
+            );
+            let hidden = view
+                .messages
+                .iter()
+                .position(|message| message.start == 1)
+                .unwrap();
+            let hidden_rows: Vec<_> = view
+                .rows
+                .iter()
+                .filter(|row| row.message == hidden)
+                .collect();
+            assert!(!hidden_rows.is_empty());
+            assert!(
+                hidden_rows.iter().any(|row| row.last),
+                "the hidden comment's WorkLine header is its last row"
+            );
+            assert!(
+                hidden_rows
+                    .iter()
+                    .all(|row| matches!(row.body, Body::WorkLine { .. })),
+                "the hidden comment has no content row of its own"
+            );
+            let answer = view
+                .messages
+                .iter()
+                .position(|message| message.start == 2)
+                .unwrap();
+            assert!(view.rows.iter().any(|row| {
+                row.message == answer && row.last && matches!(row.body, Body::Markdown(_))
+            }));
+            let mut meta = native_code_core::transcript::ChatMeta::default();
+            assert!(meta.toggle_reaction(2, "👍", native_code_core::transcript::LOCAL_AUTHOR));
+            assert!(meta.toggle_pin(2));
+            view.set_chat_meta(meta, cx);
+        })
+        .unwrap();
+    render(window, cx);
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    let adds = [
+        "message-reaction-add-0",
+        "message-reaction-add-1",
+        "message-reaction-add-2",
+    ];
+    let pins = [
+        "message-pin-toggle-0",
+        "message-pin-toggle-1",
+        "message-pin-toggle-2",
+    ];
+    let count = |visual: &mut gpui::VisualTestContext, selectors: &[&'static str]| {
+        selectors
+            .iter()
+            .filter(|selector| visual.debug_bounds(selector).is_some())
+            .count()
+    };
+    assert!(visual.debug_bounds("mono-turn-meta-1").is_some());
+    assert!(
+        visual.debug_bounds("message-row-1").is_some(),
+        "the hidden comment still renders its WorkLine header"
+    );
+    assert!(
+        visual.debug_bounds("reaction-chip-2-0").is_some(),
+        "reaction chips stay visible at rest"
+    );
+    assert!(
+        visual.debug_bounds("message-pinned-2").is_some(),
+        "the pinned badge stays visible at rest"
+    );
+    assert!(visual.debug_bounds("message-decorations-1").is_none());
+    assert!(visual.debug_bounds("message-decorations-2").is_some());
+    assert_eq!(
+        count(visual, &adds),
+        0,
+        "no reaction controls without hover"
+    );
+    assert_eq!(count(visual, &pins), 0, "no pin controls without hover");
+    let header = visual.debug_bounds("message-row-1").unwrap();
+    let reply = visual.debug_bounds("message-row-2").unwrap();
+    visual.simulate_mouse_move(reply.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert_eq!(
+        count(visual, &adds),
+        1,
+        "one reaction trigger, under the final reply"
+    );
+    assert_eq!(
+        count(visual, &pins),
+        1,
+        "one pin toggle, under the final reply"
+    );
+    let add = visual
+        .debug_bounds("message-reaction-add-2")
+        .expect("final reply's reaction trigger");
+    let pin = visual
+        .debug_bounds("message-pin-toggle-2")
+        .expect("final reply's pin toggle");
+    assert!(
+        visual.debug_bounds("message-reaction-add-1").is_none(),
+        "no reaction trigger under the WorkLine header"
+    );
+    assert!(
+        visual.debug_bounds("message-pin-toggle-1").is_none(),
+        "no pin toggle under the WorkLine header"
+    );
+    assert!(
+        add.top() >= header.bottom() && pin.top() >= header.bottom(),
+        "decorations sit below the reply, not the header"
+    );
+    assert!(visual.debug_bounds("reaction-chip-2-0").is_some());
+    assert!(visual.debug_bounds("message-pinned-2").is_some());
+    // Moving onto the controls themselves keeps them visible.
+    visual.simulate_mouse_move(add.center(), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("message-reaction-add-2").is_some());
+    assert!(visual.debug_bounds("message-pin-toggle-2").is_some());
+    // Opening the palette keeps its trigger mounted after the pointer leaves;
+    // dismissing it outside hides the controls again.
+    visual.simulate_click(add.center(), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("message-reaction-palette").is_some());
+    visual.simulate_mouse_move(point(px(4.), px(4.)), None, Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("message-reaction-palette").is_some());
+    assert!(
+        visual.debug_bounds("message-reaction-add-2").is_some(),
+        "the open palette keeps its anchor mounted"
+    );
+    visual.simulate_click(point(px(4.), px(4.)), Default::default());
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("message-reaction-palette").is_none());
+    assert_eq!(
+        count(visual, &adds),
+        0,
+        "controls hide again once the palette closes without hover"
+    );
+    assert_eq!(count(visual, &pins), 0);
+    assert!(visual.debug_bounds("reaction-chip-2-0").is_some());
+    assert!(visual.debug_bounds("message-pinned-2").is_some());
+}
+
+#[gpui::test]
 fn mono_meta_line_reports_steps_memory_and_duration_and_opens_activity(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat(cx);

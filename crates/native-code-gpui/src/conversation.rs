@@ -6807,11 +6807,43 @@ mod menu_tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.refresh().unwrap();
         visual.run_until_parked();
+        let hover = |visual: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = visual
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is rendered"));
+            visual.simulate_mouse_move(bounds.center(), None, Default::default());
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+        };
+        // Chips and the pinned badge stay visible at rest; the circular
+        // controls wait for the message to be hovered.
         assert!(visual.debug_bounds("reaction-chip-0-0").is_some());
         assert!(visual.debug_bounds("message-pinned-1").is_some());
         assert!(visual.debug_bounds("pinned-messages-bar").is_some());
+        assert!(visual.debug_bounds("message-reaction-add-0").is_none());
+        assert!(visual.debug_bounds("message-pin-toggle-0").is_none());
+        assert!(visual.debug_bounds("message-reaction-add-1").is_none());
+        assert!(visual.debug_bounds("message-pin-toggle-1").is_none());
+
+        // Assistant replies have the same hover reveal in the classic layout.
+        hover(visual, "message-row-1");
+        assert!(visual.debug_bounds("message-reaction-add-1").is_some());
+        assert!(visual.debug_bounds("message-pin-toggle-1").is_some());
+        let reply_pin = visual.debug_bounds("message-pin-toggle-1").unwrap();
+        visual.simulate_mouse_move(reply_pin.center(), None, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(
+            visual.debug_bounds("message-pin-toggle-1").is_some(),
+            "moving from the reply onto its controls keeps them visible"
+        );
+        assert!(visual.debug_bounds("message-reaction-add-1").is_some());
 
         // Clicking the chip removes the local author's reaction and persists it.
+        let chip = visual.debug_bounds("reaction-chip-0-0").unwrap();
+        visual.simulate_mouse_move(chip.center(), None, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
         let chip = visual.debug_bounds("reaction-chip-0-0").unwrap();
         visual.simulate_click(chip.center(), Default::default());
         visual.run_until_parked();
@@ -6828,11 +6860,23 @@ mod menu_tests {
         assert!(visual.debug_bounds("reaction-chip-0-0").is_none());
 
         // The reaction trigger opens the palette; picking 🎉 adds and persists it.
+        hover(visual, "message-row-0");
+        assert!(visual.debug_bounds("message-pin-toggle-0").is_some());
         let add = visual.debug_bounds("message-reaction-add-0").unwrap();
         visual.simulate_click(add.center(), Default::default());
         visual.run_until_parked();
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("message-reaction-palette").is_some());
+        // The open palette anchors to the trigger, so leaving the message must
+        // keep the trigger mounted until the palette picks or dismisses.
+        visual.simulate_mouse_move(point(px(4.), px(4.)), None, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("message-reaction-palette").is_some());
+        assert!(
+            visual.debug_bounds("message-reaction-add-0").is_some(),
+            "the open palette keeps its reaction trigger mounted"
+        );
         let option = visual.debug_bounds("message-react-option-🎉").unwrap();
         visual.simulate_click(option.center(), Default::default());
         visual.run_until_parked();
@@ -6849,6 +6893,7 @@ mod menu_tests {
         assert!(visual.debug_bounds("reaction-chip-0-0").is_some());
 
         // Pin a second message and jump to it from the pinned bar.
+        hover(visual, "message-row-0");
         let pin = visual.debug_bounds("message-pin-toggle-0").unwrap();
         visual.simulate_click(pin.center(), Default::default());
         visual.run_until_parked();
@@ -6947,6 +6992,11 @@ mod menu_tests {
         });
         visual.run_until_parked();
         visual.refresh().unwrap();
+        assert!(
+            visual.debug_bounds("message-reaction-add-0").is_some(),
+            "the open message menu keeps the message controls anchored"
+        );
+        assert!(visual.debug_bounds("message-pin-toggle-0").is_some());
         let branch = visual
             .debug_bounds("menu-action-branch")
             .expect("message menu offers branch conversation from here");

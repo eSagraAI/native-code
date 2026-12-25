@@ -17,6 +17,7 @@ pub(super) struct ReactionPalette {
 }
 
 pub(super) struct MessageMenu {
+    pub(super) message: usize,
     pub(super) position: Point<Pixels>,
     pub(super) menu: Entity<Menu>,
     pub(super) _events: Subscription,
@@ -157,6 +158,7 @@ impl TranscriptView {
             },
         );
         self.message_menu = Some(MessageMenu {
+            message: message_start,
             position,
             menu,
             _events: events,
@@ -323,6 +325,15 @@ impl TranscriptView {
         } else {
             "Pin message"
         };
+        // The circular controls appear while the message is hovered. An open
+        // palette or context menu keeps them mounted so the popover keeps its
+        // reaction anchor even after the pointer moves onto it.
+        let show_controls = self.message_hovered(message_start)
+            || palette_open
+            || self
+                .message_menu
+                .as_ref()
+                .is_some_and(|menu| menu.message == message_start);
         let chips = groups
             .into_iter()
             .enumerate()
@@ -429,6 +440,8 @@ impl TranscriptView {
             .items_center()
             .gap(px(4.))
             .pt(px(6.))
+            // Keep the row's height while the controls wait for hover.
+            .min_h(px(30.))
             .when(user, |d| d.justify_end())
             .when(pinned, |d| {
                 d.child(
@@ -458,8 +471,9 @@ impl TranscriptView {
                 )
             })
             .children(chips)
-            .child(reaction_trigger)
-            .child(pin_trigger)
+            .when(show_controls, |d| {
+                d.child(reaction_trigger).child(pin_trigger)
+            })
             .into_any_element()
     }
 
