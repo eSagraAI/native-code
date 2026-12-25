@@ -6,14 +6,18 @@
 use crate::{
     browser::tab_title,
     floating_pip::{
-        PipHeaderSpec, pip_footer, pip_header, pip_icon_button, pip_placeholder, pip_resize_grip,
-        pip_shell, truncate_pip,
+        PipFooterSpec, PipGesture, PipGlyph, PipHeaderModel, PipHeaderSpec, pip_footer,
+        pip_footer_button, pip_frame_reveal, pip_gesture_end, pip_header, pip_icon_button,
+        pip_placeholder, pip_placeholder_action, pip_resize_grip, pip_screen, pip_shell,
+        pip_status_chip, truncate_pip,
     },
+    status::State,
     theme::*,
 };
 use gpui::{
     AnyElement, App, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, ImageSource,
-    MouseButton, ObjectFit, Render, RenderImage, Role, Task, Window, div, img, prelude::*, px,
+    MouseButton, MouseDownEvent, ObjectFit, Render, RenderImage, Role, Task, Window, div, img,
+    prelude::*,
 };
 use native_code_core::browser::{BrowserService, BrowserViewer, FramePixels, TabInfo, UiSnapshot};
 use std::sync::Arc;
@@ -38,6 +42,7 @@ pub(crate) struct BrowserPip {
     frame: Option<Arc<RenderImage>>,
     last_frame_seq: u64,
     focus: FocusHandle,
+    gesture: Option<PipGesture>,
     _poll: Task<()>,
 }
 
@@ -46,6 +51,43 @@ impl EventEmitter<BrowserPipEvent> for BrowserPip {}
 impl Focusable for BrowserPip {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+/// Semantic pill for the browser card: `LOADING` while starting or waiting
+/// for the first frame, `LIVE` once frames flow, `ERROR` on failure and `IDLE`
+/// when the engine is not running. The bool marks a live accent surface.
+pub(crate) fn browser_pip_phase(
+    ui: &UiSnapshot,
+    starting: bool,
+    has_frame: bool,
+) -> (State, &'static str, bool) {
+    if ui.launching {
+        (State::Running, "LOADING", true)
+    } else if ui.error.is_some() {
+        (State::Failed, "ERROR", false)
+    } else if starting || (ui.running && !has_frame) {
+        (State::Running, "LOADING", true)
+    } else if ui.running {
+        (State::Running, "LIVE", true)
+    } else {
+        (State::Idle, "IDLE", false)
+    }
+}
+
+/// Subtitle for the header: the page's host, `about:blank`, or a readable
+/// shortened URL when the scheme has no host (local files, data URLs...).
+pub(crate) fn browser_subtitle(url: &str) -> String {
+    let url = url.trim();
+    if url.is_empty() || url == "about:blank" {
+        return "about:blank".into();
+    }
+    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let host = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() {
+        truncate_pip(url, 60)
+    } else {
+        host.to_owned()
     }
 }
 
@@ -59,6 +101,7 @@ impl BrowserPip {
             frame: None,
             last_frame_seq: 0,
             focus: cx.focus_handle(),
+            gesture: None,
             _poll: cx.spawn(async move |_this, _cx| {}),
         };
         pip.ui = pip.service.ui_snapshot();
@@ -82,6 +125,9 @@ impl BrowserPip {
             return;
         }
         self.active = active;
+        if !active {
+            self.gesture = None;
+        }
         self.service.set_viewer_visible(BrowserViewer::Pip, active);
         if active {
             if !self.service_started || !self.ui.running {
@@ -113,6 +159,20 @@ impl BrowserPip {
             });
         })
         .detach();
+    }
+
+    /// Retry action for the error placeholder: clears the failure, reloads a
+    /// running browser or launches the engine again when it never started.
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        self.service.dismiss_error();
+        self.tick(cx);
+        if self.ui.running {
+            let _ = self.service.reload();
+        } else {
+            self.service_started = false;
+            self.start_service(cx);
+        }
+        cx.notify();
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -171,13 +231,26 @@ impl BrowserPip {
             .or_else(|| self.ui.tabs.first())
     }
 
+    fn starting(&self) -> bool {
+        self.service_started && !self.ui.running && self.ui.error.is_none()
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tab = self.active_tab().cloned();
-        let title = match &tab {
+        let tab = self.active_tab();
+        let title = match tab {
             Some(tab) => tab_title(tab),
             None => "Live browser preview".into(),
         };
-        let loading = tab.as_ref().is_some_and(|tab| tab.loading) || self.ui.launching;
+        let starting = self.starting();
+        let phase = browser_pip_phase(&self.ui, starting, self.frame.is_some());
+        let subtitle = match tab {
+            Some(tab) => browser_subtitle(&tab.url),
+            None if self.ui.launching || starting => "Launching isolated engine…".into(),
+            None => "Isolated browser profile".into(),
+        };
+        let loading = self.ui.launching
+            || (self.ui.error.is_none()
+                && (tab.is_some_and(|tab| tab.loading) || phase.1 == "LOADING"));
         let actions = vec![
             pip_icon_button(
                 "browser-pip-open-sidebar",
@@ -198,78 +271,168 @@ impl BrowserPip {
                 }))
                 .into_any_element(),
         ];
+        let on_move = cx.listener(|this: &mut Self, event: &MouseDownEvent, _, cx| {
+            this.gesture = Some(PipGesture::Move);
+            cx.emit(BrowserPipEvent::StartMove {
+                x: event.position.x.as_f32(),
+                y: event.position.y.as_f32(),
+            });
+            cx.notify();
+        });
         pip_header(
             PipHeaderSpec {
                 id: "browser-pip-header",
                 debug: "browser-pip-header",
                 aria_label: "Floating browser preview",
                 icon_path: "globe",
-                dot_color: if self.ui.running {
-                    picked_accent()
-                } else {
-                    content(0.3)
-                },
                 accent: picked_accent(),
+                live: phase.2,
             },
-            title,
-            loading,
+            PipHeaderModel {
+                title,
+                subtitle,
+                loading,
+                dragging: self.gesture == Some(PipGesture::Move),
+            },
+            pip_status_chip(
+                "browser-pip-status-dot",
+                "browser-pip-status",
+                phase.0,
+                phase.1,
+                cx.reduce_motion(),
+            ),
             actions,
-            |x, y, cx| cx.emit(BrowserPipEvent::StartMove { x, y }),
-            cx,
+            on_move,
         )
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tab = self.active_tab().cloned();
-        let error = self.ui.error.clone().or_else(|| {
-            (!self.ui.running && self.service_started).then(|| "Starting browser…".into())
-        });
+    fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let starting = self.starting();
+        let phase = browser_pip_phase(&self.ui, starting, self.frame.is_some());
+        let error = self.ui.error.clone();
         let content: AnyElement = if let Some(frame) = &self.frame {
-            img(ImageSource::Render(frame.clone()))
-                .size_full()
-                .object_fit(ObjectFit::Fill)
-                .into_any_element()
-        } else if self.ui.launching || (self.service_started && !self.ui.running && error.is_none())
-        {
-            pip_placeholder(
-                crate::right_panel::spinner("browser-pip-launching", "loader-03", 18.),
-                "Starting the integrated browser…",
+            pip_frame_reveal(
+                "browser-pip-frame-reveal",
+                img(ImageSource::Render(frame.clone()))
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
             )
-        } else if let Some(error) = error.filter(|_| self.ui.error.is_some()) {
+        } else if self.ui.launching || starting {
             pip_placeholder(
-                gpui::svg()
-                    .path("alert-circle")
-                    .size(px(20.))
-                    .text_color(tint(0xff6467, 0.95)),
-                &truncate_pip(&error, 120),
+                PipGlyph::Spinner {
+                    id: "browser-pip-launching",
+                    tone: accent_text(),
+                },
+                "Starting browser",
+                "Launching the isolated engine…",
+                vec![],
+            )
+        } else if let Some(error) = error.as_deref() {
+            let retry = pip_placeholder_action(
+                "browser-pip-retry",
+                "Retry",
+                Some("refresh"),
+                true,
+                cx.listener(|this: &mut Self, _, _, cx| {
+                    cx.stop_propagation();
+                    this.retry(cx);
+                }),
+            )
+            .into_any_element();
+            let open = pip_placeholder_action(
+                "browser-pip-error-sidebar",
+                "Open in sidebar",
+                Some("sidebar-right"),
+                false,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(BrowserPipEvent::OpenInSidebar);
+                }),
+            )
+            .into_any_element();
+            pip_placeholder(
+                PipGlyph::Icon {
+                    path: "alert-circle",
+                    tone: State::Failed.tone(),
+                },
+                "Browser error",
+                &truncate_pip(error, 120),
+                vec![retry, open],
             )
         } else if self.ui.running {
             pip_placeholder(
-                crate::right_panel::spinner("browser-pip-connecting", "loader-03", 18.),
-                "Connecting to the page…",
+                PipGlyph::Spinner {
+                    id: "browser-pip-connecting",
+                    tone: accent_text(),
+                },
+                "Connecting to the page",
+                "Waiting for the first live frame…",
+                vec![],
             )
         } else {
+            let open = pip_placeholder_action(
+                "browser-pip-empty-sidebar",
+                "Open in sidebar",
+                Some("sidebar-right"),
+                false,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(BrowserPipEvent::OpenInSidebar);
+                }),
+            )
+            .into_any_element();
             pip_placeholder(
-                gpui::svg()
-                    .path("globe")
-                    .size(px(22.))
-                    .text_color(picked_accent()),
+                PipGlyph::Icon {
+                    path: "globe",
+                    tone: accent_text(),
+                },
+                "No page open",
                 "Open a page in the browser and it appears here live.",
+                vec![open],
             )
         };
-        let footer_text = if let Some(dialog) = &self.ui.dialog {
+        let tab = self.active_tab();
+        let footer_text = if let Some(error) = error.as_deref() {
+            truncate_pip(error, 96)
+        } else if let Some(dialog) = &self.ui.dialog {
             format!("{} dialog waiting…", dialog.kind)
-        } else if let Some(tab) = &tab {
+        } else if let Some(tab) = tab {
             if tab.url.is_empty() || tab.url == "about:blank" {
                 "about:blank".into()
             } else {
                 tab.url.clone()
             }
-        } else if self.ui.launching {
+        } else if self.ui.launching || starting {
             "Launching isolated engine…".into()
         } else {
             "Isolated profile".into()
         };
+        let footer_mono = error.is_none() && self.ui.dialog.is_none() && tab.is_some();
+        let quick = pip_footer_button(
+            "browser-pip-footer-sidebar",
+            "Open browser in sidebar",
+            "sidebar-right",
+        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|_, _, _, cx| {
+            cx.stop_propagation();
+            cx.emit(BrowserPipEvent::OpenInSidebar);
+        }))
+        .into_any_element();
+        let mut footer_actions = Vec::with_capacity(2);
+        if phase.0 == State::Failed {
+            footer_actions.push(
+                pip_footer_button("browser-pip-footer-retry", "Retry browser", "refresh")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this: &mut Self, _, _, cx| {
+                        cx.stop_propagation();
+                        this.retry(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        footer_actions.push(quick);
+        let dragging = self.gesture == Some(PipGesture::Move);
         div()
             .id("browser-pip-body")
             .debug_selector(|| "browser-pip-body".into())
@@ -278,24 +441,40 @@ impl BrowserPip {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .bg(background_base())
-            .cursor(CursorStyle::PointingHand)
+            .cursor(if dragging {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::PointingHand
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(BrowserPipEvent::OpenInSidebar);
             }))
-            .child(content)
+            .child(pip_screen(content))
             .child(pip_footer(
-                "browser-pip-footer",
-                "LIVE",
-                picked_accent(),
-                footer_text,
+                PipFooterSpec {
+                    id: "browser-pip-footer",
+                    dot_id: "browser-pip-footer-dot",
+                    state: phase.0,
+                    label: phase.1,
+                    pulse: phase.2,
+                    reduced: cx.reduce_motion(),
+                    text: footer_text,
+                    mono: footer_mono,
+                },
+                footer_actions,
             ))
             .child(pip_resize_grip(
                 "browser-pip-resize",
                 "browser-pip-resize",
-                |x, y, cx| cx.emit(BrowserPipEvent::StartResize { x, y }),
-                cx,
+                cx.listener(|this: &mut Self, event: &MouseDownEvent, _, cx| {
+                    this.gesture = Some(PipGesture::Resize);
+                    cx.emit(BrowserPipEvent::StartResize {
+                        x: event.position.x.as_f32(),
+                        y: event.position.y.as_f32(),
+                    });
+                    cx.notify();
+                }),
             ))
             .into_any_element()
     }
@@ -303,26 +482,107 @@ impl BrowserPip {
 
 impl Render for BrowserPip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        pip_shell(picked_accent(), self.header(cx), self.body(cx))
-            .id("browser-pip")
-            .debug_selector(|| "browser-pip".into())
-            .role(Role::Region)
-            .aria_label("Floating live browser preview")
-            .key_context("BrowserPip")
-            .track_focus(&self.focus)
+        let phase = browser_pip_phase(&self.ui, self.starting(), self.frame.is_some());
+        let gesture = self.gesture;
+        let header = self.header(cx);
+        let body = self.body(cx);
+        pip_shell(
+            picked_accent(),
+            phase.2,
+            gesture == Some(PipGesture::Resize),
+            header,
+            body,
+        )
+        .id("browser-pip")
+        .debug_selector(|| "browser-pip".into())
+        .role(Role::Region)
+        .aria_label("Floating live browser preview")
+        .key_context("BrowserPip")
+        .track_focus(&self.focus)
+        .when(gesture.is_some(), |d| {
+            d.child(pip_gesture_end(cx, |this: &mut Self, cx| {
+                if this.gesture.take().is_some() {
+                    cx.notify();
+                }
+            }))
+        })
     }
-}
-
-fn tint(color: u32, alpha: f32) -> gpui::Hsla {
-    let mut value: gpui::Hsla = gpui::rgb(color).into();
-    value.a = alpha;
-    value
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::floating_pip::clamp_rect;
     use crate::workspace::{FloatingPipState, Workspace};
+
+    #[test]
+    fn browser_phase_maps_service_states_to_pills() {
+        assert_eq!(
+            browser_pip_phase(&UiSnapshot::default(), false, false),
+            (State::Idle, "IDLE", false)
+        );
+        assert_eq!(
+            browser_pip_phase(&UiSnapshot::default(), true, false),
+            (State::Running, "LOADING", true)
+        );
+        let launching = UiSnapshot {
+            launching: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            browser_pip_phase(&launching, false, false),
+            (State::Running, "LOADING", true)
+        );
+        let running = UiSnapshot {
+            running: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            browser_pip_phase(&running, false, false),
+            (State::Running, "LOADING", true)
+        );
+        assert_eq!(
+            browser_pip_phase(&running, false, true),
+            (State::Running, "LIVE", true)
+        );
+        let failed = UiSnapshot {
+            running: true,
+            error: Some("launch failed".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            browser_pip_phase(&failed, false, true),
+            (State::Failed, "ERROR", false)
+        );
+        // A new launch clears the old failure and reads as loading again.
+        let relaunch = UiSnapshot {
+            launching: true,
+            error: Some("stale".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            browser_pip_phase(&relaunch, false, false),
+            (State::Running, "LOADING", true)
+        );
+    }
+
+    #[test]
+    fn browser_subtitle_prefers_the_host_and_keeps_a_readable_fallback() {
+        assert_eq!(
+            browser_subtitle("https://example.com/docs/start"),
+            "example.com"
+        );
+        assert_eq!(
+            browser_subtitle("http://127.0.0.1:8765/index.html"),
+            "127.0.0.1:8765"
+        );
+        assert_eq!(browser_subtitle("about:blank"), "about:blank");
+        assert_eq!(browser_subtitle("  "), "about:blank");
+        assert_eq!(
+            browser_subtitle("file:///C:/tmp/page.html"),
+            "file:///C:/tmp/page.html"
+        );
+    }
 
     #[test]
     fn floating_preview_clamps_to_window_and_keeps_useful_size() {

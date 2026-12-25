@@ -1,19 +1,23 @@
 //! Floating live Computer Use preview (picture-in-picture).
 //!
-//! Mirrors the browser PiP: a draggable, resizable card over the chat fed by
-//! the core [`ComputerService`] preview stream. Capture runs only while the
+//! Mirrors the browser PiP: a draggable, resizable glass card over the chat fed
+//! by the core [`ComputerService`] preview stream. Capture runs only while the
 //! card is visible and a Computer Use turn is active; frames are bounded,
 //! latest-only and dropped as soon as the card closes.
 use crate::{
     floating_pip::{
-        PipHeaderSpec, pip_footer, pip_header, pip_icon_button, pip_placeholder, pip_resize_grip,
-        pip_shell, tint, truncate_pip,
+        PipFooterSpec, PipGesture, PipGlyph, PipHeaderModel, PipHeaderSpec, pip_footer,
+        pip_frame_reveal, pip_gesture_end, pip_header, pip_icon_button, pip_placeholder,
+        pip_placeholder_action, pip_resize_grip, pip_screen, pip_shell, pip_status_chip,
+        truncate_pip,
     },
+    status::State,
     theme::*,
 };
 use gpui::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, ImageSource, MouseButton,
-    ObjectFit, Render, RenderImage, Role, Task, Window, div, img, prelude::*, px,
+    AnyElement, App, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, ImageSource,
+    MouseButton, MouseDownEvent, ObjectFit, Render, RenderImage, Role, Task, Window, div, img,
+    prelude::*,
 };
 use native_code_core::computer::{ComputerService, PreviewFrame, PreviewSnapshot};
 use std::{sync::Arc, time::Duration};
@@ -32,6 +36,7 @@ pub(crate) struct ComputerPip {
     frame: Option<Arc<RenderImage>>,
     last_frame_seq: u64,
     focus: FocusHandle,
+    gesture: Option<PipGesture>,
     _poll: Task<()>,
 }
 
@@ -40,6 +45,53 @@ impl EventEmitter<ComputerPipEvent> for ComputerPip {}
 impl Focusable for ComputerPip {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+/// Semantic pill for the Computer Use card: `WORKING` while captures flow,
+/// `LOADING` while the turn is active without a frame yet, `PAUSED` when the
+/// stream rests, `READY` while waiting for a window target, `ERROR` on failure
+/// and `IDLE` otherwise. The bool marks a live/working accent surface.
+pub(crate) fn computer_pip_phase(
+    snapshot: &PreviewSnapshot,
+    has_frame: bool,
+) -> (State, &'static str, bool) {
+    if snapshot.error.is_some() || snapshot.state == "error" {
+        (State::Failed, "ERROR", false)
+    } else if snapshot.active && !has_frame {
+        (State::Running, "LOADING", true)
+    } else if snapshot.active {
+        (State::Running, "WORKING", true)
+    } else {
+        match snapshot.state.as_str() {
+            "waiting" => (State::Idle, "READY", false),
+            "idle" | "paused" | "live" => (State::Waiting, "PAUSED", false),
+            _ => (State::Idle, "IDLE", false),
+        }
+    }
+}
+
+/// Header identity: the target app as the title with the window title below,
+/// falling back to "Computer Use" plus what the stream is doing.
+pub(crate) fn computer_pip_heading(
+    snapshot: &PreviewSnapshot,
+    phase_label: &'static str,
+) -> (String, String) {
+    let app = snapshot.app.trim();
+    let window = snapshot.title.trim();
+    let fallback = match phase_label {
+        "LOADING" => "Starting live capture…",
+        "READY" => "Waiting for a target window",
+        "PAUSED" => "Stream paused",
+        "IDLE" => "Waiting for the next turn",
+        "ERROR" => "Capture unavailable",
+        _ => "Live desktop preview",
+    };
+    match (app.is_empty(), window.is_empty()) {
+        (false, false) => (app.to_owned(), window.to_owned()),
+        (false, true) => (app.to_owned(), fallback.to_owned()),
+        (true, false) => ("Computer Use".to_owned(), window.to_owned()),
+        (true, true) => ("Computer Use".to_owned(), fallback.to_owned()),
     }
 }
 
@@ -52,6 +104,7 @@ impl ComputerPip {
             frame: None,
             last_frame_seq: 0,
             focus: cx.focus_handle(),
+            gesture: None,
             _poll: cx.spawn(async move |_this, _cx| {}),
         };
         pip._poll = cx.spawn(async move |this, cx| {
@@ -85,6 +138,7 @@ impl ComputerPip {
         self.active = active;
         self.service.set_preview_visible(active);
         if !active {
+            self.gesture = None;
             self.last_frame_seq = 0;
             if let Some(previous) = self.frame.take() {
                 cx.drop_image(previous, None);
@@ -146,50 +200,10 @@ impl ComputerPip {
         }
     }
 
-    fn status(&self) -> (&'static str, gpui::Hsla) {
-        if self.snapshot.active {
-            ("Working", picked_accent())
-        } else {
-            match self.snapshot.state.as_str() {
-                "error" => ("Error", tint(0xf87171, 0.95)),
-                "waiting" => ("Ready", content(0.45)),
-                "idle" | "paused" | "live" => ("Paused", tint(0xfbbf24, 0.95)),
-                _ => ("Idle", content(0.4)),
-            }
-        }
-    }
-
-    fn accent(&self) -> gpui::Hsla {
-        if self.snapshot.active {
-            picked_accent()
-        } else {
-            tint(0xfbbf24, 0.45)
-        }
-    }
-
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (status_label, status_tint) = self.status();
-        let app = self.snapshot.app.trim();
-        let title = self.snapshot.title.trim();
-        let heading = match (app.is_empty(), title.is_empty()) {
-            (false, false) => format!("Computer Use · {app} — {title}"),
-            (true, false) => format!("Computer Use · {title}"),
-            _ => "Computer Use".to_owned(),
-        };
-        let mut bg = status_tint;
-        bg.a = 0.12;
+        let phase = computer_pip_phase(&self.snapshot, self.frame.is_some());
+        let (title, subtitle) = computer_pip_heading(&self.snapshot, phase.1);
         let actions = vec![
-            div()
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(bg)
-                .px(px(6.))
-                .py(px(1.))
-                .text_size(px(9.5))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(status_tint)
-                .child(status_label)
-                .into_any_element(),
             pip_icon_button(
                 "computer-pip-settings",
                 "Open Computer Use settings",
@@ -209,65 +223,117 @@ impl ComputerPip {
                 }))
                 .into_any_element(),
         ];
+        let on_move = cx.listener(|this: &mut Self, event: &MouseDownEvent, _, cx| {
+            this.gesture = Some(PipGesture::Move);
+            cx.emit(ComputerPipEvent::StartMove {
+                x: event.position.x.as_f32(),
+                y: event.position.y.as_f32(),
+            });
+            cx.notify();
+        });
         pip_header(
             PipHeaderSpec {
                 id: "computer-pip-header",
                 debug: "computer-pip-header",
                 aria_label: "Floating Computer Use live preview",
-                icon_path: "cursor-magic",
-                dot_color: if self.snapshot.active {
-                    picked_accent()
-                } else {
-                    status_tint
-                },
+                icon_path: "app-window",
                 accent: picked_accent(),
+                live: phase.2,
             },
-            heading,
-            self.snapshot.active && self.frame.is_none(),
+            PipHeaderModel {
+                title,
+                subtitle,
+                loading: phase.1 == "LOADING",
+                dragging: self.gesture == Some(PipGesture::Move),
+            },
+            pip_status_chip(
+                "computer-pip-status-dot",
+                "computer-pip-status",
+                phase.0,
+                phase.1,
+                cx.reduce_motion(),
+            ),
             actions,
-            |x, y, cx| cx.emit(ComputerPipEvent::StartMove { x, y }),
-            cx,
+            on_move,
         )
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let phase = computer_pip_phase(&self.snapshot, self.frame.is_some());
         let content: AnyElement = if let Some(frame) = &self.frame {
-            div()
-                .size_full()
-                .bg(background_base())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    img(ImageSource::Render(frame.clone()))
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element()
-        } else if let Some(error) = self.snapshot.error.clone() {
+            pip_frame_reveal(
+                "computer-pip-frame-reveal",
+                div()
+                    .size_full()
+                    .bg(background_base())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        img(ImageSource::Render(frame.clone()))
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+            )
+        } else if phase.0 == State::Failed {
+            let hint = self
+                .snapshot
+                .error
+                .as_deref()
+                .map(|error| truncate_pip(error, 140))
+                .unwrap_or_else(|| "The capture engine reported an error.".into());
+            let open = pip_placeholder_action(
+                "computer-pip-error-settings",
+                "Open settings",
+                Some("settings"),
+                true,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ComputerPipEvent::OpenSettings);
+                }),
+            )
+            .into_any_element();
             pip_placeholder(
-                gpui::svg()
-                    .path("alert-circle")
-                    .size(px(20.))
-                    .text_color(tint(0xf87171, 0.95)),
-                &truncate_pip(&error, 140),
+                PipGlyph::Icon {
+                    path: "alert-circle",
+                    tone: State::Failed.tone(),
+                },
+                "Computer Use error",
+                &hint,
+                vec![open],
             )
         } else if self.snapshot.active || self.snapshot.state == "waiting" {
+            let title = if self.snapshot.state == "waiting" {
+                "Waiting for a window action"
+            } else {
+                "Waiting for live capture"
+            };
             pip_placeholder(
-                crate::right_panel::spinner("computer-pip-waiting", "loader-03", 18.),
-                "Waiting for the next live capture…",
+                PipGlyph::Spinner {
+                    id: "computer-pip-waiting",
+                    tone: accent_text(),
+                },
+                title,
+                "The next live frame appears as soon as the agent acts.",
+                vec![],
             )
         } else {
             pip_placeholder(
-                gpui::svg()
-                    .path("cursor-magic")
-                    .size(px(22.))
-                    .text_color(picked_accent()),
+                PipGlyph::Icon {
+                    path: "cursor-magic",
+                    tone: accent_text(),
+                },
+                "Live desktop preview",
                 "The agent's desktop activity appears here live, without taking focus.",
+                vec![],
             )
         };
-        let footer = if let Some(error) = &self.snapshot.error {
-            truncate_pip(error, 90)
+        let footer = if phase.0 == State::Failed {
+            self.snapshot
+                .error
+                .as_deref()
+                .map(|error| truncate_pip(error, 90))
+                .unwrap_or_else(|| "Capture error · check Computer Use settings".into())
         } else if !self.snapshot.action.is_empty() {
             format!(
                 "{} · {} · {}",
@@ -290,6 +356,7 @@ impl ComputerPip {
         } else {
             "Non-intrusive background mode · no focus steal".into()
         };
+        let dragging = self.gesture == Some(PipGesture::Move);
         div()
             .id("computer-pip-body")
             .debug_selector(|| "computer-pip-body".into())
@@ -298,25 +365,34 @@ impl ComputerPip {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .bg(background_base())
+            .when(dragging, |d| d.cursor(CursorStyle::ClosedHand))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(content)
+            .child(pip_screen(content))
             .child(pip_footer(
-                "computer-pip-footer",
-                if self.snapshot.active {
-                    "LIVE"
-                } else {
-                    "PAUSED"
+                PipFooterSpec {
+                    id: "computer-pip-footer",
+                    dot_id: "computer-pip-footer-dot",
+                    state: phase.0,
+                    label: phase.1,
+                    pulse: phase.2,
+                    reduced: cx.reduce_motion(),
+                    text: footer,
+                    mono: false,
                 },
-                self.accent(),
-                footer,
+                vec![],
             ))
             .child(pip_resize_grip(
                 "computer-pip-resize",
                 "computer-pip-resize",
-                |x, y, cx| cx.emit(ComputerPipEvent::StartResize { x, y }),
-                cx,
+                cx.listener(|this: &mut Self, event: &MouseDownEvent, _, cx| {
+                    this.gesture = Some(PipGesture::Resize);
+                    cx.emit(ComputerPipEvent::StartResize {
+                        x: event.position.x.as_f32(),
+                        y: event.position.y.as_f32(),
+                    });
+                    cx.notify();
+                }),
             ))
             .into_any_element()
     }
@@ -324,12 +400,125 @@ impl ComputerPip {
 
 impl Render for ComputerPip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        pip_shell(self.accent(), self.header(cx), self.body(cx))
-            .id("computer-pip")
-            .debug_selector(|| "computer-pip".into())
-            .role(Role::Region)
-            .aria_label("Floating live Computer Use preview")
-            .key_context("ComputerPip")
-            .track_focus(&self.focus)
+        let phase = computer_pip_phase(&self.snapshot, self.frame.is_some());
+        let gesture = self.gesture;
+        let header = self.header(cx);
+        let body = self.body(cx);
+        pip_shell(
+            picked_accent(),
+            phase.2,
+            gesture == Some(PipGesture::Resize),
+            header,
+            body,
+        )
+        .id("computer-pip")
+        .debug_selector(|| "computer-pip".into())
+        .role(Role::Region)
+        .aria_label("Floating live Computer Use preview")
+        .key_context("ComputerPip")
+        .track_focus(&self.focus)
+        .when(gesture.is_some(), |d| {
+            d.child(pip_gesture_end(cx, |this: &mut Self, cx| {
+                if this.gesture.take().is_some() {
+                    cx.notify();
+                }
+            }))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(state: &str) -> PreviewSnapshot {
+        PreviewSnapshot {
+            state: state.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn computer_phase_maps_stream_states_to_pills() {
+        assert_eq!(
+            computer_pip_phase(&snapshot(""), false),
+            (State::Idle, "IDLE", false)
+        );
+        assert_eq!(
+            computer_pip_phase(&snapshot("waiting"), false),
+            (State::Idle, "READY", false)
+        );
+        assert_eq!(
+            computer_pip_phase(&snapshot("paused"), false),
+            (State::Waiting, "PAUSED", false)
+        );
+        assert_eq!(
+            computer_pip_phase(&snapshot("live"), false),
+            (State::Waiting, "PAUSED", false)
+        );
+        let live = PreviewSnapshot {
+            active: true,
+            ..snapshot("live")
+        };
+        assert_eq!(
+            computer_pip_phase(&live, true),
+            (State::Running, "WORKING", true)
+        );
+        assert_eq!(
+            computer_pip_phase(&live, false),
+            (State::Running, "LOADING", true)
+        );
+        let failed = PreviewSnapshot {
+            state: "live".into(),
+            error: Some("driver crashed".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            computer_pip_phase(&failed, true),
+            (State::Failed, "ERROR", false)
+        );
+        assert_eq!(
+            computer_pip_phase(&snapshot("error"), false),
+            (State::Failed, "ERROR", false)
+        );
+    }
+
+    #[test]
+    fn computer_heading_prefers_the_target_app_and_window() {
+        let target = PreviewSnapshot {
+            app: "Notepad".into(),
+            title: "Untitled — Notepad".into(),
+            state: "live".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            computer_pip_heading(&target, "WORKING"),
+            ("Notepad".to_owned(), "Untitled — Notepad".to_owned())
+        );
+        let app_only = PreviewSnapshot {
+            app: "Notepad".into(),
+            state: "paused".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            computer_pip_heading(&app_only, "PAUSED"),
+            ("Notepad".to_owned(), "Stream paused".to_owned())
+        );
+        let window_only = PreviewSnapshot {
+            title: "Inbox (3)".into(),
+            state: "live".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            computer_pip_heading(&window_only, "WORKING"),
+            ("Computer Use".to_owned(), "Inbox (3)".to_owned())
+        );
+        assert_eq!(
+            computer_pip_heading(&snapshot(""), "IDLE"),
+            (
+                "Computer Use".to_owned(),
+                "Waiting for the next turn".to_owned()
+            )
+        );
     }
 }
