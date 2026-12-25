@@ -9,6 +9,30 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **API keys de Sandbox Providers en el Vault cifrado, no en `providers.json`
+  (2026-12-25)**
+  (`crates/native-code-core/src/sandbox/{config,service,adapters/mod,tools,integration_tests}.rs`,
+  `crates/native-code-core/src/sandbox_bridge.rs`,
+  `crates/native-code-gpui/src/{shell,conversation}.rs`,
+  `docs/{SANDBOXES,ARCHITECTURE,VERIFICATION}.md`):
+  - La API key de Instabox se guarda como entrada del Vault (`Instabox API key`,
+    tags `sandbox` y `provider:instabox`) creada/actualizada con `VaultService`;
+    `providers.json` solo persiste metadatos no secretos (`enabled`, URLs,
+    región, template y la referencia `key_entry_id`) y nunca serializa
+    `api_key`. El campo vacío del formulario mantiene la key guardada y
+    desconectar borra la entrada del Vault.
+  - Los ficheros `providers.json` antiguos con `api_key` en claro (y las configs
+    en memoria con `ProviderConfig::with_key`) se migran al cargar/guardar de
+    forma idempotente, sin duplicar entradas, y se reescriben atómicamente sin
+    el secreto. Las llamadas HTTP resuelven la key del Vault en memoria solo
+    durante la petición y mantienen la redacción de errores.
+  - El arranque inicializa el Vault antes que sandbox; si el Vault no está
+    listo o es legacy con passphrase, guardar/operar devuelve errores
+    accionables. El CLI local `native-code sandbox ...` abre el Vault DPAPI
+    hermano (`<datos>/vault`) en lugar de leer claves del JSON.
+  - Tests con directorios temporales y `VaultService`: guardado sin secreto en
+    JSON, migración legacy, borrado al desconectar y actualización sin
+    duplicados; los tests de integración de adaptadores usan un Vault de test.
 - **To-dos de planes de sesión en worktrees: ámbito, proyecto estable y cierre
   al eliminar el worktree (2026-12-25)**
   (`crates/native-code-core/src/{project_scope,worktree_management,app_access,session_plan,store}.rs`,

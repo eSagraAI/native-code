@@ -3891,3 +3891,40 @@ nuevas.
 Cada PR que cambie el estado general de verificación debe añadir la fecha, el
 entorno y el resultado observado (no previsto). Usa los comandos de
 [`DEVELOPMENT.md`](DEVELOPMENT.md#qué-hace-npm-run-check) y pega el resumen real.
+
+## Resultados de Sandbox Providers con API keys en el Vault (2026-12-25)
+
+Entorno: Windows 10.0.26300 x64, worktree
+`NativeCode-worktrees/nc-sandbox-vault-keys`, rama
+`nc/sandbox-vault-keys-20261225` (desde `dev`, `050ff28`), Rust 1.100.1.
+Sin datos reales: todos los tests usan directorios temporales, `VaultService`
+de test (`KeyMode::Passphrase` con passphrase fixture) y claves fixture; el
+round-trip DPAPI usa un vault temporal de Windows. No se imprimió ninguna clave
+real ni se tocó el perfil del usuario.
+
+**Cambios.** Las API keys de Sandbox Providers viven en el Vault cifrado
+(`Instabox API key`, tags `sandbox` y `provider:instabox`, `EntryKind::ApiKey`);
+`providers.json` solo guarda metadatos no secretos y la referencia
+`key_entry_id`. El servicio crea/actualiza vía `VaultService` (`add_entry` /
+`update_entry`), borra la entrada al desconectar, resuelve la key con `peek`
+solo durante cada llamada HTTP y mantiene `SandboxError::scrub`. Los ficheros
+legacy con `api_key` en claro (y configs en memoria con
+`ProviderConfig::with_key`) se migran de forma idempotente al cargar/guardar y
+se reescriben atómicamente sin `api_key`. `shell.rs` inicializa el Vault antes
+que sandbox; el CLI local `native-code sandbox ...` abre `<datos>/vault`.
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias. |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — core + gpui, todos los targets; solo el aviso no bloqueante preexistente de `imap-proto` como dependencia futura inválida. |
+| `cargo clippy --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores (mismo aviso no bloqueante de `imap-proto`). |
+| Tests core `sandbox` (`cargo test ... -p native-code-core --profile native-dev sandbox -- --test-threads=1`) | **OK — 42 passed, 0 failed**: incluye guardado sin key en JSON y key en Vault, migración legacy con entrada preexistente sin duplicar, borrado al desconectar, re-guardado sin duplicados, errores con Vault ausente/no listo/legacy passphrase, round-trip DPAPI real en Windows y los 5 tests de integración HTTP usando Vault temporal (validar/listar/crear/exec/status/stop/upload/download y redacción de errores). |
+| Tests core `vault` (`cargo test ... -p native-code-core --profile native-dev vault -- --test-threads=1`) | **OK — 50 passed, 0 failed**: incluye los tests de `sandbox::` que tocan el Vault (`in_memory_keys_migrate...`, `legacy_providers_json...`, `saving_again...`, `vault_errors...`, DPAPI) y los de connectors/email/webhooks/vault. |
+| Tests GPUI `sandbox` (`cargo test ... -p native-code-gpui --profile native-dev --bin native-code sandbox -- --test-threads=1`) | **OK — 7 passed, 0 failed**: oferta del composer, binding de entorno, layout de Settings → Sandbox Providers, búsqueda y modelos de campos. |
+| Tests GPUI `settings` (`cargo test ... -p native-code-gpui --profile native-dev --bin native-code settings -- --test-threads=1`) | **82 passed, 2 failed (ajenos/preexistentes)**: `shell::settings::tests::escape_closes_the_inner_settings_dialog_first` (el test espera `settings-management-dialog` para el formulario MCP actual, que no se modificó) y `shell::settings::tests::settings_replace_native_rail_and_tabs_and_return_to_the_same_session` (compara `Section::ALL` de 19 secciones contra 16 selectores: falla `ComputerUse == Instructions`). Ambos fallan también en aislamiento; `shell/settings.rs`, `settings/pages/mcp.rs` y `settings/model.rs` no se tocaron. Todos los tests de `settings::pages::sandbox`, `settings::layout_tests::sandbox_page...`, `settings::model::*sandbox*`, Vault y preferencias pasaron. |
+| Higiene del repo | `node scripts/check-repo.mjs` — **OK** tras el último cambio (archivos obligatorios, versión, includes, enlaces Markdown y escaneo de secretos). |
+
+No se ejecutó la suite completa de core/GPUI ni un smoke visual interactivo de
+Settings → Sandbox Providers; la verificación es la dirigida anterior. Los dos
+fallos de `shell::settings::tests` son de tests preexistentes en la base y
+ajenos a este cambio (no se modificaron).
