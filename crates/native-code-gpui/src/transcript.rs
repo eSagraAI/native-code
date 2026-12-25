@@ -239,6 +239,15 @@ enum Body {
         turn: usize,
     },
 }
+/// One row under the pointer: its turn, its message and whether it is a prompt.
+/// Entering the next row can arrive before leaving the last, so keeping every
+/// hovered row makes a message stay hovered while any of its rows is.
+#[derive(Clone, Copy)]
+struct HoveredRow {
+    turn: usize,
+    message: usize,
+    prompt: bool,
+}
 #[derive(Clone)]
 struct UiRow {
     key: (usize, usize),
@@ -755,9 +764,9 @@ pub(crate) struct TranscriptView {
     /// The prompt whose action strip the pointer is on. The strip hangs
     /// below the row's hitbox, so leaving the row must not hide it.
     hovered_prompt_actions: Option<usize>,
-    /// Every hovered row and its turn. Entering the next row can arrive
-    /// before leaving the last, so the turn is hovered while any row is.
-    hover_rows: HashMap<(usize, usize), usize>,
+    /// Every hovered row, by key. Entering the next row can arrive before
+    /// leaving the last, so the turn or message is hovered while any row is.
+    hover_rows: HashMap<(usize, usize), HoveredRow>,
     /// Messages entering the chat, by source start, as useBottomChatMotion.
     entrances: HashMap<usize, Instant>,
     /// The emoji a Mono answered a prompt with, by the prompt's start.
@@ -1763,6 +1772,13 @@ impl TranscriptView {
             })
             .into_any_element()
     }
+    /// Whether the pointer is over any row of `message`, including its prompt
+    /// action strip, which hangs outside the row's own hitbox.
+    fn message_hovered(&self, message: usize) -> bool {
+        self.hovered_prompt == Some(message)
+            || self.hovered_prompt_actions == Some(message)
+            || self.hover_rows.values().any(|row| row.message == message)
+    }
     /// `.transcript-turn:hover` shows the reply's actions; hovering a prompt
     /// shows only its own.
     fn mono_hover(
@@ -1774,26 +1790,50 @@ impl TranscriptView {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
-        if prompt {
-            if hovered {
+        if hovered {
+            self.hover_rows.insert(
+                key,
+                HoveredRow {
+                    turn,
+                    message: start,
+                    prompt,
+                },
+            );
+            if prompt {
                 self.hovered_prompt = Some(start);
-            } else if self.hovered_prompt == Some(start) {
-                self.hovered_prompt = None;
             }
-        } else if hovered {
-            self.hover_rows.insert(key, turn);
         } else {
             self.hover_rows.remove(&key);
+            if prompt
+                && self.hovered_prompt == Some(start)
+                && !self
+                    .hover_rows
+                    .values()
+                    .any(|row| row.prompt && row.message == start)
+            {
+                self.hovered_prompt = None;
+            }
         }
         let current = if !prompt && hovered {
             Some(turn)
         } else {
             self.hovered_turn
                 .map(|(t, _)| t)
-                .filter(|t| self.hover_rows.values().any(|v| v == t))
-                .or_else(|| self.hover_rows.values().next().copied())
+                .filter(|t| {
+                    self.hover_rows
+                        .values()
+                        .any(|row| !row.prompt && row.turn == *t)
+                })
+                .or_else(|| {
+                    self.hover_rows
+                        .values()
+                        .find(|row| !row.prompt)
+                        .map(|row| row.turn)
+                })
         };
-        if current != self.hovered_turn.map(|(t, _)| t) {
+        // Classic chats only need their rows recorded for message hover; the
+        // animated turn actions belong to Mono.
+        if self.mono && current != self.hovered_turn.map(|(t, _)| t) {
             self.hovered_turn = current.map(|t| (t, Instant::now()));
         }
         cx.notify();
@@ -6475,12 +6515,21 @@ impl TranscriptView {
         let eligible_message = !self.document
             && !self.inline_activity
             && matches!(message_role.as_str(), "user" | "assistant");
+        // Only the message's own prose/prompt carries its decorations. Work
+        // lines, phases, tools, reasoning, progress and activity rows never do:
+        // a hidden assistant comment whose only row is its WorkLine header must
+        // not invent a second reaction/pin pair under that header.
+        let message_content = match message_role.as_str() {
+            "user" => matches!(self.rows[ix].body, Body::Plain(_)),
+            "assistant" => matches!(self.rows[ix].body, Body::Markdown(_)),
+            _ => false,
+        };
         let pinned = eligible_message && self.chat_meta.is_pinned(message_start);
         let highlighted = eligible_message
             && self
                 .highlighted_message()
                 .is_some_and(|start| start == message_start);
-        let body = if eligible_message && last {
+        let body = if eligible_message && last && message_content {
             let decorations = self.message_decorations(message_start, user, cx);
             div()
                 .w_full()
@@ -6752,11 +6801,16 @@ impl TranscriptView {
         };
         outer
             .when(motion.is_some(), |d| d.overflow_hidden())
-            .when(self.mono || user, |d| {
-                d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    this.mono_hover(user, message_start, message_turn, key, *hovered, cx)
-                }))
-            })
+            .when(
+                self.mono
+                    || user
+                    || (!self.document && !self.inline_activity && message_role == "assistant"),
+                |d| {
+                    d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.mono_hover(user, message_start, message_turn, key, *hovered, cx)
+                    }))
+                },
+            )
             .opacity(opacity)
             .child(body)
             .into_any_element()

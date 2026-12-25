@@ -33,6 +33,30 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   - Tests con directorios temporales y `VaultService`: guardado sin secreto en
     JSON, migración legacy, borrado al desconectar y actualización sin
     duplicados; los tests de integración de adaptadores usan un Vault de test.
+- **Reacciones y fijado del transcript: una sola pareja por mensaje y visible
+  solo al hacer hover (2026-12-25)**
+  (`crates/native-code-gpui/src/transcript.rs`,
+  `crates/native-code-gpui/src/transcript/chat_actions.rs`,
+  `crates/native-code-gpui/src/transcript/follow_tests.rs`,
+  `crates/native-code-gpui/src/conversation.rs`,
+  `docs/VERIFICATION.md`):
+  - **Sin duplicado en chats de Bot/Mono**: las decoraciones solo se adjuntan a
+    la última fila de contenido real del mensaje (`Body::Plain` del prompt o
+    `Body::Markdown` de la respuesta), nunca a la cabecera `WorkLine` ni a
+    `Phase`, `Tool`, `Reasoning`, `Progress`, `Activity` o `LiveStep`. Un
+    comentario assistant oculto (`mono_prose_hidden`) cuya única fila era la
+    cabecera del turno deja de pintar una pareja extra de reaccionar/fijar; los
+    chips de reacciones y el badge «Pinned» siguen visibles.
+  - **Controles solo en hover**: los botones circulares de reaccionar y fijar
+    (`message-reaction-add-*`, `message-pin-toggle-*`) se muestran mientras el
+    mensaje (o su fila de acciones) está bajo el puntero, y permanecen si el
+    puntero pasa a los propios botones o mientras la paleta de reacción o el
+    menú contextual del mensaje siguen abiertos. La fila reserva su altura
+    para no mover el layout; funciona igual en Mono y en el chat clásico.
+  - **Regresión**: test GPUI
+    `mono_hidden_comment_keeps_one_hover_revealed_decoration_pair` y test
+    clásico actualizado para hacer hover antes de clicar y comprobar que el
+    menú contextual mantiene los controles anclados.
 - **To-dos de planes de sesión en worktrees: ámbito, proyecto estable y cierre
   al eliminar el worktree (2026-12-25)**
   (`crates/native-code-core/src/{project_scope,worktree_management,app_access,session_plan,store}.rs`,
