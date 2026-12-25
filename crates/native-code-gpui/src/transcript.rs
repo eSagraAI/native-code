@@ -239,14 +239,16 @@ enum Body {
         turn: usize,
     },
 }
-/// One row under the pointer: its turn, its message and whether it is a prompt.
-/// Entering the next row can arrive before leaving the last, so keeping every
-/// hovered row makes a message stay hovered while any of its rows is.
+/// One row under the pointer: its turn, its message, whether it is a prompt
+/// and whether it owns the message's decorations. Entering the next row can
+/// arrive before leaving the last, so keeping every hovered row makes a message
+/// stay hovered while any of its rows is.
 #[derive(Clone, Copy)]
 struct HoveredRow {
     turn: usize,
     message: usize,
     prompt: bool,
+    decorated: bool,
 }
 #[derive(Clone)]
 struct UiRow {
@@ -764,6 +766,9 @@ pub(crate) struct TranscriptView {
     /// The prompt whose action strip the pointer is on. The strip hangs
     /// below the row's hitbox, so leaving the row must not hide it.
     hovered_prompt_actions: Option<usize>,
+    /// Message whose hover-only decoration overlay keeps its controls mounted
+    /// while the pointer sits on them, outside the row's own hitbox.
+    hovered_decorations: Option<usize>,
     /// Every hovered row, by key. Entering the next row can arrive before
     /// leaving the last, so the turn or message is hovered while any row is.
     hover_rows: HashMap<(usize, usize), HoveredRow>,
@@ -1778,7 +1783,20 @@ impl TranscriptView {
     fn message_hovered(&self, message: usize) -> bool {
         self.hovered_prompt == Some(message)
             || self.hovered_prompt_actions == Some(message)
+            || self.hovered_decorations == Some(message)
             || self.hover_rows.values().any(|row| row.message == message)
+    }
+    /// Whether the pointer is over the row that owns the message's
+    /// decorations (or its prompt action strip). This decides when a plain
+    /// message may mount its row, so hovering a WorkLine in the same message
+    /// does not mount controls elsewhere and shift the message mid-click.
+    fn decorations_owner_hovered(&self, message: usize) -> bool {
+        self.hovered_prompt_actions == Some(message)
+            || self.hovered_decorations == Some(message)
+            || self
+                .hover_rows
+                .values()
+                .any(|row| row.message == message && row.decorated)
     }
     /// `.transcript-turn:hover` shows the reply's actions; hovering a prompt
     /// shows only its own.
@@ -1792,12 +1810,31 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) {
         if hovered {
+            let decorated = self
+                .rows
+                .iter()
+                .find(|row| row.key == key)
+                .is_some_and(|row| {
+                    row.last
+                        && !self.document
+                        && !self.inline_activity
+                        && match self
+                            .messages
+                            .get(row.message)
+                            .map(|message| message.role.as_str())
+                        {
+                            Some("user") => matches!(row.body, Body::Plain(_)),
+                            Some("assistant") => matches!(row.body, Body::Markdown(_)),
+                            _ => false,
+                        }
+                });
             self.hover_rows.insert(
                 key,
                 HoveredRow {
                     turn,
                     message: start,
                     prompt,
+                    decorated,
                 },
             );
             if prompt {
@@ -2059,7 +2096,11 @@ impl TranscriptView {
             .sum();
         // An anchored prompt's spacer absorbs closing height, so nothing
         // above moves. Only height beyond the spare space shifts the chat.
-        let spare = ((previous.footer - BOTTOM_INSET).max(0.) + previous.slack).max(0.);
+        // A top-aligned chat that starts fitting the viewport grows its slack
+        // instead of its footer; count that absorbed height too, or closing
+        // rows would appear to grow the chat back down.
+        let spare = ((previous.footer - BOTTOM_INSET).max(0.) + previous.slack).max(0.)
+            + (measured.slack - previous.slack).max(0.);
         if shrink < 0. {
             (shrink + spare).min(0.)
         } else {
@@ -3076,6 +3117,7 @@ impl TranscriptView {
             hovered_turn: None,
             hovered_prompt: None,
             hovered_prompt_actions: None,
+            hovered_decorations: None,
             hover_rows: HashMap::new(),
             entrances: HashMap::new(),
             reactions: HashMap::new(),
@@ -6604,16 +6646,20 @@ impl TranscriptView {
             && self
                 .highlighted_message()
                 .is_some_and(|start| start == message_start);
-        let body = if eligible_message && last && message_content {
-            let decorations = self.message_decorations(message_start, user, cx);
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .when(user, |d| d.items_end())
-                .child(body)
-                .child(decorations)
-                .into_any_element()
+        let decorations_owner = eligible_message && last && message_content;
+        let body = if decorations_owner {
+            match self.message_decorations(message_start, user, cx) {
+                Some(decorations) => div()
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .when(user, |d| d.items_end())
+                    .child(body)
+                    .child(decorations)
+                    .into_any_element(),
+                None => body,
+            }
         } else {
             body
         };

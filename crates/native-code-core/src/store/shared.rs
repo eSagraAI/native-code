@@ -312,6 +312,7 @@ impl Store {
                 }),
                 read_only,
             }),
+            todo_listeners: std::sync::Mutex::new(Vec::new()),
         };
         // Register only identities here. No blocks_json is read at startup.
         let mut query = sql(store.conn.prepare("SELECT id FROM sessions"))?;
