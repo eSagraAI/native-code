@@ -7,6 +7,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Corregido
+
+- **Settings → Usage**: la tarjeta de presupuesto global vacía ya no se estira a lo alto de la ventana. GPUI reutilizaba en sondas sin restricción una medición de texto envuelta a ancho 0 (pasada min-content); ahora una sonda sin ancho no reutiliza layouts envueltos.
+
 ## [0.8.1] - 2026-12-25
 
 ### Añadido
