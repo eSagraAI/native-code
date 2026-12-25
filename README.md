@@ -166,6 +166,26 @@ La arquitectura detallada está en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md
   la app abierta; y agentes y Bots generan y editan imágenes con tools
   nativas (OpenAI, OpenRouter, Gemini), claves solo como referencias
   `vault:`.
+- **Inbox «Needs you» e hilos por Bot**: todo lo que espera tu
+  respuesta —aprobaciones, preguntas, peticiones del Vault y tarjetas
+  de Bots— en un solo sitio, contestable sin abrir cada chat; los
+  agentes no conceden permisos ni resuelven lo suyo por defecto y un
+  secreto solo lo introduces tú. Y cada Bot puede tener varios hilos
+  de conversación en carpetas, cada uno con su sesión.
+- **Bots conversacionales y proactivos**: notas de progreso en vivo,
+  tarjeta del paso actual, política de proactividad por Bot con horas
+  de silencio y límite de notas, y toasts de Windows con el nombre y el
+  avatar actuales del Bot.
+- **Presupuestos, backup cifrado y logs seguros**: topes de gasto
+  globales y por Bot con aviso y pausa automática al 100 %; copia
+  `.ncbak` cifrada con AES-256-GCM de hilos, Bots, memoria, skills y
+  ajustes, con restauración con rollback; API keys de sandbox en el
+  Vault cifrado; y logs de diagnóstico persistentes con secretos
+  redactados antes de tocar disco.
+- **Lenguaje de estado y rendimiento medido**: un vocabulario visual
+  único (Running/Waiting/Needs you/Failed…) y tarjetas premium de
+  procesos en toda la app; scroll de un hilo de 10.000 filas de
+  6,41 ms a 1,92 ms por frame y CPU de ventana un 66 % menos.
 
 ## Requisitos
 
