@@ -214,7 +214,7 @@ pub struct ComputerService {
     root: PathBuf,
     driver_override: Option<PathBuf>,
     config: Mutex<ComputerConfig>,
-    engine: Mutex<EngineInfo>,
+    engine: Arc<Mutex<EngineInfo>>,
     doctor: Mutex<Option<DoctorReport>>,
     daemon: Mutex<Option<DaemonInfo>>,
     runtime: Mutex<Option<Arc<DriverRuntime>>>,
@@ -245,11 +245,27 @@ impl ComputerService {
     ) -> Result<Self, String> {
         std::fs::create_dir_all(root.join("screenshots"))
             .map_err(|e| format!("Cannot create Computer Use data directory: {e}"))?;
-        let engine = if let Some(driver) = &driver_override {
-            probe_engine_override(&root, driver)
+        let (quick, spawn_probe) = if let Some(driver) = &driver_override {
+            (probe_engine_override(&root, driver), false)
         } else {
-            driver::probe_engine(&root)
+            let quick = driver::probe_engine_quick(&root);
+            (quick, true)
         };
+        let engine = Arc::new(Mutex::new(quick));
+        if spawn_probe && engine.lock().is_ok_and(|engine| engine.found) {
+            // Running `cua-driver --version` costs tens of milliseconds; the
+            // full probe runs off the UI thread and updates the cached engine.
+            let probe_root = root.clone();
+            let slot = engine.clone();
+            let _ = thread::Builder::new()
+                .name("nc-computer-probe".into())
+                .spawn(move || {
+                    let probed = driver::probe_engine(&probe_root);
+                    if let Ok(mut engine) = slot.lock() {
+                        *engine = probed;
+                    }
+                });
+        }
         let config = ComputerConfig::default();
         let runtime_info = RuntimeInfo {
             state: if config.enabled {
@@ -266,7 +282,7 @@ impl ComputerService {
             root,
             driver_override,
             config: Mutex::new(config),
-            engine: Mutex::new(engine),
+            engine,
             doctor: Mutex::new(None),
             daemon: Mutex::new(None),
             runtime: Mutex::new(None),

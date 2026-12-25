@@ -1204,7 +1204,8 @@ impl TranscriptView {
         };
         self.turns.entry(turn).or_default().provider_turn_id = Some(id);
     }
-    pub(crate) fn response_rows(&self, turn: usize) -> (Vec<Row>, Vec<Row>) {
+    /// Source rows of the turn that starts at or before `turn`, and its end.
+    fn response_range(&self, turn: usize) -> std::ops::Range<usize> {
         let end = (turn..self.source.len())
             .find(|&i| {
                 self.source[i].is_prompt() && !(self.mono && self.mono_next_run_continues(turn, i))
@@ -1217,10 +1218,21 @@ impl TranscriptView {
         while start > 0 && !self.source[start].first {
             start -= 1;
         }
+        start..end
+    }
+    pub(crate) fn response_rows(&self, turn: usize) -> (Vec<Row>, Vec<Row>) {
+        let range = self.response_range(turn);
         (
-            self.source[start..end].to_vec(),
-            self.source[..end].to_vec(),
+            self.source[range.clone()].to_vec(),
+            self.source[..range.end].to_vec(),
         )
+    }
+    /// The turn's response prose without cloning its rows. Actions rows render
+    /// and measure on every scroll frame, so copying the whole transcript here
+    /// made a long thread quadratic.
+    fn response_prose(&self, turn: usize) -> String {
+        let range = self.response_range(turn);
+        native_code_core::response::prose(&self.source[range])
     }
     pub(crate) fn todo_result(
         &mut self,
@@ -2808,8 +2820,7 @@ impl TranscriptView {
                 )
                 .into_any_element();
         }
-        let (rows, _) = self.response_rows(turn);
-        let output = native_code_core::response::prose(&rows);
+        let output = self.response_prose(turn);
         if self.mono {
             return self.mono_actions(turn, output, before_user, cx);
         }
@@ -7107,6 +7118,7 @@ impl TranscriptView {
 impl gpui::EventEmitter<ResponseRequest> for TranscriptView {}
 impl Render for TranscriptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::frame_stats::count("render:transcript");
         self.perf_scroll(window, cx);
         let top = self.list.logical_scroll_top();
         // Rows that don't fill the viewport can't scroll, so their top being

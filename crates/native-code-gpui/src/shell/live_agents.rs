@@ -10,6 +10,7 @@ const EMERALD: u32 = 0x34d399;
 
 /// One working or just-finished thread. The top dock lists the same rows the
 /// sidebar's card does, so both read this one shape.
+#[derive(Clone)]
 pub(crate) struct LiveAgent {
     pub(crate) id: i64,
     pub(super) cwd: String,

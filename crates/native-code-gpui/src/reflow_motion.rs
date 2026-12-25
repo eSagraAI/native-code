@@ -130,8 +130,9 @@ impl Element for Glide {
             .motion
             .offset(self.key, bounds, Instant::now(), cx.reduce_motion());
         if reflow != 0. {
-            // Notifies the transcript, so its cached view keeps painting.
-            window.request_animation_frame();
+            // Repaints the transcript on the shared clock, so a streaming
+            // delta and the row glide land in one frame instead of two.
+            crate::pulse::request(crate::pulse::Rate::Smooth, window, cx);
         }
         // Whole device pixels keep glyphs from shimmering while they move.
         let scale = window.scale_factor();

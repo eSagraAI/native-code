@@ -16,6 +16,131 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-25**.
 
+## Rendimiento medido de UI, arranque y transcript grande (2026-12-25)
+
+Rama `nc/native-1686641358590982-1798211856375` sobre `dev` (`c1ea429`),
+worktree `NativeCode-worktrees/nc-native-1686641358590982-1798211856375`,
+Windows 11 x64, Rust 1.100.1, Node 24.22.3, perfil `native-dev`. La caché de
+compilación (`CARGO_TARGET_DIR`) se compartió desde el árbol principal; los
+binarios y datos de prueba fueron temporales y no se tocó el perfil real.
+
+**Nota de carga del host:** durante la sesión había otro proceso
+`native-code.exe` ajeno al worktree consumiendo CPU. Para los números A/B se
+compiló el binario base de `c1ea429` con el mismo toolchain y se ejecutaron
+base y final **intercalados** con el mismo replay; los valores absolutos son de
+`native-dev`, no de `release`.
+
+**Cambios verificados.**
+- **Medición**: `frame_log.rs` lee el hilo principal con `GetThreadTimes` en
+  Windows (antes `main=?`), `main.rs` marca el inicio del proceso y registra
+  `First frame started/presented … ms after process start`, y `frame_log` añade
+  contadores de renders raíz (`render:shell/conversation/transcript/topdock`).
+  `scripts/perf/frame-run.ps1` + `fake-claude-stream.rs` automatizan
+  `stream`/`scroll`/`fixture`/`idle`/`startup` en Windows con RSS, CPU total y
+  `WINDOW_CPU` de la ventana medida; `scripts/perf/README.md` los documenta.
+- **Transcript grande/scroll**: `response_actions` calcula la prosa con
+  `response_prose` sobre `&source[rango]` (sin clonar `source[..end]` por cada
+  fila `Actions`), y `retention`/`same_row` retienen `Plain`, `Actions` y
+  `WorkLine` clásico con firma de estado (prompt expandido/clampeado;
+  `before_user`/`live_card` en Mono; búsqueda activa desactiva `Plain`).
+- **Streaming**: `pulse::ride` avanza bucles/callbacks dentro del frame de
+  contenido y pospone el timer (`CONTENT_GRACE`); `reflow_motion::Glide` usa
+  `pulse::request` en vez de `request_animation_frame`; `conversation` llama a
+  `ride` antes de `notify`. `TopDockView` cachea hilos/Bots/needs-you en campos
+  planos refrescados fuera de `render` (observador de `Shell`, tick del dock y
+  apertura) para no depender de cada `Conversation`/`TranscriptView`.
+- **Arranque**: `connectors::direct::find_in_paths` hace una pasada de
+  `read_dir` sobre PATH para `gh`/`uvx`/`gcloud` en vez de ~583 `is_file` con
+  las 11 extensiones de `PATHEXT`; `ComputerService::start` usa
+  `probe_engine_quick` y completa `driver_version` en el hilo
+  `nc-computer-probe`. `shell.rs` registra tiempos `Startup: … ready in … ms`
+  y `Shell constructed in … ms` en nivel debug.
+
+**Arranque (logs de desarrollo, mismo perfil temporal).**
+
+| Medida | Base frío | Final frío | Base caliente | Final caliente |
+| --- | ---: | ---: | ---: | ---: |
+| `connectors ready` | 79 ms | 9 ms | 60 ms | 9 ms |
+| `computer ready` | 49 ms | 0 ms | 48 ms | 0 ms |
+| `Shell constructed` | 181 ms | 53 ms | 141 ms | 38 ms |
+| Primer frame iniciado | 985 ms | 755 ms | 857 ms | 715 ms |
+| Primer frame presentado | 1042 ms | 797 ms | 902 ms | 757 ms |
+
+El tramo de inicialización de GPUI anterior a `Shell::new` (~440–470 ms) y el
+layout/pintado del primer frame (~250–330 ms) no cambiaron. `computer ready`
+mide el descubrimiento rápido; la versión de `cua-driver` se sondea después en
+segundo plano. Los hitos finales son de la ejecución `startup` tras el último
+cambio (frío 17:54:22, caliente reutilizando `-DataDir` a las 17:54:26).
+
+**A/B de scroll del fixture de 10 000 filas** (`-Mode fixture -Warmup 6
+-Seconds 6`, `NATIVE_CODE_PERF_SCROLL=1500`, una ejecución por binario):
+
+| Métrica | Base `c1ea429` | Final |
+| --- | ---: | ---: |
+| fps / layout | 146 / 145 | 146 / 146 |
+| `draw` medio | 6,41 ms | 1,92 ms |
+| `busy` (draw/s) | 93,2 % | 28,0 % |
+| `WINDOW_CPU` (6 s) | 5,94 s (99,0 % de un núcleo) | 2,03 s (33,9 %) |
+| CPU del proceso (acumulada) | 13,44 s | 6,45 s |
+| RSS | 133,2 MB | 130,1 MB |
+
+Los contadores `measure:actions`, `measure:plain` y `measure:workline` dejan de
+aparecer en el log de scroll: las filas visibles reutilizan su altura.
+
+**A/B de streaming** (`-Mode stream -Warmup 2 -Seconds 8`, replay a 25 Hz,
+dos rondas intercaladas; promedio de ambas):
+
+| Métrica | Base `c1ea429` | Final |
+| --- | ---: | ---: |
+| fps | 61,3 | 48,4 (−21 %) |
+| frames `layout` / `paint` | 30,9 / 30,4 | 34,9 / 13,6 (−55 % paint) |
+| `draw` medio | 2,07 ms | 2,76 ms |
+| `busy` | 12,7 % | 13,9 % |
+| `WINDOW_CPU` (8 s) | 1,51 s (18,9 %) | 1,50 s (18,8 %) |
+| vistas renderizadas/s | 370 | 403 |
+
+Los frames totales bajan al desaparecer los frames de animación que el timer
+de `pulse` pintaba aparte y los redibujados del dock por cada token (en
+segundos sin animaciones de follow, `render:shell` queda en ~26/s para 25
+updates). La CPU de ventana queda igual dentro del ruido: el coste dominante es
+el layout/pintado del contenido del transcript; el A/B no reclama una bajada de
+CPU en streaming. El `draw` medio sube porque el promedio ya no diluye frames
+baratos del dock. Los frames con `measure:actions/plain/workline` también
+desaparecen del log de streaming.
+
+**Probes acotados finales** (`--nocapture`): `transcript::patch` 0,94 ms/update
+(1,16 ms en la medición base de la sesión; sobre 3 000 filas + 4 visuales),
+`markdown::rows+word_count(13 148 B)` 72,7 µs, `markdown_stream(paragraphs)`
+17,7 µs/delta, `markdown_stream(large-fenced)` 48,6 µs/delta,
+`shared::load(120 bloques)` 0,49 ms, `shared::write_rows_streaming` 0,89 ms y
+`shared::sessions(400)` 1454 µs, `session_sidebar_metadata(400)` 1418 µs,
+`capabilities::batch_refresh(50)` 48,9 µs (`settings_context_loop`: 408,3 µs).
+Los probes de Markdown/store se mantienen en su variación normal.
+
+**Comprobaciones ejecutadas tras el último cambio de código:**
+
+| Comprobación | Comando | Resultado |
+| --- | --- | --- |
+| Formato | `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK**. |
+| Compilación | `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** (25 s incremental; solo aviso externo de `imap-proto`). |
+| Clippy estricto | `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** (26 s incremental, sin avisos). |
+| Core dirigido | `connectors::direct::tests` **5/5**; `computer::service::tests` **4/4**; `store::perf_probes` **4/4**. | **OK**. |
+| GPUI dirigido | `pulse::tests` **5/5**; `transcript::measurements::tests` **11/11**; `shell::top_dock::tests` **8/8**; `transcript::` **187 passed, 0 failed**; `response_prose_matches_cloned_rows_without_copying_them` **1/1**. | **OK**. |
+| Benchmarks | `scripts/perf/frame-run.ps1` en `startup`, `fixture`, `stream`, `idle`; `store::perf_probes`; `transcript::perf_probes`. | **OK** — tablas arriba. |
+| Higiene del repo | `node scripts/check-repo.mjs` | **OK** (6 comprobaciones, 85 archivos obligatorios, 565 enlaces, 822 archivos). |
+
+Tests nuevos: `prompt_and_action_rows_keep_their_heights_across_layout_epochs`,
+`response_prose_matches_cloned_rows_without_copying_them`,
+`content_frames_advance_loops_once_and_postpone_the_timer` y
+`path_lookup_reads_each_directory_once_and_keeps_order`.
+
+**No ejecutado / límites:** build `release` y suite GPUI/core completa (solo
+módulos afectados y probes); macOS/Linux; inspección visual manual; el tick del
+dock refresca su snapshot como mucho una vez por segundo mientras no cambie
+`Shell` (el texto de actividad de una tool puede llegar con hasta ~1 s de
+retraso frente al frame de streaming; las notificaciones de `Shell` lo
+refrescan de inmediato). La rama no se fusiona.
+
 ## Presupuestos de gasto con aviso y pausa automática (2026-12-25)
 
 Rama `nc/native-4520218560548629-1798197590247` sobre `dev` (`050ff28`,

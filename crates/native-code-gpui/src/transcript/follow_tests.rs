@@ -3869,3 +3869,32 @@ fn the_live_step_card_follows_the_running_tool_and_opens_from_the_keyboard(
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn response_prose_matches_cloned_rows_without_copying_them(cx: &mut TestAppContext) {
+    let window = chat_mode(cx, false);
+    window
+        .update(cx, |view, _, cx| {
+            view.patch(
+                0,
+                vec![
+                    row("user", "Question"),
+                    row("assistant", "First part. "),
+                    Row {
+                        role: "assistant".into(),
+                        text: "Second part.".into(),
+                        first: false,
+                        sent_at: None,
+                    },
+                    row("user", "Follow up"),
+                    row("assistant", "Final answer."),
+                ],
+                cx,
+            );
+            let (rows, _) = view.response_rows(1);
+            let cloned = native_code_core::response::prose(&rows);
+            assert_eq!(cloned, "First part. Second part.");
+            assert_eq!(view.response_prose(1), cloned);
+        })
+        .unwrap();
+}

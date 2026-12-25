@@ -226,6 +226,7 @@ fn plist_data_mode(plist: &str) -> Option<bool> {
     }
 }
 fn main() {
+    frame_log::mark_process_start();
     if let Some(code) = native_code_core::remote::ssh_askpass::maybe_run() {
         std::process::exit(code);
     }
@@ -613,7 +614,20 @@ fn main() {
                 |window, cx| {
                     // Install the menu one frame later, after the first frame presents.
                     window.on_next_frame(|window, _| {
-                        window.on_next_frame(|_, cx| app_menu::ready(cx));
+                        let first_frame_ms = frame_log::since_start_ms().unwrap_or(0);
+                        log::info!(
+                            target: "native_code_gpui::app_log",
+                            "First frame started {} ms after process start",
+                            first_frame_ms
+                        );
+                        window.on_next_frame(move |_, cx| {
+                            log::info!(
+                                target: "native_code_gpui::app_log",
+                                "First frame presented {} ms after process start",
+                                frame_log::since_start_ms().unwrap_or(first_frame_ms)
+                            );
+                            app_menu::ready(cx);
+                        });
                     });
                     // Off the launch path: it lists every conversation folder.
                     let cleanup = db.clone();

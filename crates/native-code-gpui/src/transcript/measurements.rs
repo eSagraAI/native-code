@@ -36,6 +36,9 @@ struct RetainedHeight {
     /// The layout epoch it was measured in, for rows whose height also
     /// depends on transcript state; text rows depend on their content alone.
     epoch: Option<u64>,
+    /// State outside the row that changes its height, such as an expanded
+    /// prompt or the gap above a Bot's actions.
+    signature: u8,
 }
 
 impl Measurements {
@@ -220,15 +223,19 @@ impl TranscriptView {
             &self.messages,
             &self.motions,
             &self.windowed_phases,
+            self.mono,
+            self.search_match.is_some(),
         );
         let stable = retention.is_some();
         let epoch = self.measurements.layout_epoch;
         let after_receipt = after_receipt(&self.rows, &self.messages, ix);
+        let signature = self.row_height_signature(ix);
         if stable
             && let Some(retained) = self.measurements.retained.get_mut(&key)
             && same_row(&retained.row, &self.rows[ix])
             && retained.after_receipt == after_receipt
             && retained.epoch.is_none_or(|at| at == epoch)
+            && retained.signature == signature
         {
             retained.frame = self.measurements.frame;
             let height = retained.height;
@@ -282,10 +289,52 @@ impl TranscriptView {
                     after_receipt,
                     frame: self.measurements.frame,
                     epoch: (retention == Some(Retention::Epoch)).then_some(epoch),
+                    signature,
                 },
             );
         }
         height
+    }
+
+    /// State outside a row that changes its rendered height. Only consulted
+    /// for rows `retention` keeps across frames.
+    fn row_height_signature(&self, ix: usize) -> u8 {
+        let row = &self.rows[ix];
+        match &row.body {
+            Body::Plain(_) => {
+                let start = self
+                    .messages
+                    .get(row.message)
+                    .map_or(0, |message| message.start);
+                u8::from(self.expanded_prompts.contains(&start))
+                    | (u8::from(self.clamped_prompts.contains(&start)) << 1)
+            }
+            Body::Actions { turn, complete } if self.mono => {
+                u8::from(self.actions_before_user(ix))
+                    | (u8::from(!complete && self.live_card == Some(*turn)) << 1)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whether a Bot's action row sits between a reply and a stacked prompt
+    /// and therefore uses its compact bottom margin.
+    fn actions_before_user(&self, ix: usize) -> bool {
+        self.mono
+            && ix > 0
+            && matches!(self.rows[ix - 1].body, Body::Markdown(_))
+            && self
+                .messages
+                .get(self.rows[ix - 1].message)
+                .is_some_and(|message| message.role == "assistant")
+            && self.rows.get(ix + 1).is_some_and(|next| {
+                matches!(next.body, Body::Pending(_))
+                    || (matches!(next.body, Body::Plain(_))
+                        && self
+                            .messages
+                            .get(next.message)
+                            .is_some_and(|message| message.role == "user"))
+            })
     }
 }
 
@@ -304,6 +353,8 @@ fn retention(
     messages: &[Message],
     motions: &HashMap<(usize, usize), Motion>,
     windowed: &HashSet<usize>,
+    mono: bool,
+    searching: bool,
 ) -> Option<Retention> {
     // Attachments and moving rows resize without a source patch. Drafts and
     // queued messages have no message.
@@ -326,6 +377,12 @@ fn retention(
         // Disclosures, panels and child views resize these without a source
         // patch, and every such change notifies the transcript.
         Body::Markdown(_) | Body::Tool { .. } | Body::Reasoning => Some(Retention::Epoch),
+        // These rows have a fixed height for their content: an expanded or
+        // clamped prompt and a Bot's action gap are part of the signature
+        // checked alongside the row. Search bolding can rewrap a prompt.
+        Body::Plain(_) if !searching => Some(Retention::Content),
+        Body::Actions { .. } => Some(Retention::Content),
+        Body::WorkLine { .. } if !mono => Some(Retention::Content),
         Body::Phase { group, .. } if !windowed.contains(group) => Some(Retention::Epoch),
         _ => None,
     }
@@ -362,6 +419,27 @@ fn same_row(a: &UiRow, b: &UiRow) -> bool {
                     && tail == other_tail
                     && live == other_live
             }
+            (Body::Plain(a), Body::Plain(b)) => a == b,
+            (
+                Body::Actions {
+                    turn: a_turn,
+                    complete: a_complete,
+                },
+                Body::Actions {
+                    turn: b_turn,
+                    complete: b_complete,
+                },
+            ) => a_turn == b_turn && a_complete == b_complete,
+            (
+                Body::WorkLine {
+                    turn: a_turn,
+                    expandable: a_expandable,
+                },
+                Body::WorkLine {
+                    turn: b_turn,
+                    expandable: b_expandable,
+                },
+            ) => a_turn == b_turn && a_expandable == b_expandable,
             (Body::Reasoning, Body::Reasoning) => true,
             (
                 Body::Phase {
@@ -1012,6 +1090,61 @@ mod tests {
             assert!(
                 view.reveals.is_empty(),
                 "unanimated history must not retain reveal text or word timings"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn prompt_and_action_rows_keep_their_heights_across_layout_epochs(cx: &mut TestAppContext) {
+        let window = chat(cx);
+        probe(window, cx, |view, window, cx| {
+            view.motions.clear();
+            view.measurements.clear();
+            view.begin_measurements(window, cx);
+            let prompt_ix = view
+                .rows
+                .iter()
+                .position(|row| matches!(row.body, Body::Plain(_)))
+                .unwrap();
+            let actions_ix = view
+                .rows
+                .iter()
+                .position(|row| matches!(row.body, Body::Actions { .. }))
+                .unwrap();
+            let before = view.measurements.fresh;
+            let prompt = view.measure_row_height(prompt_ix, window, cx);
+            let actions = view.measure_row_height(actions_ix, window, cx);
+            assert_eq!(view.measurements.fresh, before + 2);
+            for _ in 0..2 {
+                view.begin_measurements(window, cx);
+                // A scroll or animation frame bumps the epoch; content rows
+                // with a height signature of their own stay retained.
+                view.measurements.layout_epoch = view.measurements.layout_epoch.wrapping_add(1);
+                assert_eq!(view.measure_row_height(prompt_ix, window, cx), prompt);
+                assert_eq!(view.measure_row_height(actions_ix, window, cx), actions);
+            }
+            assert_eq!(
+                view.measurements.fresh,
+                before + 2,
+                "unchanged prompts and action strips must not be laid out again"
+            );
+            // Expanding a prompt changes its height signature.
+            let start = view.messages[view.rows[prompt_ix].message].start;
+            view.toggle_prompt(start, cx);
+            view.motions.clear();
+            view.measurements.layout_epoch = view.measurements.layout_epoch.wrapping_add(1);
+            view.begin_measurements(window, cx);
+            let fresh = view.measurements.fresh;
+            let prompt_ix = view
+                .rows
+                .iter()
+                .position(|row| matches!(row.body, Body::Plain(_)))
+                .unwrap();
+            let _ = view.measure_row_height(prompt_ix, window, cx);
+            assert_eq!(
+                view.measurements.fresh,
+                fresh + 1,
+                "expanding a prompt invalidates its retained height"
             );
         });
     }
