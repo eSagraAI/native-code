@@ -65,6 +65,8 @@ pub(super) fn mono_view(mono: &Mono, roster: &mono::Roster) -> Value {
         "threads": mono.live_threads().count(),
         "launches": mono.launches.len(),
         "capabilities": mono.capabilities,
+        // Read-only: where a Bot works and what it may do here is the user's call.
+        "workplace": mono.workplace,
     })
 }
 pub(super) fn category_view(roster: &mono::Roster, category: &mono::BotCategory) -> Value {

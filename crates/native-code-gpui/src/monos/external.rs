@@ -325,7 +325,7 @@ impl Monos {
                         return;
                     }
                 };
-                self.enqueue(&id, body, Vec::new(), false, cx);
+                self.enqueue_from(&id, body, Vec::new(), false, true, cx);
                 self.ensure_chat(&id, cx);
                 self.finish_call(call, Ok(json!({"id": id, "queued": true})), cx);
                 return;

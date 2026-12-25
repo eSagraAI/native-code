@@ -587,6 +587,7 @@ mod tests {
             text: id.into(),
             sent_at: None,
             internal,
+            unattended: false,
             error: None,
             attachments: Vec::new(),
             delegation: None,

@@ -37,6 +37,7 @@ mod tests;
 mod thread_ui;
 mod threads;
 mod work;
+mod workplace;
 use crate::{
     conversation::{BranchCreated, Conversation, MonoSubmitted, SessionChanged},
     input::{self, Input},
@@ -228,6 +229,9 @@ pub(crate) struct Monos {
     room_rows: Option<(String, Vec<native_code_core::transcript::Row>)>,
     room_composer: Entity<Input>,
     room_scroll: gpui::ScrollHandle,
+    settings_scroll: gpui::ScrollHandle,
+    /// The next General settings page scrolls to where the Bot works.
+    settings_to_workplace: bool,
     room_editor: Option<rooms::RoomEditor>,
     room_delete: Option<String>,
     room_error: Option<String>,
@@ -625,6 +629,8 @@ impl Monos {
             room_rows: None,
             room_composer: room_composer.clone(),
             room_scroll: gpui::ScrollHandle::new(),
+            settings_scroll: gpui::ScrollHandle::new(),
+            settings_to_workplace: false,
             room_editor: None,
             room_delete: None,
             room_error: None,
@@ -636,6 +642,9 @@ impl Monos {
                 this.submit_room_message(cx)
             }),
         );
+        let desktops = crate::desktop_view::get(cx);
+        this.observations
+            .push(cx.observe(&desktops, |_, _, cx| cx.notify()));
         if let Some(rx) = rx {
             this._bridge_task = Some(cx.spawn(async move |this, cx| {
                 while let Ok(call) = rx.recv().await {
@@ -1002,6 +1011,7 @@ impl Monos {
             text: message,
             sent_at: Some(native_code_core::time::now_ms()),
             internal: true,
+            unattended: false,
             error: None,
             attachments: Vec::new(),
             delegation: None,
@@ -1512,6 +1522,18 @@ impl Monos {
         internal: bool,
         cx: &mut Context<Self>,
     ) {
+        self.enqueue_from(id, text, attachments, internal, false, cx);
+    }
+    /// `unattended`: another app wrote it, not the person using this one.
+    fn enqueue_from(
+        &mut self,
+        id: &str,
+        text: String,
+        attachments: Vec<String>,
+        internal: bool,
+        unattended: bool,
+        cx: &mut Context<Self>,
+    ) {
         let bot = split_key(id).0;
         if let Some(block) = self.budget_block_for(Some(bot)) {
             self.error = Some(block.message);
@@ -1523,6 +1545,7 @@ impl Monos {
             text,
             sent_at: Some(native_code_core::time::now_ms()),
             internal,
+            unattended,
             error: None,
             attachments,
             delegation: None,
@@ -2433,7 +2456,8 @@ impl Monos {
                                                 .child(role.clone()),
                                         ),
                                 )
-                            }),
+                            })
+                            .children(self.workplace_mark(mono, cx)),
                     ),
             )
             .child(
@@ -2964,6 +2988,7 @@ impl Monos {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(mono.label()),
                 )
+                .children(self.workplace_mark(mono, cx))
             })
             .when(unread > 0 && !compact, |d| {
                 d.child(
@@ -3222,7 +3247,8 @@ impl Monos {
                                                 .child(role.clone()),
                                         ),
                                 )
-                            }),
+                            })
+                            .children(self.workplace_mark(mono, cx)),
                     )
                     .child(
                         div()

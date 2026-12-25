@@ -7,8 +7,32 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Dónde trabaja cada Bot** ([`docs/BOT_DESKTOPS.md`](docs/BOT_DESKTOPS.md)):
+  cada Bot elige entre Automatic, escritorio Linux privado o compartido en
+  Docker, este PC, sandbox en la nube, solo navegador o nada. El valor global
+  está en Settings → Bot desktops.
+  - Las herramientas `computer_*` van solas al escritorio que toca, con
+    `desktop_status`, `desktop_exec` y `desktop_release` como apoyo.
+  - Imagen propia fijada por digest y SHA-256, contenedores con límites de CPU y
+    memoria, parada por inactividad, healthcheck y recreación al cambiar de
+    imagen. Nada se descarga sin pulsar Download.
+  - En el escritorio compartido maneja la pantalla un Bot cada vez, con cola
+    justa y cierre de sus apps al cambiar.
+  - Tarjeta en los ajustes del Bot con estado e imagen en vivo, icono en la
+    cabecera del chat y en la lista de Bots, PiP y página de Settings.
+  - CLI `native-code bot-desktop` y registro de acciones sin textos ni comandos.
+- **Escritorio gráfico de Instabox**: herramienta `sandbox_desktop` para
+  instalarlo, arrancarlo y compartir un enlace temporal, de solo lectura por
+  defecto. Probada contra un servidor simulado, no contra el servicio real.
+
 ### Cambiado
 
+- **Los Bots ya no usan este PC solo porque Computer Use esté activado.** Cada
+  Bot necesita su permiso, y otro aparte para los turnos sin nadie delante
+  (heartbeats, automatizaciones, webhooks, Inbox, delegaciones). Los hilos
+  normales no cambian.
 - **Ventana flotante (PiP) premium para navegador y Computer Use
   (2026-12-25)**
   (`crates/native-code-gpui/src/{floating_pip,browser_pip,computer_pip}.rs`,
@@ -48,6 +72,7 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- El PiP de Computer Use mostraba el rojo y el azul intercambiados.
 - **omp**: ya puedes cambiar de preset varias veces con `/modelpreset switch`
   en un hilo nuevo sin enviar antes un mensaje al modelo ni perder la sesión.
 

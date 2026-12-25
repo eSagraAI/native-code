@@ -76,6 +76,9 @@ pub struct ComputerStatus {
     pub latest_activity: Option<String>,
 }
 
+/// Program, arguments and environment of a driver process.
+type Launch = (PathBuf, Vec<String>, Vec<(String, String)>);
+
 #[derive(Clone, Debug, Default)]
 pub struct ToolOutput {
     pub text: String,
@@ -125,6 +128,7 @@ enum StreamTarget {
     },
     Desktop {
         title: String,
+        app: String,
     },
 }
 
@@ -132,14 +136,13 @@ impl StreamTarget {
     fn title(&self) -> &str {
         match self {
             Self::Window { title, .. } => title,
-            Self::Desktop { title } => title,
+            Self::Desktop { title, .. } => title,
         }
     }
 
     fn app(&self) -> &str {
         match self {
-            Self::Window { app, .. } => app,
-            Self::Desktop { .. } => "Windows desktop",
+            Self::Window { app, .. } | Self::Desktop { app, .. } => app,
         }
     }
 }
@@ -210,9 +213,26 @@ struct DriverRuntime {
     client: Arc<McpClient>,
 }
 
+/// A Cua Driver that runs somewhere else, reached through a program that speaks
+/// its MCP protocol on stdio (`docker exec -i ...` for Bot desktops). There is no
+/// local engine to probe, and its preview is always the whole desktop: the user
+/// cannot see that screen otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDriver {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// Shown as the preview title, for example "Ada's desktop".
+    pub title: String,
+}
+
+pub type PreviewChannel = (async_channel::Sender<()>, async_channel::Receiver<()>);
+
+const REMOTE_APP: &str = "Linux desktop";
+
 pub struct ComputerService {
     root: PathBuf,
     driver_override: Option<PathBuf>,
+    remote: Option<RemoteDriver>,
     config: Mutex<ComputerConfig>,
     engine: Arc<Mutex<EngineInfo>>,
     doctor: Mutex<Option<DoctorReport>>,
@@ -243,9 +263,31 @@ impl ComputerService {
         root: PathBuf,
         driver_override: Option<PathBuf>,
     ) -> Result<Self, String> {
+        Self::build(root, driver_override, None, async_channel::bounded(1))
+    }
+
+    /// A service whose driver runs on another desktop. It stays disabled outside
+    /// turns, so the remote driver ends with the last session that used it.
+    /// `previews` is shared by every desktop, so one listener follows them all.
+    pub fn start_remote(
+        root: PathBuf,
+        remote: RemoteDriver,
+        previews: PreviewChannel,
+    ) -> Result<Self, String> {
+        Self::build(root, None, Some(remote), previews)
+    }
+
+    fn build(
+        root: PathBuf,
+        driver_override: Option<PathBuf>,
+        remote: Option<RemoteDriver>,
+        (preview_tx, preview_rx): PreviewChannel,
+    ) -> Result<Self, String> {
         std::fs::create_dir_all(root.join("screenshots"))
             .map_err(|e| format!("Cannot create Computer Use data directory: {e}"))?;
-        let (quick, spawn_probe) = if let Some(driver) = &driver_override {
+        let (quick, spawn_probe) = if remote.is_some() {
+            (EngineInfo::default(), false)
+        } else if let Some(driver) = &driver_override {
             (probe_engine_override(&root, driver), false)
         } else {
             let quick = driver::probe_engine_quick(&root);
@@ -277,10 +319,10 @@ impl ComputerService {
             background_only: config.background_only,
             ..Default::default()
         };
-        let (preview_tx, preview_rx) = async_channel::bounded(1);
         Ok(Self {
             root,
             driver_override,
+            remote,
             config: Mutex::new(config),
             engine,
             doctor: Mutex::new(None),
@@ -428,6 +470,9 @@ impl ComputerService {
     /// Re-probes the engine version, doctor and machine daemon. Blocking; call
     /// from a background executor.
     pub fn refresh_status(&self) -> ComputerStatus {
+        if self.remote.is_some() {
+            return self.status();
+        }
         let engine = if let Some(driver) = &self.driver_override {
             probe_engine_override(&self.root, driver)
         } else {
@@ -478,46 +523,24 @@ impl ComputerService {
                 return Ok(self.runtime_info());
             }
         }
-        if !driver::platform_supported() {
-            let error = "Computer Use requires Windows 10/11 x64 in this release.".to_owned();
-            self.record_runtime_error(error.clone());
-            return Err(error);
-        }
-        let engine = self.refresh_engine_only();
-        if !engine.found {
-            let error = format!(
-                "Cua Driver {PINNED_VERSION} is not installed. Open Settings → Computer Use and install it, or run: {INSTALL_COMMAND}"
-            );
-            self.record_runtime_error(error.clone());
-            return Err(error);
-        }
-        if !engine.supported {
-            let error = format!(
-                "Cua Driver {} is older than the required minimum {MIN_VERSION}. Update it from Settings → Computer Use (pinned {PINNED_VERSION}).",
-                engine.version.as_deref().unwrap_or("?")
-            );
-            self.record_runtime_error(error.clone());
-            return Err(error);
-        }
-        let path = PathBuf::from(engine.path.clone().unwrap_or_default());
         let config = self.config();
-        let manifest = if config.permission_mode == "bounded" {
-            Some(driver::write_bounded_manifest(&self.root)?)
-        } else {
-            None
+        let launch = match &self.remote {
+            Some(remote) => Ok((remote.program.clone(), remote.args.clone(), Vec::new())),
+            None => self.host_launch(&config),
         };
-        let environment = driver::driver_environment(&config.permission_mode, manifest.as_deref());
-        let args = vec!["mcp".to_owned(), "--direct".to_owned()];
+        let (program, args, environment) = match launch {
+            Ok(launch) => launch,
+            Err(error) => {
+                self.record_runtime_error(error.clone());
+                return Err(error);
+            }
+        };
         self.update_runtime_info(|info| {
             info.state = "starting".into();
             info.permission_mode = config.permission_mode.clone();
             info.background_only = config.background_only;
             info.last_error = None;
         });
-        let program = match &self.driver_override {
-            Some(driver) if driver.is_file() => driver.clone(),
-            _ => path,
-        };
         let client = match McpClient::spawn(&program, &args, &environment) {
             Ok(client) => match client.initialize() {
                 Ok(_) => Arc::new(client),
@@ -556,6 +579,77 @@ impl ComputerService {
         self.spawn_stream_thread(runtime, generation);
         self.shared.notify();
         Ok(self.runtime_info())
+    }
+
+    /// How to start the driver on this computer.
+    fn host_launch(&self, config: &ComputerConfig) -> Result<Launch, String> {
+        if !driver::platform_supported() {
+            return Err("Computer Use requires Windows 10/11 x64 in this release.".into());
+        }
+        let engine = self.refresh_engine_only();
+        if !engine.found {
+            return Err(format!(
+                "Cua Driver {PINNED_VERSION} is not installed. Open Settings → Computer Use and install it, or run: {INSTALL_COMMAND}"
+            ));
+        }
+        if !engine.supported {
+            return Err(format!(
+                "Cua Driver {} is older than the required minimum {MIN_VERSION}. Update it from Settings → Computer Use (pinned {PINNED_VERSION}).",
+                engine.version.as_deref().unwrap_or("?")
+            ));
+        }
+        let manifest = if config.permission_mode == "bounded" {
+            Some(driver::write_bounded_manifest(&self.root)?)
+        } else {
+            None
+        };
+        let environment = driver::driver_environment(&config.permission_mode, manifest.as_deref());
+        let program = match &self.driver_override {
+            Some(driver) if driver.is_file() => driver.clone(),
+            _ => PathBuf::from(engine.path.unwrap_or_default()),
+        };
+        Ok((
+            program,
+            vec!["mcp".to_owned(), "--direct".to_owned()],
+            environment,
+        ))
+    }
+
+    /// The whole-desktop preview target of this service.
+    fn desktop_target(&self) -> StreamTarget {
+        match &self.remote {
+            Some(remote) => StreamTarget::Desktop {
+                title: remote.title.clone(),
+                app: REMOTE_APP.into(),
+            },
+            None => StreamTarget::Desktop {
+                title: "Primary display".into(),
+                app: "Windows desktop".into(),
+            },
+        }
+    }
+
+    /// Whether the driver runs on another desktop.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// One picture of the whole desktop, outside any turn: no session starts, so
+    /// the PiP does not open. Blocking.
+    pub fn capture_desktop(&self, dimension: u32) -> Result<PreviewFrame, String> {
+        let runtime = self.ensure_runtime()?;
+        let (width, height, rgba, title, app) =
+            capture_preview(&runtime, &self.desktop_target(), "nc-viewer", dimension)?;
+        Ok(PreviewFrame {
+            sequence: self.screenshot_seq.fetch_add(1, Ordering::Relaxed) + 1,
+            width,
+            height,
+            rgba,
+            title,
+            app,
+            action: String::new(),
+            updated_at_ms: now_ms(),
+        })
     }
 
     fn refresh_engine_only(&self) -> EngineInfo {
@@ -648,9 +742,7 @@ impl ComputerService {
             shared.activity_seq = shared.activity_seq.wrapping_add(1);
             shared.last_activity_ms = now_ms();
             shared.action = "Preview test".into();
-            shared.target = Some(StreamTarget::Desktop {
-                title: "Primary display".into(),
-            });
+            shared.target = Some(self.desktop_target());
             shared.preview.meta = PreviewSnapshot {
                 sequence: shared.preview.meta.sequence,
                 title: "Primary display".into(),
@@ -768,6 +860,13 @@ impl ComputerService {
         snapshot
     }
 
+    /// When an agent last used this desktop, and whether a turn still holds it.
+    /// Tells which of several desktops the floating preview should show.
+    pub fn activity(&self) -> (u64, bool) {
+        let shared = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        (shared.last_activity_ms, !shared.sessions.is_empty())
+    }
+
     pub fn latest_preview_frame(&self) -> Option<Arc<PreviewFrame>> {
         self.shared
             .state
@@ -780,9 +879,10 @@ impl ComputerService {
         let shared = self.shared.clone();
         let preview_tx = self.preview_tx.clone();
         let label = "nc-preview".to_owned();
+        let remote = self.remote.is_some();
         let _ = thread::Builder::new()
             .name("nc-cua-stream".into())
-            .spawn(move || stream_loop(runtime, shared, generation, label, preview_tx));
+            .spawn(move || stream_loop(runtime, shared, generation, label, preview_tx, remote));
     }
 
     fn ensure_runtime(&self) -> Result<Arc<DriverRuntime>, String> {
@@ -945,7 +1045,8 @@ impl ComputerService {
             height,
         };
         let attach = (image.base64.len() <= MAX_MCP_IMAGE_BASE64).then(|| image.clone());
-        let preview_pixels = if config.preview && self.preview_visible() {
+        // A remote desktop streams its whole screen; one window would flicker in.
+        let preview_pixels = if self.remote.is_none() && config.preview && self.preview_visible() {
             let (w, h, pixels) = decode_rgba(&bytes)?;
             Some((w, h, pixels))
         } else {
@@ -1026,16 +1127,11 @@ impl ComputerService {
         shared.last_activity_ms = now_ms();
         shared.activity_seq = shared.activity_seq.wrapping_add(1);
         shared.action = action_label(tool, args);
-        let desktop = tool == "computer_desktop"
+        let desktop = self.remote.is_some()
+            || tool == "computer_desktop"
             || args.get("scope").and_then(Value::as_str) == Some("desktop");
         if desktop {
-            let title = shared
-                .target
-                .as_ref()
-                .filter(|target| matches!(target, StreamTarget::Desktop { .. }))
-                .map(|target| target.title().to_owned())
-                .unwrap_or_else(|| "Primary display".into());
-            shared.target = Some(StreamTarget::Desktop { title });
+            shared.target = Some(self.desktop_target());
         } else if let Some(pid) = args.get("pid").and_then(Value::as_i64) {
             let window_id = args.get("windowId").and_then(Value::as_i64);
             if let Some(window_id) = window_id {
@@ -1095,7 +1191,7 @@ impl ComputerService {
         shared.last_activity_ms = now_ms();
         shared.action = action_label(tool, args);
         // Refine the target identity from structured window data.
-        if let Some(structured) = &result.structured {
+        if let Some(structured) = result.structured.as_ref().filter(|_| self.remote.is_none()) {
             if let Some(pid) = structured.get("pid").and_then(Value::as_i64) {
                 if let Some(window_id) = structured.get("window_id").and_then(Value::as_i64) {
                     let title = structured
@@ -1372,6 +1468,7 @@ fn stream_loop(
     generation: u64,
     fallback_label: String,
     preview_tx: async_channel::Sender<()>,
+    remote: bool,
 ) {
     loop {
         let (target, label, active, wait_hint) = {
@@ -1412,6 +1509,10 @@ fn stream_loop(
         };
         let _ = wait_hint;
         let (dimension, interval_ms) = match (&target, active) {
+            // Each frame crosses the container boundary on the same CPU budget
+            // the Bot's apps run on.
+            (StreamTarget::Desktop { .. }, true) if remote => (720, 400u64),
+            (StreamTarget::Desktop { .. }, false) if remote => (560, 1200),
             (StreamTarget::Window { .. }, true) => (640, 120u64),
             (StreamTarget::Window { .. }, false) => (480, 650),
             (StreamTarget::Desktop { .. }, true) => (720, 110),
@@ -1574,7 +1675,7 @@ fn capture_preview(
     let (width, height, pixels) = decode_rgba(&bytes)?;
     let (title, app) = preview_identity(&result, &json!({}));
     let (title, app) = if matches!(target, StreamTarget::Desktop { .. }) {
-        ("Primary display".to_owned(), "Windows desktop".to_owned())
+        (target.title().to_owned(), target.app().to_owned())
     } else if let Some(structured) = &result.structured {
         (
             structured

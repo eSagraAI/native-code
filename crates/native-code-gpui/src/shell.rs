@@ -888,7 +888,10 @@ pub(crate) struct Shell {
     pip_computer: Option<Entity<crate::computer_pip::ComputerPip>>,
     pip_computer_open: bool,
     /// Turn sequence of the Computer Use activity whose PiP the user closed.
-    pip_computer_suppressed_turn: Option<u64>,
+    /// Turns whose live preview the user closed, by desktop.
+    pip_computer_suppressed: HashMap<usize, u64>,
+    /// Follows the Bots' own desktops, like `preview_task` does this PC.
+    desktop_preview_task: Option<gpui::Task<()>>,
     pip_target: Option<PipTarget>,
     preview_task: Option<gpui::Task<()>>,
     pip_drag: Option<(gpui::Point<Pixels>, f32, f32)>,
@@ -945,6 +948,26 @@ pub(crate) struct Shell {
     latest_state: Arc<Mutex<String>>,
     pub(crate) render_passes: usize,
 }
+/// The desktop the live preview shows: the one it is on while a turn keeps
+/// working there, otherwise the one used last. Two Bots at work do not make the
+/// card jump between them on every click.
+fn preview_choice(
+    shown: Option<&Arc<native_code_core::computer::ComputerService>>,
+    fresh: Vec<Arc<native_code_core::computer::ComputerService>>,
+) -> Option<Arc<native_code_core::computer::ComputerService>> {
+    if let Some(shown) = shown {
+        let (last, active) = shown.activity();
+        let quiet = native_code_core::time::now_ms().saturating_sub(last);
+        if active && quiet < 8_000 && fresh.iter().any(|service| Arc::ptr_eq(service, shown)) {
+            return Some(shown.clone());
+        }
+    }
+    fresh.into_iter().max_by_key(|service| {
+        let (last, active) = service.activity();
+        (active, last)
+    })
+}
+
 impl Shell {
     #[cfg(test)]
     pub(crate) fn new(
@@ -1075,10 +1098,20 @@ impl Shell {
                 )
             });
         startup_step!("computer");
+        // Bot desktops: nothing runs until a Bot needs one. Asking Docker what is
+        // already there happens on a worker.
+        if !cx.is_test() {
+            match native_code_core::desktops::init_global(remote_dir.join("desktops")) {
+                Ok(service) => service.refresh_soon(),
+                Err(error) => log::warn!("Bot desktops are unavailable: {error}"),
+            }
+        }
+        startup_step!("bot desktops");
         cx.on_app_quit(|_, cx| {
             cx.background_executor().spawn(async {
                 native_code_core::browser::shutdown_global();
                 native_code_core::computer::shutdown_global();
+                native_code_core::desktops::shutdown_global();
             })
         })
         .detach();
@@ -1395,7 +1428,8 @@ impl Shell {
             pip_browser: None,
             pip_computer: None,
             pip_computer_open: false,
-            pip_computer_suppressed_turn: None,
+            pip_computer_suppressed: HashMap::new(),
+            desktop_preview_task: None,
             pip_target: None,
             preview_task: None,
             pip_drag: None,
@@ -1618,6 +1652,15 @@ impl Shell {
                         this.update_in(cx, |this, window, cx| this.sync_computer_pip(window, cx));
                 }
             }));
+            if let Some(desktops) = native_code_core::desktops::global() {
+                let previews = desktops.subscribe_previews();
+                this.desktop_preview_task = Some(cx.spawn(async move |this, cx| {
+                    while previews.recv().await.is_ok() {
+                        let _ = this
+                            .update_in(cx, |this, window, cx| this.sync_computer_pip(window, cx));
+                    }
+                }));
+            }
         }
         if this.workspace.active.is_none() {
             cx.spawn(async move |this, cx| {
@@ -2294,7 +2337,17 @@ impl Shell {
                         cx.notify();
                     }
                     ComputerPipEvent::OpenSettings => {
-                        this.open_settings(crate::settings::Section::ComputerUse, window, cx);
+                        let section = if this.pip_desktop_name(cx).is_some() {
+                            crate::settings::Section::Desktops
+                        } else {
+                            crate::settings::Section::ComputerUse
+                        };
+                        this.open_settings(section, window, cx);
+                    }
+                    ComputerPipEvent::OpenDesktop => {
+                        if let Some(name) = this.pip_desktop_name(cx) {
+                            crate::desktop_view::open(name, cx);
+                        }
                     }
                     ComputerPipEvent::Close => this.close_computer_pip(cx, true),
                 }
@@ -2466,9 +2519,14 @@ impl Shell {
         self.pip_drag = None;
         self.pip_resize = None;
         if suppress_turn {
-            let snapshot = self.computer_service.preview_snapshot();
+            let service = match &self.pip_computer {
+                Some(pip) => pip.read(cx).service().clone(),
+                None => self.computer_service.clone(),
+            };
+            let snapshot = service.preview_snapshot();
             if snapshot.turn_seq > 0 {
-                self.pip_computer_suppressed_turn = Some(snapshot.turn_seq);
+                self.pip_computer_suppressed
+                    .insert(Arc::as_ptr(&service) as usize, snapshot.turn_seq);
             }
         }
         if let Some(pip) = &self.pip_computer {
@@ -2477,23 +2535,51 @@ impl Shell {
         cx.notify();
     }
 
+    /// The container behind the live preview, when it shows a Bot's desktop.
+    fn pip_desktop_name(&self, cx: &App) -> Option<String> {
+        let shown = self.pip_computer.as_ref()?.read(cx).service().clone();
+        native_code_core::desktops::global()?
+            .drivers()
+            .into_iter()
+            .find(|(_, driver)| Arc::ptr_eq(driver, &shown))
+            .map(|(name, _)| name)
+    }
+
     /// Opens the Computer Use PiP when the agent starts acting, unless the
     /// user closed it for this turn or the preview preference is off.
     fn sync_computer_pip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let preview_pref = self.workspace.preferences.computer_use_preview;
-        let snapshot = self.computer_service.preview_snapshot();
         if !preview_pref {
             if self.pip_computer_open {
                 self.close_computer_pip(cx, false);
             }
             return;
         }
-        let fresh_activity = snapshot.turn_seq > 0
-            && snapshot.activity_seq > 0
-            && snapshot.has_target
-            && self.pip_computer_suppressed_turn != Some(snapshot.turn_seq);
-        if fresh_activity && !self.pip_computer_open {
-            self.open_computer_pip(window, cx);
+        let shown = self
+            .pip_computer
+            .as_ref()
+            .filter(|_| self.pip_computer_open)
+            .map(|pip| pip.read(cx).service().clone());
+        let mut services = vec![self.computer_service.clone()];
+        if let Some(desktops) = native_code_core::desktops::global() {
+            services.extend(desktops.drivers().into_iter().map(|(_, driver)| driver));
+        }
+        let fresh = services.into_iter().filter(|service| {
+            let snapshot = service.preview_snapshot();
+            snapshot.turn_seq > 0
+                && snapshot.activity_seq > 0
+                && snapshot.has_target
+                && self
+                    .pip_computer_suppressed
+                    .get(&(Arc::as_ptr(service) as usize))
+                    != Some(&snapshot.turn_seq)
+        });
+        if let Some(service) = preview_choice(shown.as_ref(), fresh.collect()) {
+            let pip = self.ensure_pip_computer(window, cx);
+            pip.update(cx, |pip, cx| pip.show(service, cx));
+            if !self.pip_computer_open {
+                self.open_computer_pip(window, cx);
+            }
         }
         if self.pip_computer_open
             && let Some(pip) = &self.pip_computer

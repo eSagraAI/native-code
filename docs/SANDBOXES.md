@@ -92,6 +92,9 @@ Los turnos reciben el bridge MCP `native_code_sandbox` y el CLI por turno
 - `sandbox_upload {provider, id, path, content? | contentBase64?, encoding?}`.
 - `sandbox_download {provider, id, path, encoding?, maxBytes?}`.
 - `sandbox_url {provider, id, port?}`.
+- `sandbox_desktop {provider, id, action?, width?, height?, control?, ttl?}` —
+  escritorio gráfico del sandbox: `status`, `install`, `start`, `link` (enlace
+  temporal, solo lectura salvo `control: true`) y `revoke`.
 - `sandbox_stop {provider, id}`.
 - `sandbox_delete {provider, id}` — destructivo.
 
@@ -113,6 +116,11 @@ loopback del bridge.
 
 ## Límites conocidos
 
+- **Escritorio gráfico**: la API REST de Instabox lo instala, arranca y comparte
+  (`POST /v1/machines/{id}/desktop` y `/desktop/stream`), pero no ofrece clics ni
+  teclado; eso pasa por su MCP dentro de la máquina. Por eso `computer_*` no se
+  dirige a un sandbox. Compartir enlaces exige la clave personal de quien creó el
+  sandbox. Verificado con un servidor simulado según su OpenAPI, no en vivo.
 - Esperas de operación: crear 300 s; parar/borrar 180 s. Al expirar, consultar
   estado antes de reintentar; no hay reintentos automáticos.
 - `stop` sobre un sandbox pausado devuelve `409 operation_conflict` (API).

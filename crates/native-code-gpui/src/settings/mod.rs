@@ -321,6 +321,7 @@ pub(crate) struct SettingsView {
     diagnostics_feedback: Option<String>,
     mobile: pages::MobileState,
     computer: pages::ComputerState,
+    desktops: pages::DesktopsState,
     images: pages::ImagesState,
     pub(super) usage: pages::UsageBudgetState,
     sandbox: pages::SandboxState,
@@ -487,6 +488,7 @@ impl SettingsView {
             diagnostics_feedback: None,
             mobile: pages::MobileState::default(),
             computer: pages::ComputerState::default(),
+            desktops: pages::DesktopsState::default(),
             images: pages::ImagesState::default(),
             usage: pages::UsageBudgetState::default(),
             sandbox: pages::SandboxState::default(),
@@ -501,6 +503,7 @@ impl SettingsView {
         this.watch_mobile(cx);
         this.watch_connections(cx);
         this.watch_computer(cx);
+        this.watch_desktops(cx);
         this.watch_images(cx);
         this.watch_usage(cx);
         this.watch_sandbox(cx);
@@ -597,6 +600,7 @@ impl SettingsView {
             self.watch_mobile(cx);
             self.watch_connections(cx);
             self.watch_computer(cx);
+            self.watch_desktops(cx);
             self.watch_images(cx);
             self.watch_usage(cx);
             self.watch_sandbox(cx);

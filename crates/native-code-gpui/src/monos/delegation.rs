@@ -250,6 +250,7 @@ impl Monos {
             text: body.clone(),
             sent_at: Some(now),
             internal: true,
+            unattended: false,
             error: None,
             attachments: Vec::new(),
             delegation: Some(MessageDelegation {
@@ -635,6 +636,7 @@ impl Monos {
                         text: reply.clone(),
                         sent_at: Some(now),
                         internal: true,
+                        unattended: false,
                         error: None,
                         attachments: Vec::new(),
                         delegation: Some(MessageDelegation {

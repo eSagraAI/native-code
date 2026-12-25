@@ -1531,6 +1531,11 @@ mod tests {
             )]),
             effort: Some("high".into()),
         });
+        mono.workplace = crate::desktops::BotWorkplace {
+            place: Some(crate::desktops::Workplace::Host),
+            allow_host: true,
+            host_unattended: true,
+        };
         mono.capabilities.browser = crate::capabilities::CapabilityOverride::Off;
         mono.projects = vec!["C:/private/client-repo".into()];
         mono.session_id = Some(42);
@@ -1539,6 +1544,7 @@ mod tests {
             text: format!("private chat transcript text {}", fixture_sk()),
             sent_at: Some(1),
             internal: false,
+            unattended: false,
             error: None,
             attachments: vec!["C:/secret/file".into()],
             delegation: None,
@@ -1636,6 +1642,8 @@ mod tests {
         );
         assert!(!template.to_json().unwrap().contains(&fixture_github_pat()));
         let json = template.to_json().unwrap();
+        // Permission to use this PC never travels with a template.
+        assert!(!json.contains("allowHost") && !json.contains("workplace"));
         for forbidden in [
             "private/client-repo",
             "private chat transcript",

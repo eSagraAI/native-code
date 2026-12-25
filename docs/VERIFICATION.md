@@ -16,6 +16,57 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-25**.
 
+## Dónde trabaja cada Bot (2026-12-25)
+
+Entorno: Windows 11 Pro, Docker Desktop con motor 29.10.2 (linux/amd64), perfil
+`native-dev`. Base de comparación: `6a1d038`. Las suites, Clippy, formato e
+higiene se repitieron tras rebasar sobre `dev` (`f7b2269`); Docker real y la UI
+real son de antes del rebase.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | **OK** |
+| `cargo check --all-targets --profile native-dev --locked` | **OK** |
+| Clippy estricto (`-D warnings`) en core y app | **OK** |
+| Core completo, 4 procesos en paralelo | **1356 passed, 0 failed, 5 ignored** |
+| Core dirigido: `desktops::` 31, `sandbox` 43, `computer` 28, `mono::` 103, `capabilities::` 5 | **OK**. `computer` incluye los dos tests con el Cua Driver real sobre Notepad. |
+| App completa, 6 procesos en paralelo | **1263 passed, 5 failed**, los mismos que en la base (ver abajo) |
+| `node scripts/check-repo.mjs` y `npm run check:fast` | **OK** |
+| Docker real: `desktops::real -- --ignored` | **OK** en 42 s |
+| UI real aislada, temas oscuro y claro | **OK** (ver abajo) |
+
+**Los 5 fallos de la app** fallan igual en un worktree limpio de
+`6a1d038`: `first_submit_moves_the_painted_composer_down_without_resizing_chat`,
+`bot_automations_actions_respect_permissions_scope_cards_and_idempotency`,
+`bot_chat_turns_send_their_images_as_native_blocks`,
+`focused_new_button_starts_a_blank_thread_in_the_current_project` y
+`banked_cards_require_confirmation_cancel_without_claiming_and_hide_when_empty`.
+Lanzada desde Git Bash también falla
+`a_login_shell_runs_and_its_output_reaches_the_grid`, porque cambia el shell por
+defecto; sin `SHELL` ni `MSYSTEM` pasa.
+
+**Docker real.** Contenedores `native-code-test-*`, borrados al terminar junto con
+sus volúmenes. Escritorio privado listo en 7,2 s desde cero; Firefox abierto por
+el driver con una página local; archivo creado con `desktop_exec` visible en este
+equipo; miniatura con los colores correctos; visor en `127.0.0.1` con respuesta
+200; parada y rearranque. En el compartido, el segundo Bot recibe "in use by",
+puede usar `desktop_exec` y toma la pantalla en 0,6 s sin ver las ventanas del
+primero.
+
+Esta prueba destapó un error corregido: `docker info` tarda de 5 a 7 s en este
+equipo y el límite de 6 s daba "Docker apagado" con el motor en marcha. Ahora se
+usa `docker version`, con 25 s y un estado propio para "no responde".
+
+**UI real.** Instancia con `NATIVE_CODE_DATA_DIR` y `NATIVE_CODE_DOCKER_PREFIX`
+propios, sin tocar la app del usuario: crear un Bot, elegir lugar y comprobar que
+persiste, ver la miniatura en vivo de un escritorio arrancado con el CLI, pararlo
+con **Stop**, y abrir Settings → Bot desktops. Capturas locales, no versionadas.
+
+**No verificado.** Un turno completo de un proveedor real contra el escritorio
+(el recorrido se prueba desde el router por turno hacia abajo); `sandbox_desktop`
+contra el servicio real de Instabox; Docker en macOS y Linux; la imagen arm64; el
+botón **Open** en un navegador (sí la URL que abre).
+
 ## Rendimiento medido de UI, arranque y transcript grande (2026-12-25)
 
 Rama `nc/native-1686641358590982-1798211856375` sobre `dev` (`c1ea429`),

@@ -3833,7 +3833,7 @@ impl Conversation {
             .map(|context| context.mono.capabilities);
         let effective = resolve(global, thread, bot);
         let mut items = vec![MenuItem::Header("This thread".into())];
-        for capability in Capability::ALL {
+        for capability in Capability::THREAD {
             let on = effective.get(capability);
             items.push(
                 MenuAction::new(
@@ -6682,10 +6682,10 @@ mod menu_tests {
             .update(cx, |c, _, _| {
                 let items = c.capability_menu_items();
                 // A header, one switch row per capability and the Settings note.
-                assert_eq!(items.len(), 1 + Capability::ALL.len() + 1);
+                assert_eq!(items.len(), 1 + Capability::THREAD.len() + 1);
                 assert!(matches!(items[0], MenuItem::Header(_)));
                 assert!(matches!(items[items.len() - 1], MenuItem::Note(_)));
-                for (ix, capability) in Capability::ALL.iter().enumerate() {
+                for (ix, capability) in Capability::THREAD.iter().enumerate() {
                     let MenuItem::Action(action) = &items[ix + 1] else {
                         panic!("row {ix} is a switch action");
                     };

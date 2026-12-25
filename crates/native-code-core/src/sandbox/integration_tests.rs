@@ -704,3 +704,98 @@ fn provider_errors_become_actionable_messages_without_the_key() {
     assert!(!text.contains("example_test_key_123456"));
     assert!(text.contains("[redacted]"));
 }
+
+#[test]
+fn instabox_desktops_start_and_share_view_only_links() {
+    let route = |method, path: &str, status, body: &str| Route {
+        method,
+        path: path.into(),
+        status,
+        content_type: "application/json",
+        body: body.into(),
+    };
+    let mock = Mock::start(vec![
+        route(
+            "POST",
+            "/v1/machines/mc_1/desktop",
+            200,
+            r#"{"kind":"x11","installed":true,"installing":false,"running":true,"controller":"agent","agentPausable":true,"actions":[]}"#,
+        ),
+        route(
+            "POST",
+            "/v1/machines/mc_1/desktop/stream",
+            200,
+            r#"{"url":"https://instabox.sh/desktop/mc_1#token=fixture","expiresAt":"2026-01-01T00:00:00Z"}"#,
+        ),
+        route("DELETE", "/v1/machines/mc_1/desktop/stream", 204, ""),
+        route(
+            "POST",
+            "/v1/machines/mc_2/desktop/stream",
+            403,
+            r#"{"error":{"code":"permission_denied","message":"not yours"}}"#,
+        ),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let service = vaulted_service(&dir);
+    service
+        .save(
+            ProviderId::Instabox,
+            &ConnectInput {
+                api_key: "ibk_example_12345678".into(),
+                base_url: mock.url("/v1"),
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let call = |arguments: serde_json::Value| {
+        super::tools::execute("sandbox_desktop", &arguments, &service)
+    };
+    let started = call(serde_json::json!({
+        "provider": "instabox", "id": "mc_1", "action": "start", "width": 9000
+    }))
+    .unwrap();
+    assert!(started.contains("\"running\":true"), "{started}");
+    let sent: serde_json::Value =
+        serde_json::from_slice(&mock.request("POST", "/v1/machines/mc_1/desktop").body).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({"action": "start", "width": 2560}),
+        "sizes stay within the documented range"
+    );
+
+    let link = call(serde_json::json!({
+        "provider": "instabox", "id": "mc_1", "action": "link"
+    }))
+    .unwrap();
+    assert!(link.contains("/desktop/mc_1#token="), "{link}");
+    let sent: serde_json::Value = serde_json::from_slice(
+        &mock
+            .request("POST", "/v1/machines/mc_1/desktop/stream")
+            .body,
+    )
+    .unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({"viewOnly": true, "ttlSeconds": 3600}),
+        "watching is the default"
+    );
+
+    let revoked = call(serde_json::json!({
+        "provider": "instabox", "id": "mc_1", "action": "revoke"
+    }))
+    .unwrap();
+    assert!(revoked.contains("\"revoked\":true"));
+    mock.request("DELETE", "/v1/machines/mc_1/desktop/stream");
+
+    let refused = call(serde_json::json!({
+        "provider": "instabox", "id": "mc_2", "action": "link"
+    }))
+    .unwrap_err();
+    assert!(refused.contains("Instabox dashboard"), "{refused}");
+    let unknown = call(serde_json::json!({
+        "provider": "instabox", "id": "mc_1", "action": "click"
+    }))
+    .unwrap_err();
+    assert!(unknown.contains("status, install, start"), "{unknown}");
+}

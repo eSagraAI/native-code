@@ -46,6 +46,10 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   descarga bajo demanda con verificación SHA-256; la licencia está en
   [`docs/licenses/LICENSE-CUA-DRIVER-MIT`](licenses/LICENSE-CUA-DRIVER-MIT).
   No se incluye ni usa la extensión `cua-perception` (AGPL).
+- Los escritorios de los Bots se construyen, solo si el usuario lo pide, sobre la
+  imagen pública `trycua/xfce-cua` del mismo proyecto (MIT) y su Cua Driver para
+  Linux. Native Code no redistribuye la imagen; el software de terceros que
+  contiene (Debian, Xfce, TigerVNC, noVNC, Firefox) conserva sus licencias.
 
 Los avisos legales completos de terceros están en [`NOTICE`](../NOTICE) y en
 [`docs/licenses/`](licenses/).

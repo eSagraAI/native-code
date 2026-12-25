@@ -499,6 +499,9 @@ impl Shell {
         settings.operator = false;
         settings.orchestrator = false;
         settings.prepared_prompt = None;
+        // A Bot's automation works where the Bot works, with nobody watching.
+        settings.bot_owner = automation.mono_id.clone();
+        settings.unattended = true;
         let store = self.store.clone();
         let launch = due.clone();
         let revision = self.navigation_revision;

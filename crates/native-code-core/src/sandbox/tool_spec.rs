@@ -14,6 +14,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "sandbox_upload",
     "sandbox_download",
     "sandbox_url",
+    "sandbox_desktop",
     "sandbox_stop",
     "sandbox_delete",
 ];
@@ -43,7 +44,12 @@ actionable message: tell the user to connect it in Settings, do not invent a key
 6. `sandbox_upload` / `sandbox_download` move files. Text is sent as `content`
    with `encoding: "utf8"`; binary as base64 with `encoding: "base64"`.
 7. `sandbox_url {provider, id, port?}` when a preview URL exists.
-8. `sandbox_stop` ends compute but keeps the disk where the provider does;
+8. `sandbox_desktop {provider, id, action}` for a graphical desktop: `status`
+   first; `install` when it is not installed, then poll `status`; `start`; and
+   `link` for a page where the user can watch it. There are no click or type
+   tools for it: drive its browser or apps with `sandbox_exec`, or use the
+   provider's own agent tools inside the sandbox.
+9. `sandbox_stop` ends compute but keeps the disk where the provider does;
    `sandbox_delete` is permanent and needs the user's intent.
 
 ## Tools
@@ -56,6 +62,7 @@ actionable message: tell the user to connect it in Settings, do not invent a key
 - sandbox_upload {provider, id, path, content? | contentBase64?, encoding?}.
 - sandbox_download {provider, id, path, encoding?, maxBytes?}.
 - sandbox_url {provider, id, port?}.
+- sandbox_desktop {provider, id, action?, width?, height?, control?, ttl?}.
 - sandbox_stop {provider, id}.
 - sandbox_delete {provider, id}.
 
@@ -66,6 +73,8 @@ it matters. Files return `bytes` and either `content` or `contentBase64`.
 
 ## Rules
 - Never print API keys or capability environment variables.
+- Whoever has a desktop link can open it. Give it only to the user, keep it
+  view-only unless they want to take over, and `revoke` it when done.
 - Deleting a sandbox destroys its disk: only do it when the user asked.
 - Prefer the provider's default template unless the task names one.
 - Poll `sandbox_status` instead of assuming a sandbox finished starting.
@@ -232,6 +241,26 @@ pub fn definitions() -> Vec<Value> {
                 "additionalProperties": false
             }),
             true,
+            false,
+        ),
+        tool(
+            "sandbox_desktop",
+            "A sandbox's graphical desktop, where the provider has one: read its status, install or start it, make a temporary link to watch it, or revoke every link. It cannot click or type.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "provider": provider_property(),
+                    "id": sandbox_id_property(),
+                    "action": {"type": "string", "enum": ["status", "install", "start", "link", "revoke"], "description": "Default status"},
+                    "width": {"type": "integer", "minimum": 800, "maximum": 2560, "description": "For start"},
+                    "height": {"type": "integer", "minimum": 600, "maximum": 1600, "description": "For start"},
+                    "control": {"type": "boolean", "description": "For link: whoever opens it can also click and type. Default false, view only"},
+                    "ttl": {"type": "integer", "minimum": 60, "maximum": 86400, "description": "For link: seconds it can be opened; default 3600"}
+                },
+                "required": ["provider"],
+                "additionalProperties": false
+            }),
+            false,
             false,
         ),
         tool(

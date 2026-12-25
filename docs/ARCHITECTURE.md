@@ -522,6 +522,25 @@
   esquema de tools, seguridad y verificación está en
   [`COMPUTER_USE.md`](COMPUTER_USE.md).
 
+## Dónde trabaja cada Bot
+
+- `crates/native-code-core/src/desktops/` decide la pantalla de cada turno de un
+  Bot y gestiona sus escritorios en Docker: `place.rs` (elección persistida y
+  política pura), `turn.rs` (de qué Bot es el turno y si hay alguien delante),
+  `router.rs` (`TurnRouter`: destino perezoso en la primera llamada, cola,
+  auditoría), `service.rs` (contenedores, imagen, drivers, miniaturas),
+  `docker.rs` (CLI tras el trait `Runner`, simulable), `lease.rs` (cola justa) y
+  `audit.rs`.
+- `computer_bridge::Server::start_routed` es el mismo bridge por turno de
+  Computer Use con un `TurnRouter` delante. `ComputerService::start_remote`
+  reutiliza el cliente MCP del driver sobre `docker exec -i`.
+- `runtime.rs` recorta `browser`, `sandbox` y `computer` según el plan antes de
+  crear los bridges. Los hilos del usuario no pasan por ahí.
+- En GPUI, `desktop_view.rs` es la entidad global con el estado de Docker;
+  `monos/workplace.rs` pinta la tarjeta, el icono de la cabecera y el de la
+  lista; `settings/pages/desktops.rs` es la página global.
+- Detalle, seguridad y límites: [`BOT_DESKTOPS.md`](BOT_DESKTOPS.md).
+
 ## Sandboxes en la nube
 
 - `crates/native-code-core/src/sandbox/` es el motor: `types.rs` (registro de
@@ -559,7 +578,7 @@
   `providers.json`. `SandboxService::list_all` alimenta el menú desde
   `background_executor` con caché de 60 s; el runtime pasa el binding a
   `sandbox_bridge::Server::start_with_default`, que rellena el `id` omitido en
-  las siete herramientas que actúan sobre un sandbox.
+  las ocho herramientas que actúan sobre un sandbox.
 - `crates/native-code-gpui/src/settings/pages/sandbox.rs` (Settings → Sandbox
   Providers) dibuja la lista de proveedores con monograma y estado, el
   formulario de conexión (clave, base URL, sandbox host, template, región),
