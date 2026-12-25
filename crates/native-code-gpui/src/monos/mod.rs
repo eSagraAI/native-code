@@ -153,6 +153,8 @@ pub(crate) struct Monos {
     settings_anchor: AnchorSlot,
     /// The header's chat switcher.
     thread_anchor: AnchorSlot,
+    /// The header's Workers & background jobs popover.
+    workers_anchor: AnchorSlot,
     model_anchor: AnchorSlot,
     subsession_model_anchor: AnchorSlot,
     subsession_effort_anchor: AnchorSlot,
@@ -555,6 +557,7 @@ impl Monos {
             picker: None,
             settings_anchor: AnchorSlot::default(),
             thread_anchor: AnchorSlot::default(),
+            workers_anchor: AnchorSlot::default(),
             model_anchor: AnchorSlot::default(),
             subsession_model_anchor: AnchorSlot::default(),
             subsession_effort_anchor: AnchorSlot::default(),
@@ -2232,17 +2235,6 @@ impl Monos {
             .filter(|text| !text.is_empty())
     }
 
-    /// Short calendar date for a Bot row, e.g. "20 Dec".
-    fn short_date_label(at: u64) -> Option<String> {
-        if at == 0 {
-            return None;
-        }
-        use chrono::Datelike;
-        let date = chrono::DateTime::from_timestamp_millis(i64::try_from(at).ok()?)?
-            .with_timezone(&chrono::Local);
-        Some(format!("{} {}", date.day(), date.format("%b")))
-    }
-
     /// The pinned Bot's centred hero card: a 112px graphite tile with the
     /// 64px live Bloub avatar and the Bot's name under it. Hover exposes the
     /// same pin/options actions as the compact rows; clicking opens the chat.
@@ -3043,8 +3035,11 @@ impl Monos {
         let role = mono.role.trim().to_owned();
         let fallback = category.as_deref().or(project.as_deref());
         let subtitle = Self::rail_subtitle(state, preview.as_deref(), fallback);
-        let time = Self::short_date_label(updated_at);
-        let working = matches!(state, "thinking" | "working" | "waiting" | "blocked");
+        let time = (updated_at > 0)
+            .then(|| crate::status::relative_time(updated_at, native_code_core::time::now_ms()));
+        let semantic = crate::status::State::from_bot_state(state);
+        let working = semantic.is_active();
+        let reduced = cx.reduce_motion();
         let id = mono.id.clone();
         let options = id.clone();
         let context = id.clone();
@@ -3216,20 +3211,27 @@ impl Monos {
                                         })
                                         .text_size(px(10.5))
                                         .line_height(px(14.))
+                                        .font_features(crate::status::tabular())
                                         .text_color(content(0.35))
                                         .child(time),
                                 )
                             })
                             .when(working, |d| {
+                                let dot_id =
+                                    SharedString::from(format!("mono-rail-working-dot-{id}"));
                                 d.child(
                                     div()
                                         .debug_selector({
                                             let id = id.clone();
                                             move || format!("mono-rail-working-{id}")
                                         })
-                                        .size(px(6.))
-                                        .rounded_full()
-                                        .bg(floating::status_fill(state, mono.color)),
+                                        .child(crate::status::pulse_dot(
+                                            dot_id,
+                                            floating::status_fill(state, mono.color),
+                                            true,
+                                            reduced,
+                                            6.,
+                                        )),
                                 )
                             }),
                     )

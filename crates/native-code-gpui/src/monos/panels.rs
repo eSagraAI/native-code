@@ -1247,12 +1247,20 @@ impl Monos {
             .unwrap_or("idle");
         let avatar_state = if state == "idle" { "idle" } else { state };
         let pinned = mono.pinned;
-        let working = matches!(state, "thinking" | "working" | "waiting" | "blocked");
+        let reduced = cx.reduce_motion();
+        let semantic = crate::status::State::from_bot_state(state);
+        let working = semantic.is_active();
         let owner = self.owner.clone();
         let new_owner = owner.clone();
         let new_id = mono.id.clone();
         let pin_id = mono.id.clone();
         let dot_color = super::floating::status_fill(state, mono.color);
+        let avatar_dot_id = SharedString::from(format!("mono-topbar-dot-{}", mono.id));
+        let status_dot_id = SharedString::from(format!("mono-chat-status-dot-{}", mono.id));
+        let workers_count = chat
+            .as_ref()
+            .map(|view| view.read(cx).workers(cx).len())
+            .unwrap_or(0);
         let profile_button = div()
             .id("mono-profile-button")
             .debug_selector(|| "mono-profile-button".into())
@@ -1289,13 +1297,21 @@ impl Monos {
                         d.child(
                             div()
                                 .absolute()
-                                .right(px(-1.))
-                                .bottom(px(-1.))
-                                .size(px(8.))
+                                .right(px(-2.))
+                                .bottom(px(-2.))
+                                .size(px(12.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_full()
-                                .border_1()
-                                .border_color(chat_surface())
-                                .bg(dot_color),
+                                .bg(chat_surface())
+                                .child(crate::status::pulse_dot(
+                                    avatar_dot_id,
+                                    dot_color,
+                                    true,
+                                    reduced,
+                                    6.,
+                                )),
                         )
                     }),
             )
@@ -1311,20 +1327,13 @@ impl Monos {
             )
             .when(!matches!(state, "idle" | "done"), |d| {
                 d.child(
-                    div()
-                        .debug_selector(|| "mono-chat-status".into())
-                        .h(px(20.))
-                        .px(px(7.))
-                        .rounded_full()
-                        .bg(content(0.05))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .text_size(px(10.5))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(content(0.55))
-                        .child(div().size(px(5.)).rounded_full().bg(dot_color))
-                        .child(crate::shell::bot_word(state)),
+                    crate::status::chip_labeled(
+                        status_dot_id,
+                        semantic,
+                        crate::shell::bot_word(state),
+                        reduced,
+                    )
+                    .debug_selector(|| "mono-chat-status".into()),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1380,6 +1389,45 @@ impl Monos {
             .child(div().flex_1())
             .child(
                 div()
+                    .id("mono-topbar-workers")
+                    .debug_selector(|| "mono-topbar-workers".into())
+                    .role(Role::Button)
+                    .aria_label(if workers_count > 0 {
+                        format!("Workers and background jobs, {workers_count}")
+                    } else {
+                        "Workers and background jobs".to_owned()
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .focus(crate::primitives::focus_ring)
+                    .cursor_pointer()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .bg(content(if workers_count > 0 { 0.07 } else { 0.04 }))
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(icon("response-activity", 14.).text_color(content(0.6)))
+                    .when(workers_count > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "mono-topbar-workers-count".into())
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .font_features(crate::status::tabular())
+                                .text_color(content(0.62))
+                                .child(workers_count.to_string()),
+                        )
+                    })
+                    .child(self.workers_anchor.probe())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_workers_menu(window, cx)),
+                    ),
+            )
+            .child(
+                div()
                     .id("mono-topbar-pin")
                     .debug_selector(|| "mono-topbar-pin".into())
                     .role(Role::Button)
@@ -1425,6 +1473,122 @@ impl Monos {
                     })),
             )
             .into_any_element()
+    }
+    /// Opens the Workers popover from the chat header: live background tasks
+    /// and recent job/process notices of this chat. Picking a recent job opens
+    /// its detail in the transcript; a live task scrolls back to the shelf.
+    fn open_workers_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = self.selected_chat(&self.active.clone().unwrap_or_default());
+        let entries = chat
+            .as_ref()
+            .map(|view| view.read(cx).workers(cx))
+            .unwrap_or_default();
+        let mut items: Vec<MenuItem> = vec![MenuItem::Header("Workers & background jobs".into())];
+        if entries.is_empty() {
+            items.push(
+                MenuAction::new("worker-none", "No background jobs")
+                    .description("Jobs and processes started in this chat appear here")
+                    .icon("terminal")
+                    .disabled(true)
+                    .into(),
+            );
+        } else {
+            let active: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.source.is_none())
+                .collect();
+            let recent: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.source.is_some())
+                .collect();
+            if !active.is_empty() {
+                items.push(MenuItem::Header("Running now".into()));
+                for entry in active {
+                    let mut description = entry.state.label().to_owned();
+                    if !entry.meta.is_empty() {
+                        description.push_str(" · ");
+                        description.push_str(&entry.meta);
+                    }
+                    if let Some(command) = &entry.command {
+                        let line = command.lines().next().unwrap_or("").trim();
+                        if !line.is_empty() {
+                            description.push_str(" · ");
+                            description.push_str(line);
+                        }
+                    }
+                    items.push(
+                        MenuAction::new(format!("worker-latest:{}", entry.id), entry.title.clone())
+                            .description(description)
+                            .icon(entry.state.glyph())
+                            .icon_color(entry.state.tone())
+                            .into(),
+                    );
+                }
+            }
+            if !recent.is_empty() {
+                items.push(MenuItem::Header("Recent".into()));
+                for entry in recent {
+                    let source = entry.source.unwrap_or_default();
+                    let mut description = entry.state.label().to_owned();
+                    if !entry.meta.is_empty() {
+                        description.push_str(" · ");
+                        description.push_str(&entry.meta);
+                    }
+                    if let Some(command) = &entry.command {
+                        let line = command.lines().next().unwrap_or("").trim();
+                        if !line.is_empty() {
+                            description.push_str(" · ");
+                            description.push_str(line);
+                        }
+                    }
+                    items.push(
+                        MenuAction::new(format!("worker-open:{source}"), entry.title.clone())
+                            .description(description)
+                            .icon(entry.state.glyph())
+                            .icon_color(entry.state.tone())
+                            .into(),
+                    );
+                }
+            }
+        }
+        let menu = cx.new(|cx| {
+            Menu::new("Workers", items, window, cx)
+                .width(360.)
+                .style(MenuStyle::Group)
+        });
+        let chat_for_action = chat.clone();
+        let picked = cx.subscribe(&menu, move |this, _, event: &MenuEvent, cx| {
+            if let MenuEvent::Picked(action, _) = event {
+                if let Some(source) = action
+                    .strip_prefix("worker-open:")
+                    .and_then(|value| value.parse::<usize>().ok())
+                {
+                    if let Some(chat) = chat_for_action.as_ref() {
+                        chat.update(cx, |conv, cx| conv.open_worker_detail(source, cx));
+                    }
+                } else if action.starts_with("worker-latest")
+                    && let Some(chat) = chat_for_action.as_ref()
+                {
+                    chat.update(cx, |conv, cx| conv.focus_workers(cx));
+                }
+                this.picker = None;
+                cx.notify();
+            }
+        });
+        let closed = cx.subscribe(&menu, |this, _, _: &MenuEvent, cx| {
+            this.picker = None;
+            cx.notify();
+        });
+        self.menu = None;
+        self.profile = None;
+        self.picker = Some(OpenPicker {
+            menu,
+            anchor: Anchor::Slot(self.workers_anchor.clone()),
+            width: 360.,
+            align: crate::popover::Align::Start,
+            _events: vec![picked, closed],
+        });
+        cx.notify();
     }
     pub(super) fn select_overview(&mut self, tab: OverviewTab, cx: &mut Context<Self>) {
         if tab != OverviewTab::Changes {

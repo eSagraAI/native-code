@@ -149,17 +149,9 @@ fn artifact(value: &Value, cx: &mut Context<crate::transcript::TranscriptView>) 
 }
 fn elapsed_text(ms: u64, running: bool) -> String {
     if running {
-        let secs = ms / 1000;
-        return if secs < 60 {
-            format!("{secs}s")
-        } else {
-            format!("{}m {}s", secs / 60, secs % 60)
-        };
-    }
-    if ms < 60_000 {
-        format!("{:.1}s", ms as f32 / 1000.)
+        crate::status::clock(ms)
     } else {
-        format!("{}m {}s", ms / 60_000, (ms % 60_000) / 1000)
+        crate::status::duration(ms)
     }
 }
 
@@ -197,15 +189,23 @@ pub(crate) fn launch(
         _ => String::new(),
     };
     let running = state == "working";
-    let (state_label, state_color, state_slug) = match state {
-        "working" => ("Working…", content(0.82), "running"),
-        "input" => ("Needs input", status_warn(), "waiting"),
-        "draft" => ("Draft", content(0.45), "draft"),
-        "failed" => ("Failed", status_fail(), "failed"),
-        "stopped" => ("Stopped", content(0.45), "stopped"),
-        "unavailable" => ("Unavailable", content(0.45), "unavailable"),
-        "done" => ("Completed", status_ok(), "completed"),
-        _ => ("", content(0.45), "unknown"),
+    let semantic = match state {
+        "working" => crate::status::State::Running,
+        "input" => crate::status::State::NeedsYou,
+        "done" => crate::status::State::Completed,
+        "failed" => crate::status::State::Failed,
+        "stopped" => crate::status::State::Cancelled,
+        _ => crate::status::State::Idle,
+    };
+    let (state_label, state_slug) = match state {
+        "working" => ("Running", "running"),
+        "input" => ("Needs you", "waiting"),
+        "draft" => ("Draft", "draft"),
+        "failed" => ("Failed", "failed"),
+        "stopped" => ("Cancelled", "stopped"),
+        "unavailable" => ("Unavailable", "unavailable"),
+        "done" => ("Completed", "completed"),
+        _ => ("", "unknown"),
     };
     let now = native_code_core::time::now_ms();
     let elapsed_ms = if running {
@@ -221,50 +221,13 @@ pub(crate) fn launch(
         .filter(|error| !error.is_empty())
         .map(str::to_owned);
     let reduced = cx.reduce_motion();
-    let mark: AnyElement = match state {
-        "working" if !reduced => crate::pulse::looping(
-            gpui::SharedString::from(format!("launch-pulse-{id}")),
-            std::time::Duration::from_millis(900),
-            crate::pulse::Rate::Half,
-            move |turn| {
-                let wave = 0.5 - 0.5 * (turn * std::f32::consts::TAU).cos();
-                let mut color: gpui::Hsla = content(0.88);
-                color.a = 0.35 + 0.55 * wave;
-                div()
-                    .size(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(px(5. + 2. * wave)).rounded_full().bg(color))
-            },
-        )
-        .into_any_element(),
-        "working" => div()
-            .size(px(8.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(div().size(px(5.)).rounded_full().bg(content(0.8)))
-            .into_any_element(),
-        "done" => icon("check-circle", 14.)
-            .text_color(state_color)
-            .into_any_element(),
-        "failed" => icon("alert-circle", 14.)
-            .text_color(state_color)
-            .into_any_element(),
-        "input" => icon("clock", 14.)
-            .text_color(state_color)
-            .into_any_element(),
-        "draft" => icon("circle-dashed", 14.)
-            .text_color(state_color)
-            .into_any_element(),
-        "stopped" => icon("circle-x", 14.)
-            .text_color(state_color)
-            .into_any_element(),
-        _ => icon("chatting", 14.)
-            .text_color(state_color)
-            .into_any_element(),
-    };
+    let status_chip = crate::status::chip_labeled(
+        SharedString::from(format!("launch-status-dot-{id}")),
+        semantic,
+        state_label,
+        reduced,
+    )
+    .debug_selector(move || format!("mono-launch-state-{id}-{state_slug}"));
     let mut aria = format!("{header}. {title}. ");
     if !state_label.is_empty() {
         aria.push_str(state_label);
@@ -404,29 +367,16 @@ pub(crate) fn launch(
                     .border_color(content(0.06))
                     .text_size(px(11.5))
                     .line_height(px(16.))
-                    .child(
-                        div()
-                            .debug_selector(move || format!("mono-launch-state-{id}-{state_slug}"))
-                            .flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap(px(5.))
-                            .text_color(if state == "done" || state == "failed" {
-                                state_color
-                            } else {
-                                content(0.68)
-                            })
-                            .child(mark)
-                            .child(state_label),
-                    )
+                    .child(status_chip)
                     .when_some(elapsed, |d, elapsed| {
                         d.child(
                             div()
                                 .debug_selector(move || format!("mono-launch-elapsed-{id}"))
                                 .flex_shrink_0()
                                 .text_size(px(11.))
+                                .line_height(px(16.))
                                 .text_color(content(0.42))
-                                .font_features(crate::right_panel::tabular())
+                                .font_features(crate::status::tabular())
                                 .child(format!("· {elapsed}")),
                         )
                     })
@@ -504,33 +454,26 @@ fn peer_avatar(mascot: &str, color: u32) -> AnyElement {
         .into_any_element()
 }
 
-fn status_chip(status: &str, card_id: &str, transition: Option<f32>) -> AnyElement {
+fn status_chip(status: &str, card_id: &str, transition: Option<f32>, reduced: bool) -> AnyElement {
     let label = delegation_status_label(status);
+    let semantic = crate::status::State::from_status_slug(status);
     let t = transition.unwrap_or(1.).clamp(0., 1.);
     let flash = if transition.is_some() { 1. - t } else { 0. };
-    let pulse = if status == "replied" { flash } else { 0. };
-    let failed = status == "failed";
-    let fail = delegation_fail_ink();
-    let (ink, bg_alpha, border_alpha) = match status {
-        "working" => (content(0.88), 0.1, 0.18),
-        "replied" => (content(0.92), 0.1, 0.2),
-        "failed" => (fail, 0., 0.),
-        _ => (content(0.74), 0.055, 0.13),
-    };
-    let (bg, border) = if failed {
-        (
-            fail.opacity(0.1 + 0.08 * flash),
-            fail.opacity(0.24 + 0.16 * flash),
-        )
-    } else {
-        (
-            content(bg_alpha + 0.08 * pulse),
-            content(border_alpha + 0.14 * pulse),
-        )
-    };
     let state_id = card_id.to_string();
     let state_slug = status.to_string();
     let wrapper_id = card_id.to_string();
+    let chip = crate::status::chip_labeled(
+        SharedString::from(format!("delegation-dot-{card_id}")),
+        semantic,
+        label,
+        reduced,
+    )
+    .h(px(22.))
+    .px(px(8.))
+    .text_size(px(10.5))
+    .line_height(px(14.))
+    .font_weight(gpui::FontWeight::SEMIBOLD)
+    .debug_selector(move || format!("mono-delegation-state-{state_id}-{state_slug}"));
     div()
         .debug_selector(move || format!("mono-delegation-status-{wrapper_id}"))
         .flex_shrink_0()
@@ -541,30 +484,7 @@ fn status_chip(status: &str, card_id: &str, transition: Option<f32>) -> AnyEleme
         } else {
             1.
         })
-        .child(
-            div()
-                .debug_selector(move || format!("mono-delegation-state-{state_id}-{state_slug}"))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .h(px(22.))
-                .px(px(8.))
-                .rounded_full()
-                .border_1()
-                .border_color(border)
-                .bg(bg)
-                .text_size(px(10.5))
-                .line_height(px(14.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(ink)
-                .when(status == "replied", |d| {
-                    d.child(icon("check", 11.).text_color(ink))
-                })
-                .when(status == "working", |d| {
-                    d.child(div().size(px(5.)).rounded_full().bg(ink))
-                })
-                .child(label),
-        )
+        .child(chip)
         .into_any_element()
 }
 
@@ -790,7 +710,12 @@ fn delegation_card(
                                 .child(tag),
                         ),
                 )
-                .child(status_chip(status, &card_id, motion.status)),
+                .child(status_chip(
+                    status,
+                    &card_id,
+                    motion.status,
+                    cx.reduce_motion(),
+                )),
         )
         .child(body)
         .when_some(error, |d, error| {
@@ -862,14 +787,15 @@ fn delegation_card(
         .into_any_element()
 }
 fn automation_status_label(status: Option<&str>) -> (&'static str, gpui::Hsla) {
+    use crate::status::State;
     match status {
-        Some("succeeded" | "completed") => ("Succeeded", content(0.72)),
-        Some("failed") => ("Failed", status_fail()),
-        Some("running") => ("Running", content(0.68)),
-        Some("pending") => ("Queued", content(0.6)),
-        Some("skipped") => ("Skipped", content(0.45)),
-        Some("cancelled") => ("Cancelled", content(0.45)),
-        _ => ("Never run", content(0.4)),
+        Some("succeeded" | "completed") => ("Succeeded", State::Completed.tone()),
+        Some("failed") => ("Failed", State::Failed.tone()),
+        Some("running") => ("Running", State::Running.tone()),
+        Some("pending") => ("Queued", State::Waiting.tone()),
+        Some("skipped") => ("Skipped", State::Cancelled.tone()),
+        Some("cancelled") => ("Cancelled", State::Cancelled.tone()),
+        _ => ("Never run", State::Idle.tone()),
     }
 }
 

@@ -7,6 +7,55 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Lenguaje único de estado y tarjetas premium de procesos/background jobs
+  (2026-12-25)**
+  (`crates/native-code-core/src/transcript/notice.rs`,
+  `crates/native-code-gpui/src/{status,theme,fixtures}.rs`,
+  `crates/native-code-gpui/src/transcript/{notices,activity_panel}.rs`,
+  `crates/native-code-gpui/src/transcript.rs`,
+  `crates/native-code-gpui/src/conversation/background_tasks.rs`,
+  `crates/native-code-gpui/src/monos/{mod,panels,thread_ui,cards,rooms,floating}.rs`,
+  `crates/native-code-gpui/src/shell/top_dock.rs`,
+  `crates/native-code-gpui/src/todos/ui.rs`,
+  `crates/native-code-gpui/src/automations/editor.rs`,
+  `docs/{ARCHITECTURE,VERIFICATION}.md`):
+  - **Tarjeta de proceso premium**: las tarjetas de `Background job` y procesos
+    supervisados muestran un anillo de estado (check/ring, spinner animado si
+    Running, x si Failed, cancel si Cancelled), el título humano derivado del
+    comando (`Cargo check`, `Cargo test`, `npm run build`…, con fallback al
+    nombre del job), subtítulo con nombre del job y reloj tabular, chip
+    semántico (`Completed`, `Failed · exit 1`, `Running · 0:42`, `Cancelled`),
+    fila de comando monoespaciada con copiar al hover y badge de exit code,
+    resumen inteligente colapsado con líneas clave (`test result`, `Finished`,
+    errores/panic o última línea útil), barra y preview de últimas líneas
+    mientras Running, y salida plegable acotada con scroll, resaltado sutil de
+    errores/warnings y «Showing last N lines» cuando se trunca. Botones con
+    Enter/Espacio, foco visible, `aria-expanded` y `reduce-motion`.
+  - **Agrupación**: varias tarjetas de background jobs consecutivas se agrupan
+    en una tarjeta-grupo compacta (`N background jobs · M completed · K
+    running…`) con anillo de estado general y «Expand all»/«Collapse all»,
+    manteniendo cada job individual accesible y desplegable por separado.
+  - **Primitivas compartidas** (`status.rs`): `State`
+    (Running/Waiting/Needs you/Completed/Failed/Cancelled/Idle), tonos AA,
+    chips, dot animado, spinner en anillo, iconos, reloj `m:ss`/`h:mm:ss`,
+    duración, tiempo relativo y mapeo de estados de Bots/hilos/notices; se
+    aplican en sidebar y filas de hilos/Bots (con tiempos tabulares), cabecera
+    del chat, tarjeta `Activity · N steps`, tarjetas de delegación/lanzamiento,
+    rooms, ledge de background tasks, dock/floating (color de estado), To-dos y
+    estados de automatizaciones.
+  - **Workers / procesos**: nuevo botón y popover en la cabecera del chat Mono
+    con tareas en segundo plano activas (`background.tasks`, con reloj real) y
+    notices recientes de jobs/procesos del transcript (estado, exit code y
+    comando); abrir un job reciente despliega su detalle en el transcript y una
+    tarea viva vuelve al shelf del composer. Los datos ausentes (duración de
+    un job terminado, tiempo de un notice sin `sent_at`) no se inventan.
+  - Tests nuevos/actualizados: parser core (títulos derivados y highlights),
+    `status.rs` (contraste AA en oscuro/claro, relojes y mapeos), GPUI de
+    render/agrupación/expandir-colapsar/timer estático/copiado, y snapshot de
+    Workers.
+
 ### Corregido
 
 - **API keys de Sandbox Providers en el Vault cifrado, no en `providers.json`

@@ -4118,3 +4118,43 @@ No se ejecutó la suite completa de core/GPUI ni un smoke visual interactivo de
 Settings → Sandbox Providers; la verificación es la dirigida anterior. Los dos
 fallos de `shell::settings::tests` son de tests preexistentes en la base y
 ajenos a este cambio (no se modificaron).
+
+## Lenguaje de estado y tarjetas premium de procesos/background jobs (2026-12-25)
+
+Entorno: Windows 10.0.26300 x64, worktree
+`NativeCode-worktrees/nc-native-8899080394933851-1798203068857`, rama
+`nc/native-8899080394933851-1798203068857` (desde `dev`, `355b604`), Rust
+1.100.1. Sin credenciales ni datos reales: fixtures locales.
+
+**Cambios.** `crates/native-code-gpui/src/status.rs` centraliza el lenguaje de
+estado (`State`, tonos AA claro/oscuro, chips, dot animado, anillo de estado,
+iconos, reloj tabular `m:ss`/`h:mm:ss`, duración, tiempo relativo y mapeo de
+estados de Bots/hilos/notices). `transcript/notices.rs` reconstruye las
+tarjetas de background jobs/procesos (anillo, título humano derivado del
+comando, subtítulo job/tiempo, chip semántico con exit o reloj vivo, comando
+con copiar al hover y exit badge, preview de líneas clave, barra/preview en
+Running, salida plegable acotada con resaltado de errores/warnings y «Showing
+last N lines», teclado/foco/reduce-motion) y agrupa background jobs
+consecutivos con contadores y expandir/colapsar todo. El mismo lenguaje se
+aplicó en cabecera Mono y sidebar/hilos, `Activity · N steps`, delegaciones y
+lanzamientos, rooms, shelf de background tasks, dock/floating (color de
+estado), To-dos y automatizaciones. `Conversation::workers` + botón/popover
+Workers en la topbar listan tareas activas y notices recientes sin inventar
+datos.
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — core + gpui, todos los targets; solo el aviso no bloqueante preexistente de `imap-proto`. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores (mismo aviso no bloqueante de `imap-proto`). |
+| Tests core `transcript::notice` (`cargo test --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core --profile native-dev --lib transcript::notice`) | **OK — 8 passed, 0 failed**: XML/async-result, comando multilínea y exit no cero, async-notify Running + matched output, launch-completion 0/255/127/stopped, texto plano, aviso envuelto, títulos derivados del comando/fallback y `highlights()`. |
+| Tests GPUI dirigidos (`... -p native-code-gpui --profile native-dev --bin native-code -- transcript::notices:: status::tests:: conversation::background_tasks::tests:: transcript::activity_panel::tests:: todos::tests::status_and_priority_tones_meet_wcag_aa_in_dark_and_light_themes theme::tests::bot_chrome_matches_normal_threads_in_the_monochrome_default launch_card_tracks_live_states delegation_card_animation_is_keyed mono_activity_opens_inline_updates mono_activity_panel_shows_each_step sidebar_bot_card_paints_a_large_avatar bot_card_subtitle_prefers_state -- --test-threads=1`) | **OK — 24 passed, 0 failed**: 7 de `transcript::notices` (render/expansión, agrupación y expandir/colapsar todo, Running con timer estático/barra/preview, labels de estado, contadores, Enter/Espacio, contraste AA), 3 de `status` (tonos AA, relojes/tiempos, mapeos), 4 de `background_tasks` (ledge, lone task, reloj, snapshot de Workers), 2 de `activity_panel`, contraste AA de To-dos, tema monocromo de Bots, lanzamiento, delegación, actividad en vivo y sidebar. |
+| UI real aislada | **Parcial** — `cargo build ... --bin native-code --profile native-dev` **OK**; instancia aislada con `NATIVE_CODE_DATA_DIR` temporal + `--dev-data --chat-fixture --cwd` en un proyecto temporal, sin tocar la app del usuario. El árbol AX mostró las tarjetas de proceso con las nuevas etiquetas semánticas (`nc-app: nc-app · Failed · exit 255`, `nc-app-light: nc-app-light · Completed`) y se capturó una captura de la ventana (1175×801); el modelo de esta sesión no tiene visión para juzgar píxeles y la instancia se cerró al terminar el job de shell. No se verificó visualmente el popover Workers ni la tarjeta-grupo en píxeles (cubiertos por tests GPUI). |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (archivos obligatorios, versión 0.7.0, includes literales, 565 enlaces Markdown, sin secretos). |
+
+No se ejecutó la suite completa de `native-code-core` ni de `native-code-gpui`;
+la verificación es la dirigida anterior. El único test nuevo de contraste AA
+(`status::tests::semantic_tones_meet_wcag_aa_in_dark_and_light_themes`) falló
+inicialmente con `light Completed chip contrast 4.46` y se corrigió el tono
+`Completed` claro a `#0c6f4e` (contraste 5.10 sobre el lavado del chip, 5.77
+sobre la base).

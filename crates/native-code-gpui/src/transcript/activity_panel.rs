@@ -19,6 +19,26 @@ enum ActivityStatus {
     Cancelled,
 }
 
+impl ActivityStatus {
+    fn semantic(self) -> crate::status::State {
+        match self {
+            Self::Running => crate::status::State::Running,
+            Self::Completed => crate::status::State::Completed,
+            Self::Failed => crate::status::State::Failed,
+            Self::Cancelled => crate::status::State::Cancelled,
+        }
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct ActivityStats {
     steps: usize,
@@ -93,21 +113,7 @@ impl ActivityStats {
 }
 
 pub(super) fn format_duration(duration: Duration) -> String {
-    let ms = duration.as_millis();
-    if ms < 1000 {
-        return format!("{}ms", ms.max(1));
-    }
-    let secs = duration.as_secs_f32();
-    if secs < 60. {
-        if secs < 10. {
-            format!("{secs:.1}s")
-        } else {
-            format!("{:.0}s", secs)
-        }
-    } else {
-        let whole = duration.as_secs();
-        format!("{}m {}s", whole / 60, whole % 60)
-    }
+    crate::status::duration(duration.as_millis() as u64)
 }
 
 fn is_activate(event: &gpui::KeyDownEvent) -> bool {
@@ -366,7 +372,10 @@ impl TranscriptView {
         let indicator: AnyElement = if reduced {
             div()
                 .debug_selector(|| "mono-live-step-static".into())
-                .child(icon("circle-dashed", 12.).text_color(content(0.68)))
+                .child(crate::status::state_icon(
+                    crate::status::State::Running,
+                    12.,
+                ))
                 .into_any_element()
         } else {
             div()
@@ -480,49 +489,14 @@ impl TranscriptView {
             ActivityStatus::Failed => "Failed".to_owned(),
             ActivityStatus::Cancelled => "Cancelled".to_owned(),
         };
-        let status_ink = match status {
-            ActivityStatus::Failed => status_fail(),
-            ActivityStatus::Running => content(0.68),
-            _ => content(0.45),
-        };
-        let status_icon: AnyElement = match status {
-            ActivityStatus::Running if !reduced => div()
-                .size(px(12.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(crate::session_mark::spinner(
-                    SharedString::from(format!("activity-spinner-{turn}")),
-                    crate::pulse::Rate::Half,
-                ))
-                .into_any_element(),
-            ActivityStatus::Running => icon("circle-dashed", 12.)
-                .text_color(status_ink)
-                .into_any_element(),
-            ActivityStatus::Completed => {
-                icon("check", 12.).text_color(status_ink).into_any_element()
-            }
-            ActivityStatus::Failed => icon("alert-circle", 12.)
-                .text_color(status_ink)
-                .into_any_element(),
-            ActivityStatus::Cancelled => {
-                icon("minus", 12.).text_color(status_ink).into_any_element()
-            }
-        };
-        let state_selector = match status {
-            ActivityStatus::Running => "running",
-            ActivityStatus::Completed => "completed",
-            ActivityStatus::Failed => "failed",
-            ActivityStatus::Cancelled => "cancelled",
-        };
-        let status_body: AnyElement = if status == ActivityStatus::Running && !reduced {
-            crate::activity::shimmer(
-                status_label.clone(),
-                self.started.map_or(0., |s| s.elapsed().as_secs_f32()),
-            )
-        } else {
-            div().child(status_label.clone()).into_any_element()
-        };
+        let state_selector = status.slug();
+        let status_chip = crate::status::chip_labeled(
+            SharedString::from(format!("activity-status-dot-{turn}")),
+            status.semantic(),
+            status_label.clone(),
+            reduced,
+        )
+        .debug_selector(move || format!("mono-activity-status-{turn}-{state_selector}"));
         let header = div()
             .id(("mono-activity-header", turn))
             .debug_selector(move || format!("mono-activity-header-{turn}"))
@@ -579,19 +553,7 @@ impl TranscriptView {
                     .child(steps_label.clone()),
             )
             .child(div().flex_1().min_w(px(4.)))
-            .child(
-                div()
-                    .debug_selector(move || format!("mono-activity-status-{turn}-{state_selector}"))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_size(px(11.))
-                    .line_height(px(16.))
-                    .text_color(status_ink)
-                    .child(status_icon)
-                    .child(status_body),
-            )
+            .child(div().flex_shrink_0().child(status_chip))
             .when_some(duration, |d, duration| {
                 d.child(
                     div()
@@ -600,7 +562,7 @@ impl TranscriptView {
                         .text_size(px(11.))
                         .line_height(px(16.))
                         .text_color(content(0.4))
-                        .font_features(crate::right_panel::tabular())
+                        .font_features(crate::status::tabular())
                         .child(format_duration(duration)),
                 )
             })

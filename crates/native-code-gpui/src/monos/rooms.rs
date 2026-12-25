@@ -220,43 +220,24 @@ fn status_label(status: &str) -> &'static str {
     }
 }
 
-fn status_chip(status: &str, card_id: &str) -> AnyElement {
+fn status_chip(status: &str, card_id: &str, reduced: bool) -> AnyElement {
     let label = status_label(status);
-    let (ink, border, bg) = match status {
-        "working" => (content(0.9), content(0.18), content(0.08)),
-        "replied" => (content(0.92), content(0.2), content(0.1)),
-        "failed" => (
-            status_fail(),
-            status_fail().opacity(0.3),
-            status_fail().opacity(0.1),
-        ),
-        "stopped" => (content(0.55), content(0.14), content(0.04)),
-        _ => (content(0.72), content(0.13), content(0.055)),
-    };
+    let semantic = crate::status::State::from_status_slug(status);
     let wrapper = card_id.to_owned();
     let slug = status.to_owned();
     div()
         .debug_selector(move || format!("room-card-status-{wrapper}-{slug}"))
         .flex_shrink_0()
-        .h(px(20.))
-        .px(px(8.))
-        .rounded_full()
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_size(px(10.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(ink)
-        .when(status == "replied", |d| {
-            d.child(icon("check", 10.).text_color(ink))
-        })
-        .when(status == "working" || status == "queued", |d| {
-            d.child(div().size(px(5.)).rounded_full().bg(ink))
-        })
-        .child(label)
+        .child(
+            crate::status::chip_labeled(
+                SharedString::from(format!("room-status-dot-{card_id}")),
+                semantic,
+                label,
+                reduced,
+            )
+            .text_size(px(10.))
+            .font_weight(gpui::FontWeight::SEMIBOLD),
+        )
         .into_any_element()
 }
 
@@ -1760,7 +1741,7 @@ impl Monos {
                                     .text_color(content(0.92))
                                     .child(name.clone()),
                             )
-                            .child(status_chip(&status, &status_selector))
+                            .child(status_chip(&status, &status_selector, cx.reduce_motion()))
                             .when(can_stop, |d| {
                                 d.child(
                                     div()

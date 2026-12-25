@@ -1025,15 +1025,38 @@ que el proveedor entrante no llegó a aceptar).
   inyectados por proveedores (`Event::Interjection`) sin modificar el texto
   persistido: desenvuelve `<system-notice>`/`<system-reminder>`, reconoce los
   mensajes `custom` de OMP (`async-result`, `async-notify`, `advisor`,
-  `launch-completion`) y devuelve una `NoticeCard` con título legible, asunto,
+  `launch-completion`) y devuelve una `NoticeCard` con título legible, título
+  humano derivado del comando (`Cargo check`, `npm run build`…), asunto,
   estado (`Running`/`Completed`/`Failed`/`Cancelled`), chip, código de salida,
-  comando y detalle. Cualquier texto no reconocido se devuelve verbatim, de modo
-  que los transcripts antiguos y otros proveedores conservan su contenido.
-- `crates/native-code-gpui/src/transcript/notices.rs` dibuja esa tarjeta con la
-  paleta claro/oscuro y el acento activo: icono de estado, chip semántico,
-  comando en una línea monoespaciada, salida o comando multilínea plegable con
-  `Disclosure` y transición de entrada compartida. Las salidas se limitan en
-  altura con scroll propio para no inflar las filas virtualizadas.
+  comando, detalle y `highlights()` (líneas clave del output para el preview
+  colapsado). Cualquier texto no reconocido se devuelve verbatim, de modo que
+  los transcripts antiguos y otros proveedores conservan su contenido.
+- `crates/native-code-gpui/src/transcript/notices.rs` dibuja esa tarjeta como
+  tarjeta de proceso con el lenguaje de estado compartido (`status.rs`): anillo
+  de estado, título humano, subtítulo de job/tiempo tabular, chip semántico,
+  comando monoespaciado con copiar al hover y exit badge, preview de líneas
+  clave (o últimas líneas y barra durante Running), y salida/comando plegable
+  con `Disclosure`, scroll acotado, resaltado sutil de errores/warnings y
+  «Showing last N lines» si se trunca. Varios background jobs consecutivos se
+  agrupan en una tarjeta-grupo con contadores y expandir/colapsar todo, dejando
+  cada job accesible; las filas siguientes del grupo se dibujan con altura cero
+  para conservar índices de lista y anclas (igual que las fases ventanadas).
+- `crates/native-code-gpui/src/status.rs` centraliza el lenguaje de estado:
+  `State` (Running, Waiting, Needs you, Completed, Failed, Cancelled, Idle),
+  tonos AA claro/oscuro, `chip_labeled`, `dot`/`pulse_dot`, `state_ring`,
+  `state_icon`, `clock` (`m:ss`/`h:mm:ss`), `duration`, `relative_time`,
+  `bot_fill`/`bot_text` (tinte por Bot solo en paletas de color) y el mapeo
+  desde `bot_state`, slugs de tarjeta/hilo y `NoticeStatus`. Lo consumen
+  notices, cabecera del chat Mono, sidebar/hilos, `Activity`, delegaciones y
+  lanzamientos, rooms, shelf de background tasks, dock/floating, To-dos y
+  automatizaciones.
+- **Workers / procesos** (`conversation/background_tasks.rs` + topbar Mono en
+  `monos/panels.rs`): `Conversation::workers` combina `background.tasks`
+  (tareas vivas con reloj desde `started_at`) y los notices recientes de
+  jobs/procesos del transcript actual (estado, exit code y comando, sin
+  inventar duraciones). El popover del botón Workers de la cabecera abre el
+  detalle de un notice en el transcript (`TranscriptView::open_notice_detail`)
+  o vuelve al shelf para una tarea activa.
 - Los errores de herramientas usan el mismo `Disclosure` y un panel acotado con
   cabecera (`Error output`), y el estado de streaming ocupa la fila de acciones
   reservada con un spinner y una etiqueta que refleja la fase
