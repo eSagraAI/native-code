@@ -72,6 +72,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Controles de reaccionar y fijar en chats Mono** (Bots): se integran en la
+  propia fila de acciones del mensaje (con hueco reservado para que el hover no
+  desplace los iconos) en lugar de flotar encima de copiar/guardar/citar; en el
+  chat clásico el anillo flotante pasa al lado opuesto de la fila de acciones.
 - **Anillo de foco con teclado en filas transparentes** (menú de Settings,
   ítems de menú…): `primitives::focus_ring` pasó de sombra drop rellena a
   sombra inset de 2 px, así que al enfocar con el teclado se ve un anillo y no

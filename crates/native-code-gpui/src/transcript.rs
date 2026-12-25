@@ -1265,6 +1265,7 @@ impl TranscriptView {
     fn mono_actions(
         &mut self,
         turn: usize,
+        message_start: usize,
         output: String,
         before_user: bool,
         cx: &mut Context<Self>,
@@ -1272,11 +1273,16 @@ impl TranscriptView {
         let copied = self.copied_response.is_some_and(|(id, _)| id == turn);
         let saved = self.todo_feedback.get(&turn).is_some_and(|r| r.is_ok());
         let pending = self.todo_pending.contains(&turn);
+        // Reaction and pin controls ride this same strip. Mounting them here
+        // instead of floating them below the message keeps every hover
+        // control on one baseline and clear of the copy/save/quote icons.
+        let keep_open = self.controls_keep_open(message_start);
+        let show_controls = self.message_hovered(message_start) || keep_open;
         let opacity = match self.hovered_turn {
             Some((hovered, since)) if hovered == turn => {
                 (since.elapsed().as_secs_f32() / HOVER_FADE).min(1.)
             }
-            _ if copied || pending => 1.,
+            _ if copied || pending || keep_open => 1.,
             _ => 0.,
         };
         let completed_at = self
@@ -1293,6 +1299,17 @@ impl TranscriptView {
                 .bg(content(0.25))
         };
         let mut actions = div().flex().flex_shrink_0().items_center().gap_1();
+        // The controls mount into a slot that is always reserved, so hovering
+        // (or leaving) the message never shifts the action icons under the
+        // pointer.
+        let controls = show_controls.then(|| self.decoration_controls(message_start, cx));
+        actions = actions.child(
+            div()
+                .w(px(52.))
+                .flex()
+                .items_center()
+                .when_some(controls, |d, controls| d.child(controls)),
+        );
         if output.is_empty() {
             actions = actions.child(icon("check", 14.).text_color(content(0.4)));
         } else {
@@ -1700,6 +1717,11 @@ impl TranscriptView {
             .entry((start, "sent-at"))
             .or_default()
             .clone();
+        // Mono prompts get the same reaction/pin controls in their own hover
+        // strip, instead of a floating pair drawn on top of these actions.
+        let controls = (self.mono
+            && (self.message_hovered(start) || self.controls_keep_open(start)))
+        .then(|| self.decoration_controls(start, cx));
         div()
             .id(("prompt-actions", start))
             .absolute()
@@ -1718,6 +1740,7 @@ impl TranscriptView {
             .flex()
             .items_center()
             .gap_1()
+            .when_some(controls, |d, controls| d.child(controls))
             .child(
                 response_actions::button(
                     start,
@@ -2745,6 +2768,7 @@ impl TranscriptView {
     fn response_actions(
         &mut self,
         turn: usize,
+        message_start: usize,
         complete: bool,
         before_user: bool,
         cx: &mut Context<Self>,
@@ -2822,7 +2846,7 @@ impl TranscriptView {
         }
         let output = self.response_prose(turn);
         if self.mono {
-            return self.mono_actions(turn, output, before_user, cx);
+            return self.mono_actions(turn, message_start, output, before_user, cx);
         }
         let copied = self.copied_response.is_some_and(|(id, _)| id == turn);
         let saved = self.todo_feedback.get(&turn).is_some_and(|r| r.is_ok());
@@ -5940,7 +5964,7 @@ impl TranscriptView {
                             || (matches!(next.body, Body::Plain(_))
                                 && self.messages[next.message].role == "user")
                     });
-                self.response_actions(turn, complete, before_user, cx)
+                self.response_actions(turn, message_start, complete, before_user, cx)
             }
             Body::Activity { turn } => self.activity_panel_row(turn, message_start, cx),
             Body::Progress { turn } => self.progress_row(turn, cx),
@@ -6608,7 +6632,8 @@ impl TranscriptView {
                         user && last
                             && !stacked
                             && (self.hovered_prompt == Some(message_start)
-                                || self.hovered_prompt_actions == Some(message_start)),
+                                || self.hovered_prompt_actions == Some(message_start)
+                                || (self.mono && self.controls_keep_open(message_start))),
                         |d| d.child(self.prompt_actions(message_start, cx)),
                     );
                 match photo_body {
