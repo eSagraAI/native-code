@@ -1409,6 +1409,19 @@ entidad `Monos`.
   códigos de error testeables); `main.rs` conserva solo el arranque de la app.
   Los micro-benchmarks acotados viven en `store::perf_probes` y
   `transcript::perf_probes` (core y GPUI), junto a `provider::perf_probes`.
+- La medición de frames de la app vive en `scripts/perf/` (`.sh` en macOS y
+  `frame-run.ps1` en Windows): el replay reproducible se activa con
+  `NATIVE_CODE_CLAUDE_BINARY`/`NATIVE_CODE_PERF_PROMPT` y `frame_log` escribe
+  fps, layout/paint/refresh, `draw`, CPU del hilo principal (Mach o
+  `GetThreadTimes`), vistas renderizadas y contadores de renders raíz. El
+  reloj compartido de animaciones (`pulse`) admite `pulse::ride`: los updates
+  de contenido avanzan bucles y callbacks en su mismo frame y posponen el
+  timer, en vez de dejar que el stream y las animaciones pinten frames
+  separados. El top dock cachea un snapshot plano de hilos/Bots refrescado
+  fuera de `render` para no suscribir su ventana a cada `Conversation` o
+  `TranscriptView`. El transcript retiene alturas de filas `Plain`, `Actions`
+  y `WorkLine` clásico con firma de estado y calcula la prosa de acciones
+  sobre el rango de `source` sin clonarlo (ver `docs/VERIFICATION.md`).
 - El CLI headless de conveniencia (`native-code run|wait|status|stop|export|
   automations run|thread-notes`) vive en
   `crates/native-code-core/src/headless_cli.rs` y se despacha desde esa misma

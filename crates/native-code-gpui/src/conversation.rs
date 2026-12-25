@@ -1654,11 +1654,7 @@ impl Conversation {
             .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(update) = rx.recv().await {
-                // Land each update on the spinners' 30Hz beat: the reply then
-                // redraws in their frames instead of adding frames of its own.
-                if !update.finished {
-                    crate::pulse::beat(cx).await;
-                }
+                gpui::frame_stats::count("stream:update");
                 let finished = update.finished;
                 if this
                     .update(cx, |this, cx| {
@@ -1958,6 +1954,12 @@ impl Conversation {
                             cx.emit(SessionChanged);
                         }
                         this.pump_follow_ups(cx);
+                        // Advance the shared clock's loops and stream callbacks
+                        // inside this content frame instead of adding a frame.
+                        // Tests park the executor without advancing the clock.
+                        if !cfg!(test) {
+                            crate::pulse::ride(cx);
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -5296,6 +5298,7 @@ mod composer_motion_tests {
 }
 impl Render for Conversation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::frame_stats::count("render:conversation");
         if self._input_focus.is_none() {
             let focus = self.input.focus_handle(cx);
             self._input_focus = Some([
