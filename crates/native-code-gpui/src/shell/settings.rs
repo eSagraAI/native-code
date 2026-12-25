@@ -914,6 +914,7 @@ mod tests {
             "settings-nav-general",
             "settings-nav-connections",
             "settings-nav-appearance",
+            "settings-nav-usage",
             "settings-nav-keybindings",
             "settings-nav-vault",
             "settings-nav-diagnostics",

@@ -104,6 +104,7 @@ antiguas de un Bot renombrado sin `agent_id` solo se casan por su nombre actual.
 ## Tests preexistentes de GPUI corregidos: layout del transcript, Settings y flake paralelo (2026-12-25)
 
 Rama `nc/native-5564753126678457-1798203203965` sobre `dev` (`355b604`, rebasada sobre `e9bb65a`),
+Tras la fusión de #129 se añadió también `settings-nav-usage` a la aserción de secciones de Settings (22 secciones reales tras los presupuestos de #127).
 worktree `NativeCode-worktrees/nc-native-5564753126678457-1798203203965`,
 Windows 11 x64. Sin datos reales: los tests GPUI usan ventanas de test y los de
 core stores en memoria/temporales.
