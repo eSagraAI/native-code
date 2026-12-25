@@ -3483,6 +3483,19 @@ fn mono_hidden_comment_keeps_one_hover_revealed_decoration_pair(cx: &mut TestApp
     let pin = visual
         .debug_bounds("message-pin-toggle-2")
         .expect("final reply's pin toggle");
+    let copy = visual
+        .debug_bounds("response-action-mono-copy-response-1")
+        .expect("the turn's copy action");
+    for (name, control) in [("reaction", add), ("pin", pin)] {
+        assert!(
+            control.right() <= copy.left(),
+            "the {name} control sits before the actions strip without overlapping it: {control:?} vs {copy:?}"
+        );
+        assert!(
+            (f32::from(control.center().y) - f32::from(copy.center().y)).abs() <= 1.5,
+            "the {name} control shares the actions baseline: {control:?} vs {copy:?}"
+        );
+    }
     assert!(
         visual.debug_bounds("message-reaction-add-1").is_none(),
         "no reaction trigger under the WorkLine header"
