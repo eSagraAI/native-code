@@ -1596,6 +1596,8 @@ impl Store {
             out.push((session, settings));
         }
         sql(tx.commit())?;
+        let sessions: Vec<i64> = out.iter().map(|(session, _)| session.id).collect();
+        crate::session_plan::complete_open_plan_todos(self, &sessions)?;
         Ok(out)
     }
     pub(super) fn shared_search(

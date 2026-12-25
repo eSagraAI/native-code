@@ -1181,6 +1181,8 @@ impl Store {
             .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        let sessions: Vec<i64> = changed.iter().map(|(session, _)| session.id).collect();
+        crate::session_plan::complete_open_plan_todos(self, &sessions)?;
         Ok(changed)
     }
     pub fn reset_provider_id(&self, id: i64) -> Result<(), String> {

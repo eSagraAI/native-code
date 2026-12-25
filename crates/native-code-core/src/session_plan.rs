@@ -286,7 +286,10 @@ pub fn apply_update(
     let real_project = project
         .map(str::trim)
         .filter(|path| !path.is_empty() && *path != "~")
-        .map(str::to_owned);
+        .map(|path| {
+            crate::project_scope::root_project(store, Some(session_id), path)
+                .unwrap_or_else(|| path.to_owned())
+        });
 
     let title = input
         .get("title")
@@ -491,6 +494,35 @@ pub fn toggle_step(
     Ok(())
 }
 
+/// Marks the open `session-plan` To-dos of `session_ids` as done, preserving
+/// manual To-dos and plans of other threads. Returns how many steps were closed.
+pub fn complete_open_plan_todos(store: &Store, session_ids: &[i64]) -> Result<usize, String> {
+    if session_ids.is_empty() {
+        return Ok(0);
+    }
+    let sessions: std::collections::HashSet<i64> = session_ids.iter().copied().collect();
+    let mut closed = 0;
+    for todo in store.list_todos()? {
+        if todo.status == TodoStatus::Done
+            || !todo.tags.iter().any(|tag| tag == PLAN_TAG)
+            || todo
+                .session_id
+                .is_none_or(|session| !sessions.contains(&session))
+        {
+            continue;
+        }
+        store.update_todo(
+            &todo.id,
+            &TodoPatch {
+                status: Some(TodoStatus::Done),
+                ..Default::default()
+            },
+        )?;
+        closed += 1;
+    }
+    Ok(closed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,5 +675,82 @@ mod tests {
             .unwrap()
             .iter()
             .any(|todo| todo.session_id == Some(1) && todo.project.is_none()));
+    }
+
+    #[test]
+    fn plan_project_uses_root_for_worktree_threads_and_keeps_unknown_cwds() {
+        let (_dir, store) = store();
+        let root = "/work/root";
+        let worktree = "/custom/feature";
+        let session = store.create("codex", root).unwrap();
+        store
+            .save_agent_settings(
+                session.id,
+                &crate::agent::Settings {
+                    worktree_cwd: Some(worktree.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let plan = apply_update(
+            &store,
+            session.id,
+            Some("codex"),
+            Some(worktree),
+            &json!({"title": "Worktree work", "steps": ["One", "Two"]}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        let todos: Vec<_> = store
+            .list_todos()
+            .unwrap()
+            .into_iter()
+            .filter(|todo| todo.session_id == Some(session.id))
+            .collect();
+        assert_eq!(todos.len(), 2);
+        assert!(todos
+            .iter()
+            .all(|todo| todo.project.as_deref() == Some(root)));
+
+        // Updating the plan from the same worktree keeps the stable root project.
+        let next = apply_update(
+            &store,
+            session.id,
+            Some("codex"),
+            Some(worktree),
+            &json!({"title": "Worktree work", "steps": ["One", "Two", "Three"]}),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(next.steps.len(), 3);
+        let todos: Vec<_> = store
+            .list_todos()
+            .unwrap()
+            .into_iter()
+            .filter(|todo| todo.session_id == Some(session.id))
+            .collect();
+        assert!(todos
+            .iter()
+            .all(|todo| todo.project.as_deref() == Some(root)));
+
+        // An unlinked path is not guessed into a project root.
+        let cwd = "/work/plain-project";
+        let other = store.create("codex", cwd).unwrap();
+        apply_update(
+            &store,
+            other.id,
+            Some("codex"),
+            Some(cwd),
+            &json!({"steps": ["Only"]}),
+        )
+        .unwrap();
+        let todo = store
+            .list_todos()
+            .unwrap()
+            .into_iter()
+            .find(|todo| todo.session_id == Some(other.id))
+            .unwrap();
+        assert_eq!(todo.project.as_deref(), Some(cwd));
     }
 }

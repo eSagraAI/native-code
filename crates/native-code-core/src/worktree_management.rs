@@ -61,6 +61,22 @@ pub fn remove(cwd: &Path, path: &Path) -> Result<(), String> {
     crate::provider::discard_worktree(Path::new(&tree.path));
     crate::git::git(cwd, &["worktree", "remove", "--force", "--", &tree.path]).map(|_| ())
 }
+/// Removes a registered linked worktree and detaches its sessions from the
+/// store. `Store::detach_worktree` closes the sessions' open `session-plan`
+/// To-dos so finishing the work in the merged worktree leaves no stale steps.
+pub fn remove_and_detach(
+    store: &crate::store::Store,
+    cwd: &Path,
+    path: &Path,
+) -> Result<Vec<(crate::store::Session, crate::agent::Settings)>, String> {
+    let snapshot = crate::git::snapshot(cwd)?;
+    let main = snapshot
+        .worktrees
+        .first()
+        .ok_or("No main working copy found")?;
+    remove(Path::new(&main.path), path)?;
+    store.detach_worktree(&path.to_string_lossy(), &main.path)
+}
 
 #[cfg(test)]
 mod tests {
@@ -117,5 +133,123 @@ mod tests {
             &["worktree", "remove", "--force", path.to_str().unwrap()],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn removing_a_worktree_completes_open_plans_of_its_sessions_only() {
+        for shared in [false, true] {
+            let outer = tempfile::tempdir().unwrap();
+            let root = outer.path().join("repo");
+            std::fs::create_dir_all(&root).unwrap();
+            let git = |args: &[&str]| crate::git::git(&root, args).unwrap();
+            git(&["init", "-b", "main"]);
+            git(&["config", "user.email", "fixture@example.invalid"]);
+            git(&["config", "user.name", "Fixture"]);
+            std::fs::write(root.join("file"), "before").unwrap();
+            git(&["add", "file"]);
+            git(&["commit", "-m", "Initial"]);
+            let root_s = root.to_string_lossy().replace('\\', "/");
+            let tree = crate::git::create_named_worktree(&root, "plan-feature").unwrap();
+            let tree_path = tree.path.clone();
+            let live_tree = crate::git::create_named_worktree(&root, "live-feature").unwrap();
+            let db = outer
+                .path()
+                .join(if shared { "desktop.db" } else { "native.db" });
+            let store = if shared {
+                crate::store::Store::open_desktop(&db).unwrap()
+            } else {
+                crate::store::Store::open(&db).unwrap()
+            };
+            let session = store.create("codex", &root_s).unwrap();
+            store
+                .save_agent_settings(
+                    session.id,
+                    &crate::agent::Settings {
+                        worktree_cwd: Some(tree_path.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let plan = crate::session_plan::apply_update(
+                &store,
+                session.id,
+                Some("codex"),
+                Some(&tree_path),
+                &serde_json::json!({
+                    "title": "Feature",
+                    "steps": [
+                        {"title": "Build", "status": "in_progress"},
+                        {"title": "Verify", "status": "pending"}
+                    ]
+                }),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(plan.steps.len(), 2);
+            assert!(store
+                .list_todos()
+                .unwrap()
+                .iter()
+                .all(|todo| todo.project.as_deref() == Some(root_s.as_str())));
+            let manual = store
+                .create_todo(&crate::todos::TodoCreate {
+                    title: "Manual follow-up".into(),
+                    status: crate::todos::TodoStatus::Todo,
+                    project: Some(root_s.clone()),
+                    session_id: Some(session.id),
+                    ..Default::default()
+                })
+                .unwrap();
+
+            // A live worktree's thread keeps its open plan.
+            let live_session = store.create("codex", &root_s).unwrap();
+            store
+                .save_agent_settings(
+                    live_session.id,
+                    &crate::agent::Settings {
+                        worktree_cwd: Some(live_tree.path.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            crate::session_plan::apply_update(
+                &store,
+                live_session.id,
+                Some("codex"),
+                Some(&live_tree.path),
+                &serde_json::json!({
+                    "title": "Live",
+                    "steps": [{"title": "Still running", "status": "in_progress"}]
+                }),
+            )
+            .unwrap();
+
+            let detached = remove_and_detach(&store, &root, Path::new(&tree_path)).unwrap();
+            assert_eq!(detached.len(), 1);
+            assert_eq!(detached[0].0.id, session.id);
+            assert!(!Path::new(&tree_path).exists());
+            assert!(Path::new(&live_tree.path).exists());
+
+            let loaded = crate::session_plan::load(&store, session.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(loaded.progress(), (2, 2));
+            assert!(loaded
+                .steps
+                .iter()
+                .all(|step| step.status == crate::todos::TodoStatus::Done));
+            for step in &plan.steps {
+                let todo = store.get_todo(&step.id).unwrap().unwrap();
+                assert_eq!(todo.status, crate::todos::TodoStatus::Done);
+                assert!(todo.completed_at.is_some());
+            }
+            let manual = store.get_todo(&manual.id).unwrap().unwrap();
+            assert_eq!(manual.status, crate::todos::TodoStatus::Todo);
+            assert!(manual.completed_at.is_none());
+            let live = crate::session_plan::load(&store, live_session.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(live.steps[0].status, crate::todos::TodoStatus::InProgress);
+        }
     }
 }

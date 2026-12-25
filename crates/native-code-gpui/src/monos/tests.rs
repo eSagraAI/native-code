@@ -1275,6 +1275,51 @@ fn mono_todo_actions_update_the_store_and_the_open_board(cx: &mut TestAppContext
         .unwrap()
         .is_err()
     );
+    let worktree_project = format!("{}-worktrees/feature", s.project);
+    let worktree_todo = call(
+        &s,
+        "todo-worktree-create",
+        "todos.create",
+        json!({"title": "Worktree follow-up", "project": worktree_project}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(worktree_todo["project"], worktree_project);
+    let worktree_page = call(
+        &s,
+        "todo-worktree-list",
+        "todos.list",
+        json!({"project": worktree_project}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(worktree_page["total"], 1);
+    let worktree_read = call(
+        &s,
+        "todo-worktree-read",
+        "todos.read",
+        json!({"id": worktree_todo["id"]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(worktree_read["id"], worktree_todo["id"]);
+    let worktree_completed = call(
+        &s,
+        "todo-worktree-complete",
+        "todos.complete",
+        json!({"id": worktree_todo["id"]}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(worktree_completed["status"], "done");
 }
 
 #[gpui::test]

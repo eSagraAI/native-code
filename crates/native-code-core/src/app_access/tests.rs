@@ -744,6 +744,263 @@ fn operator_todos_cover_crud_scope_pagination_and_legacy_notes_stay_intact() {
     assert_eq!(store.list_todos().unwrap().len(), 1);
 }
 
+fn init_todo_git_repo(path: &Path) {
+    std::fs::create_dir_all(path).unwrap();
+    let git = |args: &[&str]| crate::git::git(path, args).unwrap();
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "fixture@example.invalid"]);
+    git(&["config", "user.name", "Fixture"]);
+    std::fs::write(path.join("file"), "before").unwrap();
+    git(&["add", "file"]);
+    git(&["commit", "-m", "Initial"]);
+}
+
+#[test]
+fn todos_scope_covers_worktrees_including_removed_ones_and_rejects_outside_paths() {
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("repo");
+    init_todo_git_repo(&root);
+    let root_s = root.to_string_lossy().replace('\\', "/");
+    let live = crate::git::create_named_worktree(&root, "feature").unwrap();
+    let live_s = live.path.clone();
+    let custom = outer.path().join("custom-worktree");
+    let custom_s = custom.to_string_lossy().replace('\\', "/");
+    crate::git::git(
+        &root,
+        &["worktree", "add", "-b", "custom", custom_s.as_str(), "HEAD"],
+    )
+    .unwrap();
+
+    let store = Store::open_desktop(Path::new(":memory:")).unwrap();
+    let caller = store.create("codex", &root_s).unwrap();
+    let projects = vec![root_s.clone()];
+
+    // A registered worktree of an assigned project is manageable end to end.
+    let created = todos_action(
+        &store,
+        caller.id,
+        "wt-create",
+        "todos.create",
+        &json!({"title": "Worktree task", "project": live_s}),
+        &projects,
+    )
+    .unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["project"], live_s);
+    let filtered = todos_action(
+        &store,
+        caller.id,
+        "wt-list",
+        "todos.list",
+        &json!({"project": live_s}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(filtered["total"], 1);
+    let root_filtered = todos_action(
+        &store,
+        caller.id,
+        "root-list",
+        "todos.list",
+        &json!({"project": root_s}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(root_filtered["total"], 1);
+    let updated = todos_action(
+        &store,
+        caller.id,
+        "wt-update",
+        "todos.update",
+        &json!({"id": id, "status": "in_progress", "project": live_s}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(updated["status"], "in_progress");
+    let read = todos_action(
+        &store,
+        caller.id,
+        "wt-read",
+        "todos.read",
+        &json!({"id": id}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(read["id"], id);
+
+    // After Git forgets the removed worktree, the folder convention keeps it in scope.
+    crate::worktree_management::remove(&root, Path::new(&live.path)).unwrap();
+    let read_removed = todos_action(
+        &store,
+        caller.id,
+        "wt-read-removed",
+        "todos.read",
+        &json!({"id": id}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(read_removed["id"], id);
+    let updated_removed = todos_action(
+        &store,
+        caller.id,
+        "wt-update-removed",
+        "todos.update",
+        &json!({"id": id, "title": "Updated after removal"}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(updated_removed["title"], "Updated after removal");
+    let completed = todos_action(
+        &store,
+        caller.id,
+        "wt-complete-removed",
+        "todos.complete",
+        &json!({"id": id}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(completed["status"], "done");
+    assert!(completed["completedAt"].is_number());
+    let deleted = todos_action(
+        &store,
+        caller.id,
+        "wt-delete-removed",
+        "todos.delete",
+        &json!({"id": id}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(deleted, json!({"id": id, "deleted": true}));
+
+    // A deleted custom worktree outside the convention resolves through the
+    // session linked to it (the plan To-do keeps session_id).
+    crate::git::git(
+        &root,
+        &["worktree", "remove", "--force", "--", custom_s.as_str()],
+    )
+    .unwrap();
+    let worker = store.create("codex", &root_s).unwrap();
+    store
+        .save_agent_settings(
+            worker.id,
+            &crate::agent::Settings {
+                worktree_cwd: Some(custom_s.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let linked = store
+        .create_todo(&crate::todos::TodoCreate {
+            title: "Linked worktree step".into(),
+            project: Some(custom_s.clone()),
+            session_id: Some(worker.id),
+            ..Default::default()
+        })
+        .unwrap();
+    let read_linked = todos_action(
+        &store,
+        caller.id,
+        "linked-read",
+        "todos.read",
+        &json!({"id": linked.id}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(read_linked["project"], custom_s);
+    let list_linked = todos_action(
+        &store,
+        caller.id,
+        "linked-list",
+        "todos.list",
+        &json!({"project": custom_s}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(list_linked["total"], 1);
+    let root_linked = todos_action(
+        &store,
+        caller.id,
+        "linked-root-list",
+        "todos.list",
+        &json!({"project": root_s}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(root_linked["total"], 1);
+    let completed_linked = todos_action(
+        &store,
+        caller.id,
+        "linked-complete",
+        "todos.complete",
+        &json!({"id": linked.id}),
+        &projects,
+    )
+    .unwrap();
+    assert_eq!(completed_linked["status"], "done");
+
+    // Another project and arbitrary paths stay outside the Bot's scope.
+    let outside = store
+        .create_todo(&crate::todos::TodoCreate {
+            title: "Outside".into(),
+            project: Some("/arbitrary/outside".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let other_project = vec!["/other/repo".to_string()];
+    for project in [
+        "/other/repo",
+        "/other/repo-worktrees/feature",
+        "/arbitrary/outside",
+    ] {
+        assert!(todos_action(
+            &store,
+            caller.id,
+            &format!("outside-read-{project}"),
+            "todos.read",
+            &json!({"id": outside.id}),
+            &other_project
+        )
+        .is_err());
+        assert!(todos_action(
+            &store,
+            caller.id,
+            &format!("outside-list-{project}"),
+            "todos.list",
+            &json!({"project": project}),
+            &projects
+        )
+        .is_err());
+        assert!(todos_action(
+            &store,
+            caller.id,
+            &format!("outside-create-{project}"),
+            "todos.create",
+            &json!({"title": "Nope", "project": project}),
+            &projects
+        )
+        .is_err());
+    }
+    assert!(todos_action(
+        &store,
+        caller.id,
+        "other-project-linked-read",
+        "todos.read",
+        &json!({"id": linked.id}),
+        &other_project
+    )
+    .is_err());
+    let outside_page = todos_action(
+        &store,
+        caller.id,
+        "outside-page",
+        "todos.list",
+        &json!({}),
+        &other_project,
+    )
+    .unwrap();
+    assert_eq!(outside_page["total"], 0);
+}
+
 #[test]
 fn todos_validation_rejects_unknown_fields_and_bad_enums() {
     assert!(validate_operator("todos.create", &json!({"title": "Ok"})).is_ok());
