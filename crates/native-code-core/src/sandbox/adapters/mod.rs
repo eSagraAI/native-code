@@ -11,11 +11,13 @@ use std::time::Duration;
 mod instabox;
 pub(super) mod util;
 
-/// Everything an adapter needs for one call.
+/// Everything an adapter needs for one call. The key is resolved from the
+/// Vault by the service for this call only and zeroed when it ends.
 pub struct Ctx<'a> {
     pub provider: ProviderId,
     pub http: &'a Http,
     pub config: &'a ProviderConfig,
+    pub key: &'a str,
 }
 
 impl Ctx<'_> {
@@ -25,7 +27,7 @@ impl Ctx<'_> {
 
     /// The provider's bearer key.
     pub fn key(&self) -> &str {
-        self.config.api_key.trim()
+        self.key.trim()
     }
 
     /// The template/image/blueprint to create with, config first.

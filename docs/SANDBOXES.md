@@ -49,10 +49,26 @@ cuando pueda validarse contra su API real.
   con estado y acciones (crear, parar, borrar, abrir URL). Estados
   vacío/cargando/error en tema oscuro y claro.
 - Las conexiones se guardan en `<datos>/sandbox/providers.json` (atómico; `0600`
-  en Unix). Las claves nunca salen de ese archivo ni de la UI: los views solo
-  exponen si hay clave y sus últimos cuatro caracteres.
-- Las entradas de proveedores antiguos en `providers.json` se ignoran y se
-  conservan sin tocar.
+  en Unix) solo con metadatos no secretos: `enabled`, `base_url`, `data_url`,
+  `region`, `template` y la referencia `key_entry_id` del Vault. La API key vive
+  en el Vault cifrado (DPAPI) como entrada `Instabox API key` con kind
+  `api_key` y tags `sandbox` / `provider:instabox`; nunca se escribe en el JSON
+  ni en logs. Los views solo exponen si hay clave y sus últimos cuatro
+  caracteres, resueltos del Vault cuando hace falta.
+- El campo de API key vacío en el formulario mantiene la clave guardada; los
+  cambios de URL/template no exigen reintroducirla. Desconectar borra la entrada
+  del Vault además de los metadatos.
+- **Migración legacy**: si un `providers.json` antiguo trae `api_key` en claro
+  (o se construye una config en memoria con `ProviderConfig::with_key`), al
+  cargar/guardar se mueve al Vault de forma idempotente (actualizando la entrada
+  existente si ya hay una para el proveedor, sin duplicar) y se reescribe el JSON
+  atómicamente sin `api_key`. Las entradas de proveedores antiguos no soportados
+  conservan sus metadatos y su clave también se mueve al Vault, pero la app las
+  ignora.
+- Si el Vault no está inicializado, está bloqueado o es un vault legacy con
+  passphrase pendiente de migrar, guardar/validar/desconectar devuelve un error
+  accionable que indica abrir Settings → Vault; la migración de arranque deja un
+  aviso (`notice`) sin reescribir `providers.json` si no puede completarse.
 - **Selector Environment del composer**: al crear un hilo nuevo, la fila
   inferior del composer muestra `Environment (Local default)`; al pulsarlo
   lista el sandbox local y los sandboxes configurados/creados para este
@@ -89,8 +105,11 @@ sin intención explícita del usuario.
 ## CLI fuera de un turno
 
 `native-code sandbox …` funciona también desde una terminal normal: si no hay
-variables de capability del turno, lee `<datos>/sandbox/providers.json`
-directamente. Dentro de un turno usa el socket loopback del bridge.
+variables de capability del turno, abre el Vault hermano (`<datos>/vault`,
+auto-desbloqueado por DPAPI) y lee las conexiones de
+`<datos>/sandbox/providers.json` sin imprimir claves; un Vault ausente o legacy
+con passphrase devuelve un error accionable. Dentro de un turno usa el socket
+loopback del bridge.
 
 ## Límites conocidos
 
@@ -108,7 +127,13 @@ directamente. Dentro de un turno usa el socket loopback del bridge.
 - Tests de integración con un servidor HTTP mock local que reproduce las formas
   documentadas de Instabox (cabeceras `Idempotency-Key`, operaciones asíncronas,
   fallos, paginación, snapshots `sn_…` y errores de template). No se contacta
-  ningún proveedor en tests.
+  ningún proveedor en tests; cada test usa un Vault temporal desbloqueado y las
+  operaciones HTTP resuelven la key desde ahí.
+- Tests de servicio con `VaultService` temporal: guardar deja `providers.json`
+  sin la key y la key en el Vault; migración idempotente desde `providers.json`
+  legacy con `api_key` en claro; desconectar borra la entrada del Vault;
+  re-guardar actualiza la misma entrada sin duplicados; errores accionables con
+  Vault ausente/no listo/legacy con passphrase y round-trip DPAPI en Windows.
 - Smoke test real (17 dic 2026, `native-dev`): crear un sandbox `native-code-smoke`
   en Instabox, `exec` (`echo` + `uname`), `upload`/`download` de un fichero de
   23 bytes, `list`, `status`, `stop`, `delete` y `list` vacío. Un solo sandbox

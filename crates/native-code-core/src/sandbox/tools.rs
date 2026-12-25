@@ -344,7 +344,16 @@ mod tests {
 
     fn service() -> (tempfile::TempDir, SandboxService) {
         let dir = tempfile::tempdir().unwrap();
-        let service = SandboxService::start(dir.path().to_path_buf()).unwrap();
+        let vault = std::sync::Arc::new(
+            crate::vault::VaultService::start(dir.path().join("vault")).unwrap(),
+        );
+        vault
+            .initialize(
+                crate::vault::KeyMode::Passphrase,
+                Some("fixture-passphrase"),
+            )
+            .unwrap();
+        let service = SandboxService::start_with(dir.path().join("sandbox"), Some(vault)).unwrap();
         (dir, service)
     }
 
@@ -382,7 +391,7 @@ mod tests {
             .save(
                 ProviderId::Instabox,
                 &ConnectInput {
-                    api_key: "ibk_12345678".into(),
+                    api_key: "ibk_example_12345678".into(),
                     enabled: true,
                     ..Default::default()
                 },
@@ -390,7 +399,7 @@ mod tests {
             .unwrap();
         let reply = execute("sandbox_providers", &json!({}), &service).unwrap();
         assert!(reply.contains("\"connected\":true"));
-        assert!(!reply.contains("ibk_12345678"));
+        assert!(!reply.contains("ibk_example_12345678"));
         assert!(reply.contains("instabox.sh/docs"));
         assert!(!reply.contains(' '));
     }
