@@ -9,6 +9,31 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **To-dos de planes de sesión en worktrees: ámbito, proyecto estable y cierre
+  al eliminar el worktree (2026-12-25)**
+  (`crates/native-code-core/src/{project_scope,worktree_management,app_access,session_plan,store}.rs`,
+  `crates/native-code-core/src/store/shared.rs`,
+  `crates/native-code-gpui/src/{shell/settings,monos/tests}.rs`,
+  `docs/{TODOS,ARCHITECTURE,VERIFICATION}.md`):
+  - **Ámbito por worktree**: `ProjectScope` resuelve si una ruta es un proyecto
+    asignado o un worktree suyo mediante los worktrees registrados en Git, la
+    convención `<proyecto>-worktrees/...` o la sesión vinculada (su
+    `worktree_cwd`/cwd); los To-dos de plan conservan `session_id`, así que
+    siguen siendo gestionables (list/read/update/complete/delete) aunque el
+    worktree ya se haya eliminado. `todos.list` acepta filtrar por un worktree
+    y un filtro por proyecto raíz incluye los To-dos de sus worktrees; otro
+    proyecto o una ruta arbitraria fuera siguen rechazados.
+  - **Proyecto estable**: los pasos nuevos de `session_plan` creados desde un
+    hilo en un worktree guardan como `project` la ruta del proyecto raíz (si se
+    identifica); si no, mantienen el cwd. Los To-dos existentes con ruta de
+    worktree siguen resolviéndose por el punto anterior.
+  - **Cierre automático**: al eliminar un worktree
+    (`worktree_management::remove_and_detach` sobre
+    `Store::detach_worktree`, también desde Settings), los To-dos
+    `session-plan` abiertos de las sesiones vinculadas pasan a `done` con
+    `completedAt` (incluidas sesiones borradas en el mismo flujo);
+    `session_plan::load` refleja el plan completado. No se tocan To-dos
+    manuales ni planes de worktrees vivos.
 - **Las notificaciones de un Bot llevan su nombre, no el título guardado de su
   chat (2026-12-24)** (`crates/native-code-gpui/src/{shell/notifications,
   monos/notifications,conversation/title}.rs`):

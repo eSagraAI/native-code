@@ -14,7 +14,58 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
- Última actualización: **2026-12-24**.
+ Última actualización: **2026-12-25**.
+
+## To-dos de planes de sesión en worktrees (2026-12-25)
+
+Rama `nc/native-6640798244756208-1798159183581` sobre `dev` (`777dee1`),
+worktree `NativeCode-worktrees/nc-native-6640798244756208-1798159183581`,
+Windows 11 x64.
+
+**Cambios verificados** (`project_scope.rs`, `worktree_management.rs`,
+`app_access.rs`, `session_plan.rs`, `store.rs`/`store/shared.rs`,
+`shell/settings.rs` y `monos/tests.rs`).
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`: OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de core (`-p native-code-core --profile native-dev --lib
+  <filtro> -- --test-threads=1`):
+  - `project_scope`: **2/2** (proyecto asignado, worktree registrado y
+    eliminado por convención, worktree personalizado enlazado por sesión, otro
+    proyecto/ruta arbitraria; resolución del proyecto raíz por sesión, registro
+    Git y convención).
+  - `todos`: **12/12** (CRUD y validación de To-dos, migración de notas,
+    alcance CRUD con worktrees registrados/eliminados y rechazo de otro
+    proyecto y rutas fuera).
+  - `session_plan`: **4/4** (proyecto raíz estable para hilos en worktree,
+    cwd sin raíz identificada, persistencia y `update_plan`/`get_plan`).
+  - `app_access`: **19/19** (incluye el nuevo test de ámbito de worktrees y
+    todos los tests previos de acciones de app).
+  - `worktree`: **13/13** (incluye `worktree_management::tests::
+    removing_a_worktree_completes_open_plans_of_its_sessions_only`, en store
+    legacy y desktop: pasos `session-plan` quedan `done` con `completedAt`,
+    `session_plan::load` da 2/2, To-do manual y plan de worktree vivo intactos).
+  - `mono::api`: **5/5**.
+- Tests dirigidos de GPUI (`-p native-code-gpui --bin native-code --profile
+  native-dev -- <filtro> -- --test-threads=1`):
+  - `monos::tests::mono_todo_actions_update_the_store_and_the_open_board`:
+    **1/1** (incluye crear/listar/leer/completar un To-do con proyecto de
+    worktree desde el host de Bots).
+  - `conversation::plan::tests::plan_card_tracks_live_todos_and_hides_when_cleared`:
+    **1/1**.
+  - `shell::app_commands::tests::operator_todos_refresh_the_open_board_and_sidebar_live`:
+    **1/1**.
+  - `todos::tests`: **4/4**.
+  - `worktree`: **21/21** (incluye `operator_creates_selects_and_validates_real_worktrees`,
+    worktree switcher, sesiones, título y persistencia de worktrees).
+- `node scripts/check-repo.mjs`: OK (6/6).
+- `npm run check:fast`: OK (23 pass, 2 skip, 0 fail).
+
+No ejecutado (fuera de alcance): suite completa, release y build `native-dev`.
 
 ## Notificaciones de un Bot: nombre actual y avatar en Windows (2026-12-24)
 
