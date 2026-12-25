@@ -4,6 +4,7 @@ mod app_commands;
 mod app_views;
 mod ask_screen;
 mod automation_runs;
+mod budgets;
 mod classic_sidebar;
 #[cfg(test)]
 mod classic_surface_tests;
@@ -1129,6 +1130,7 @@ impl Shell {
                         this.poll_reminders(cx);
                         this.poll_automations(cx);
                         this.poll_app_events(cx);
+                        this.poll_budgets(cx);
                         this.update_chat_visibility(cx);
                         if this.workspace.sidebar_visible {
                             this.notify_sidebar(cx);
@@ -1206,7 +1208,7 @@ impl Shell {
             orchestration_summaries: sidebar_metadata.orchestrations,
             started_by: sidebar_metadata.started_by,
             rails: Default::default(),
-            usage_footer: cx.new(|cx| UsageFooter::new(active_kind, cx)),
+            usage_footer: cx.new(|cx| UsageFooter::new(active_kind, store.clone(), cx)),
             rail_usage: None,
             resources,
             sidebar_frame,
@@ -1575,6 +1577,7 @@ impl Shell {
         this.apply_preferences(cx);
         this.poll_reminders(cx);
         this.initialize_automations(cx);
+        this.poll_budgets(cx);
         this.init_webhooks(cx);
         if !cx.is_test() {
             let preview_rx = this.computer_service.subscribe_preview();
@@ -1717,6 +1720,13 @@ impl Shell {
             .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
                 this.transfer_response(transfer.clone(), cx)
             }));
+        self.observations.push(cx.subscribe(
+            &view,
+            |this, _, event: &crate::conversation::BudgetBlocked, cx| {
+                this.error = Some(event.0.clone());
+                cx.notify();
+            },
+        ));
         self.observations
             .push(cx.subscribe(&view, |this, _, branch: &BranchCreated, cx| {
                 this.branch_created(branch.clone(), cx)

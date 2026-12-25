@@ -138,6 +138,9 @@ impl Monos {
         if target.id == caller.id {
             return Err("A Bot cannot send a message to itself".into());
         }
+        if let Some(block) = self.budget_block_for(Some(&target.id)) {
+            return Err(block.message);
+        }
         let body = super::host::text(input, "text", 240_000)?;
         let requested_thread = input
             .get("threadId")
@@ -572,6 +575,10 @@ impl Monos {
                 ),
                 cx,
             );
+            return;
+        }
+        if let Some(block) = self.budget_block_for(Some(&record.from.id)) {
+            self.fail_delegation_turn(id, index, &block.message, cx);
             return;
         }
         let now = native_code_core::time::now_ms();

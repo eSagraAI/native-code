@@ -335,7 +335,16 @@ mod tests {
         });
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| UsageFooter::new(Kind::Codex, cx))
+                cx.new(|cx| {
+                    UsageFooter::new(
+                        Kind::Codex,
+                        std::sync::Arc::new(std::sync::Mutex::new(
+                            native_code_core::store::Store::open(std::path::Path::new(":memory:"))
+                                .unwrap(),
+                        )),
+                        cx,
+                    )
+                })
             })
             .unwrap()
         });

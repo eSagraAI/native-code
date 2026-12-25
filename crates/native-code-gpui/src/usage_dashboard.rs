@@ -2,6 +2,7 @@
 //! Aggregates come from SQLite (`usage_ledger`) on a background worker; no
 //! transcript is replayed and nothing is recomputed per render.
 use crate::{
+    budget_ui::{progress_bar, status_summary, warning_banner},
     modal,
     runtime::{Database, locked},
     theme::*,
@@ -13,9 +14,9 @@ use gpui::{
 use native_code_core::{
     context::format_tokens,
     usage_ledger::{
-        Breakdown, BreakdownRow, UsageRange, UsageSummary, display_harness, format_percent,
-        format_usd, long_day_label, missing_usage_note, model_display_name, short_day_label,
-        unpriced_models_note,
+        Breakdown, BreakdownRow, BudgetStatus, BudgetTarget, UsageRange, UsageSummary,
+        display_harness, format_percent, format_usd, long_day_label, missing_usage_note,
+        model_display_name, short_day_label, unpriced_models_note,
     },
 };
 
@@ -66,6 +67,7 @@ pub(crate) struct UsageDashboard {
     open: bool,
     range: UsageRange,
     summary: Option<UsageSummary>,
+    budget: Option<BudgetStatus>,
     loading: bool,
     error: Option<String>,
     tab: Breakdown,
@@ -83,6 +85,7 @@ impl UsageDashboard {
             open: false,
             range: UsageRange::Today,
             summary: None,
+            budget: None,
             loading: false,
             error: None,
             tab: Breakdown::Model,
@@ -133,9 +136,12 @@ impl UsageDashboard {
         let range = self.range;
         let store = self.store.clone();
         let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
-        let work = cx
-            .background_executor()
-            .spawn(async move { locked(&store)?.usage_summary(range, now) });
+        let work = cx.background_executor().spawn(async move {
+            let db = locked(&store)?;
+            let summary = db.usage_summary(range, now)?;
+            let budget = db.usage_budget_status(&BudgetTarget::Global, now)?;
+            Ok::<_, String>((summary, budget))
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -144,8 +150,9 @@ impl UsageDashboard {
                 }
                 this.loading = false;
                 match result {
-                    Ok(summary) => {
+                    Ok((summary, budget)) => {
                         this.summary = Some(summary);
+                        this.budget = budget;
                         this.error = None;
                     }
                     Err(error) => {
@@ -357,6 +364,46 @@ impl UsageDashboard {
             .into_any_element()
     }
 
+    fn budget_strip(&self) -> Option<AnyElement> {
+        let status = self.budget.as_ref()?;
+        let mut strip = div()
+            .debug_selector(|| "usage-dashboard-budget".into())
+            .rounded_lg()
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.03))
+            .px(px(14.))
+            .py(px(11.))
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.88))
+                            .child(status.target.scope_label(status.period)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(content(0.55))
+                            .child(status_summary(status)),
+                    ),
+            )
+            .child(progress_bar("usage-dashboard-budget-bar", status, 7.));
+        if status.warning || status.paused {
+            strip = strip.child(warning_banner("usage-dashboard-budget-banner", status));
+        }
+        Some(strip.into_any_element())
+    }
     fn content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.loading && self.summary.is_none() {
             return loading_state(self.range);
@@ -372,13 +419,18 @@ impl UsageDashboard {
         let missing_note = missing_usage_note(&summary.missing);
         if summary.is_empty() {
             return div()
-                .debug_selector(|| "usage-dashboard-empty".into())
-                .py(px(52.))
-                .px(px(16.))
                 .flex()
                 .flex_col()
-                .items_center()
-                .text_center()
+                .when_some(self.budget_strip(), |d, strip| d.child(strip))
+                .child(
+                    div()
+                        .debug_selector(|| "usage-dashboard-empty".into())
+                        .py(px(52.))
+                        .px(px(16.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .text_center()
                 .child(
                     div()
                         .size(px(44.))
@@ -407,10 +459,14 @@ impl UsageDashboard {
                         .text_color(content(0.52))
                         .child("Turns appear here automatically once a provider reports token usage. Cost uses documented list prices; unknown models are left unpriced."),
                 )
-                .children(missing_note.map(missing_note_strip))
+                .children(missing_note.map(missing_note_strip)),
+                )
                 .into_any_element();
         }
         let mut column = div().flex().flex_col().gap(px(16.)).pt(px(18.));
+        if let Some(strip) = self.budget_strip() {
+            column = column.child(strip);
+        }
         column = column.child(self.overview(&summary));
         column = column.child(self.totals(&summary));
         if let Some(note) = unpriced_models_note(&summary.unpriced_models) {
@@ -1228,6 +1284,7 @@ mod tests {
             day: day.clone(),
             project: "/repo".into(),
             agent: "Memoria".into(),
+            agent_id: "bot-memoria".into(),
             model: "claude-opus-5-5".into(),
             harness: "claude".into(),
             tokens: Tokens {
@@ -1250,6 +1307,7 @@ mod tests {
             day: yesterday,
             project: "/repo".into(),
             agent: "Developer".into(),
+            agent_id: "bot-developer".into(),
             model: "gpt-5.4".into(),
             harness: "codex".into(),
             tokens: Tokens {
@@ -1272,6 +1330,7 @@ mod tests {
             day: day.clone(),
             project: "/repo".into(),
             agent: "Main".into(),
+            agent_id: String::new(),
             model: "mistral-large-4".into(),
             harness: "mistral-vibe".into(),
             tokens: Tokens::default(),

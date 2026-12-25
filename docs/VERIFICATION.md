@@ -16,6 +16,90 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-25**.
 
+## Presupuestos de gasto con aviso y pausa automática (2026-12-25)
+
+Rama `nc/native-4520218560548629-1798197590247` sobre `dev` (`050ff28`,
+fusionado después con `0389d64` y `355b604` para resolver los conflictos del
+PR), worktree
+`NativeCode-worktrees/nc-native-4520218560548629-1798197590247`, Windows 11
+x64. Verificación repetida tras las fusiones.
+
+**Cambios verificados** (`usage_ledger/budget.rs`, `store/usage_budget.rs`,
+`store/usage_ledger.rs`, `app_access.rs`, `runtime/persistence.rs`,
+`usage_footer.rs`, `usage_dashboard.rs`, `conversation.rs`,
+`shell/{budgets,automation_runs,app_commands,mobile_host,notifications,settings}.rs`,
+`monos/{budgets,scheduler,profile,delegation,external,rooms,host}.rs`,
+`settings/{mod,model,pages/usage}.rs`, `budget_ui.rs` y documentación).
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --
+  --check` y `cd crates/native-code-gpui && cargo fmt --all -- --check`: OK.
+  (La raíz del worktree no tiene `Cargo.toml`; el workspace Cargo vive en
+  `crates/native-code-gpui`, como documenta `ARCHITECTURE.md`.)
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos core (`-p native-code-core --profile native-dev --lib
+  <filtro> -- --test-threads=1`):
+  - `store::usage_budget`: **5/5** (persistencia/validación/versión, gasto
+    global y por Bot con modelos desconocidos/sin precio y turnos sin tokens,
+    aviso una vez por periodo, pausa/resume/periodo nuevo, subir/bajar tope y
+    migración `agent_id` con filas antiguas por nombre).
+  - `usage_ledger::budget`: **3/3** (límites diario/semanal lunes-domingo/
+    mensual, JSON compatible y validación, umbral/pausa/reanudación).
+  - `store::usage_ledger`: **3/3** (upsert, agregados y sidecar desktop sin
+    tocar el esquema compartido).
+  - `app_access::tests`: **19/19** (incluye validación de `budgets.list`/
+    `budgets.set` y las acciones de logs/backup integradas desde `dev`).
+- Tests dirigidos GPUI (`-p native-code-gpui --bin native-code --profile
+  native-dev -- --test-threads=1`):
+  - `conversation::submission_tests::budget_pause_refuses_send_keeps_draft_and_reports_clear_error`:
+    **1/1** (el envío pausado no inicia turno, conserva el borrador y expone
+    `Budget exceeded`).
+  - `monos::tests::the_profile_shows_bot_budget_progress_banner_and_resumes_the_period`:
+    **1/1** (barra/banner/resume en el perfil, `mobile_send` bloqueado,
+    `blocked_bot_ids` excluye hábitos/heartbeats y vuelve tras reanudar).
+  - `settings::pages::usage::tests::usage_page_renders_global_and_bot_budgets_and_resumes_globally`
+    y `usage_page_empty_states_offer_creating_global_and_bot_budgets`:
+    **2/2** (topes global/por Bot, estados vacíos, alta, edición y guardado de
+    importe/umbral/periodo, resume en UI).
+  - `usage_footer::tests::popover_shows_budget_progress_remaining_banner_and_empty_state`:
+    **1/1** (barra/restante/aviso y estado vacío en el popover).
+  - `shell::budgets::tests::threshold_warns_once_and_the_notice_opens_usage_settings`:
+    **1/1** (toast único por periodo y apertura de Settings → Usage).
+  - `shell::app_commands::tests::operator_budgets_api_lists_sets_gates_sends_and_resumes`:
+    **1/1** (`budgets.list`/`budgets.set`, bloqueo de `sessions.send`/
+    `sessions.start` y resume por API).
+  - Regresión dirigida: `usage_footer::tests` **6/6**, `usage_dashboard::tests`
+    **3/3**, `settings::layout_tests` **17/17**, `settings::model` **4/4**,
+    `monos::tests::the_profile_opens_over_the_bots_chat_and_edits_name_and_role`
+    **1/1** y
+    `runtime::persistence::tests::turn_usage_ledger_records_tokens_messages_bot_model_cost_and_missing_providers`
+    **1/1**.
+- `cargo build --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-gpui --bin native-code --profile native-dev`: OK (3m21s).
+- `node scripts/check-repo.mjs`: OK (6/6).
+- `npm run check:fast`: OK (23 pass, 2 skip, 0 fail; bundles y fork GPUI sin
+  deriva).
+- **Datos aislados (`--dev-data`)**: `NATIVE_CODE_DATA_DIR` apuntando a
+  `%TEMP%\nc-budget-verify-12df948dd3e34f4db6e654c9e396cbb8`,
+  `native-code.exe --dev-data --chat-fixture` arrancó y permaneció vivo 8 s
+  (PID propio detenido después); creó `native-code.db`,
+  `native-code.db.gpui.sqlite3` (sidecar de ledger/ajustes), vault, sandbox,
+  webhooks y carpetas de datos solo dentro de ese temporal. No se tocó el
+  perfil real ni se detuvieron procesos ajenos.
+
+No ejecutado (fuera de alcance): suite completa de core/GPUI, build release,
+empaquetado, prueba manual con proveedor real/CLI autenticado y juicio visual
+píxel a píxel de la ventana aislada. Los tests GPUI cubren la semántica y los
+selectores accesibles de las superficies nuevas; en algunos cierres de ventana
+de prueba Windows imprime `ERROR: no se encontró el proceso …` sin afectar al
+resultado. Límites funcionales: el ledger no captura turnos remotos/trabajos
+internos; un turno ya iniciado termina al cruzar el tope; el aviso se evalúa
+cada 30 s o al guardar Settings; los turnos sin precio no suman coste; filas
+antiguas de un Bot renombrado sin `agent_id` solo se casan por su nombre actual.
+
 ## Logs de diagnóstico persistentes y Settings → Diagnostics (2026-12-25)
 
 Rama `nc/native-4565048807043509-1798197586531` sobre `dev` (`050ff28`),
@@ -149,7 +233,6 @@ no se ejecutó de extremo a extremo: se cubre con los tests de core de
 `apply_pending_restore`/journal y con el test GPUI del flujo de staging; el
 arranque (`main.rs`) llama a `apply_pending_restore` antes de abrir el store.
 
-
 ## Reacciones y fijado del transcript: una pareja por mensaje y hover (2026-12-25)
 
 Rama `nc/native-7316412686068554-1798198414640` sobre `dev` (`88aa1e1`,
@@ -204,7 +287,6 @@ Windows 11 x64.
 - `node scripts/check-repo.mjs`: OK (6/6).
 
 No ejecutado (fuera de alcance): suite completa, release y build `native-dev`.
-
 
 ## To-dos de planes de sesión en worktrees (2026-12-25)
 

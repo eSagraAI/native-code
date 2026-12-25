@@ -388,6 +388,23 @@ impl Shell {
         {
             return;
         }
+        let budget_block = if let Some(monos) = &self.monos {
+            monos
+                .read(cx)
+                .budget_block_for(due.automation.mono_id.as_deref())
+                .map(|block| block.message)
+        } else {
+            let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+            locked(&self.store)
+                .ok()
+                .and_then(|store| store.usage_budget_block(None, now).ok().flatten())
+                .map(|block| block.message)
+        };
+        if let Some(message) = budget_block {
+            self.update_automation_run(due.run.id.clone(), "failed", None, Some(message), cx);
+            cx.notify();
+            return;
+        }
         self.automation_state.pending.insert(due.run.id.clone());
         let automation = &due.automation;
         let kind = Kind::from_id(&automation.harness);

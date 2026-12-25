@@ -314,6 +314,10 @@ impl Monos {
                     );
                     return;
                 }
+                if let Some(block) = self.budget_block_for(Some(&id)) {
+                    self.finish_call(call, Err(block.message), cx);
+                    return;
+                }
                 let body = match text(&input, "text", 240_000) {
                     Ok(body) => body,
                     Err(error) => {

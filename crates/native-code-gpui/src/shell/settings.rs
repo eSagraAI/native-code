@@ -100,6 +100,7 @@ impl Shell {
         SettingsContext {
             remote: Some(self.remote.clone()),
             data_dir,
+            store: Some(self.store.clone()),
             webhooks: self
                 .webhook_service
                 .clone()
@@ -145,7 +146,7 @@ impl Shell {
                 .collect(),
         }
     }
-    pub(super) fn open_settings(
+    pub(crate) fn open_settings(
         &mut self,
         section: Section,
         window: &mut Window,
@@ -169,6 +170,7 @@ impl Shell {
             |this, _, event: &SettingsEvent, window, cx| match event {
                 SettingsEvent::Section(section) => this.select_settings(*section, cx),
                 SettingsEvent::WebhooksChanged => this.sync_webhook_server(false, cx),
+                SettingsEvent::BudgetsChanged => this.budgets_changed(cx),
                 SettingsEvent::OpenMarketplace => this.open_marketplace(window, cx),
                 SettingsEvent::ManageInboxProvider(provider) => {
                     this.open_inbox(window, cx);

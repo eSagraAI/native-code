@@ -5315,6 +5315,110 @@ fn the_profile_opens_over_the_bots_chat_and_edits_name_and_role(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn the_profile_shows_bot_budget_progress_banner_and_resumes_the_period(cx: &mut TestAppContext) {
+    use native_code_core::usage_ledger::{
+        BudgetPeriod, BudgetRule, BudgetState, BudgetTarget, Tokens, UsageRecord, local_day,
+    };
+    let s = setup(cx);
+    let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+    let day = local_day(now);
+    let name = cx.update(|cx| s.manager.read(cx).roster.get(&s.id).unwrap().label());
+    {
+        let db = locked(&s.store).unwrap();
+        let target = BudgetTarget::bot(s.id.clone(), name.clone());
+        db.set_usage_budget(&target, Some(BudgetRule::new(BudgetPeriod::Daily, 2., 80.)))
+            .unwrap();
+        let pricing = db.usage_pricing().unwrap();
+        for session in 1..=2 {
+            let mut row = UsageRecord {
+                session_id: session,
+                turn_key: "t".into(),
+                at_ms: 0,
+                day: day.clone(),
+                project: s.project.clone(),
+                agent: name.clone(),
+                agent_id: s.id.clone(),
+                model: "claude-sonnet-5".into(),
+                harness: "claude".into(),
+                tokens: Tokens {
+                    input: 1_000_000,
+                    ..Default::default()
+                },
+                user_messages: 1,
+                assistant_messages: 1,
+                has_token_data: true,
+                cost_usd: None,
+            };
+            row.estimate_cost(&pricing);
+            db.record_usage(&row).unwrap();
+        }
+    }
+    let blocked = s
+        .manager
+        .update(cx, |m, cx| {
+            m.mobile_send(&s.id, "blocked".into(), Vec::new(), cx)
+        })
+        .unwrap_err();
+    assert!(blocked.contains("Budget exceeded"), "got: {blocked}");
+    assert!(
+        s.manager
+            .read_with(cx, |m, _| m.blocked_bot_ids().contains(&s.id)),
+        "scheduled habits/heartbeats skip a paused Bot"
+    );
+    let handle: gpui::AnyWindowHandle = s.window.into();
+    handle
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| {
+                m.dismiss_settings(window, cx);
+                m.refresh_budgets(cx);
+                m.open_profile(&s.id, window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    for selector in [
+        "mono-profile-budget",
+        "mono-profile-budget-bar",
+        "mono-profile-budget-banner",
+        "mono-profile-budget-resume",
+        "mono-profile-budget-edit",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should render in the Bot profile"
+        );
+    }
+    let resume = visual.debug_bounds("mono-profile-budget-resume").unwrap();
+    visual.simulate_click(resume.center(), Default::default());
+    visual.run_until_parked();
+    cx.run_until_parked();
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let status = locked(&s.store)
+        .unwrap()
+        .usage_budget_status(&BudgetTarget::bot(s.id.clone(), name), now)
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.state, BudgetState::Active);
+    assert!(status.resumed);
+    assert!(
+        s.manager
+            .read_with(cx, |m, _| m.budget_block_for(Some(&s.id)).is_none()),
+        "resuming allows the Bot again for this period"
+    );
+    assert!(
+        s.manager
+            .read_with(cx, |m, _| !m.blocked_bot_ids().contains(&s.id)),
+        "scheduled work becomes eligible again after resuming"
+    );
+    assert!(visual.debug_bounds("mono-profile-budget-bar").is_some());
+    assert!(visual.debug_bounds("mono-profile-budget-resume").is_none());
+}
+
+#[gpui::test]
 fn the_bots_history_is_complete_after_a_restart(cx: &mut TestAppContext) {
     let s = setup(cx);
     // Two exchanges in the Bot's chat, written like its turns do.

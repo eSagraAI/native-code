@@ -219,6 +219,11 @@ fn run_turn_using(
         .as_ref()
         .map(|context| context.mono.name.trim().to_owned())
         .filter(|name| !name.is_empty());
+    let turn_bot_id = settings
+        .mono
+        .as_ref()
+        .map(|context| context.mono.id.clone())
+        .filter(|id| !id.is_empty());
     let turn_project = summary.cwd.clone();
     let mut context = locked(&store)
         .ok()
@@ -1762,6 +1767,7 @@ fn run_turn_using(
             summary.id,
             &turn_project,
             turn_bot.as_deref(),
+            turn_bot_id.as_deref(),
             turn,
             &info,
             &transcript,

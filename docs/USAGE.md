@@ -143,6 +143,48 @@ nuevos deben incluir `input` y `output`:
 cambio aplica a los turnos que se capturen después; el ledger guarda el coste
 estimado de cada fila al cerrarla.
 
+## Presupuestos de gasto
+
+Los presupuestos se guardan en el ajuste nativo `usage-budgets` (JSON
+versionado) y reutilizan el coste estimado del ledger:
+
+- **Ámbitos:** un tope global opcional (todas las filas del ledger) y overrides
+  opcionales por Bot (`botId`). El tope global sigue aplicándose aunque el Bot
+  tenga override.
+- **Periodo:** diario, semanal (lunes a domingo) o mensual, en hora local;
+  `amountUsd` > 0 y `warningPercent` entre 1 y 100 (80 por defecto).
+- **Cálculo:** `Store::usage_budget_status` / `usage_budget_overview` agregan
+  `cost_usd` del ledger dentro de los límites del periodo. Los turnos con
+  `has_token_data = 0` quedan fuera; los modelos o categorías sin precio se
+  cuentan en `unpricedTurns` y no suman coste (no se inventa cero). Las filas
+  nuevas llevan `agent_id`; las antiguas (sin `agent_id`) se casan por el
+  nombre `agent`.
+- **Aviso y pausa:** al cruzar `warningPercent` se muestra un banner en el
+  popover/dashboard de uso, en el perfil del Bot y en Settings → Usage, y un
+  toast discreto con «Open Usage». Al llegar al 100 % el ámbito queda pausado:
+  `Budget exceeded: …` bloquea nuevos turnos/mensajes en chat, dock/móvil,
+  webhooks, delegaciones/salas, acciones de app/CLI (`sessions.start`,
+  `sessions.send`, `monos.send`, `bots.send`) y evita que arranquen hábitos,
+  heartbeats y automatizaciones del Bot (o globales). Cada aviso/pausa se emite
+  una vez por periodo (`warnedPeriod`, `pausedPeriod`).
+- **Reanudar o subir el tope:** en Settings → Usage o en el perfil del Bot se
+  puede editar el importe/periodo/umbral o pulsar «Resume for this period»
+  (`resumedPeriod`), que permite el resto del periodo actual. Editar el tope
+  limpia el marcador de reanudación para aplicar el nuevo límite.
+- **Settings → Usage:** crea, edita y elimina el tope global y los overrides
+  por Bot con barra de progreso, restante USD, estados vacíos y controles
+  accesibles. El popover de uso y el perfil del Bot muestran la misma barra y
+  restante.
+- **Operator app/CLI:** `budgets.list` (solo lectura) devuelve el estado global
+  y por Bot; `budgets.set {scope:"global"|"bot", botId?, period?, amountUsd?,
+  warningPercent?, remove?, resume?}` crea/edita/elimina/reanuda. Requiere una
+  sesión Operator con `operator_enabled` y respeta el modo solo lectura.
+
+Límites: los turnos remotos y los trabajos internos no pasan por el ledger
+local; un turno ya iniciado no se corta al cruzar el tope; el aviso se evalúa
+como máximo cada 30 s o al guardar Settings → Usage; las filas antiguas de un
+Bot renombrado sin `agent_id` no se reatribuyen por el nombre nuevo.
+
 ## Popover de cuotas
 
 El chip del pie (`usage_footer.rs`) resume la ventana más ajustada como

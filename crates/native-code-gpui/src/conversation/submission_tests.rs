@@ -318,6 +318,62 @@ fn stopping_before_the_worker_runs_keeps_the_optimistic_message(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn budget_pause_refuses_send_keeps_draft_and_reports_clear_error(cx: &mut TestAppContext) {
+    use native_code_core::usage_ledger::{
+        BudgetPeriod, BudgetRule, BudgetTarget, Tokens, UsageRecord, local_day,
+    };
+    let window = conversation(cx);
+    window
+        .update(cx, |view, _, cx| {
+            {
+                let db = locked(&view.store).unwrap();
+                let day = local_day(native_code_core::time::now_ms().min(i64::MAX as u64) as i64);
+                db.set_usage_budget(
+                    &BudgetTarget::Global,
+                    Some(BudgetRule::new(BudgetPeriod::Daily, 1., 80.)),
+                )
+                .unwrap();
+                db.record_usage(&UsageRecord {
+                    session_id: 1,
+                    turn_key: "seed".into(),
+                    at_ms: 0,
+                    day,
+                    project: "/repo".into(),
+                    agent: "Main".into(),
+                    agent_id: String::new(),
+                    model: "claude-sonnet-5".into(),
+                    harness: "claude".into(),
+                    tokens: Tokens::default(),
+                    user_messages: 1,
+                    assistant_messages: 1,
+                    has_token_data: true,
+                    cost_usd: Some(2.0),
+                })
+                .unwrap();
+            }
+            view.input
+                .update(cx, |input, cx| input.set_text("Keep my draft".into(), cx));
+            view.send(cx);
+            assert!(!view.busy, "paused budgets must not start a turn");
+            assert_eq!(
+                view.input.read(cx).content,
+                "Keep my draft",
+                "the composer keeps the user's typed message"
+            );
+            assert!(
+                view.status.starts_with("Budget exceeded"),
+                "status should carry the actionable error, got {}",
+                view.status
+            );
+            assert!(
+                view.transcript.read(cx).source_rows().is_empty(),
+                "no optimistic user row is written for a blocked send"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn quick_submit_with_adopted_attachments_launches_immediately(cx: &mut TestAppContext) {
     let window = conversation(cx);
     let dir = std::env::temp_dir().join(format!(

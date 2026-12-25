@@ -48,6 +48,10 @@ pub(super) struct State {
     rule_times_passed: usize,
     /// Undo offer for the last archive/restore action.
     pub(super) archive_undo: Option<ArchiveUndo>,
+    /// Budget threshold/pause notices, newest last; one card shows at a time
+    /// and each event is emitted at most once per period.
+    pub budget_notices: Vec<native_code_core::usage_ledger::BudgetEvent>,
+    pub(super) budget_polling: bool,
 }
 
 /// A short-lived Undo offer after a thread is archived or restored.
@@ -98,6 +102,8 @@ impl State {
             poll: None,
             rule_times_passed: 0,
             archive_undo: None,
+            budget_notices: Vec::new(),
+            budget_polling: false,
         }
     }
     fn next_sequence(&mut self) -> u64 {
@@ -1070,6 +1076,9 @@ impl Shell {
                             monos.update(cx, |monos, cx| monos.dismiss_error(cx));
                         })),
                 ))
+            })
+            .when_some(state.budget_notices.first().cloned(), |stack, event| {
+                stack.child(self.budget_notice_card(event, cx))
             })
             .when(state.file_error.read(cx).is_visible(), |stack| {
                 stack.child(state.file_error.clone())

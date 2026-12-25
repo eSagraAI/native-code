@@ -1341,6 +1341,7 @@ impl Monos {
     }
     /// Monos whose chat is idle with nothing queued; habits run first.
     fn heartbeat_candidates(&self, cx: &App) -> Vec<HeartbeatCandidate> {
+        let budget_blocked = self.blocked_bot_ids();
         let mut skip: HashSet<i64> = self.roster.hidden_sessions.iter().copied().collect();
         for m in &self.roster.monos {
             skip.extend(m.thread_sessions());
@@ -1350,6 +1351,7 @@ impl Monos {
             .monos
             .iter()
             .filter(|m| !m.archived)
+            .filter(|m| !budget_blocked.contains(&m.id))
             .filter(|m| m.heartbeat_minutes > 0 && m.session_id.is_some() && m.outbox.is_empty())
             // A heartbeat is the Bot's own idea, so it waits out quiet hours.
             .filter(|m| !m.quiet_at(now_ms()))
@@ -1459,6 +1461,7 @@ impl Monos {
             .filter(|(_, view)| view.read(cx).settings.usage_limit.is_some())
             .map(|(id, _)| id.clone())
             .collect();
+        let budget_blocked = self.blocked_bot_ids();
         let ids: Vec<String> = self
             .roster
             .monos
@@ -1466,6 +1469,7 @@ impl Monos {
             .filter(|m| !m.archived)
             .filter(|m| !busy.contains(&m.id))
             .filter(|m| !limited.contains(&m.id))
+            .filter(|m| !budget_blocked.contains(&m.id))
             .map(|m| m.id.clone())
             .collect();
         let all_ids: Vec<String> = self.roster.monos.iter().map(|m| m.id.clone()).collect();

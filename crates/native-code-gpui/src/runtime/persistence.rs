@@ -127,6 +127,7 @@ pub(super) fn record_turn_usage(
     session: i64,
     project: &str,
     bot_name: Option<&str>,
+    bot_id: Option<&str>,
     turn: usize,
     info: &native_code_core::agent::TurnInfo,
     transcript: &Transcript,
@@ -152,22 +153,35 @@ pub(super) fn record_turn_usage(
     } else {
         info.provider.trim().to_owned()
     };
-    let agent = bot_name
+    let roster = native_code_core::mono::Roster::load(&store).ok();
+    let explicit = bot_name
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(str::to_owned)
+        .map(str::to_owned);
+    let owner = roster
+        .as_ref()
+        .and_then(|roster| roster.owner_of_session(session));
+    let agent = explicit
+        .clone()
         .or_else(|| {
-            native_code_core::mono::Roster::load(&store)
-                .ok()
-                .and_then(|roster| {
-                    roster
-                        .owner_of_session(session)
-                        .map(|mono| mono.name.clone())
-                })
-                .map(|name| name.trim().to_owned())
+            owner
+                .map(|mono| mono.name.trim().to_owned())
                 .filter(|name| !name.is_empty())
         })
         .unwrap_or_else(|| "Main".into());
+    let agent_id = bot_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            explicit.as_ref().and_then(|name| {
+                roster.as_ref()?.monos.iter().find_map(|mono| {
+                    (mono.name.trim() == name || mono.label() == *name).then(|| mono.id.clone())
+                })
+            })
+        })
+        .or_else(|| owner.map(|mono| mono.id.clone()))
+        .unwrap_or_default();
     let completed = info
         .completed_at
         .or(info.started_at)
@@ -203,6 +217,7 @@ pub(super) fn record_turn_usage(
         day,
         project: project.to_owned(),
         agent,
+        agent_id,
         model,
         harness,
         tokens,
@@ -387,6 +402,7 @@ mod tests {
             session.id,
             "/repo",
             Some("Memoria"),
+            Some("bot-memoria"),
             1,
             &info,
             &transcript,
@@ -399,6 +415,7 @@ mod tests {
             session.id,
             "/repo",
             Some("Memoria"),
+            Some("bot-memoria"),
             1,
             &info,
             &transcript,
@@ -438,6 +455,7 @@ mod tests {
             session.id,
             "/repo",
             Some("Memoria"),
+            Some("bot-memoria"),
             2,
             &missing,
             &transcript,
@@ -472,6 +490,7 @@ mod tests {
             &store,
             session.id,
             "/repo",
+            None,
             None,
             3,
             &bot_turn,
