@@ -148,13 +148,25 @@ pub(crate) fn working_dots(
 
 /// A visible, theme-aware keyboard focus ring. Works on dark and light themes
 /// because `accent_color` resolves to the neutral ink of the active theme.
+///
+/// The shadow is inset on purpose: a drop shadow with `blur_radius(0)` is a
+/// filled rounded rect painted behind the element, so on transparent rows
+/// (the Settings nav, menu items…) the white ink showed through as a solid
+/// block instead of a ring.
 pub(crate) fn focus_ring(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    style
+        .border_color(crate::theme::accent_color())
+        .shadow(vec![focus_ring_shadow()])
+}
+
+/// The shadow that paints the focus ring. Inset so it only strokes the edge of
+/// the element and never fills its (possibly transparent) interior.
+pub(crate) fn focus_ring_shadow() -> gpui::BoxShadow {
     let ring = crate::theme::accent_color();
-    style.border_color(ring).shadow(vec![
-        gpui::BoxShadow::new(px(0.), px(0.), ring.opacity(0.9))
-            .blur_radius(px(0.))
-            .spread_radius(px(2.)),
-    ])
+    gpui::BoxShadow::new(px(0.), px(0.), ring.opacity(0.9))
+        .blur_radius(px(0.))
+        .spread_radius(px(2.))
+        .inset()
 }
 
 /// A focusable button used by empty states, onboarding and inline CTAs.
@@ -325,6 +337,17 @@ mod tests {
         assert_eq!(option_index_for_key("enter"), None);
         assert_eq!(option_index_for_key(""), None);
         assert_eq!(option_index_for_key("ab"), None);
+    }
+
+    #[test]
+    fn focus_ring_is_an_inset_ring_and_never_a_filled_block() {
+        let shadow = focus_ring_shadow();
+        assert!(
+            shadow.inset,
+            "a drop shadow would fill transparent elements (Settings nav rows) as a solid white block"
+        );
+        assert_eq!(shadow.blur_radius, px(0.));
+        assert!(shadow.spread_radius > px(0.));
     }
 
     #[test]
