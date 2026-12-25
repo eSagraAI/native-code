@@ -833,6 +833,7 @@ pub(crate) struct TranscriptView {
     highlight_order: VecDeque<(u64, usize)>,
     highlight_bytes: usize,
     copied: Option<u64>,
+    copied_notice: Option<usize>,
     copied_response: Option<(usize, Instant)>,
     todo_pending: HashSet<usize>,
     todo_feedback: HashMap<usize, Result<(), String>>,
@@ -3118,6 +3119,7 @@ impl TranscriptView {
             highlight_order: VecDeque::new(),
             highlight_bytes: 0,
             copied: None,
+            copied_notice: None,
             copied_response: None,
             todo_pending: HashSet::new(),
             todo_feedback: HashMap::new(),
@@ -5585,6 +5587,26 @@ impl TranscriptView {
             // while live; settled, opened history is virtualized normally.
             return div().h_0().into_any_element();
         }
+        if let Some((run_start, run_end)) = self.notice_job_run(ix) {
+            // Consecutive background jobs share one group card; the later rows
+            // keep their list indices while taking no height, like phases.
+            if ix != run_start {
+                return div().h_0().into_any_element();
+            }
+            let items = (run_start..run_end)
+                .filter_map(|at| {
+                    let row = &self.rows[at];
+                    let Body::Interjection(note) = &row.body else {
+                        return None;
+                    };
+                    let start = self.messages.get(row.message)?.start;
+                    let sent_at = self.source.get(start).and_then(|r| r.sent_at);
+                    Some((start, note.clone(), sent_at))
+                })
+                .collect::<Vec<_>>();
+            let anchor = items.first().map_or(0, |(start, _, _)| *start);
+            return self.notice_group_card(anchor, &items, cx);
+        }
         if let Body::Phase { group, active, .. } = self.rows[ix].body
             && self.windowed_phase(group)
         {
@@ -5642,6 +5664,59 @@ impl TranscriptView {
     }
     fn windowed_phase(&self, group: usize) -> bool {
         self.windowed_phases.contains(&group)
+    }
+    /// The contiguous run of background-job notices containing `ix`, when it
+    /// has at least two cards worth grouping.
+    fn notice_job_run(&self, ix: usize) -> Option<(usize, usize)> {
+        let is_job = |row: &UiRow| matches!(&row.body, Body::Interjection(note) if note.card().kind == native_code_core::transcript::NoticeKind::Job);
+        if !self.rows.get(ix).is_some_and(is_job) {
+            return None;
+        }
+        let mut start = ix;
+        while start > 0 && is_job(&self.rows[start - 1]) {
+            start -= 1;
+        }
+        let mut end = ix + 1;
+        while end < self.rows.len() && is_job(&self.rows[end]) {
+            end += 1;
+        }
+        (end - start >= 2).then_some((start, end))
+    }
+    /// Expands a notice (or its grouped job) and scrolls it into view, used by
+    /// the Workers popover to open a recent job's detail.
+    pub(crate) fn open_notice_detail(&mut self, source_start: usize, cx: &mut Context<Self>) {
+        let Some(ix) = self.rows.iter().position(|row| {
+            matches!(row.body, Body::Interjection(_))
+                && self
+                    .messages
+                    .get(row.message)
+                    .is_some_and(|message| message.start == source_start)
+        }) else {
+            return;
+        };
+        let (anchor_ix, anchor_start) = match self.notice_job_run(ix) {
+            Some((start, _)) => {
+                let anchor = self
+                    .messages
+                    .get(self.rows[start].message)
+                    .map_or(source_start, |message| message.start);
+                (start, anchor)
+            }
+            None => (ix, source_start),
+        };
+        let key = format!("notice:{source_start}");
+        if !self.agent_panels.part_open(&key, false) {
+            self.toggle_agent_part(key, true, anchor_start, cx);
+        }
+        self.list.pause_following_tail();
+        self.list.scroll_to(ListOffset {
+            item_ix: anchor_ix,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    }
+    pub(crate) fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.jump_to_bottom(cx);
     }
     fn phase_window(
         &mut self,

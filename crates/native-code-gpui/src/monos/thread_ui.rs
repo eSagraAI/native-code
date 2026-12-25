@@ -112,6 +112,10 @@ impl Monos {
         let state = self.thread_state(mono, &id, cx);
         let unread = self.thread_unread(mono, &id, cx);
         let busy = matches!(state, "thinking" | "working" | "waiting" | "blocked");
+        let reduced = cx.reduce_motion();
+        let time = (thread.updated_at > 0).then(|| {
+            crate::status::relative_time(thread.updated_at, native_code_core::time::now_ms())
+        });
         let preview = match state {
             "thinking" => "Thinking…".to_owned(),
             "working" => "Responding…".to_owned(),
@@ -130,6 +134,9 @@ impl Monos {
         let selector = format!("{scope}-{bot}-{id}");
         let badge = format!("{scope}-unread-{bot}-{id}");
         let status = format!("{scope}-status-{bot}-{id}");
+        let time_selector = format!("{scope}-time-{bot}-{id}");
+        let dot_id = SharedString::from(format!("{scope}-status-dot-{bot}-{id}"));
+        let dot_color = floating::status_fill(state, mono.color);
         let (click_bot, click_id) = (bot.clone(), id.clone());
         let (key_bot, key_id) = (bot.clone(), id.clone());
         let (menu_bot, menu_id) = (bot.clone(), id.clone());
@@ -154,14 +161,20 @@ impl Monos {
             .hover(|s| s.bg(content(if selected { 0.11 } else { 0.05 })))
             .child(
                 div()
-                    .size(px(6.))
+                    .size(px(10.))
                     .flex_shrink_0()
-                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .when(busy, |d| {
                         d.debug_selector(move || status.clone())
-                            .bg(floating::status_fill(state, mono.color))
+                            .child(crate::status::pulse_dot(
+                                dot_id, dot_color, true, reduced, 6.,
+                            ))
                     })
-                    .when(!busy, |d| d.bg(content(0.14))),
+                    .when(!busy, |d| {
+                        d.child(div().size(px(6.)).rounded_full().bg(content(0.14)))
+                    }),
             )
             .child(
                 div()
@@ -191,6 +204,18 @@ impl Monos {
                             .child(preview),
                     ),
             )
+            .when_some(time, |d, time| {
+                d.child(
+                    div()
+                        .debug_selector(move || time_selector.clone())
+                        .flex_shrink_0()
+                        .text_size(px(10.5))
+                        .line_height(px(14.))
+                        .font_features(crate::status::tabular())
+                        .text_color(content(0.32))
+                        .child(time),
+                )
+            })
             .when(unread > 0, |d| d.child(unread_badge(unread, badge)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_thread(&click_bot, &click_id, window, cx);

@@ -101,6 +101,7 @@ mod session_review;
 mod settings;
 mod shell;
 mod sound;
+mod status;
 mod syntax;
 mod tab_label;
 mod tab_motion;

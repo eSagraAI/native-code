@@ -75,19 +75,7 @@ pub(crate) fn bot_word(state: &str) -> &'static str {
 /// in the strictly monochrome default, luminance steps plus the semantic
 /// amber for "needs you" — the bot's color stays on its avatar.
 pub(crate) fn bot_state_color(state: &str, color: u32) -> Hsla {
-    if crate::theme::accent_is_neutral() {
-        return match state {
-            "waiting" | "blocked" => status_warn(),
-            "thinking" | "working" => content(0.9),
-            "done" => content(0.5),
-            _ => content(0.3),
-        };
-    }
-    match state {
-        "waiting" | "blocked" => accent_color(),
-        "thinking" | "working" | "done" => rgb(color).into(),
-        _ => content(0.3),
-    }
+    crate::status::bot_fill(state, color)
 }
 
 /// The header line: threads and Bots are counted separately, so a working Bot

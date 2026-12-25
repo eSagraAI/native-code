@@ -20,20 +20,8 @@ pub(super) fn status_tone(status: TodoStatus) -> gpui::Hsla {
             }
         }
         TodoStatus::Todo => accent_text(),
-        TodoStatus::InProgress => {
-            if light {
-                rgb(0x965a00).into()
-            } else {
-                rgb(0xfbbf24).into()
-            }
-        }
-        TodoStatus::Done => {
-            if light {
-                rgb(0x0f7a56).into()
-            } else {
-                rgb(0x4ade80).into()
-            }
-        }
+        TodoStatus::InProgress => crate::status::State::Running.tone(),
+        TodoStatus::Done => crate::status::State::Completed.tone(),
     }
 }
 
@@ -212,19 +200,27 @@ impl Todos {
                     ),
             )
             .child(div().flex_1());
+        let reduced = cx.reduce_motion();
         if !compact {
             header = header
                 .when(open > 0, |d| {
                     d.child(chip(format!("{open} open"), accent_text()))
                 })
                 .when(in_progress > 0, |d| {
-                    d.child(chip(
+                    d.child(crate::status::chip_labeled(
+                        ("todos-in-progress-chip", 0usize),
+                        crate::status::State::Running,
                         format!("{in_progress} in progress"),
-                        status_tone(TodoStatus::InProgress),
+                        reduced,
                     ))
                 })
                 .when(done > 0, |d| {
-                    d.child(chip(format!("{done} done"), status_tone(TodoStatus::Done)))
+                    d.child(crate::status::chip_labeled(
+                        ("todos-done-chip", 0usize),
+                        crate::status::State::Completed,
+                        format!("{done} done"),
+                        reduced,
+                    ))
                 });
         }
         header = header

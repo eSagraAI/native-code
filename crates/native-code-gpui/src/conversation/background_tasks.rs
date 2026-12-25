@@ -2,12 +2,31 @@
 //! commands or subagents still going, they sit on the composer's ledge above
 //! the message queue until they finish or the agent picks the thread back up.
 use super::*;
+use crate::status::{self, State};
+use gpui::App;
 use native_code_core::provider::BackgroundTask;
+use native_code_core::transcript::{NoticeKind, NoticeStatus};
+use std::time::Duration;
 
 const ROW_HEIGHT: f32 = 38.;
 /// More rows than this scroll inside the card.
 const VISIBLE_ROWS: f32 = 4.;
-const LIVE: u32 = 0x4ade80;
+
+/// One row of the Workers popover: a live background task or a recent job or
+/// supervised-process notice from the current chat. Fields come only from
+/// reliable sources (`background.tasks` and transcript notices); missing
+/// durations/exit codes stay empty instead of being guessed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WorkerEntry {
+    pub id: String,
+    pub title: String,
+    pub command: Option<String>,
+    pub state: State,
+    /// Exit code or elapsed clock when the source has one.
+    pub meta: String,
+    /// Transcript source offset for opening a notice's detail.
+    pub source: Option<usize>,
+}
 
 #[derive(Default)]
 pub(super) struct BackgroundTasks {
@@ -64,6 +83,7 @@ impl Conversation {
             format!("{count} tasks running in background")
         };
         let agent = native_code_core::engines::harness_label(&self.summary.provider);
+        let reduced = cx.reduce_motion();
         let header = div()
             .id("background-tasks-header")
             .debug_selector(|| "background-tasks-header".into())
@@ -80,17 +100,12 @@ impl Conversation {
                     cx.notify();
                 }))
             })
-            .child(
-                div()
-                    .size(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::session_mark::spinner(
-                        "background-tasks-spinner",
-                        crate::pulse::Rate::Half,
-                    )),
-            )
+            .child(status::state_ring(
+                ("background-tasks-ring", 0usize),
+                State::Running,
+                20.,
+                reduced,
+            ))
             .child(
                 div()
                     .flex_shrink_0()
@@ -116,7 +131,7 @@ impl Conversation {
                         format!("{agent} continues when they finish")
                     }),
             )
-            .when_some(single, |d, task| d.child(live_clock(task)))
+            .when_some(single, |d, task| d.child(live_clock(task, reduced)))
             .when(collapsible, |d| {
                 d.child(
                     div()
@@ -143,7 +158,7 @@ impl Conversation {
             .max_h(px(ROW_HEIGHT * VISIBLE_ROWS))
             .overflow_y_scroll()
             .children(tasks.iter().map(|task| {
-                let row = background_row(task);
+                let row = background_row(task, reduced);
                 self.background.motion.row(&task.id, row, row_width, window)
             }));
         let card = composer_shelf::card("background-tasks-card", self.classic_layout)
@@ -158,7 +173,7 @@ impl Conversation {
     }
 }
 
-fn background_row(task: &BackgroundTask) -> gpui::Stateful<gpui::Div> {
+fn background_row(task: &BackgroundTask, reduced: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(SharedString::from(format!("background-{}", task.id)))
         .debug_selector({
@@ -173,18 +188,12 @@ fn background_row(task: &BackgroundTask) -> gpui::Stateful<gpui::Div> {
         .gap(px(10.))
         .border_t_1()
         .border_color(content(0.05))
-        .child(
-            div()
-                .size(px(24.))
-                .flex_shrink_0()
-                .rounded(px(7.))
-                .bg(content(0.07))
-                .text_color(content(0.6))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(if task.agent { "bot" } else { "terminal" }, 13.)),
-        )
+        .child(status::state_ring(
+            SharedString::from(format!("background-ring-{}", task.id)),
+            State::Running,
+            24.,
+            reduced,
+        ))
         .child(
             div()
                 .flex_1()
@@ -208,21 +217,43 @@ fn background_row(task: &BackgroundTask) -> gpui::Stateful<gpui::Div> {
                     )
                 }),
         )
-        .child(live_clock(task))
+        .child(live_clock(task, reduced))
 }
 
-/// Elapsed time beside a breathing green dot.
-fn live_clock(task: &BackgroundTask) -> impl IntoElement {
+/// Elapsed time beside the shared pulsing running dot, in tabular numerals.
+fn live_clock(task: &BackgroundTask, reduced: bool) -> AnyElement {
     let started_at = task.started_at;
+    let dot_color = State::Running.indicator();
+    if reduced {
+        let ms = native_code_core::time::now_ms().saturating_sub(started_at);
+        return div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .debug_selector(|| "background-task-clock".into())
+                    .text_size(px(11.))
+                    .font_features(status::tabular())
+                    .text_color(content(0.45))
+                    .child(status::clock(ms)),
+            )
+            .child(status::dot(
+                SharedString::from(format!("background-dot-{}", task.id)),
+                State::Running,
+                true,
+                6.,
+            ))
+            .into_any_element();
+    }
     crate::pulse::looping(
         SharedString::from(format!("background-clock-{}", task.id)),
-        std::time::Duration::from_millis(2_000),
+        Duration::from_millis(1_000),
         crate::pulse::Rate::Low,
         move |phase| {
             let ms = native_code_core::time::now_ms().saturating_sub(started_at);
-            // A slow breath: the dot swells and its halo fades out.
             let breath = 0.5 - 0.5 * (phase * std::f32::consts::TAU).cos();
-            let live: gpui::Hsla = gpui::rgb(LIVE).into();
             div()
                 .flex_shrink_0()
                 .flex()
@@ -231,8 +262,9 @@ fn live_clock(task: &BackgroundTask) -> impl IntoElement {
                 .child(
                     div()
                         .text_size(px(11.))
+                        .font_features(status::tabular())
                         .text_color(content(0.45))
-                        .child(elapsed(ms)),
+                        .child(status::clock(ms)),
                 )
                 .child(
                     div()
@@ -241,16 +273,17 @@ fn live_clock(task: &BackgroundTask) -> impl IntoElement {
                         .items_center()
                         .justify_center()
                         .rounded_full()
-                        .bg(live.opacity(0.25 * (1. - breath)))
+                        .bg(dot_color.opacity(0.25 * (1. - breath)))
                         .child(
                             div()
                                 .size(px(6.))
                                 .rounded_full()
-                                .bg(live.opacity(0.65 + 0.35 * breath)),
+                                .bg(dot_color.opacity(0.65 + 0.35 * breath)),
                         ),
                 )
         },
     )
+    .into_any_element()
 }
 
 fn first_line(command: &str) -> &str {
@@ -261,17 +294,84 @@ fn first_line(command: &str) -> &str {
         .trim()
 }
 
-/// A ticking clock, so seconds stay padded once minutes appear.
-fn elapsed(ms: u64) -> String {
-    let seconds = ms / 1000;
-    if seconds < 60 {
-        return format!("{seconds}s");
+impl Conversation {
+    /// Active background tasks plus recent job/process notices of this chat,
+    /// for the Workers popover. Only real data is reported: notices without a
+    /// recorded time stay untimed, and completed jobs never invent a duration.
+    pub(crate) fn workers(&self, cx: &App) -> Vec<WorkerEntry> {
+        let now = native_code_core::time::now_ms();
+        let mut entries = Vec::new();
+        for task in &self.background.tasks {
+            entries.push(WorkerEntry {
+                id: format!("task:{}", task.id),
+                title: task.description.clone(),
+                command: task.command.clone(),
+                state: State::Running,
+                meta: status::clock(now.saturating_sub(task.started_at)),
+                source: None,
+            });
+        }
+        let transcript = self.transcript.read(cx);
+        let mut recent = Vec::new();
+        for (at, row) in transcript.source_rows().iter().enumerate() {
+            if row.role != "interjection" || !row.first {
+                continue;
+            }
+            let Ok(note) =
+                serde_json::from_str::<native_code_core::transcript::Interjection>(&row.text)
+            else {
+                continue;
+            };
+            if note.is_hidden_marker() {
+                continue;
+            }
+            let card = note.card();
+            if !matches!(card.kind, NoticeKind::Job | NoticeKind::Process) {
+                continue;
+            }
+            let state = State::from_notice(card.status);
+            if state == State::Idle {
+                continue;
+            }
+            let title = card.job_title.clone().unwrap_or_else(|| card.title.clone());
+            let meta = match (card.status, card.exit_code) {
+                (NoticeStatus::Failed, Some(code)) => format!("exit {code}"),
+                (NoticeStatus::Running, _) => row
+                    .sent_at
+                    .map(|started| status::clock(now.saturating_sub(started)))
+                    .unwrap_or_default(),
+                (NoticeStatus::Completed, Some(code)) if card.kind == NoticeKind::Process => {
+                    format!("exit {code}")
+                }
+                _ => String::new(),
+            };
+            recent.push(WorkerEntry {
+                id: format!("notice:{at}"),
+                title,
+                command: card.command.clone(),
+                state,
+                meta,
+                source: Some(at),
+            });
+        }
+        recent.reverse();
+        recent.truncate(10);
+        entries.extend(recent);
+        entries
     }
-    let (minutes, rest) = (seconds / 60, seconds % 60);
-    if minutes < 60 {
-        return format!("{minutes}m {rest:02}s");
+
+    /// Expands a notice in the transcript and scrolls it into view.
+    pub(crate) fn open_worker_detail(&mut self, source: usize, cx: &mut Context<Self>) {
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.open_notice_detail(source, cx)
+        });
     }
-    format!("{}h {:02}m", minutes / 60, minutes % 60)
+
+    /// Brings the chat back to the composer shelf where live tasks show.
+    pub(crate) fn focus_workers(&mut self, cx: &mut Context<Self>) {
+        self.transcript
+            .update(cx, |transcript, cx| transcript.jump_to_latest(cx));
+    }
 }
 
 #[cfg(test)]
@@ -367,9 +467,100 @@ mod tests {
 
     #[test]
     fn elapsed_reads_as_a_running_clock() {
-        assert_eq!(elapsed(4_200), "4s");
-        assert_eq!(elapsed(72_000), "1m 12s");
-        assert_eq!(elapsed(3_660_000), "1h 01m");
+        assert_eq!(status::clock(4_200), "0:04");
+        assert_eq!(status::clock(72_000), "1:12");
+        assert_eq!(status::clock(3_660_000), "1:01:00");
         assert_eq!(first_line("\n  npm run dev\nsecond"), "npm run dev");
+    }
+
+    #[gpui::test]
+    fn workers_snapshot_lists_active_tasks_and_recent_job_notices(cx: &mut TestAppContext) {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("claude", "/tmp").unwrap();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            cx.set_reduce_motion(true);
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = Conversation::new(summary, Arc::new(Mutex::new(store)), cx);
+                    view.loaded = true;
+                    view.summary.has_messages = true;
+                    let interjection = |custom_type: &str, text: &str| {
+                        let note = native_code_core::transcript::Interjection {
+                            text: text.into(),
+                            custom_type: custom_type.into(),
+                            severity: None,
+                        };
+                        native_code_core::transcript::Row {
+                            role: "interjection".into(),
+                            text: serde_json::to_string(&note).unwrap(),
+                            first: true,
+                            sent_at: None,
+                        }
+                    };
+                    let rows = vec![
+                        native_code_core::transcript::Row {
+                            role: "user".into(),
+                            text: "Run checks".into(),
+                            first: true,
+                            sent_at: None,
+                        },
+                        interjection(
+                            "async-result",
+                            "<system-notice>\nBackground job cargo-check (cargo check -p app) has completed.\nResume your work using the result below.\nFinished `dev` profile in 1.2s\n\nexit=0\n</system-notice>",
+                        ),
+                        interjection(
+                            "async-notify",
+                            "<system-notice>\nBackground job npm-run (npm run build) is still running.\n</system-notice>",
+                        ),
+                        interjection(
+                            "launch-completion",
+                            "Supervised process nc-app failed with exit code 255.",
+                        ),
+                    ];
+                    view.transcript.update(cx, |transcript, cx| {
+                        transcript.patch(0, rows, cx);
+                    });
+                    view.set_background(vec![task("dev", false)], cx);
+                    view
+                })
+            })
+            .unwrap()
+        });
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        window
+            .update(visual, |view, _, cx| {
+                let workers = view.workers(cx);
+                assert_eq!(workers.len(), 4, "1 active task + 3 recent notices");
+                assert_eq!(workers[0].state, State::Running);
+                assert_eq!(workers[0].title, "Task dev");
+                assert_eq!(workers[0].source, None);
+                assert_eq!(workers[0].command.as_deref(), Some("npm run dev"));
+                assert!(
+                    workers[0]
+                        .meta
+                        .chars()
+                        .all(|ch| ch.is_ascii_digit() || ch == ':')
+                );
+                assert_eq!(workers[1].title, "nc-app");
+                assert_eq!(workers[1].state, State::Failed);
+                assert_eq!(workers[1].meta, "exit 255");
+                assert!(workers[1].source.is_some());
+                assert_eq!(workers[2].title, "npm run build");
+                assert_eq!(workers[2].state, State::Running);
+                assert_eq!(
+                    workers[2].meta, "",
+                    "a notice without a recorded time must not invent a duration"
+                );
+                assert_eq!(workers[3].title, "Cargo check");
+                assert_eq!(workers[3].state, State::Completed);
+                assert_eq!(
+                    workers[3].meta, "",
+                    "completed notices have no duration in core"
+                );
+                assert!(workers[3].source.is_some());
+            })
+            .unwrap();
     }
 }
