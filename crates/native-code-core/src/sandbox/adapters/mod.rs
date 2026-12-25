@@ -4,7 +4,7 @@
 use super::{
     config::ProviderConfig,
     http::Http,
-    types::{CreateOptions, ExecOutput, ProviderId, Sandbox, SandboxError},
+    types::{CreateOptions, DesktopAction, ExecOutput, ProviderId, Sandbox, SandboxError},
 };
 use std::time::Duration;
 
@@ -83,6 +83,14 @@ pub trait Adapter: Sync {
 
     /// A URL for `port`, when the provider exposes one.
     fn url(&self, ctx: &Ctx<'_>, id: &str, port: Option<u16>) -> Result<String, SandboxError>;
+
+    /// The sandbox's graphical desktop, as compact JSON for the agent.
+    fn desktop(
+        &self,
+        ctx: &Ctx<'_>,
+        id: &str,
+        action: DesktopAction,
+    ) -> Result<serde_json::Value, SandboxError>;
 }
 
 pub fn adapter(provider: ProviderId) -> &'static dyn Adapter {

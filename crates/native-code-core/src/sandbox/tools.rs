@@ -3,7 +3,7 @@
 use super::{
     service::SandboxService,
     tool_spec::TOOL_NAMES,
-    types::{CreateOptions, ProviderId, Sandbox},
+    types::{CreateOptions, DesktopAction, ProviderId, Sandbox},
 };
 use serde_json::{json, Value};
 
@@ -31,6 +31,7 @@ pub fn execute(tool: &str, arguments: &Value, service: &SandboxService) -> Resul
         "sandbox_upload" => upload(&arguments, service),
         "sandbox_download" => download(&arguments, service),
         "sandbox_url" => url(&arguments, service),
+        "sandbox_desktop" => desktop(&arguments, service),
         "sandbox_stop" => stop(&arguments, service),
         "sandbox_delete" => delete(&arguments, service),
         _ => Err(format!("Unknown sandbox tool {tool}")),
@@ -311,6 +312,44 @@ fn url(arguments: &Value, service: &SandboxService) -> Result<String, String> {
         .map_err(|error| error.into_message())?;
     Ok(encode(
         json!({"provider": provider.id(), "id": id, "url": url}),
+    ))
+}
+
+fn desktop(arguments: &Value, service: &SandboxService) -> Result<String, String> {
+    let provider = provider(arguments)?;
+    let id = sandbox_id(arguments)?;
+    let number = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_u64)
+            .map(|value| value.min(u64::from(u32::MAX)) as u32)
+    };
+    let action = match text_arg(arguments, "action", 16)?
+        .as_deref()
+        .unwrap_or("status")
+    {
+        "status" => DesktopAction::Status,
+        "install" => DesktopAction::Install,
+        "start" => DesktopAction::Start {
+            width: number("width"),
+            height: number("height"),
+        },
+        "link" => DesktopAction::Link {
+            control: arguments.get("control") == Some(&Value::Bool(true)),
+            ttl_seconds: number("ttl").unwrap_or(3600),
+        },
+        "revoke" => DesktopAction::Revoke,
+        other => {
+            return Err(format!(
+                "Unknown action {other:?}; use status, install, start, link or revoke."
+            ))
+        }
+    };
+    let state = service
+        .desktop(provider, &id, action)
+        .map_err(|error| error.into_message())?;
+    Ok(encode(
+        json!({"provider": provider.id(), "id": id, "desktop": state}),
     ))
 }
 

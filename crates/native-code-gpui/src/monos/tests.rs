@@ -5,6 +5,8 @@ use native_code_core::mono::Proactivity;
 use native_code_core::store::Store;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, mpsc};
+mod workplace;
+
 struct Setup {
     window: WindowHandle<Shell>,
     manager: Entity<Monos>,
@@ -1111,6 +1113,7 @@ fn failed_completion_focus_scrolls_after_moving_between_windows(cx: &mut TestApp
                         id: id.into(),
                         text: "completion".into(),
                         internal: true,
+                        unattended: false,
                         sent_at: None,
                         error: Some("Long failure. ".repeat(500)),
                         attachments: Vec::new(),
@@ -1589,6 +1592,7 @@ fn internal_completion_queue_stays_hidden_until_delivery_fails(cx: &mut TestAppC
                     id: "completion".into(),
                     text: "[Delegated work completed]".into(),
                     internal: true,
+                    unattended: false,
                     sent_at: None,
                     error: None,
                     attachments: Vec::new(),
@@ -1636,6 +1640,7 @@ fn long_completion_error_keeps_composer_in_view(cx: &mut TestAppContext) {
                     id: "completion".into(),
                     text: "completion".into(),
                     internal: true,
+                    unattended: false,
                     sent_at: None,
                     error: Some("Long failure message. ".repeat(500)),
                     attachments: Vec::new(),
@@ -1673,6 +1678,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
                         id: id.into(),
                         text: "completion".into(),
                         internal: true,
+                        unattended: false,
                         sent_at: None,
                         error: Some("Long failure. ".repeat(500)),
                         attachments: Vec::new(),
@@ -1744,6 +1750,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             id: "third".into(),
             text: "completion".into(),
             internal: true,
+            unattended: false,
             sent_at: None,
             error: Some("new failure".into()),
             attachments: Vec::new(),
@@ -1878,6 +1885,7 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             id: "new".into(),
             text: "completion".into(),
             internal: true,
+            unattended: false,
             sent_at: None,
             error: Some("Long failure. ".repeat(500)),
             attachments: Vec::new(),
@@ -1992,6 +2000,7 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
                 id: message.clone(),
                 text: "Keep this queued".into(),
                 internal: false,
+                unattended: false,
                 error: Some("Retry required".into()),
                 attachments: Vec::new(),
                 delegation: None,
@@ -7055,6 +7064,7 @@ fn room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped(cx: &mu
             text: "loop".into(),
             sent_at: Some(1),
             internal: true,
+            unattended: false,
             error: None,
             attachments: Vec::new(),
             delegation: None,

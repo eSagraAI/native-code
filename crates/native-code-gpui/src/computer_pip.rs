@@ -23,9 +23,17 @@ use native_code_core::computer::{ComputerService, PreviewFrame, PreviewSnapshot}
 use std::{sync::Arc, time::Duration};
 
 pub(crate) enum ComputerPipEvent {
-    StartMove { x: f32, y: f32 },
-    StartResize { x: f32, y: f32 },
+    StartMove {
+        x: f32,
+        y: f32,
+    },
+    StartResize {
+        x: f32,
+        y: f32,
+    },
     OpenSettings,
+    /// Show a Bot's desktop full size, to look at it or take over.
+    OpenDesktop,
     Close,
 }
 
@@ -131,6 +139,22 @@ impl ComputerPip {
         pip
     }
 
+    pub(crate) fn service(&self) -> &Arc<ComputerService> {
+        &self.service
+    }
+
+    /// Points the card at another desktop: this PC's or one of the Bots'.
+    pub(crate) fn show(&mut self, service: Arc<ComputerService>, cx: &mut Context<Self>) {
+        if Arc::ptr_eq(&self.service, &service) {
+            return;
+        }
+        let active = self.active;
+        self.set_active(false, cx);
+        self.snapshot = service.preview_snapshot();
+        self.service = service;
+        self.set_active(active, cx);
+    }
+
     pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active == active {
             return;
@@ -191,10 +215,9 @@ impl ComputerPip {
             Ok(frame) => frame.rgba,
             Err(frame) => frame.rgba.clone(),
         };
-        let Some(buffer) = image::RgbaImage::from_raw(width, height, rgba) else {
+        let Some(next) = crate::desktop_view::picture(width, height, rgba) else {
             return;
         };
-        let next = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
         if let Some(previous) = self.frame.replace(next) {
             cx.drop_image(previous, None);
         }
@@ -202,11 +225,21 @@ impl ComputerPip {
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let phase = computer_pip_phase(&self.snapshot, self.frame.is_some());
-        let (title, subtitle) = computer_pip_heading(&self.snapshot, phase.1);
-        let actions = vec![
+        let (mut title, mut subtitle) = computer_pip_heading(&self.snapshot, phase.1);
+        let remote = self.service.is_remote();
+        let desktop = self.snapshot.title.trim();
+        if remote && !desktop.is_empty() {
+            title = desktop.to_owned();
+            subtitle = "Bot desktop".to_owned();
+        }
+        let mut actions = vec![
             pip_icon_button(
                 "computer-pip-settings",
-                "Open Computer Use settings",
+                if remote {
+                    "Open Bot desktop settings"
+                } else {
+                    "Open Computer Use settings"
+                },
                 "settings",
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -223,6 +256,18 @@ impl ComputerPip {
                 }))
                 .into_any_element(),
         ];
+        if remote {
+            actions.insert(
+                0,
+                pip_icon_button("computer-pip-open", "Open this desktop", "desktop")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ComputerPipEvent::OpenDesktop);
+                    }))
+                    .into_any_element(),
+            );
+        }
         let on_move = cx.listener(|this: &mut Self, event: &MouseDownEvent, _, cx| {
             this.gesture = Some(PipGesture::Move);
             cx.emit(ComputerPipEvent::StartMove {
@@ -353,6 +398,8 @@ impl ComputerPip {
             )
         } else if self.snapshot.state == "idle" {
             "Stream paused · waiting for the next turn".into()
+        } else if self.service.is_remote() {
+            "The Bot's own desktop, apart from your screen".into()
         } else {
             "Non-intrusive background mode · no focus steal".into()
         };

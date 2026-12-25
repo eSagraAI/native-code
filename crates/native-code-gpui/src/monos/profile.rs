@@ -773,6 +773,8 @@ impl Monos {
             .child(divider())
             .child(self.profile_budget(mono, cx))
             .child(divider())
+            .child(self.profile_workplace(mono, cx))
+            .child(divider())
             .child(self.profile_chats(mono, cx))
             .child(divider())
             .child(edit)

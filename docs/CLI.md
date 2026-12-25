@@ -43,6 +43,9 @@ native-code inbox choose <item-id> <reply> [--json] [--grant PATH]
 native-code inbox answer <item-id> <text> | --answers JSON [--json] [--grant PATH]
 ```
 
+`native-code bot-desktop …` gestiona los escritorios de los Bots hablando con
+Docker, sin necesitar la app abierta: ver [`BOT_DESKTOPS.md`](BOT_DESKTOPS.md#cli).
+
 Todos los comandos aceptan `--help` / `-h` (imprime la ayuda y sale con 0 sin
 conectarse a la app). `--grant PATH` equivale a `NATIVE_CODE_MCP_GRANT`; sin
 ruta explícita se prueba el mismo orden de candidatos que en

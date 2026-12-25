@@ -69,6 +69,9 @@ impl PanelView {
         self
     }
 }
+/// Where "Where Ada works" comes among the children of the General settings.
+pub(super) const WORKPLACE_HEADING: usize = 4;
+
 impl Monos {
     pub(super) fn remember_panel_view(&mut self) {
         if let Some(id) = self.active.clone() {
@@ -1387,6 +1390,7 @@ impl Monos {
                     })),
             )
             .child(div().flex_1())
+            .child(self.workplace_chip(mono, cx))
             .child(
                 div()
                     .id("mono-topbar-workers")
@@ -2238,7 +2242,22 @@ impl Monos {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let section = self.settings?;
+        let Some(section) = self.settings else {
+            // The next visit starts at the top.
+            self.settings_scroll = Default::default();
+            return None;
+        };
+        if self.settings_to_workplace {
+            // The page has to be laid out once before it can scroll to a child.
+            if self.settings_scroll.bounds().size.height > px(0.) {
+                self.settings_to_workplace = false;
+                self.settings_scroll
+                    .scroll_to_top_of_item(WORKPLACE_HEADING);
+            } else {
+                let this = cx.entity();
+                window.defer(cx, move |_, cx| this.update(cx, |_, cx| cx.notify()));
+            }
+        }
         let size = window.viewport_size();
         let width = 880f32.min(size.width.as_f32() - 24.);
         let height = 680f32.min(size.height.as_f32() - 32.);
@@ -2549,7 +2568,7 @@ impl Monos {
                 .child(label)
         };
         div().id("mono-general-settings").debug_selector(||"mono-general-settings".into())
-            .flex_1().min_h_0().overflow_y_scroll().px_8().pt_6().pb_8()
+            .flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll).px_8().pt_6().pb_8()
             .child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("General"))
             .child(div().flex().flex_col().items_center().pt_4().pb_6()
                 .child(div().id("mono-look").debug_selector(||"mono-look".into()).role(Role::Button)
@@ -2605,6 +2624,8 @@ impl Monos {
                         .child(mode.label()).child(icon("chevron-down",12.))
                         .on_click(cx.listener(|this,_,w,cx|this.open_access_picker(w,cx))).into_any_element())
                     .border_t_1().border_color(content(0.04))))
+            .child(heading(&format!("Where {} works",mono.label()),Some("The screen it uses when a task needs one. Its chats and project files stay where they are.")))
+            .child(self.workplace_card(mono,cx))
             .child(heading("Projects",Some("It can see every session, note and folder in these.")))
             .child(card()
                 .children(mono.projects.iter().enumerate().map(|(ix,project)| {

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::sandbox::{
     http::Body,
-    types::{CreateOptions, ExecOutput, Sandbox, SandboxError, SandboxState},
+    types::{CreateOptions, DesktopAction, ExecOutput, Sandbox, SandboxError, SandboxState},
 };
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -90,6 +90,15 @@ impl Instabox {
             .from_template(text(value, &["template", "id"]).as_deref())
             .dated(text(value, &["createdAt"]))
             .sized(size)
+    }
+
+    fn link_hint(error: SandboxError) -> SandboxError {
+        if error.code.as_deref() != Some("permission_denied") {
+            return error;
+        }
+        error.hint(
+            "Only the personal key of the person who created the sandbox can share its desktop; open it from the Instabox dashboard instead.",
+        )
     }
 
     fn is_operation(value: &serde_json::Value) -> bool {
@@ -532,5 +541,81 @@ impl Adapter for Instabox {
                     "Publish one with `POST /v1/machines/{id}/ports`; the sandbox can also print its own preview URL."
                 ))
             })
+    }
+
+    /// `POST /machines/{id}/desktop` and its `/stream` links. Clicking and
+    /// typing are not part of this API: they go through the computer-use MCP
+    /// inside the machine.
+    fn desktop(
+        &self,
+        ctx: &Ctx<'_>,
+        id: &str,
+        action: DesktopAction,
+    ) -> Result<serde_json::Value, SandboxError> {
+        let desktop = format!("machines/{}/desktop", util::query(id));
+        let stream = format!("{desktop}/stream");
+        let body = match action {
+            DesktopAction::Status => json!({"action": "status"}),
+            DesktopAction::Install => json!({"action": "install"}),
+            DesktopAction::Start { width, height } => {
+                let mut body = json!({"action": "start"});
+                if let Some(width) = width {
+                    body["width"] = json!(width.clamp(800, 2560));
+                }
+                if let Some(height) = height {
+                    body["height"] = json!(height.clamp(600, 1600));
+                }
+                body
+            }
+            DesktopAction::Link {
+                control,
+                ttl_seconds,
+            } => {
+                let body = json!({
+                    "viewOnly": !control,
+                    "ttlSeconds": ttl_seconds.clamp(60, 86_400),
+                });
+                let reply = self
+                    .call(ctx, "POST", &stream, &[], Body::Json(&body), TIMEOUT)
+                    .map_err(Self::link_hint)?;
+                let value = json(ctx.provider, &reply, "Instabox")?;
+                let url = text(&value, &["url"])
+                    .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                    .ok_or_else(|| ctx.error("Instabox returned no desktop link"))?;
+                return Ok(json!({
+                    "url": url,
+                    "expiresAt": text(&value, &["expiresAt"]),
+                    "viewOnly": !control,
+                }));
+            }
+            DesktopAction::Revoke => {
+                self.call(ctx, "DELETE", &stream, &[], Body::Empty, TIMEOUT)
+                    .map_err(Self::link_hint)?;
+                return Ok(json!({"revoked": true}));
+            }
+        };
+        let timeout = match action {
+            // It answers once the desktop's screen server is up.
+            DesktopAction::Start { .. } => Duration::from_secs(120),
+            _ => TIMEOUT,
+        };
+        let reply = self.call(ctx, "POST", &desktop, &[], Body::Json(&body), timeout)?;
+        let value = json(ctx.provider, &reply, "Instabox")?;
+        let mut state = serde_json::Map::new();
+        for key in [
+            "kind",
+            "installed",
+            "installing",
+            "running",
+            "failed",
+            "controller",
+            "hint",
+            "log",
+        ] {
+            if let Some(found) = value.get(key).filter(|found| !found.is_null()) {
+                state.insert(key.into(), found.clone());
+            }
+        }
+        Ok(serde_json::Value::Object(state))
     }
 }

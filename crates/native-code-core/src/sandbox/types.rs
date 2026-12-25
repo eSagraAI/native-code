@@ -300,6 +300,25 @@ pub struct CreateOptions {
     pub region: Option<String>,
 }
 
+/// What can be asked of a sandbox's graphical desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopAction {
+    Status,
+    /// Installs its packages in the background and returns at once.
+    Install,
+    Start {
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    /// A link anyone who has it can open, view-only unless `control`.
+    Link {
+        control: bool,
+        ttl_seconds: u32,
+    },
+    /// Ends every link made so far.
+    Revoke,
+}
+
 /// The result of running one command.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExecOutput {

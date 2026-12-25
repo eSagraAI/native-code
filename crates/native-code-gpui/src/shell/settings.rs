@@ -448,8 +448,12 @@ impl Shell {
                 vault: self.workspace.preferences.vault_enabled,
                 email: self.workspace.preferences.email_enabled,
                 connectors: self.workspace.preferences.connectors_enabled,
+                desktop: self.workspace.preferences.bot_desktops_enabled,
             },
         );
+        if let Some(desktops) = native_code_core::desktops::global() {
+            desktops.configure(self.workspace.preferences.desktop_config());
+        }
         native_code_core::control::set_global_prefs(native_code_core::control::ControlPrefs {
             global_instructions: self.workspace.preferences.agent_instructions.clone(),
             project_instructions: self.workspace.preferences.project_instructions,
@@ -922,6 +926,7 @@ mod tests {
             "settings-nav-chat",
             "settings-nav-instructions",
             "settings-nav-computer-use",
+            "settings-nav-bot-desktops",
             "settings-nav-providers",
             "settings-nav-images",
             "settings-nav-sandbox",

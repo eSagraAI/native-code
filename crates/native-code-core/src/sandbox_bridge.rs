@@ -28,12 +28,13 @@ const ENV_KEYS: [&str; 4] = [ENV_ENDPOINT, ENV_TOKEN, ENV_SESSION, ENV_EXECUTABL
 const MAX_WIRE_BYTES: usize = 4 * 1024 * 1024;
 /// Calls that act on one sandbox, and so accept the thread's bound sandbox when
 /// the model omits `id`.
-const ID_TOOLS: [&str; 7] = [
+const ID_TOOLS: [&str; 8] = [
     "sandbox_status",
     "sandbox_exec",
     "sandbox_upload",
     "sandbox_download",
     "sandbox_url",
+    "sandbox_desktop",
     "sandbox_stop",
     "sandbox_delete",
 ];
@@ -46,7 +47,8 @@ Usage:
   native-code sandbox call <tool> --json '{...}'
 The sandbox_ prefix is optional on the CLI (list == sandbox_list).
 Tools: sandbox_docs, sandbox_providers, sandbox_list, sandbox_create, sandbox_status,
-sandbox_exec, sandbox_upload, sandbox_download, sandbox_url, sandbox_stop, sandbox_delete.
+sandbox_exec, sandbox_upload, sandbox_download, sandbox_url, sandbox_desktop,
+sandbox_stop, sandbox_delete.
 Providers: instabox. Keys live in
 Settings -> Sandbox Providers inside the app; this CLI never prints them.
 Inside a turn it uses the app's loopback capability; from a terminal without

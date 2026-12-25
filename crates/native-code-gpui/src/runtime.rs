@@ -33,6 +33,39 @@ pub(crate) type Database = Arc<Mutex<Store>>;
 /// A project-less session stores `~` as its cwd so every surface recognizes
 /// "Sin proyecto"; provider processes still need a real directory (the user's
 /// home) to spawn in.
+/// Routes a Bot's desktop tools for one turn. None without the desktops service,
+/// which leaves the Bot without a desktop rather than on the user's.
+fn bot_desktop_router(
+    session: i64,
+    bot: &native_code_core::mono::Mono,
+    settings: &Settings,
+    capabilities: native_code_core::capabilities::EffectiveCapabilities,
+) -> Option<Arc<native_code_core::desktops::TurnRouter>> {
+    use native_code_core::desktops;
+    let service = desktops::global()?;
+    service.refresh_soon();
+    let connected = native_code_core::sandbox::global().is_some_and(|sandbox| {
+        sandbox
+            .providers()
+            .iter()
+            .any(|provider| provider.enabled && provider.has_key)
+    });
+    let (owner, input) = desktops::turn_policy(
+        session,
+        bot,
+        settings,
+        capabilities,
+        service.config().default_place,
+        connected,
+    );
+    Some(Arc::new(desktops::TurnRouter::new(
+        service,
+        native_code_core::computer::global(),
+        owner,
+        input,
+    )))
+}
+
 fn execution_cwd(cwd: &str) -> PathBuf {
     if cwd == "~" {
         std::env::var_os("HOME")
@@ -794,20 +827,35 @@ fn run_turn_using(
             // Unified per-thread/Bot capabilities govern provider injection: thread
             // override -> Bot override -> global preference. Read the thread
             // override fresh from the store so Settings edits apply on the next turn.
-            let capabilities = {
-                let bot = settings.mono.as_ref().map(|context| &context.mono);
-                match locked(&store) {
-                    Ok(store) => store.resolve_session_capabilities(summary.id, bot),
-                    Err(_) => {
-                        let thread = Default::default();
-                        native_code_core::capabilities::resolve(
-                            native_code_core::capabilities::global(),
-                            thread,
-                            bot.map(|mono| mono.capabilities),
-                        )
-                    }
-                }
+            let (bot, mut capabilities) = {
+                let locked = locked(&store).ok();
+                let roster = locked
+                    .as_deref()
+                    .and_then(|store| native_code_core::mono::Roster::load(store).ok());
+                let bot =
+                    native_code_core::desktops::turn_owner(summary.id, &settings, roster.as_ref());
+                let capabilities = match &locked {
+                    Some(store) => store.resolve_session_capabilities(summary.id, bot.as_ref()),
+                    None => native_code_core::capabilities::resolve(
+                        native_code_core::capabilities::global(),
+                        Default::default(),
+                        bot.as_ref().map(|mono| mono.capabilities),
+                    ),
+                };
+                (bot, capabilities)
             };
+            // Where the Bot works narrows its tools and routes the desktop ones.
+            // Threads without a Bot keep Computer Use on this PC, as configured.
+            let desktop_router = bot.as_ref().and_then(|bot| {
+                let router = bot_desktop_router(summary.id, bot, &settings, capabilities);
+                let plan = router.as_ref().map(|router| router.plan());
+                capabilities.computer = plan.as_ref().is_some_and(|plan| !plan.desktop.is_empty());
+                if let Some(plan) = plan {
+                    capabilities.browser = plan.browser;
+                    capabilities.sandbox = plan.sandbox;
+                }
+                router.filter(|_| capabilities.computer)
+            });
             let fallback_hint = matches!(kind, Kind::Pi | Kind::Omp | Kind::OpenCode)
                 || (provider_id.is_some() && matches!(kind, Kind::Grok | Kind::Fx));
             // Native questions and the per-thread plan are core agent<->human
@@ -868,12 +916,24 @@ fn run_turn_using(
             let computer_bridge =
                 if !settings.text_only && !raw_native_command && capabilities.computer {
                     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-                    let bridge = native_code_core::computer_bridge::Server::start(summary.id)?;
+                    let own_desktop = desktop_router
+                        .as_ref()
+                        .is_some_and(|router| !router.host_only());
+                    let bridge = match desktop_router {
+                        Some(router) => native_code_core::computer_bridge::Server::start_routed(
+                            summary.id, router,
+                        )?,
+                        None => native_code_core::computer_bridge::Server::start(summary.id)?,
+                    };
                     settings.environment.extend(bridge.environment(&executable));
                     if fallback_hint {
                         prompt = format!(
                             "{}\n\n{prompt}",
-                            native_code_core::computer_bridge::cli_hint(&executable)
+                            if own_desktop {
+                                native_code_core::computer_bridge::bot_desktop_cli_hint(&executable)
+                            } else {
+                                native_code_core::computer_bridge::cli_hint(&executable)
+                            }
                         );
                     }
                     Some(bridge)

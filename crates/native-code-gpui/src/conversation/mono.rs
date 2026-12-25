@@ -233,7 +233,10 @@ impl Conversation {
             .update(cx, |t, cx| t.set_pending(pending, cx));
     }
     pub(crate) fn mono_dispatch(&mut self, message: &Message, cx: &mut Context<Self>) -> bool {
-        if self.mono_ui.delivered.contains(&message.id) || (self.busy && message.internal) {
+        if self.mono_ui.delivered.contains(&message.id) || (self.busy && message.internal)
+            // Steering it into a turn the user started would lend it their limits.
+            || (self.busy && message.unattended && !self.settings.unattended)
+        {
             return false;
         }
         // Its own turn is already running and hasn't reported it delivered.
@@ -295,6 +298,7 @@ impl Conversation {
         self.settings.mono_message_id = Some(message.id.clone());
         self.settings.mono_sent_at = message.sent_at;
         self.settings.internal_message = message.internal;
+        self.settings.unattended = message.unattended;
         self.settings.attachments = message.attachments.iter().map(PathBuf::from).collect();
         let bot_name = self
             .settings
