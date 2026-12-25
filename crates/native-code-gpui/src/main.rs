@@ -141,6 +141,7 @@ fn quit(cx: &mut App) {
     if notifications::updater::defer_quit(cx) {
         return;
     }
+    log::info!(target: "native_code_gpui::app_log", "Quit requested");
     let shutdown = cx
         .background_executor()
         .spawn(async { native_code_core::process::shutdown_all() });
@@ -153,6 +154,7 @@ fn quit(cx: &mut App) {
 
 /// Quit, then relaunch the same app once this process has exited.
 fn restart(cx: &mut App) {
+    log::info!(target: "native_code_gpui::app_log", "Restart requested");
     let shutdown = cx
         .background_executor()
         .spawn(async { native_code_core::process::shutdown_all() });
@@ -267,10 +269,30 @@ fn main() {
         cwd,
         ..
     } = options;
+    let log_dir = app_log::log_dir_for(
+        std::env::var_os("NATIVE_CODE_DATA_DIR")
+            .map(PathBuf::from)
+            .as_deref(),
+        use_desktop,
+        &data_dir(),
+        &desktop_db,
+    );
+    app_log::init(&log_dir);
+    log::info!(
+        target: "native_code_gpui::app_log",
+        "Native Code {} starting (pid {}, {} {}, data mode {})",
+        notifications::updater::version(),
+        std::process::id(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if use_desktop { "desktop" } else { "dev" },
+    );
     if use_desktop && any_fixture {
-        eprintln!(
-            "Fixtures require --dev-data; they cannot be written into your Native Code database."
-        );
+        let message =
+            "Fixtures require --dev-data; they cannot be written into your Native Code database.";
+        log::error!(target: "native_code_gpui::app_log", "{message}");
+        eprintln!("{message}");
+        app_log::flush();
         std::process::exit(2);
     }
     let cwd = cwd
@@ -294,9 +316,10 @@ fn main() {
             )
             .is_some_and(|(development, desktop)| development == desktop)
     {
-        eprintln!(
-            "The isolated development directory points at the desktop database. Choose a separate NATIVE_CODE_DATA_DIR."
-        );
+        let message = "The isolated development directory points at the desktop database. Choose a separate NATIVE_CODE_DATA_DIR.";
+        log::error!(target: "native_code_gpui::app_log", "{message}");
+        eprintln!("{message}");
+        app_log::flush();
         std::process::exit(2);
     }
     let mut db = if check_data {
@@ -305,18 +328,32 @@ fn main() {
         Store::open_desktop(&database)
     }
     .unwrap_or_else(|error| {
-        eprintln!("Cannot open {}: {error}", database.display());
+        let message = format!("Cannot open {}: {error}", database.display());
+        log::error!(target: "native_code_gpui::app_log", "{message}");
+        eprintln!("{message}");
+        app_log::flush();
         std::process::exit(1);
     });
     if check_data {
         match db.sessions() {
-            Ok(sessions) => eprintln!(
-                "Database: {}\n{} saved sessions; Native Code schema; no automatic import or migration.",
-                database.display(),
-                sessions.len()
-            ),
+            Ok(sessions) => {
+                eprintln!(
+                    "Database: {}\n{} saved sessions; Native Code schema; no automatic import or migration.",
+                    database.display(),
+                    sessions.len()
+                );
+                log::info!(
+                    target: "native_code_gpui::app_log",
+                    "Database checked: {} ({} saved sessions)",
+                    database.display(),
+                    sessions.len()
+                );
+                app_log::shutdown();
+            }
             Err(error) => {
+                log::error!(target: "native_code_gpui::app_log", "Cannot read saved sessions: {error}");
                 eprintln!("{error}");
+                app_log::flush();
                 std::process::exit(1);
             }
         }
@@ -335,13 +372,18 @@ fn main() {
             .join("checkpoints"),
     );
     let saved = db.ui_state().unwrap_or_else(|e| {
-        eprintln!("Cannot read workspace settings: {e}");
+        let message = format!("Cannot read workspace settings: {e}");
+        log::warn!(target: "native_code_gpui::app_log", "{message}");
+        eprintln!("{message}");
         None
     });
     // One session listing serves project recovery, cwd fallback and the shell;
     // fixture launches refresh it below after seeding sample rows.
     let mut sessions = db.sessions().unwrap_or_else(|error| {
-        eprintln!("Cannot read saved sessions: {error}");
+        let message = format!("Cannot read saved sessions: {error}");
+        log::error!(target: "native_code_gpui::app_log", "{message}");
+        eprintln!("{message}");
+        app_log::flush();
         std::process::exit(1);
     });
     let existing_project = if use_desktop {
@@ -470,7 +512,12 @@ fn main() {
     }
     let sidebar_metadata = db.session_sidebar_metadata(&projects);
     let db = Arc::new(Mutex::new(db));
-    app_log::init();
+    log::info!(
+        target: "native_code_gpui::app_log",
+        "Workspace ready with {} saved sessions; log file {}",
+        sessions.len(),
+        app_log::current_log_path().display(),
+    );
     let platform = gpui_platform::current_platform(false);
     let title_raster = particle_text::GlyphRaster(platform.text_system());
     gpui::Application::with_platform(platform)
@@ -557,6 +604,10 @@ fn main() {
                                     .map_err(|error| error.to_string())
                                     .and_then(|store| store.sweep_thread_dirs());
                                 if let Err(error) = result {
+                                    log::error!(
+                                        target: "native_code_gpui::app_log",
+                                        "Cannot clean up deleted conversations' files: {error}"
+                                    );
                                     eprintln!(
                                         "Cannot clean up deleted conversations' files: {error}"
                                     );
@@ -600,6 +651,7 @@ fn main() {
             .expect("open GPUI window");
             cx.activate(true);
         });
+    app_log::shutdown();
 }
 
 #[cfg(test)]

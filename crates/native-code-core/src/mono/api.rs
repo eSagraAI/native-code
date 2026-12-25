@@ -3,7 +3,7 @@ use serde_json::Value;
 /// Reject misspelled fields and ambiguous types before any app mutation.
 pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     let fields = match action {
-        "models.list" | "soul.read" | "habits.list" => "",
+        "logs.path" | "models.list" | "soul.read" | "habits.list" => "",
         "sessions.list" | "folders.list" | "worktrees.list" => "project",
         "sessions.read" => "sessionId project before limit maxChars charOffset",
         "sessions.start" => "prompt project harness model modelSettings effort runtimeMode title draft reveal workspaceMode worktreeBase worktreeCwd placement besideSessionId notifyOnComplete",
@@ -1062,6 +1062,8 @@ mod tests {
     fn validates_before_mutation() {
         assert!(validate("sessions.start", &json!({"prompt":"x","draft":"false"})).is_err());
         assert!(validate("sessions.delete", &json!({"sessionId":1,"force":true})).is_err());
+        assert!(validate("logs.path", &json!({})).is_ok());
+        assert!(validate("logs.path", &json!({"extra": true})).is_err());
         assert!(validate("sessions.start", &json!({"runtimeMode":"unsafe"})).is_err());
         assert!(validate(
             "sessions.start",

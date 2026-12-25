@@ -306,6 +306,8 @@ pub(crate) struct SettingsView {
     accent_anchor: AnchorSlot,
     /// Collapsed-by-default "Advanced" disclosures, keyed by page section.
     disclosures: HashMap<&'static str, bool>,
+    diagnostics_copied: bool,
+    diagnostics_feedback: Option<String>,
     mobile: pages::MobileState,
     computer: pages::ComputerState,
     images: pages::ImagesState,
@@ -468,6 +470,8 @@ impl SettingsView {
             accent_custom_open: false,
             accent_anchor: AnchorSlot::default(),
             disclosures: HashMap::new(),
+            diagnostics_copied: false,
+            diagnostics_feedback: None,
             mobile: pages::MobileState::default(),
             computer: pages::ComputerState::default(),
             images: pages::ImagesState::default(),
@@ -590,6 +594,8 @@ impl SettingsView {
             }
             self.select_open = None;
             self.recording = None;
+            self.diagnostics_copied = false;
+            self.diagnostics_feedback = None;
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
             cx.notify();
         }

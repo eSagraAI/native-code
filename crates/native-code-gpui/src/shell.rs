@@ -999,7 +999,8 @@ impl Shell {
         // The integrated browser lives beside the app data (isolated profile,
         // downloads, history and bookmarks) and is shared by every window.
         let browser_service = native_code_core::browser::init_global(remote_dir.join("browser"))
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|error| {
+                log::warn!("The integrated browser service is unavailable: {error}");
                 native_code_core::browser::BrowserService::start(std::env::temp_dir().join(
                     format!("native-code-browser-fallback-{}", std::process::id()),
                 ))
@@ -1040,7 +1041,8 @@ impl Shell {
             log::warn!("Incoming webhooks are unavailable: {error}");
         }
         let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|error| {
+                log::warn!("The Computer Use service is unavailable: {error}");
                 Arc::new(
                     native_code_core::computer::ComputerService::start(std::env::temp_dir().join(
                         format!("native-code-computer-fallback-{}", std::process::id()),
@@ -1857,6 +1859,7 @@ impl Shell {
                         this.show_archive_undo(id, title, archived, cx);
                     }
                     Err(error) => {
+                        log::error!("Could not update archive: {error}");
                         this.error = Some(format!("Could not update archive: {error}"));
                         this.invalidate_chrome(cx);
                         cx.notify();
@@ -4568,6 +4571,7 @@ impl Shell {
                     this.activate_session(id, window, cx);
                 }
                 Err(error) => {
+                    log::error!("Could not create a split pane: {error}");
                     this.error = Some(error);
                     cx.notify();
                 }
@@ -5072,6 +5076,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if let Err(error) = work.await {
                 let _ = this.update(cx, |this, cx| {
+                    log::error!("Could not save workspace: {error}");
                     this.error = Some(format!("Could not save workspace: {error}"));
                     cx.notify();
                 });
@@ -5507,6 +5512,7 @@ impl Shell {
             Ok(Ok(None)) => {}
             error => {
                 let _ = this.update(cx, |this, cx| {
+                    log::error!("Could not open folder: {error:?}");
                     this.error = Some(format!("Could not open folder: {error:?}"));
                     cx.notify();
                 });
@@ -5607,6 +5613,7 @@ impl Shell {
                         this.activate_session(id, window, cx);
                     }
                     Err(error) => {
+                        log::error!("Could not start a new session: {error}");
                         this.error = Some(error);
                         cx.notify();
                     }

@@ -86,7 +86,10 @@ impl Shell {
                 })
                 .detach();
             }
-            Err(error) => eprintln!("External app access unavailable: {error}"),
+            Err(error) => {
+                log::error!("External app access unavailable: {error}");
+                eprintln!("External app access unavailable: {error}");
+            }
         }
     }
 
