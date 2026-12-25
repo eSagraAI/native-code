@@ -150,6 +150,62 @@ no se ejecutó de extremo a extremo: se cubre con los tests de core de
 arranque (`main.rs`) llama a `apply_pending_restore` antes de abrir el store.
 
 
+## Reacciones y fijado del transcript: una pareja por mensaje y hover (2026-12-25)
+
+Rama `nc/native-7316412686068554-1798198414640` sobre `dev` (`88aa1e1`,
+rebasada desde `050ff28` para integrar los últimos cambios de `dev`),
+worktree `NativeCode-worktrees/nc-native-7316412686068554-1798198414640`,
+Windows 11 x64.
+
+**Cambios verificados** (`transcript.rs`, `transcript/chat_actions.rs`,
+`transcript/follow_tests.rs` y `conversation.rs`).
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`:
+  OK (el manifiesto está en `crates/native-code-gpui`; no hay `Cargo.toml` en la
+  raíz del worktree).
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de GPUI (`-p native-code-gpui --bin native-code --profile
+  native-dev -- <filtro> -- --test-threads=1`):
+  - `transcript::follow_tests::mono_hidden_comment_keeps_one_hover_revealed_decoration_pair`:
+    **1/1**. Reproduce `mono-system` + comentario assistant oculto
+    (`mono_prose_hidden`) + respuesta final: el `WorkLine` del comentario es su
+    única fila (`last`) y no recibe decoraciones; sin hover no hay
+    `message-reaction-add-*` ni `message-pin-toggle-*`; con hover sobre la
+    respuesta hay exactamente un par bajo la respuesta (no bajo la cabecera);
+    chips de reacción y badge `Pinned` siguen visibles en reposo y en hover; el
+    puntero puede pasar a los botones y abrir la paleta sin ocultar el trigger;
+    al cerrarla sin hover vuelven a ocultarse.
+  - `conversation::menu_tests::message_reactions_and_pins_toggle_visibly_and_persist`:
+    **1/1**. Chat clásico: controles ocultos en reposo, visibles al hacer hover
+    sobre prompt y respuesta assistant, estables al pasar el puntero a los
+    botones y con la paleta abierta; reacción/fijado persisten y el chip/badge
+    siguen visibles.
+  - `conversation::menu_tests::message_context_menu_branches_from_the_selected_message`:
+    **1/1**. El clic derecho sigue abriendo `open_message_menu`, mantiene los
+    controles del mensaje montados mientras el menú está abierto y la rama se
+    crea igual.
+  - `transcript::scroll_tests::mono_turn_actions_stay_while_moving_between_its_rows_in_any_event_order`:
+    **1/1** (el mapa de filas hovered conserva el turno/acción sin parpadeo).
+  - `transcript::scroll_tests::mono_turns_merge_follow_ups_hide_live_prose_and_queue_above_the_work`:
+    **1/1**.
+  - `transcript::scroll_tests::mono_messages_stack_past_a_reaction_and_queued_bubbles_hand_over`:
+    **1/1**.
+  - `transcript::follow_tests::mono`: **15 pasan, 2 fallan** de 17. Los dos
+    fallos son los fallos de layout Mono ya documentados como preexistentes en
+    este registro (`mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery`
+    78→108 y `mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload`
+    separación 34 en vez de 4); ambos difieren exactamente en los 30 px de la
+    fila de decoraciones que ya existía antes de este cambio (el cambio solo
+    conserva su altura con `min_h(30px)` y oculta los controles dentro).
+- `node scripts/check-repo.mjs`: OK (6/6).
+
+No ejecutado (fuera de alcance): suite completa, release y build `native-dev`.
+
+
 ## To-dos de planes de sesión en worktrees (2026-12-25)
 
 Rama `nc/native-6640798244756208-1798159183581` sobre `dev` (`777dee1`),
