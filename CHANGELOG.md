@@ -72,6 +72,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Anillo de foco con teclado en filas transparentes** (menú de Settings,
+  ítems de menú…): `primitives::focus_ring` pasó de sombra drop rellena a
+  sombra inset de 2 px, así que al enfocar con el teclado se ve un anillo y no
+  un bloque blanco sólido.
 - El PiP de Computer Use mostraba el rojo y el azul intercambiados.
 - **omp**: ya puedes cambiar de preset varias veces con `/modelpreset switch`
   en un hilo nuevo sin enviar antes un mensaje al modelo ni perder la sesión.
