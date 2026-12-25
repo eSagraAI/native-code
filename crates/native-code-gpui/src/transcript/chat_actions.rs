@@ -442,7 +442,7 @@ impl TranscriptView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(message_start, cx)));
 
-        div()
+        let base = div()
             .id(("message-decorations", message_start))
             .debug_selector({
                 let selector = format!("message-decorations-{message_start}");
@@ -454,7 +454,21 @@ impl TranscriptView {
             .gap(px(4.))
             .pt(px(6.))
             // Keep the row's height while the controls wait for hover.
-            .min_h(px(30.))
+            .min_h(px(DECORATIONS_RESERVED_HEIGHT))
+            .when(overlay, |d| {
+                d.absolute()
+                    .top_full()
+                    .when(user, |d| d.right_0())
+                    .when(!user, |d| d.left_0())
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_decorations = Some(message_start);
+                        } else if this.hovered_decorations == Some(message_start) {
+                            this.hovered_decorations = None;
+                        }
+                        cx.notify();
+                    }))
+            })
             .when(user, |d| d.justify_end())
             .when(pinned, |d| {
                 d.child(
@@ -487,7 +501,8 @@ impl TranscriptView {
             .when(show_controls, |d| {
                 d.child(reaction_trigger).child(pin_trigger)
             })
-            .into_any_element()
+            .into_any_element();
+        Some(base)
     }
 
     pub(super) fn chat_overlays(&self, cx: &mut Context<Self>) -> AnyElement {

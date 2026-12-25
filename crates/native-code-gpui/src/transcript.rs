@@ -1810,6 +1810,24 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) {
         if hovered {
+            let decorated = self
+                .rows
+                .iter()
+                .find(|row| row.key == key)
+                .is_some_and(|row| {
+                    row.last
+                        && !self.document
+                        && !self.inline_activity
+                        && match self
+                            .messages
+                            .get(row.message)
+                            .map(|message| message.role.as_str())
+                        {
+                            Some("user") => matches!(row.body, Body::Plain(_)),
+                            Some("assistant") => matches!(row.body, Body::Markdown(_)),
+                            _ => false,
+                        }
+                });
             self.hover_rows.insert(
                 key,
                 HoveredRow {
