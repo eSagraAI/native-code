@@ -119,6 +119,29 @@ fn normalize_provider(value: Option<&str>) -> Option<String> {
 }
 
 impl Store {
+    /// Subscribe to live To-do changes on this store. The channel carries a
+    /// coalescible change ping; callers reload from the store.
+    pub fn subscribe_todo_changes(&self) -> async_channel::Receiver<()> {
+        let (sender, receiver) = async_channel::unbounded();
+        if let Ok(mut listeners) = self.todo_listeners.lock() {
+            listeners.push(sender);
+        }
+        receiver
+    }
+
+    /// Notifies this store's subscribed UI surfaces after a To-do mutation.
+    pub(crate) fn notify_todo_changes(&self) {
+        if let Ok(mut listeners) = self.todo_listeners.lock() {
+            listeners.retain(|sender| {
+                if sender.is_closed() {
+                    return false;
+                }
+                let _ = sender.try_send(());
+                true
+            });
+        }
+    }
+
     fn todos_readable(&self) -> Result<bool, String> {
         super::shared::has_table(&self.conn, "todos")
     }
@@ -333,7 +356,7 @@ impl Store {
         let todo = self
             .get_todo(&id)?
             .ok_or_else(|| "To-do disappeared after creation".to_owned())?;
-        crate::todos::notify_changed();
+        self.notify_todo_changes();
         Ok(todo)
     }
 
@@ -434,7 +457,7 @@ impl Store {
             .get_todo(id)?
             .ok_or_else(|| "To-do disappeared after update".to_owned())?;
         if changed {
-            crate::todos::notify_changed();
+            self.notify_todo_changes();
         }
         Ok(todo)
     }
@@ -470,7 +493,7 @@ impl Store {
         self.conn
             .execute("DELETE FROM todos WHERE id=?1", params![id])
             .map_err(|e| e.to_string())?;
-        crate::todos::notify_changed();
+        self.notify_todo_changes();
         Ok(existing)
     }
 
@@ -542,7 +565,7 @@ impl Store {
         let todo = self
             .get_todo(id)?
             .ok_or_else(|| "To-do disappeared after move".to_owned())?;
-        crate::todos::notify_changed();
+        self.notify_todo_changes();
         Ok(todo)
     }
 

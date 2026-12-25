@@ -8,6 +8,10 @@ use gpui::{AnyElement, MouseButton, Point, Subscription};
 use native_code_core::transcript::{ChatMeta, LOCAL_AUTHOR, REACTION_PALETTE, Row, reaction_name};
 use std::time::{Duration, Instant};
 
+/// Reserved height of a message's decoration row, so hover controls never
+/// move the rows below.
+pub(super) const DECORATIONS_RESERVED_HEIGHT: f32 = 30.;
+
 pub(crate) struct ChatMetaChanged(pub(crate) ChatMeta);
 impl gpui::EventEmitter<ChatMetaChanged> for TranscriptView {}
 
@@ -295,7 +299,7 @@ impl TranscriptView {
         message_start: usize,
         user: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let reactions = self.chat_meta.reactions_for(message_start);
         let mut groups: Vec<(String, usize, bool)> = Vec::new();
         for reaction in reactions {
@@ -328,12 +332,21 @@ impl TranscriptView {
         // The circular controls appear while the message is hovered. An open
         // palette or context menu keeps them mounted so the popover keeps its
         // reaction anchor even after the pointer moves onto it.
-        let show_controls = self.message_hovered(message_start)
-            || palette_open
+        let keep_open = palette_open
             || self
                 .message_menu
                 .as_ref()
                 .is_some_and(|menu| menu.message == message_start);
+        let show_controls = self.message_hovered(message_start) || keep_open;
+        let has_visible = !groups.is_empty() || pinned;
+        // Only mount the row when it has something to show. An empty reserved
+        // row added 30px between messages and changed their height on delivery.
+        if !has_visible && !keep_open && !self.decorations_owner_hovered(message_start) {
+            return None;
+        }
+        // Controls with no chips or pinned badge float below the message so
+        // hovering never changes row heights or moves the chat.
+        let overlay = !has_visible;
         let chips = groups
             .into_iter()
             .enumerate()
@@ -429,7 +442,7 @@ impl TranscriptView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(message_start, cx)));
 
-        div()
+        let base = div()
             .id(("message-decorations", message_start))
             .debug_selector({
                 let selector = format!("message-decorations-{message_start}");
@@ -441,7 +454,21 @@ impl TranscriptView {
             .gap(px(4.))
             .pt(px(6.))
             // Keep the row's height while the controls wait for hover.
-            .min_h(px(30.))
+            .min_h(px(DECORATIONS_RESERVED_HEIGHT))
+            .when(overlay, |d| {
+                d.absolute()
+                    .top_full()
+                    .when(user, |d| d.right_0())
+                    .when(!user, |d| d.left_0())
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.hovered_decorations = Some(message_start);
+                        } else if this.hovered_decorations == Some(message_start) {
+                            this.hovered_decorations = None;
+                        }
+                        cx.notify();
+                    }))
+            })
             .when(user, |d| d.justify_end())
             .when(pinned, |d| {
                 d.child(
@@ -474,7 +501,8 @@ impl TranscriptView {
             .when(show_controls, |d| {
                 d.child(reaction_trigger).child(pin_trigger)
             })
-            .into_any_element()
+            .into_any_element();
+        Some(base)
     }
 
     pub(super) fn chat_overlays(&self, cx: &mut Context<Self>) -> AnyElement {

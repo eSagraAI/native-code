@@ -58,6 +58,38 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Tests preexistentes de GPUI en verde: layout del transcript, Settings y
+  aislamiento de To-dos en paralelo (2026-12-25)**
+  (`crates/native-code-gpui/src/{transcript.rs,transcript/chat_actions.rs,transcript/history.rs,shell/settings.rs,conversation.rs}`,
+  `crates/native-code-core/src/{store.rs,store/shared.rs,store/todos.rs,todos.rs,session_plan.rs}`,
+  `docs/VERIFICATION.md`):
+  - **Layout del transcript**: `message_decorations` ya no monta una fila vacía
+    de 30 px bajo cada mensaje; solo se monta cuando hay chips o badge Pinned,
+    la paleta/menú está abierto o el puntero está sobre la fila dueña de las
+    decoraciones (la última de prosa/prompt), registrada en
+    `HoveredRow.decorated`. Sin chips/Pinned, los controles de hover se pintan
+    en overlay absoluto para no alterar la altura de la fila. Se restauran la
+    altura idéntica pendiente→entregado
+    (`mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery`),
+    el espaciado compacto de 4 px entre burbujas steer
+    (`mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload`)
+    y los tests clásicos de notificación, clamp de mensajes largos y reemplazo
+    de trabajo cerca del viewport. El hover de un WorkLine ya no monta los
+    controles en otra fila ni desplaza el mensaje a mitad de clic
+    (`mono_meta_line_reports_steps_memory_and_duration_and_opens_activity`).
+    `closing_shrink` contabiliza también el slack nuevo absorbido por el
+    viewport para no volver a animar el cierre de trabajo.
+  - **Settings**: el test de Escape de MCP usa el formulario en línea actual
+    (`settings-mcp-form-name`) en vez del antiguo modal de gestión; el test de
+    navegación incluye `settings-nav-diagnostics` (las 21 secciones de
+    `Section::ALL`).
+  - **Flake paralelo de `shell::app_commands::tests`**: los listeners de To-dos
+    dejan de ser un `CHANGE_LISTENERS` global por proceso; cada `Store` tiene su
+    propio registro (`subscribe_todo_changes` / `notify_todo_changes`) y
+    `Conversation` se suscribe al suyo. Las mutaciones de un test ya no
+    despiertan tareas GPUI de otro test (el scheduler detectaba actividad de
+    otro hilo y abortaba). `Store` y `session_plan` notifican solo su store; el
+    test de `session_plan` comprueba que otro store no recibe el ping.
 - **API keys de Sandbox Providers en el Vault cifrado, no en `providers.json`
   (2026-12-25)**
   (`crates/native-code-core/src/sandbox/{config,service,adapters/mod,tools,integration_tests}.rs`,

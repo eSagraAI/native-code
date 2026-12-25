@@ -238,7 +238,7 @@ fn clear_plan(store: &Store, session_id: i64) -> Result<(), String> {
         store.delete_todo(&todo.id)?;
     }
     store.delete_session_plan_meta(session_id)?;
-    todos::notify_changed();
+    store.notify_todo_changes();
     Ok(())
 }
 
@@ -327,7 +327,7 @@ pub fn apply_update(
             updated_at: crate::time::now_ms(),
         };
         store.save_session_plan_meta(session_id, &meta)?;
-        todos::notify_changed();
+        store.notify_todo_changes();
         return load(store, session_id);
     };
 
@@ -465,7 +465,7 @@ pub fn apply_update(
         updated_at: crate::time::now_ms(),
     };
     store.save_session_plan_meta(session_id, &meta)?;
-    todos::notify_changed();
+    store.notify_todo_changes();
     load(store, session_id)
 }
 
@@ -610,10 +610,13 @@ mod tests {
         assert_eq!(after.steps[1].status, TodoStatus::Todo);
         assert_eq!(after.progress(), (1, 2));
 
-        // Editing the To-do asynchronously notifies subscribers.
-        let receiver = todos::subscribe_changes();
+        // Editing the To-do notifies only subscribers of that store.
+        let receiver = reopened.subscribe_todo_changes();
+        let other_store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let other = other_store.subscribe_todo_changes();
         reopened.complete_todo(&loaded.steps[1].id, true).unwrap();
         assert!(receiver.try_recv().is_ok());
+        assert!(other.try_recv().is_err());
         assert_eq!(load(&reopened, 7).unwrap().unwrap().progress(), (2, 2));
 
         // Clearing hides the panel and removes only plan To-dos.

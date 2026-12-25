@@ -314,6 +314,7 @@ impl TranscriptView {
         self.hovered_turn = None;
         self.hovered_prompt = None;
         self.hovered_prompt_actions = None;
+        self.hovered_decorations = None;
         self.phase_layouts.clear();
         self.selection.clear();
         self.outline = Default::default();
@@ -363,6 +364,7 @@ impl TranscriptView {
         self.hovered_turn = None;
         self.hovered_prompt = None;
         self.hovered_prompt_actions = None;
+        self.hovered_decorations = None;
         self.outline = Default::default();
         self.reflow = Default::default();
         self.follow = Default::default();
@@ -444,6 +446,7 @@ impl TranscriptView {
         self.hovered_turn = None;
         self.hovered_prompt = None;
         self.hovered_prompt_actions = None;
+        self.hovered_decorations = None;
         self.action_anchors = HashMap::new();
         self.outline = Default::default();
         self.reflow = Default::default();

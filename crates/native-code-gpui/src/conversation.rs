@@ -788,8 +788,13 @@ impl Conversation {
         });
         let plan_store = store.clone();
         let plan_session = summary.id;
+        let plan_changes = locked(&store)
+            .ok()
+            .map(|guard| guard.subscribe_todo_changes());
         let plan_watch = cx.spawn(async move |this, cx| {
-            let changes = native_code_core::todos::subscribe_changes();
+            let Some(changes) = plan_changes else {
+                return;
+            };
             loop {
                 let store = plan_store.clone();
                 let plan = cx
