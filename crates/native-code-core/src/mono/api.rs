@@ -82,6 +82,8 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "mcp.add" | "mcp.update" => "name server enabled",
         "mcp.remove" | "mcp.test" => "name",
         "mcp.import" => "provider name",
+        "backup.inspect" => "path",
+        "backup.export" | "backup.restore" => "path passphrase",
         "automations.list" => "project limit offset",
         "automations.read" | "automations.pause" | "automations.resume" | "automations.run"
         | "automations.delete" | "automations.undo" => "id",
@@ -98,6 +100,30 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "webhooks.deliveries" => "id limit",
         _ => return Err("Unknown app action. Run app help".into()),
     };
+    if matches!(
+        action,
+        "backup.inspect" | "backup.export" | "backup.restore"
+    ) {
+        let path = input
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty() && path.len() <= 4096);
+        let Some(path) = path else {
+            return Err(format!(
+                "{action} needs path (an absolute .ncbak file path)"
+            ));
+        };
+        if !std::path::Path::new(path).is_absolute() {
+            return Err("Provide an absolute .ncbak file path".into());
+        }
+        if matches!(action, "backup.export" | "backup.restore") {
+            let passphrase = input.get("passphrase").and_then(Value::as_str);
+            if !passphrase.is_some_and(|value| (8..=1024).contains(&value.len())) {
+                return Err("Provide a passphrase of at least 8 characters".into());
+            }
+        }
+    }
     for (key, value) in input.as_object().ok_or("Input must be an object")? {
         if !fields.split_whitespace().any(|f| f == key) {
             return Err(format!("{action} does not take {key}"));
