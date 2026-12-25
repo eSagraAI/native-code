@@ -952,6 +952,22 @@ mod tests {
                 "page {} renders",
                 section.label()
             );
+            if section == Section::Usage {
+                let card = visual
+                    .debug_bounds("settings-group-usage-global")
+                    .expect("usage global card is painted");
+                let empty = visual
+                    .debug_bounds("usage-global-empty")
+                    .expect("the empty global-budget state is painted");
+                assert!(
+                    card.size.height < px(300.),
+                    "the empty global-budget card hugs its content instead of stretching: {card:?}"
+                );
+                assert!(
+                    card.contains(&empty.center()),
+                    "the empty state stays inside its card: {card:?} {empty:?}"
+                );
+            }
         }
         let back = visual.debug_bounds("settings-nav-back").unwrap();
         visual.simulate_click(back.center(), Default::default());
