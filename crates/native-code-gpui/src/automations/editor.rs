@@ -664,24 +664,12 @@ impl Automations {
         if trigger.kind == "app_event" {
             let saved = self.editor.as_ref().is_some_and(|editor| editor.saved);
             let subscription = trigger.subscription.clone().unwrap_or_default();
-            let (status_label, status_color, status_fill): (&str, gpui::Hsla, gpui::Hsla) =
+            let (status_label, status_state): (&str, crate::status::State) =
                 match subscription.status.as_str() {
-                    APP_EVENT_STATUS_SUBSCRIBED => (
-                        "Subscribed",
-                        rgb(0x34d399).into(),
-                        rgb(0x10b981).alpha(0.12).into(),
-                    ),
-                    APP_EVENT_STATUS_PAUSED => (
-                        "Paused",
-                        rgb(0xfbbf24).into(),
-                        rgb(0xf59e0b).alpha(0.12).into(),
-                    ),
-                    APP_EVENT_STATUS_ERROR => (
-                        "Error",
-                        rgb(0xfb7185).into(),
-                        rgb(0xf43f5e).alpha(0.12).into(),
-                    ),
-                    _ => ("Not subscribed", content(0.5), content(0.08)),
+                    APP_EVENT_STATUS_SUBSCRIBED => ("Subscribed", crate::status::State::Completed),
+                    APP_EVENT_STATUS_PAUSED => ("Paused", crate::status::State::Waiting),
+                    APP_EVENT_STATUS_ERROR => ("Error", crate::status::State::Failed),
+                    _ => ("Not subscribed", crate::status::State::Idle),
                 };
             let mut details = Vec::new();
             if matches!(
@@ -788,13 +776,13 @@ impl Automations {
                 .gap(px(8.))
                 .text_size(px(11.))
                 .child(
-                    div()
-                        .rounded_full()
-                        .px(px(7.))
-                        .py(px(2.))
-                        .text_color(status_color)
-                        .bg(status_fill)
-                        .child(status_label),
+                    crate::status::chip_labeled(
+                        ("automation-app-event-dot", index),
+                        status_state,
+                        status_label,
+                        cx.reduce_motion(),
+                    )
+                    .text_size(px(11.)),
                 )
                 .when(!details.is_empty(), |d| {
                     d.child(
@@ -1547,39 +1535,14 @@ impl Automations {
                         .map(|t| format!("Scheduled · {}", t.label()))
                         .unwrap_or_else(|| "Scheduled".into())
                 };
-                let (label, color, fill): (&str, gpui::Hsla, gpui::Hsla) = match run.status.as_str()
-                {
-                    "queued" => (
-                        "Queued",
-                        rgb(0xfbbf24).into(),
-                        rgb(0xf59e0b).alpha(0.12).into(),
-                    ),
-                    "succeeded" => (
-                        "Succeeded",
-                        rgb(0x34d399).into(),
-                        rgb(0x10b981).alpha(0.12).into(),
-                    ),
-                    "failed" => (
-                        "Failed",
-                        rgb(0xfb7185).into(),
-                        rgb(0xf43f5e).alpha(0.12).into(),
-                    ),
-                    "skipped" => (
-                        "Skipped",
-                        rgb(0xfbbf24).into(),
-                        rgb(0xf59e0b).alpha(0.12).into(),
-                    ),
-                    "cancelled" => ("Cancelled", content(0.5), content(0.08)),
-                    "running" => (
-                        "Running",
-                        rgb(0x60a5fa).into(),
-                        rgb(0x3b82f6).alpha(0.12).into(),
-                    ),
-                    _ => (
-                        "Pending",
-                        rgb(0x60a5fa).into(),
-                        rgb(0x3b82f6).alpha(0.12).into(),
-                    ),
+                let (label, state): (&str, crate::status::State) = match run.status.as_str() {
+                    "queued" => ("Queued", crate::status::State::Waiting),
+                    "succeeded" => ("Succeeded", crate::status::State::Completed),
+                    "failed" => ("Failed", crate::status::State::Failed),
+                    "skipped" => ("Skipped", crate::status::State::Cancelled),
+                    "cancelled" => ("Cancelled", crate::status::State::Cancelled),
+                    "running" => ("Running", crate::status::State::Running),
+                    _ => ("Pending", crate::status::State::Waiting),
                 };
                 table = table.child(
                     div()
@@ -1605,38 +1568,13 @@ impl Automations {
                         )))
                         .child(
                             div().w(px(108.)).flex().items_center().child(
-                                div()
-                                    .h(px(20.))
-                                    .max_w_full()
-                                    .flex_shrink_0()
-                                    .px(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .rounded_full()
-                                    .text_size(px(11.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(color)
-                                    .bg(fill)
-                                    .when(run.status == "running", |d| {
-                                        d.child(crate::pulse::looping(
-                                            SharedString::from(format!(
-                                                "automation-run-spinner-{index}"
-                                            )),
-                                            std::time::Duration::from_secs(1),
-                                            crate::pulse::Rate::Smooth,
-                                            move |delta| {
-                                                icon("loader", 10.)
-                                                    .text_color(color)
-                                                    .with_transformation(
-                                                        gpui::Transformation::rotate(
-                                                            gpui::percentage(delta),
-                                                        ),
-                                                    )
-                                            },
-                                        ))
-                                    })
-                                    .child(label),
+                                crate::status::chip_labeled(
+                                    ("automation-run-dot", index),
+                                    state,
+                                    label,
+                                    cx.reduce_motion(),
+                                )
+                                .text_size(px(11.)),
                             ),
                         )
                         .child(

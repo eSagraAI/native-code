@@ -68,15 +68,19 @@ pub(crate) fn chat() -> Transcript {
     for (custom_type, text) in [
         (
             "async-result",
-            "<system-notice>\nBackground job cargo-check (cargo check -p native-code-core\ncargo test -p native-code-core transcript::notice) has completed.\nResume your work using the result below.\nrunning 6 tests\ntest transcript::notice::tests::async_result_with_multiline_command_and_nonzero_exit_is_failed ... ok\ntest transcript::notice::tests::launch_completion_exit_zero_and_255_are_humanized ... ok\n\nexit=0\n</system-notice>",
+            "<system-notice>\nBackground job cargo-check (cargo check -p native-code-core\ncargo test -p native-code-core transcript::notice) has completed.\nResume your work using the result below.\nrunning 6 tests\ntest transcript::notice::tests::async_result_with_multiline_command_and_nonzero_exit_is_failed ... ok\ntest transcript::notice::tests::launch_completion_exit_zero_and_255_are_humanized ... ok\ntest result: ok. 6 passed; 0 failed; 0 ignored\n     Running tests in 0.42s\n\nexit=0\n</system-notice>",
+        ),
+        (
+            "async-result",
+            "<system-notice>\nBackground job cargo-test (cargo test -p native-code-gpui 2>&1) has completed.\nResume your work using the result below.\nerror[E0425]: cannot find value `channel` in this scope\nnote: for a better failure message, add a type annotation\n\nexit=101\n</system-notice>",
+        ),
+        (
+            "async-notify",
+            "<system-notice>\nBackground job npm-check-3 (npm run check) is still running. Its output matched /Comprobación completa|error|FAILED|failed|test result/:\n✔ failed macOS packaging keeps the current app running (574.763ms)\n  building renderer bundle…\n</system-notice>",
         ),
         (
             "launch-completion",
             "Supervised process nc-app failed with exit code 255.",
-        ),
-        (
-            "async-notify",
-            "<system-notice>\nBackground job npm-check-3 (npm run check) is still running. Its output matched /Comprobación completa|error|FAILED|failed|test result/:\n✔ failed macOS packaging keeps the current app running (574.763ms)\n</system-notice>",
         ),
         (
             "launch-completion",

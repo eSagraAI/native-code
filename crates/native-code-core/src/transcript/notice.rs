@@ -29,7 +29,11 @@ pub enum NoticeStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoticeCard {
     pub kind: NoticeKind,
+    /// Generic card heading kept for the transcript and ARIA fallbacks.
     pub title: String,
+    /// Human title derived from the command (`Cargo check`, `npm run build`),
+    /// or the job/process name when no command is known.
+    pub job_title: Option<String>,
     pub subject: Option<String>,
     pub status: NoticeStatus,
     pub status_label: String,
@@ -58,6 +62,7 @@ pub fn interpret(note: &Interjection) -> NoticeCard {
         return NoticeCard {
             kind: NoticeKind::Advisor,
             title: "Advisor".into(),
+            job_title: Some("Advisor".into()),
             subject: None,
             status,
             status_label: status_label.into(),
@@ -114,6 +119,7 @@ pub fn interpret(note: &Interjection) -> NoticeCard {
         } else {
             title
         },
+        job_title: None,
         subject: None,
         status: NoticeStatus::Info,
         status_label: "Notice".into(),
@@ -310,9 +316,11 @@ fn parse_job(inner: &str, custom_type: &str) -> Option<NoticeCard> {
         NoticeStatus::Cancelled => format!("{name} was stopped"),
         _ => name.to_owned(),
     };
+    let job_title = derive_job_title(name, command.as_deref());
     Some(NoticeCard {
         kind: NoticeKind::Job,
         title: title.into(),
+        job_title: Some(job_title),
         subject: Some(name.into()),
         status,
         status_label: status_label.into(),
@@ -415,6 +423,7 @@ fn parse_process(inner: &str) -> Option<NoticeCard> {
     Some(NoticeCard {
         kind: NoticeKind::Process,
         title: title.into(),
+        job_title: Some(name.to_owned()),
         subject: Some(name.into()),
         status,
         status_label: status_label.into(),
@@ -425,6 +434,324 @@ fn parse_process(inner: &str) -> Option<NoticeCard> {
         hint: exit_code.and_then(exit_hint).map(str::to_owned),
         meta: None,
     })
+}
+
+impl NoticeCard {
+    /// Key lines from the output for the collapsed preview: test summaries,
+    /// Cargo's `Finished` line, error/panic lines and the last meaningful
+    /// line. Never dumps the full output.
+    pub fn highlights(&self) -> Vec<String> {
+        const MAX_LINES: usize = 3;
+        const MAX_CHARS: usize = 140;
+        if !matches!(self.kind, NoticeKind::Job | NoticeKind::Process)
+            || self.detail.trim().is_empty()
+        {
+            return Vec::new();
+        }
+        let cleaned: Vec<String> = self
+            .detail
+            .lines()
+            .map(|line| strip_ansi(line).trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect();
+        if cleaned.is_empty() {
+            return Vec::new();
+        }
+        let substantive: Vec<&str> = cleaned
+            .iter()
+            .map(String::as_str)
+            .filter(|line| !is_exit_line(line))
+            .collect();
+        let source = if substantive.is_empty() {
+            cleaned.iter().map(String::as_str).collect()
+        } else {
+            substantive
+        };
+        let mut picked: Vec<String> = Vec::new();
+        if let Some(line) = source
+            .iter()
+            .rev()
+            .find(|line| line.to_ascii_lowercase().contains("test result:"))
+        {
+            push_highlight(&mut picked, line, MAX_CHARS, MAX_LINES);
+        }
+        if let Some(line) = source
+            .iter()
+            .rev()
+            .find(|line| line.starts_with("Finished ") || line.starts_with("Finished`"))
+        {
+            push_highlight(&mut picked, line, MAX_CHARS, MAX_LINES);
+        }
+        if self.status == NoticeStatus::Failed {
+            if let Some(line) = source.iter().find(|line| is_error_line(line)) {
+                push_highlight(&mut picked, line, MAX_CHARS, MAX_LINES);
+            }
+            if let Some(line) = source.iter().rev().find(|line| is_error_line(line)) {
+                push_highlight(&mut picked, line, MAX_CHARS, MAX_LINES);
+            }
+        }
+        if picked.len() < 2 {
+            if let Some(line) = source.iter().rev().find(|line| is_error_line(line)) {
+                push_highlight(&mut picked, line, MAX_CHARS, MAX_LINES);
+            }
+        }
+        if let Some(line) = source.last() {
+            push_highlight(&mut picked, line, MAX_CHARS, MAX_LINES);
+        }
+        if picked.is_empty() {
+            if let Some(line) = cleaned.last() {
+                push_highlight(&mut picked, line, MAX_CHARS, MAX_LINES);
+            }
+        }
+        picked
+    }
+}
+
+fn push_highlight(picked: &mut Vec<String>, line: &str, max_chars: usize, max_lines: usize) {
+    let text = shorten(line.trim(), max_chars);
+    if !text.is_empty() && picked.len() < max_lines && !picked.contains(&text) {
+        picked.push(text);
+    }
+}
+
+fn shorten(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for code in chars.by_ref() {
+                if code.is_ascii_alphabetic() || code == '~' {
+                    break;
+                }
+            }
+        } else if ch != '\r' {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn is_exit_line(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("exit") else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+    rest.parse::<i32>().is_ok()
+}
+
+fn is_error_line(line: &str) -> bool {
+    let lower = line.trim().to_ascii_lowercase();
+    lower.starts_with("error")
+        || lower.contains("error[")
+        || lower.contains("panicked at")
+        || lower.starts_with("fatal")
+        || lower.starts_with("failures:")
+        || lower == "failed"
+        || lower.starts_with("failed ")
+        || lower.ends_with(" failed")
+        || lower.contains(": error")
+        || lower.contains("syntaxerror")
+        || lower.contains("cannot find")
+        || lower.contains("not found")
+        || lower.contains("exception")
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((key, _)) = token.split_once('=') else {
+        return false;
+    };
+    let mut chars = key.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn first_simple_segment(line: &str) -> String {
+    let mut out = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+                out.push(ch);
+            }
+            Some(_) => out.push(ch),
+            None if ch == '\'' || ch == '"' => {
+                quote = Some(ch);
+                out.push(ch);
+            }
+            None if ch == ';' || ch == '|' => break,
+            None if ch == '&' && chars.peek() == Some(&'&') => break,
+            None => out.push(ch),
+        }
+    }
+    out
+}
+
+fn command_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in line.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => current.push(ch),
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            None => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn command_segment(command: &str) -> Option<Vec<String>> {
+    for raw in command.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("set -")
+            || lower.starts_with("export ")
+            || lower.starts_with("cd ")
+            || lower.starts_with("source ")
+            || lower.starts_with("pushd ")
+        {
+            continue;
+        }
+        let segment = first_simple_segment(line);
+        let mut tokens = command_tokens(&segment);
+        while let Some(first) = tokens.first() {
+            if is_env_assignment(first)
+                || matches!(
+                    first.as_str(),
+                    "env" | "exec" | "command" | "time" | "sudo" | "nohup"
+                )
+            {
+                tokens.remove(0);
+                while tokens
+                    .first()
+                    .is_some_and(|token| token.starts_with('-') || is_env_assignment(token))
+                {
+                    tokens.remove(0);
+                }
+            } else {
+                break;
+            }
+        }
+        if tokens.first().is_some_and(|token| !token.is_empty()) {
+            return Some(tokens);
+        }
+    }
+    None
+}
+
+fn derive_job_title(name: &str, command: Option<&str>) -> String {
+    if let Some(title) = command.and_then(command_title) {
+        return title;
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        "Background job".into()
+    } else {
+        humanize(name)
+    }
+}
+
+fn command_title(command: &str) -> Option<String> {
+    let tokens = command_segment(command)?;
+    let exe = tokens.first()?.trim();
+    let raw_base = exe.rsplit(['/', '\\']).next().unwrap_or(exe);
+    let base = raw_base
+        .trim_end_matches(".exe")
+        .trim_end_matches(".cmd")
+        .trim_end_matches(".bat")
+        .to_ascii_lowercase();
+    if base.is_empty() {
+        return None;
+    }
+    let sub = |ix: usize| {
+        tokens
+            .get(ix)
+            .map(String::as_str)
+            .filter(|arg| !arg.starts_with('-'))
+    };
+    let title = match base.as_str() {
+        "cargo" => {
+            const KNOWN: &[&str] = &[
+                "check", "test", "build", "clippy", "fmt", "run", "doc", "bench", "update",
+                "install", "add", "remove", "publish", "nextest",
+            ];
+            match sub(1) {
+                Some(command) if KNOWN.contains(&command.to_ascii_lowercase().as_str()) => {
+                    format!("Cargo {}", command.to_ascii_lowercase())
+                }
+                _ => "Cargo".into(),
+            }
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => match (sub(1), sub(2)) {
+            (Some("run"), Some(script)) => format!("{base} run {script}"),
+            (Some(command), _) => format!("{base} {command}"),
+            _ => base.clone(),
+        },
+        "npx" | "bunx" => match sub(1) {
+            Some(pkg) => format!("npx {}", pkg.rsplit('/').next().unwrap_or(pkg)),
+            None => "npx".into(),
+        },
+        "node" => match sub(1) {
+            Some(script) => format!(
+                "node {}",
+                script.rsplit(['/', '\\']).next().unwrap_or(script)
+            ),
+            None => "node".into(),
+        },
+        "git" => match sub(1) {
+            Some(command) => format!("Git {}", command.to_ascii_lowercase()),
+            None => "Git".into(),
+        },
+        "python" | "python3" | "py" => match sub(1) {
+            Some(script) => format!(
+                "python {}",
+                script.rsplit(['/', '\\']).next().unwrap_or(script)
+            ),
+            _ => "Python".into(),
+        },
+        "go" => match sub(1) {
+            Some(command) => format!("Go {}", command.to_ascii_lowercase()),
+            None => "Go".into(),
+        },
+        "make" => match sub(1) {
+            Some(target) => format!("make {target}"),
+            None => "make".into(),
+        },
+        "pytest" => "Pytest".into(),
+        "rustc" => "Rustc".into(),
+        other => humanize(other),
+    };
+    let title = title.trim();
+    (!title.is_empty()).then(|| shorten(title, 48))
 }
 
 fn trailing_exit_code(detail: &str) -> Option<i32> {
@@ -605,6 +932,7 @@ mod tests {
         assert_eq!(card.status, NoticeStatus::Completed);
         assert_eq!(card.status_label, "Completed");
         assert_eq!(card.title, "Background job completed");
+        assert_eq!(card.job_title.as_deref(), Some("Cargo check"));
         assert_eq!(card.subject.as_deref(), Some("cargo-check"));
         assert_eq!(card.exit_code, Some(0));
         assert_eq!(card.summary, "cargo-check completed");
@@ -628,6 +956,7 @@ mod tests {
         let card = note("async-result", raw).card();
         assert_eq!(card.status, NoticeStatus::Failed);
         assert_eq!(card.status_label, "Failed");
+        assert_eq!(card.job_title.as_deref(), Some("Cargo test"));
         assert_eq!(card.exit_code, Some(1));
         assert_eq!(card.summary, "cargo-test failed with exit code 1");
         assert_eq!(
@@ -646,6 +975,7 @@ mod tests {
         assert_eq!(card.status, NoticeStatus::Running);
         assert_eq!(card.status_label, "Running");
         assert_eq!(card.subject.as_deref(), Some("npm-check-3"));
+        assert_eq!(card.job_title.as_deref(), Some("npm run check"));
         assert_eq!(card.command.as_deref(), Some("npm run check"));
         assert_eq!(card.summary, "npm-check-3 is still running");
         assert_eq!(
@@ -667,6 +997,7 @@ mod tests {
         assert_eq!(ok.status, NoticeStatus::Completed);
         assert_eq!(ok.status_label, "Completed");
         assert_eq!(ok.title, "Supervised process completed");
+        assert_eq!(ok.job_title.as_deref(), Some("nc-app"));
         assert_eq!(ok.subject.as_deref(), Some("nc-app"));
         assert_eq!(ok.summary, "nc-app exited with code 0");
         assert_eq!(ok.exit_code, Some(0));
@@ -740,5 +1071,101 @@ mod tests {
         .card();
         assert_eq!(card.detail, "Keep this note intact.");
         assert!(!card.detail.contains("system-notice"));
+    }
+
+    #[test]
+    fn job_titles_derive_from_the_command_and_fall_back_to_the_job_name() {
+        let title = |name: &str, command: &str| {
+            Interjection {
+                text: format!(
+                    "<system-notice>\nBackground job {name} ({command}) has completed.\n</system-notice>"
+                ),
+                custom_type: "async-result".into(),
+                severity: None,
+            }
+            .card()
+            .job_title
+        };
+        assert_eq!(
+            title("cargo-check", "cargo check -p native-code-core").as_deref(),
+            Some("Cargo check")
+        );
+        assert_eq!(
+            title("build", "npm run build -- --watch").as_deref(),
+            Some("npm run build")
+        );
+        assert_eq!(
+            title("status", "git status --short").as_deref(),
+            Some("Git status")
+        );
+        assert_eq!(
+            title("tests", "set -e\ncd repo\ncargo test -p app").as_deref(),
+            Some("Cargo test")
+        );
+        assert_eq!(
+            title(
+                "quoted",
+                "\"$HOME/.cargo/bin/cargo.exe\" clippy --all-targets"
+            )
+            .as_deref(),
+            Some("Cargo clippy")
+        );
+        assert_eq!(
+            title("script", "FOO=1 RUST_LOG=debug node scripts/check.mjs").as_deref(),
+            Some("node check.mjs")
+        );
+        let no_command = note(
+            "async-notify",
+            "<system-notice>\nBackground job npm-check-3 is still running.\n</system-notice>",
+        )
+        .card();
+        assert_eq!(no_command.command, None);
+        assert_eq!(no_command.job_title.as_deref(), Some("Npm check 3"));
+    }
+
+    #[test]
+    fn highlights_pick_key_result_lines_instead_of_dumping_output() {
+        let ok = note(
+            "async-result",
+            "<system-notice>\nBackground job cargo-check (cargo check -p app) has completed.\nResume your work using the result below.\n   Compiling app v0.1.0\n    Finished `dev` profile [unoptimized] target(s) in 1.24s\n</system-notice>",
+        )
+        .card();
+        assert_eq!(
+            ok.highlights(),
+            vec!["Finished `dev` profile [unoptimized] target(s) in 1.24s".to_string()]
+        );
+
+        let tests = note(
+            "async-result",
+            "<system-notice>\nBackground job cargo-test (cargo test) has completed.\nResume your work using the result below.\nrunning 6 tests\ntest one ... ok\ntest two ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored\n\nexit=0\n</system-notice>",
+        )
+        .card();
+        assert_eq!(
+            tests.highlights(),
+            vec!["test result: ok. 6 passed; 0 failed; 0 ignored".to_string()]
+        );
+        assert!(!tests.highlights().iter().any(|line| line == "exit=0"));
+
+        let failed = note(
+            "async-result",
+            "<system-notice>\nBackground job cargo-test (cargo test) has completed.\nResume your work using the result below.\nerror[E0425]: cannot find value `x` in this scope\nerror: could not compile `app` (test \"unit\")\n\nexit=101\n</system-notice>",
+        )
+        .card();
+        let highlights = failed.highlights();
+        assert!(highlights.iter().any(|line| line.contains("error[E0425]")));
+        assert!(highlights
+            .iter()
+            .any(|line| line.starts_with("error: could not compile")));
+        assert!(!highlights.iter().any(|line| line == "exit=101"));
+        assert!(highlights.len() <= 3);
+
+        let plain = note("custom", "Nothing to preview.").card();
+        assert!(plain.highlights().is_empty());
+        let process = note(
+            "launch-completion",
+            "Supervised process nc-app failed with exit code 255.",
+        )
+        .card();
+        assert!(process.highlights().is_empty());
     }
 }
