@@ -16,6 +16,7 @@ mod automations;
 mod backdrops;
 mod browser;
 mod browser_pip;
+mod budget_ui;
 mod changes;
 mod cli;
 mod composer_completion;

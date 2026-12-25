@@ -59,17 +59,116 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
             | "mcp.remove"
             | "mcp.test"
             | "mcp.import"
+            | "budgets.list"
+            | "budgets.set"
             | "backup.inspect"
             | "backup.export"
             | "backup.restore"
     ) {
         return Err("Unknown Operator action. Run app help for project actions; To-dos use todos.*, documents use artifacts, and memory, habits, chat cards and Bot documents require a Bot.".into());
     }
-    crate::mono::api::validate(action, input)?;
+    if action.starts_with("budgets.") {
+        validate_budget_action(action, input)?;
+    } else {
+        crate::mono::api::validate(action, input)?;
+    }
     if input["notifyOnComplete"] == true {
         return Err("Completion notifications are only available in a Bot's chat".into());
     }
     Ok(())
+}
+
+fn validate_budget_action(action: &str, input: &Value) -> Result<(), String> {
+    let object = input.as_object().ok_or("Input must be an object")?;
+    match action {
+        "budgets.list" => {
+            if !object.is_empty() {
+                return Err("budgets.list does not take fields".into());
+            }
+            Ok(())
+        }
+        "budgets.set" => {
+            for key in object.keys() {
+                if ![
+                    "scope",
+                    "botId",
+                    "botName",
+                    "period",
+                    "amountUsd",
+                    "warningPercent",
+                    "remove",
+                    "resume",
+                ]
+                .contains(&key.as_str())
+                {
+                    return Err(format!("budgets.set does not take {key}"));
+                }
+            }
+            match input.get("scope").and_then(Value::as_str) {
+                Some("global") => {
+                    if input.get("botId").is_some() {
+                        return Err("budgets.set with scope global does not take botId".into());
+                    }
+                }
+                Some("bot") => {
+                    if input
+                        .get("botId")
+                        .and_then(Value::as_str)
+                        .is_none_or(|id| id.trim().is_empty() || id.len() > 128)
+                    {
+                        return Err("budgets.set with scope bot needs botId".into());
+                    }
+                    if input
+                        .get("botName")
+                        .is_some_and(|value| value.as_str().is_none_or(|name| name.len() > 120))
+                    {
+                        return Err("botName must be a string of at most 120 bytes".into());
+                    }
+                }
+                _ => return Err("budgets.set scope must be global or bot".into()),
+            }
+            let remove = match input.get("remove") {
+                None => None,
+                Some(value) => Some(value.as_bool().ok_or("remove must be true or false")?),
+            };
+            let resume = match input.get("resume") {
+                None => None,
+                Some(value) => Some(value.as_bool().ok_or("resume must be true or false")?),
+            };
+            if remove == Some(true) && resume == Some(true) {
+                return Err("budgets.set cannot remove and resume at once".into());
+            }
+            if remove == Some(true) || resume == Some(true) {
+                if input.get("amountUsd").is_some() || input.get("period").is_some() {
+                    return Err(
+                        "budgets.set remove/resume only accepts scope, botId and botName".into(),
+                    );
+                }
+                return Ok(());
+            }
+            let amount = input
+                .get("amountUsd")
+                .and_then(Value::as_f64)
+                .filter(|amount| amount.is_finite() && *amount > 0.)
+                .ok_or("budgets.set needs a positive amountUsd")?;
+            let warning = match input.get("warningPercent") {
+                None => crate::usage_ledger::budget::DEFAULT_WARNING_PERCENT,
+                Some(value) => value
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .ok_or("warningPercent must be a number")?,
+            };
+            let period = match input.get("period") {
+                None => crate::usage_ledger::BudgetPeriod::default(),
+                Some(value) => value
+                    .as_str()
+                    .and_then(crate::usage_ledger::BudgetPeriod::parse)
+                    .ok_or("period must be daily, weekly or monthly")?,
+            };
+            crate::usage_ledger::BudgetRule::new(period, amount, warning).validate()
+        }
+        _ => Err("Unknown Operator budget action".into()),
+    }
 }
 
 pub fn text(input: &Value, key: &str, max: usize) -> Result<String, String> {

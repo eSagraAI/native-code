@@ -3,8 +3,15 @@
 //! Persisted in the native sidecar SQLite database (or the prototype database)
 //! so the shared desktop schema stays untouched. Aggregates are computed by
 //! indexed SQL queries instead of replaying conversation transcripts.
+pub mod budget;
 pub mod pricing;
 
+pub use budget::{
+    BotBudgetView, BudgetBlock, BudgetConfig, BudgetEvaluation, BudgetEvent, BudgetEventKind,
+    BudgetOverview, BudgetPeriod, BudgetRule, BudgetScopeState, BudgetSpend, BudgetState,
+    BudgetStatus, BudgetTarget, BUDGET_VERSION, DEFAULT_WARNING_PERCENT, MAX_WARNING_PERCENT,
+    MIN_WARNING_PERCENT,
+};
 pub use pricing::{model_display_name, ModelPrice, PricingTable, Tokens};
 
 use chrono::{Duration as Days, Local, NaiveDate, TimeZone};
@@ -18,7 +25,12 @@ pub struct UsageRecord {
     /// Local calendar day, `YYYY-MM-DD`.
     pub day: String,
     pub project: String,
+    /// Bot/agent display name as captured in the ledger (kept for display and
+    /// for rows written before `agent_id` existed).
     pub agent: String,
+    /// Stable Bot id when the turn belonged to a Bot; empty for Main or old
+    /// rows. Budget queries match either this id or the legacy agent name.
+    pub agent_id: String,
     pub model: String,
     pub harness: String,
     pub tokens: Tokens,
@@ -435,6 +447,7 @@ mod tests {
             day: "2026-12-20".into(),
             project: "/repo".into(),
             agent: "Memoria".into(),
+            agent_id: "bot-memoria".into(),
             model: "claude-sonnet-5".into(),
             harness: "claude".into(),
             tokens: Tokens {

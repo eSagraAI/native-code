@@ -94,6 +94,39 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Presupuestos de gasto globales y por Bot con aviso y pausa automática
+  (2026-12-25)**
+  (`crates/native-code-core/src/{usage_ledger/{mod,budget},store/{usage_budget,usage_ledger},app_access}.rs`,
+  `crates/native-code-gpui/src/{budget_ui,usage_footer,usage_dashboard,conversation,runtime}.rs`,
+  `crates/native-code-gpui/src/shell/{budgets,automation_runs,app_commands,mobile_host,notifications,settings}.rs`,
+  `crates/native-code-gpui/src/{monos/{budgets,scheduler,profile,delegation,external,rooms,host},settings/{mod,model,pages/{mod,usage}}}.rs`,
+  `docs/{ARCHITECTURE,USAGE,VERIFICATION}.md`):
+  - **Modelo persistente (`usage-budgets`, versión 1):** tope global y overrides
+    por Bot (`botId` estable), periodo diario/semanal (lunes) o mensual local,
+    importe USD, umbral de aviso (1–100 %, 80 % por defecto) y marcadores
+    `warnedPeriod`/`pausedPeriod`/`resumedPeriod` por periodo. El ledger añade
+    `agent_id` con migración `ALTER TABLE` idempotente; las filas antiguas se
+    siguen contabilizando por el nombre del Bot. Los datos y ajustes existentes
+    no se modifican.
+  - **Cálculo desde el ledger:** el gasto del periodo se agrega con SQL sobre
+    `usage_ledger` (global y por Bot); los turnos sin datos de tokens se
+    excluyen y los modelos/categorías sin precio quedan como `unpriced_turns`
+    sin inventar coste cero. Periodo nuevo = gasto y marcadores nuevos.
+  - **Aviso y pausa:** al cruzar el umbral se muestra banner en Usage (popover
+    y dashboard), en el perfil del Bot y en Settings → Usage, más un toast
+    discreto; se emite una sola vez por periodo. Al alcanzar el 100 % se pausa
+    el ámbito: `Budget exceeded: …` bloquea nuevos mensajes/turnos en el chat,
+    el dock/móvil, webhooks, delegaciones/salas y las acciones de app/CLI
+    (`sessions.start`/`sessions.send` de Operator y Bots, `monos.send`,
+    `bots.send`), y los hábitos, heartbeats y automatizaciones del Bot (o
+    globales) no arrancan mientras esté pausado. El usuario puede subir el tope
+    o reanudar manualmente el periodo actual; editar un tope vuelve a aplicarlo.
+  - **UI y API:** nueva sección Settings → Usage para crear/editar/eliminar
+    topes globales y por Bot, con barras de progreso, restante USD, estados
+    vacíos y controles accesibles en el tema monocromo; barra y aviso también
+    en el popover de uso y en el perfil del Bot. Acciones opcionales de
+    Operator: `budgets.list` (solo lectura) y `budgets.set` (crear/editar,
+    `remove`, `resume`).
 - **Logs de diagnóstico persistentes y redactados, con Settings → Diagnostics
   (2026-12-25)**
   (`crates/native-code-gpui/src/{app_log,main,runtime,browser,computer_pip,email/mod}.rs`,

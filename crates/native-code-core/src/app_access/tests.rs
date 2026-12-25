@@ -1122,3 +1122,48 @@ fn launch_identity_and_unsent_prompt_survive_reopen_without_duplicate_sessions()
             .unwrap();
     }
 }
+
+#[test]
+fn operator_budget_actions_validate_scope_amount_period_and_resume_or_remove() {
+    assert!(validate_operator("budgets.list", &json!({})).is_ok());
+    assert!(validate_operator("budgets.list", &json!({"scope":"global"})).is_err());
+    assert!(validate_operator(
+        "budgets.set",
+        &json!({"scope":"global","amountUsd":25.0,"warningPercent":80,"period":"weekly"})
+    )
+    .is_ok());
+    assert!(validate_operator(
+        "budgets.set",
+        &json!({"scope":"bot","botId":"b1","botName":"Memoria","amountUsd":5.0})
+    )
+    .is_ok());
+    assert!(validate_operator("budgets.set", &json!({"scope":"bot","amountUsd":5.0})).is_err());
+    assert!(validate_operator("budgets.set", &json!({"scope":"global","amountUsd":0.0})).is_err());
+    assert!(validate_operator(
+        "budgets.set",
+        &json!({"scope":"global","amountUsd":5.0,"period":"yearly"})
+    )
+    .is_err());
+    assert!(validate_operator(
+        "budgets.set",
+        &json!({"scope":"global","amountUsd":5.0,"warningPercent":120.0})
+    )
+    .is_err());
+    assert!(validate_operator("budgets.set", &json!({"scope":"global","resume":true})).is_ok());
+    assert!(validate_operator(
+        "budgets.set",
+        &json!({"scope":"bot","botId":"b1","remove":true})
+    )
+    .is_ok());
+    assert!(validate_operator(
+        "budgets.set",
+        &json!({"scope":"global","remove":true,"resume":true})
+    )
+    .is_err());
+    assert!(validate_operator(
+        "budgets.set",
+        &json!({"scope":"global","remove":true,"amountUsd":5.0})
+    )
+    .is_err());
+    assert!(validate_operator("budgets.set", &json!({"scope":"global"})).is_err());
+}

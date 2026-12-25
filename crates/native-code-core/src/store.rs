@@ -25,6 +25,7 @@ mod side_threads;
 mod thread_files;
 mod thread_notes;
 mod todos;
+mod usage_budget;
 mod usage_ledger;
 use crate::transcript::{Row, Transcript};
 pub use chat::Branch;

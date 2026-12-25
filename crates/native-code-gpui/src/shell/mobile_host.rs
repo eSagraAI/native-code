@@ -1482,6 +1482,11 @@ impl Shell {
             Ok(staged) => staged,
             Err(error) => return finish(self, request, Err(error)),
         };
+        if matches!(&target, Target::Session(_))
+            && let Some(message) = self.global_budget_block(cx)
+        {
+            return finish(self, request, Err(message));
+        }
         let stage = self.stage_mobile_attachments(&request.params, cx);
         cx.spawn(async move |this, cx| {
             let attachments = stage.await;
@@ -1555,6 +1560,9 @@ impl Shell {
             Ok(prepared) => prepared,
             Err(error) => return finish(self, request, Err(error)),
         };
+        if let Some(message) = self.global_budget_block(cx) {
+            return finish(self, request, Err(message));
+        }
         let effort = crate::conversation::preferred_effort(kind.id(), cx);
         let mut chosen_settings = model_settings(&params);
         let stage = self.stage_mobile_attachments(&params, cx);

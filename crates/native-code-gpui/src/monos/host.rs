@@ -739,6 +739,13 @@ impl Monos {
         } else {
             String::new()
         };
+        if matches!(action.as_str(), "sessions.start" | "sessions.send") {
+            let draft = action == "sessions.start" && flag(&input, "draft", false);
+            if !draft && let Some(block) = self.budget_block_for(Some(&mono.id)) {
+                self.finish_call(call, Err(block.message), cx);
+                return;
+            }
+        }
         let hidden = self.roster.hidden_sessions.clone();
         let caller_thread = mono
             .thread_of_session(call.session)

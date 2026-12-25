@@ -534,10 +534,26 @@ impl Monos {
                 return;
             }
         };
-        self.room_error = if route.unknown.is_empty() {
-            None
-        } else {
-            Some(format!(
+        let mut budget_errors = Vec::new();
+        let allowed_targets: Vec<String> = route
+            .targets
+            .iter()
+            .filter(|bot_id| match self.budget_block_for(Some(bot_id)) {
+                Some(block) => {
+                    budget_errors.push(block.message);
+                    false
+                }
+                None => true,
+            })
+            .cloned()
+            .collect();
+        if allowed_targets.is_empty() && !budget_errors.is_empty() {
+            self.set_room_error(Some(budget_errors.remove(0)), cx);
+            return;
+        }
+        let mut room_errors = Vec::new();
+        if !route.unknown.is_empty() {
+            room_errors.push(format!(
                 "Ignored unknown mentions: {}",
                 route
                     .unknown
@@ -545,8 +561,10 @@ impl Monos {
                     .map(|name| format!("@{name}"))
                     .collect::<Vec<_>>()
                     .join(", ")
-            ))
-        };
+            ));
+        }
+        room_errors.extend(budget_errors);
+        self.room_error = (!room_errors.is_empty()).then(|| room_errors.join(" · "));
         self.room_composer
             .update(cx, |input, cx| input.set_text(String::new(), cx));
         let now = now_ms();
@@ -568,7 +586,7 @@ impl Monos {
             return;
         }
         let mut targets = Vec::new();
-        for bot_id in &route.targets {
+        for bot_id in &allowed_targets {
             let Some(mono) = self.roster.get(bot_id).cloned() else {
                 continue;
             };
