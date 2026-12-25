@@ -63,6 +63,7 @@ pub(crate) fn button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id((action, turn))
+        .debug_selector(move || format!("response-action-{action}-{turn}"))
         .role(Role::Button)
         .aria_label(label.into())
         .group("response-action")

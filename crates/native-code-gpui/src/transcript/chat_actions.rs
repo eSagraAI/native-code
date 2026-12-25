@@ -293,26 +293,27 @@ impl TranscriptView {
         .detach();
     }
 
-    /// Chips, pin state, reaction trigger and pin toggle below a message.
-    pub(super) fn message_decorations(
+    /// Whether an open reaction palette or message menu still anchors to this
+    /// message, so its hover controls must stay mounted after hover ends.
+    pub(super) fn controls_keep_open(&self, message_start: usize) -> bool {
+        self.reaction_palette
+            .as_ref()
+            .is_some_and(|palette| palette.message == message_start)
+            || self
+                .message_menu
+                .as_ref()
+                .is_some_and(|menu| menu.message == message_start)
+    }
+
+    /// The circular add-reaction and pin controls revealed on hover. Mono
+    /// mounts them in the message's own action strip (same band, same row) so
+    /// they never draw on top of its icons; classic keeps them in the floating
+    /// decorations row.
+    pub(super) fn decoration_controls(
         &self,
         message_start: usize,
-        user: bool,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let reactions = self.chat_meta.reactions_for(message_start);
-        let mut groups: Vec<(String, usize, bool)> = Vec::new();
-        for reaction in reactions {
-            if let Some((_, count, active)) = groups
-                .iter_mut()
-                .find(|(emoji, _, _)| *emoji == reaction.emoji)
-            {
-                *count += 1;
-                *active |= reaction.author == LOCAL_AUTHOR;
-            } else {
-                groups.push((reaction.emoji.clone(), 1, reaction.author == LOCAL_AUTHOR));
-            }
-        }
+    ) -> AnyElement {
         let pinned = self.chat_meta.is_pinned(message_start);
         let anchor = self
             .reaction_anchors
@@ -329,67 +330,6 @@ impl TranscriptView {
         } else {
             "Pin message"
         };
-        // The circular controls appear while the message is hovered. An open
-        // palette or context menu keeps them mounted so the popover keeps its
-        // reaction anchor even after the pointer moves onto it.
-        let keep_open = palette_open
-            || self
-                .message_menu
-                .as_ref()
-                .is_some_and(|menu| menu.message == message_start);
-        let show_controls = self.message_hovered(message_start) || keep_open;
-        let has_visible = !groups.is_empty() || pinned;
-        // Only mount the row when it has something to show. An empty reserved
-        // row added 30px between messages and changed their height on delivery.
-        if !has_visible && !keep_open && !self.decorations_owner_hovered(message_start) {
-            return None;
-        }
-        // Controls with no chips or pinned badge float below the message so
-        // hovering never changes row heights or moves the chat.
-        let overlay = !has_visible;
-        let chips = groups
-            .into_iter()
-            .enumerate()
-            .map(|(ix, (emoji, count, active))| {
-                let selector = format!("reaction-chip-{message_start}-{ix}");
-                let emoji_for_click = emoji.clone();
-                let label = format!(
-                    "{emoji} reaction, {count}{}",
-                    if active { ", remove" } else { ", add" }
-                );
-                div()
-                    .id(SharedString::from(format!(
-                        "reaction-chip-{message_start}-{ix}"
-                    )))
-                    .debug_selector({
-                        let selector = selector.clone();
-                        move || selector.clone()
-                    })
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .aria_selected(active)
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .h(px(24.))
-                    .px(px(7.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(content(if active { 0.28 } else { 0.12 }))
-                    .bg(content(if active { 0.12 } else { 0.04 }))
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(content(if active { 0.95 } else { 0.7 }))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(content(0.12)).text_color(content(1.)))
-                    .focus_visible(|style| style.border_2().border_color(content(0.65)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(div().text_size(px(13.)).child(emoji.clone()))
-                    .child(div().child(count.to_string()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_reaction(message_start, &emoji_for_click, cx);
-                    }))
-            });
         let reaction_trigger = div()
             .id(("message-reaction-add", message_start))
             .debug_selector({
@@ -441,7 +381,107 @@ impl TranscriptView {
             .child(icon(pin_icon, 12.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_pin(message_start, cx)));
+        div()
+            .debug_selector({
+                let selector = format!("decoration-controls-{message_start}");
+                move || selector.clone()
+            })
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(reaction_trigger)
+            .child(pin_trigger)
+            .into_any_element()
+    }
 
+    /// Chips, pin state, reaction trigger and pin toggle below a message.
+    pub(super) fn message_decorations(
+        &self,
+        message_start: usize,
+        user: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let reactions = self.chat_meta.reactions_for(message_start);
+        let mut groups: Vec<(String, usize, bool)> = Vec::new();
+        for reaction in reactions {
+            if let Some((_, count, active)) = groups
+                .iter_mut()
+                .find(|(emoji, _, _)| *emoji == reaction.emoji)
+            {
+                *count += 1;
+                *active |= reaction.author == LOCAL_AUTHOR;
+            } else {
+                groups.push((reaction.emoji.clone(), 1, reaction.author == LOCAL_AUTHOR));
+            }
+        }
+        let pinned = self.chat_meta.is_pinned(message_start);
+        // The circular controls appear while the message is hovered. An open
+        // palette or context menu keeps them mounted so the popover keeps its
+        // reaction anchor even after the pointer moves onto it.
+        let keep_open = self.controls_keep_open(message_start);
+        let show_controls = self.message_hovered(message_start) || keep_open;
+        let has_visible = !groups.is_empty() || pinned;
+        let stacked_prompt = user && self.mono && self.stacks_on_next(message_start);
+        // Mono mounts the hover controls inside the message's own action
+        // strip. The decorations row then only carries always-visible chips
+        // and the pinned badge; without those it has nothing to draw. A
+        // stacked prompt has no prompt actions strip, so it keeps floating
+        // controls below its bubble.
+        if self.mono && !has_visible && !stacked_prompt {
+            return None;
+        }
+        // Only mount the row when it has something to show. An empty reserved
+        // row added 30px between messages and changed their height on delivery.
+        if !has_visible && !keep_open && !self.decorations_owner_hovered(message_start) {
+            return None;
+        }
+        // Controls with no chips or pinned badge float below the message so
+        // hovering never changes row heights or moves the chat.
+        let overlay = !has_visible;
+        let carries_controls = !self.mono || stacked_prompt;
+        let chips = groups
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (emoji, count, active))| {
+                let selector = format!("reaction-chip-{message_start}-{ix}");
+                let emoji_for_click = emoji.clone();
+                let label = format!(
+                    "{emoji} reaction, {count}{}",
+                    if active { ", remove" } else { ", add" }
+                );
+                div()
+                    .id(SharedString::from(format!(
+                        "reaction-chip-{message_start}-{ix}"
+                    )))
+                    .debug_selector({
+                        let selector = selector.clone();
+                        move || selector.clone()
+                    })
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_selected(active)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(24.))
+                    .px(px(7.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(content(if active { 0.28 } else { 0.12 }))
+                    .bg(content(if active { 0.12 } else { 0.04 }))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(content(if active { 0.95 } else { 0.7 }))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(content(0.12)).text_color(content(1.)))
+                    .focus_visible(|style| style.border_2().border_color(content(0.65)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(div().text_size(px(13.)).child(emoji.clone()))
+                    .child(div().child(count.to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_reaction(message_start, &emoji_for_click, cx);
+                    }))
+            });
         let base = div()
             .id(("message-decorations", message_start))
             .debug_selector({
@@ -456,10 +496,18 @@ impl TranscriptView {
             // Keep the row's height while the controls wait for hover.
             .min_h(px(DECORATIONS_RESERVED_HEIGHT))
             .when(overlay, |d| {
+                // Clear of the message's action strip that shares this band:
+                // classic replies put their actions on the left and prompts on
+                // the right, so the floating controls go on the opposite side.
+                // A stacked Mono prompt has no action strip; stay under its
+                // right-aligned bubble.
+                let mono = self.mono;
                 d.absolute()
                     .top_full()
-                    .when(user, |d| d.right_0())
-                    .when(!user, |d| d.left_0())
+                    .when(mono, |d| d.right_0())
+                    .when(!mono, |d| {
+                        d.when(user, |d| d.left_0()).when(!user, |d| d.right_0())
+                    })
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered {
                             this.hovered_decorations = Some(message_start);
@@ -498,8 +546,8 @@ impl TranscriptView {
                 )
             })
             .children(chips)
-            .when(show_controls, |d| {
-                d.child(reaction_trigger).child(pin_trigger)
+            .when(show_controls && carries_controls, |d| {
+                d.child(self.decoration_controls(message_start, cx))
             })
             .into_any_element();
         Some(base)
