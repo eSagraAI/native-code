@@ -56,6 +56,62 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
     render/agrupación/expandir-colapsar/timer estático/copiado, y snapshot de
     Workers.
 
+### Rendimiento
+
+- **Rendimiento medido de UI, arranque y transcript grande (2026-12-25)**
+  (`scripts/perf/{README.md,frame-run.ps1,fake-claude-stream.rs}`,
+  `crates/native-code-gpui/src/{frame_log.rs,main.rs,pulse.rs,conversation.rs,reflow_motion.rs,shell.rs,shell/live_agents.rs,shell/top_dock.rs,transcript.rs,transcript/measurements.rs,transcript/follow_tests.rs}`,
+  `crates/native-code-core/src/{connectors/direct.rs,computer/driver.rs,computer/service.rs}`,
+  `docs/{VERIFICATION,ARCHITECTURE}.md`):
+  - **Medición reproducible en Windows**: `frame_log` lee la CPU del hilo
+    principal con `GetThreadTimes` (antes `main=?` fuera de macOS), registra
+    los hitos `First frame started/presented … ms after process start` y
+    contadores de renders raíz por frame; `scripts/perf/frame-run.ps1`
+    automatiza los modos `stream`, `scroll`, `fixture`, `idle` y `startup`,
+    con lanzador `.exe` del replay (`fake-claude-stream.rs`), `PROCESS`
+    (RSS/privado/CPU) y `WINDOW_CPU` de la ventana medida. `scripts/perf/README.md`
+    documenta ambos harnesses (`.sh` en macOS y `.ps1` en Windows).
+  - **Hilo grande y scroll**: `TranscriptView::response_actions` ya no clona
+    `source[..end]` por cada fila `Actions` (antes cada render/medida de una
+    acción copiaba el prefijo completo del transcript, cuadrático en hilos de
+    10 000 filas); `response_rows` delega en un rango compartido y
+    `response_prose` calcula la prosa sobre `&source[rango]`. Las alturas de
+    filas `Plain`, `Actions` y `WorkLine` clásico se retienen entre frames con
+    una firma de estado (prompt expandido/clampeado, `before_user`/`live_card`
+    en Mono, búsqueda activa) además de las de Markdown/Tool/Phase; los
+    `Actions` completos y `WorkLine` clásico dejan de medirse en cada frame de
+    scroll. A/B con el mismo binario base: scroll del fixture de 10 000 filas
+    pasa de `draw=6,41 ms`/`busy=93,2 %` a `1,92 ms`/`28,0 %` y la CPU de la
+    ventana de `5,94 s` a `2,03 s` en 6 s (−66 %).
+  - **Streaming y reloj compartido**: `pulse` expone `ride`: cada update de
+    contenido avanza bucles y callbacks en el mismo frame y pospone el timer
+    (`CONTENT_GRACE`), eliminando frames de animación separados; `Glide` de
+    `reflow_motion` pide pintado al reloj compartido en vez de
+    `request_animation_frame`. `TopDockView` deja de leer `Conversation` y
+    `TranscriptView` durante `render` (lo que suscribía la ventana flotante a
+    cada token): cachea un snapshot plano de hilos/Bots refrescado fuera de
+    draw por el observador de `Shell`, el tick del dock y la apertura. A/B
+    intercalado con replay a 25 Hz: 61,3→48,4 fps de media, frames `paint`
+    30,4→13,6/s y renders del dock ~30→13/s; la CPU de ventana queda en
+    ~18,8 % en ambos (el trabajo de layout/pintado del transcript manda); en
+    segundos sin animaciones de follow el render de `Shell` queda en ~26/s
+    (25 updates + 1 tick de estado) y el dock ya no sigue cada token.
+  - **Arranque**: `DetectInput::from_process` busca `gh`, `uvx` y `gcloud` en
+    una sola pasada con `read_dir` (el escaneo anterior hacía ~583 `is_file`
+    sobre 11 extensiones de `PATHEXT` en Windows: 60–79 ms → 9 ms).
+    `ComputerService::start` usa descubrimiento rápido sin lanzar
+    `cua-driver --version` y completa la versión en un hilo
+    `nc-computer-probe` (49 ms → 0 ms en el hilo de UI). En el log de
+    desarrollo: `Shell constructed` 181→53 ms en frío y 141→38 ms en caliente;
+    primer frame presentado 1042→797 ms en frío y 902→757 ms en caliente.
+  - **Benchmarks y regresión**: `transcript::patch` (probe existente)
+    1,16→0,94 ms; `markdown_stream` y los probes de `store` quedan en su
+    variación normal. Tests nuevos:
+    `transcript::measurements::tests::prompt_and_action_rows_keep_their_heights_across_layout_epochs`,
+    `transcript::follow_tests::response_prose_matches_cloned_rows_without_copying_them`,
+    `pulse::tests::content_frames_advance_loops_once_and_postpone_the_timer`,
+    `connectors::direct::tests::path_lookup_reads_each_directory_once_and_keeps_order`.
+
 ### Corregido
 
 - **Tests preexistentes de GPUI en verde: layout del transcript, Settings y

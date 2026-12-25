@@ -219,7 +219,10 @@ pub(crate) fn apply_detected_version(info: &mut EngineInfo, version: Result<Vers
     }
 }
 
-pub fn probe_engine(root: &Path) -> EngineInfo {
+/// Cheap engine discovery: finds the driver without spawning `--version`.
+/// Callers that need the full probe run [`probe_engine`], usually off the
+/// startup path.
+pub fn probe_engine_quick(root: &Path) -> EngineInfo {
     let mut info = EngineInfo {
         found: false,
         path: None,
@@ -240,7 +243,14 @@ pub fn probe_engine(root: &Path) -> EngineInfo {
     info.path = Some(path.to_string_lossy().into_owned());
     info.source = Some(source.into());
     info.managed = source == "managed";
-    apply_detected_version(&mut info, driver_version(&path));
+    info
+}
+
+pub fn probe_engine(root: &Path) -> EngineInfo {
+    let mut info = probe_engine_quick(root);
+    if let (true, Some(path)) = (info.found, info.path.clone()) {
+        apply_detected_version(&mut info, driver_version(Path::new(&path)));
+    }
     info
 }
 

@@ -223,14 +223,23 @@ pub(crate) struct TopDockView {
     window_configured: bool,
     window_observations: Vec<Subscription>,
     _observe: Option<Subscription>,
+    /// Working and unseen threads, refreshed outside render. Reading the
+    /// session and transcript views here would make this window redraw on
+    /// every streamed token; a plain snapshot keeps its only dependency Shell.
+    threads: Vec<LiveAgent>,
+    bots: Vec<DockBot>,
+    needs_you: usize,
 }
 
 impl TopDockView {
     pub(crate) fn new(owner: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
-        let observe = owner
-            .upgrade()
-            .map(|shell| cx.observe(&shell, |_, _, cx| cx.notify()));
-        Self {
+        let observe = owner.upgrade().map(|shell| {
+            cx.observe(&shell, |this, _, cx| {
+                this.refresh_live(cx);
+                cx.notify()
+            })
+        });
+        let mut view = Self {
             owner,
             dock_input: None,
             dock_subscriptions: Vec::new(),
@@ -246,7 +255,46 @@ impl TopDockView {
             window_configured: false,
             window_observations: Vec::new(),
             _observe: observe,
-        }
+            threads: Vec::new(),
+            bots: Vec::new(),
+            needs_you: 0,
+        };
+        view.refresh_live(cx);
+        view
+    }
+
+    /// Refreshes the dock's plain snapshot from outside a draw, so this
+    /// window does not subscribe to every session and transcript view.
+    fn refresh_live(&mut self, cx: &mut Context<Self>) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let (threads, bots, needs_you) = {
+            let shell = owner.read(cx);
+            let threads = shell.live_agents(cx);
+            let bots = if shell.workspace.preferences.monos {
+                shell.dock_bots(cx)
+            } else {
+                Vec::new()
+            };
+            (threads, bots, shell.needs_you_count())
+        };
+        self.threads = threads;
+        self.bots = bots;
+        self.needs_you = needs_you;
+        self.update_dock_next_change();
+    }
+
+    fn update_dock_next_change(&mut self) {
+        let now = native_code_core::time::now_ms();
+        self.dock_next_change = self
+            .threads
+            .iter()
+            .filter(|t| !t.done)
+            .filter_map(|t| t.started_at)
+            .map(|at| super::live_agents::next_label_change(now.saturating_sub(at)))
+            .min()
+            .unwrap_or(1_000);
     }
 
     fn composer_focused(&self, window: &Window, cx: &App) -> bool {
@@ -324,20 +372,15 @@ impl TopDockView {
     }
 
     /// Repaints the dock while a run is going, so its elapsed labels advance.
-    fn tick_dock(&mut self, threads: &[LiveAgent], cx: &mut Context<Self>) {
-        let running = threads.iter().any(|t| !t.done && t.started_at.is_some());
+    fn tick_dock(&mut self, cx: &mut Context<Self>) {
+        let running = self
+            .threads
+            .iter()
+            .any(|t| !t.done && t.started_at.is_some());
         if !running {
             self.dock_tick = None;
             return;
         }
-        let now = native_code_core::time::now_ms();
-        self.dock_next_change = threads
-            .iter()
-            .filter(|t| !t.done)
-            .filter_map(|t| t.started_at)
-            .map(|at| super::live_agents::next_label_change(now.saturating_sub(at)))
-            .min()
-            .unwrap_or(1_000);
         if self.dock_tick.is_some() {
             return;
         }
@@ -349,14 +392,13 @@ impl TopDockView {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(wait.max(120)))
                     .await;
-                if this
-                    .update(cx, |_, cx| {
-                        if crate::pulse::app_active(cx) {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
+                let result = this.update(cx, |this, cx| {
+                    this.refresh_live(cx);
+                    if crate::pulse::app_active(cx) {
+                        cx.notify();
+                    }
+                });
+                if result.is_err() {
                     break;
                 }
             }
@@ -1411,17 +1453,14 @@ impl TopDockView {
 
 impl Render for TopDockView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::frame_stats::count("render:topdock");
         let Some(owner) = self.owner.upgrade() else {
             return div().into_any_element();
         };
         let (threads, bots, prefs, mut decor, needs_you) = {
             let shell = owner.read(cx);
-            let threads = shell.live_agents(cx);
-            let bots = if shell.workspace.preferences.monos {
-                shell.dock_bots(cx)
-            } else {
-                Vec::new()
-            };
+            let threads = self.threads.clone();
+            let bots = self.bots.clone();
             let labels: HashMap<String, String> = threads
                 .iter()
                 .map(|thread| (thread.cwd.clone(), shell.project_label(&thread.cwd)))
@@ -1442,7 +1481,7 @@ impl Render for TopDockView {
                 bots,
                 shell.workspace.preferences.clone(),
                 DockDecor { labels, marks },
-                shell.needs_you_count(),
+                self.needs_you,
             )
         };
         if !prefs.top_dock {
@@ -1472,7 +1511,7 @@ impl Render for TopDockView {
         let bots_busy = bots.iter().filter(|b| bot_busy(b.state)).count();
         let bots_unread: usize = bots.iter().map(|b| b.unread).sum();
         let active_work = threads_working + bots_busy;
-        self.tick_dock(&threads, cx);
+        self.tick_dock(cx);
         if !bots.is_empty() {
             self.ensure_dock_input(cx);
             if self.dock_focus.is_empty() {

@@ -19,6 +19,9 @@ use std::{
 };
 
 const TICK: Duration = Duration::from_millis(33);
+/// A streamed content frame keeps the clock from ticking on its own for this
+/// long, so the loops advance inside the content frame instead of adding one.
+const CONTENT_GRACE: Duration = Duration::from_millis(70);
 /// A hidden app's loops tick this many times slower.
 const BACKGROUND_STRIDE: u64 = 8;
 
@@ -53,10 +56,10 @@ struct Lease {
 struct Clock {
     epoch: Option<Instant>,
     leases: HashMap<EntityId, Lease>,
-    /// Waiters for the next tick, see [`beat`].
-    beats: Vec<async_channel::Sender<()>>,
     tick: u64,
     running: bool,
+    /// When the clock next advances on its own; content frames push it back.
+    deadline: Option<Instant>,
 }
 impl Global for Clock {}
 
@@ -88,6 +91,7 @@ fn request_inner(
         return false;
     }
     let view = window.current_view();
+    let start = cx.background_executor().now() + TICK;
     let clock = cx.default_global::<Clock>();
     clock
         .leases
@@ -108,10 +112,37 @@ fn request_inner(
         });
     if !clock.running {
         clock.running = true;
+        clock.deadline = Some(start);
         cx.spawn(async move |cx| {
             loop {
-                cx.background_executor().timer(TICK).await;
-                if !cx.update(tick) {
+                let wait = cx.update(|cx| {
+                    let now = cx.background_executor().now();
+                    let clock = cx.default_global::<Clock>();
+                    if !clock.running {
+                        return None;
+                    }
+                    Some(clock.deadline.map_or(Duration::ZERO, |deadline| {
+                        deadline.saturating_duration_since(now)
+                    }))
+                });
+                let Some(wait) = wait else {
+                    break;
+                };
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                if !cx.update(|cx| {
+                    let now = cx.background_executor().now();
+                    let clock = cx.default_global::<Clock>();
+                    if !clock.running {
+                        return false;
+                    }
+                    if clock.deadline.is_some_and(|deadline| now < deadline) {
+                        return true;
+                    }
+                    gpui::frame_stats::count("pulse:tick");
+                    advance(cx, TICK)
+                }) {
                     break;
                 }
             }
@@ -142,35 +173,22 @@ pub(crate) fn running(cx: &App) -> bool {
     cx.try_global::<Clock>().is_some_and(|clock| clock.running)
 }
 
-/// Waits for the clock's next tick, or returns at once while no loop runs.
-/// Work that would otherwise draw a frame of its own, such as a streamed
-/// reply's updates, lands in the loops' frame instead.
-pub(crate) async fn beat(cx: &mut gpui::AsyncApp) {
-    // Tests park the executor without advancing the clock, so a tick would
-    // never come; they apply updates as soon as they arrive.
-    if cfg!(test) {
-        return;
+/// Advances every due loop and stream callback in the current frame. Content
+/// frames call this before notifying, so the reply and the loops share one
+/// frame instead of the stream adding a frame of its own. The timer waits for
+/// `CONTENT_GRACE` of quiet before advancing the loops without new content.
+pub(crate) fn ride(cx: &mut App) -> bool {
+    if !cx.try_global::<Clock>().is_some_and(|clock| clock.running) {
+        return false;
     }
-    let beat = cx.update(|cx| {
-        let clock = cx.default_global::<Clock>();
-        clock.running.then(|| {
-            let (tx, rx) = async_channel::bounded(1);
-            clock.beats.push(tx);
-            rx
-        })
-    });
-    if let Some(beat) = beat {
-        beat.recv().await.ok();
-    }
+    gpui::frame_stats::count("pulse:ride");
+    advance(cx, CONTENT_GRACE)
 }
 
-fn tick(cx: &mut App) -> bool {
+fn advance(cx: &mut App, grace: Duration) -> bool {
+    let now = cx.background_executor().now();
     let background = !app_visible(cx);
     let clock = cx.global_mut::<Clock>();
-    // Before the loops notify, so whatever the waiters change draws with them.
-    for beat in clock.beats.drain(..) {
-        beat.try_send(()).ok();
-    }
     clock.tick = clock.tick.wrapping_add(1);
     let tick = clock.tick;
     let mut due = Vec::new();
@@ -188,8 +206,10 @@ fn tick(cx: &mut App) -> bool {
     });
     if clock.leases.is_empty() {
         clock.running = false;
+        clock.deadline = None;
         return false;
     }
+    clock.deadline = Some(now + grace);
     for (view, callback) in due {
         if let Some(callback) = callback {
             callback(cx);
@@ -446,5 +466,30 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(ticks.get(), 1);
         cx.update(|_, cx| assert!(!running(cx)));
+    }
+
+    #[gpui::test]
+    fn content_frames_advance_loops_once_and_postpone_the_timer(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(false));
+        let renders = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, _| Spinner {
+            spinning: true,
+            renders: renders.clone(),
+        });
+        cx.run_until_parked();
+        let before = renders.get();
+        // A content frame advances the leased loop in the same frame.
+        view.update(cx, |_, cx| assert!(ride(cx)));
+        cx.run_until_parked();
+        assert_eq!(renders.get(), before + 1);
+        // The timer does not add its own frame during the content grace.
+        let after_ride = renders.get();
+        cx.executor().advance_clock(TICK + Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(renders.get(), after_ride);
+        // Once quiet, the timer resumes advancing the loop.
+        cx.executor().advance_clock(CONTENT_GRACE);
+        cx.run_until_parked();
+        assert!(renders.get() > after_ride);
     }
 }

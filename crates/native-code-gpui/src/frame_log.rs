@@ -14,11 +14,24 @@
 use gpui::App;
 use std::{
     io::Write,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
 const PERIOD: Duration = Duration::from_secs(1);
 const ORIGINS: usize = 6;
+
+/// Start of the process, for startup readouts. Set once at the top of `main`.
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+pub(crate) fn mark_process_start() {
+    let _ = PROCESS_START.get_or_init(Instant::now);
+}
+
+/// Milliseconds from the process start, when `main` marked it.
+pub(crate) fn since_start_ms() -> Option<u128> {
+    PROCESS_START.get().map(|start| start.elapsed().as_millis())
+}
 
 pub(crate) fn start(cx: &mut App) {
     let Some(path) = std::env::var_os("NATIVE_CODE_FRAME_LOG") else {
@@ -114,6 +127,36 @@ impl MainThreadCpu {
         Some(100. * busy.as_secs_f64() / wall.as_secs_f64().max(f64::EPSILON))
     }
 
+    #[cfg(windows)]
+    fn used(&self) -> Option<Duration> {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: the calling thread's pseudo-handle needs no close, and the
+        // four pointers name valid FILETIME locals.
+        unsafe {
+            GetThreadTimes(
+                GetCurrentThread(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+            .ok()?;
+        }
+        let ticks =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        // FILETIME counts 100-nanosecond intervals.
+        Some(Duration::from_nanos(
+            ticks(kernel)
+                .saturating_add(ticks(user))
+                .saturating_mul(100),
+        ))
+    }
+
     #[cfg(target_os = "macos")]
     fn used(&self) -> Option<Duration> {
         let mut info = std::mem::MaybeUninit::<libc::thread_basic_info>::zeroed();
@@ -139,7 +182,7 @@ impl MainThreadCpu {
         Some(time(info.user_time) + time(info.system_time))
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     fn used(&self) -> Option<Duration> {
         None
     }

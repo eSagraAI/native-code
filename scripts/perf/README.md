@@ -2,9 +2,9 @@
 
 Utilidades para medir el rendimiento de la UI mientras llega una respuesta:
 sin agente real, sin red y con el mismo texto al mismo ritmo en cada ejecución.
-Están orientadas a macOS (el binario por defecto y el perfilador externo son de
-macOS) y usan nombres de binario, rutas y variables de entorno **heredados** del
-proyecto original; se actualizarán en F0.
+Los scripts `.sh` usan macOS por defecto y conservan los nombres de binario,
+rutas y variables de entorno originales. En Windows, `frame-run.ps1` replica el
+mismo replay de forma desatendida y mide también RSS/CPU del proceso.
 
 - `fake-claude-stream.py` sustituye a `claude`. Cada mensaje recibe una respuesta
   Markdown larga (prosa, listas, bloques de código, tablas) enviada como deltas de
@@ -33,6 +33,31 @@ proyecto original; se actualizarán en F0.
   PROFILE=1 scripts/perf/frame-run.sh crates/native-code/target/release/native-code 15
   ```
 
+### Windows: `frame-run.ps1`
+
+Crea un `NATIVE_CODE_DATA_DIR` temporal, compila `fake-claude-stream.rs` como
+lanzador `.exe` del replay (Rust no ejecuta un `.cmd` con los argumentos de
+Claude), arranca el binario con `--dev-data`, espera a `REPLAY_MARK`, vacía el
+log justo antes de la ventana medida y mata solo el proceso que inició.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/perf/frame-run.ps1 `
+  -Binary crates/native-code-gpui/target/release/native-code.exe -Mode stream -Seconds 12
+```
+
+| `-Mode` | Qué mide |
+| --- | --- |
+| `stream` | Una respuesta Markdown a 25 Hz mientras llega (`-Warmup` segundos de asentamiento antes). |
+| `scroll` | Deja terminar la respuesta y luego hace scroll con `NATIVE_CODE_PERF_SCROLL`. |
+| `fixture` | Abre el hilo de 10 000 mensajes (`--fixture`) mientras hace scroll. |
+| `idle` | Ventana en reposo sobre un perfil vacío; útil para RSS/CPU. |
+| `startup` | Arranque hasta el primer frame; `-DataDir` reutiliza un perfil para medir en caliente. |
+
+Al final imprime `PROCESS: rss=… private=… cpu=…`, `WINDOW_CPU` (segundos de
+CPU del proceso consumidos solo durante la ventana medida), las líneas del
+frame log, los hitos de arranque de `data/logs/native-code.log` y las medias.
+`-KeepTemp` conserva el directorio temporal.
+
 Una línea del registro de frames tiene este aspecto:
 
 ```text
@@ -43,13 +68,20 @@ fps=39 layout=34 paint=5 refresh=0 draw=3.35/5.10ms busy=12.7% main=14.8% views=
 `fps` separa frames donde cambió el contenido (`layout`), frames solo de animación
 (`paint`) y redibujados de toda la ventana (`refresh`). `draw` es la media y el
 máximo de `Window::draw`, `busy` la fracción del segundo dedicada a dibujar,
-`main` la CPU del hilo principal y `views` las vistas de entidad renderizadas
-frente a las reutilizadas de caché. `by` nombra las vistas cuyo propio `notify`
-provocó esos frames. Tras `|` aparecen contadores que la app añade con
-`gpui::frame_stats::count` / `add`: medidas frescas de filas en microsegundos por
-tipo, y líneas y caracteres que GPUI tuvo que dar forma porque falló su caché de
-líneas. Cualquier ejecución de la app acepta `NATIVE_CODE_FRAME_LOG=<archivo>`, no
-solo el replay.
+`main` la CPU del hilo principal (Mach en macOS, `GetThreadTimes` en Windows) y
+`views` las vistas de entidad renderizadas frente a las reutilizadas de caché.
+`by` nombra las vistas cuyo propio `notify` provocó esos frames. Tras `|` aparecen
+contadores que la app añade con `gpui::frame_stats::count` / `add`: medidas
+frescas de filas en microsegundos por tipo, líneas y caracteres que GPUI tuvo que
+dar forma porque falló su caché de líneas, `pulse:tick`/`pulse:ride` (frames de
+animación propios o compartidos con contenido), `stream:update`, y renders de las
+vistas raíz (`render:shell`, `render:conversation`, `render:transcript`,
+`render:topdock`) para detectar repintados redundantes. Cualquier ejecución de la
+app acepta `NATIVE_CODE_FRAME_LOG=<archivo>`, no solo el replay.
+
+El arranque deja hitos en el log de diagnósticos (`Workspace ready`, `First
+frame started/presented … ms after process start`) y, en builds de desarrollo,
+los tiempos `Startup: … ready in … ms` y `Shell constructed in … ms`.
 
 Compara un cambio con el informe anterior (CPU, hilo principal y filas de vistas
 y layout). Perfila una build **release**: los números de una build de debug dicen

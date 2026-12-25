@@ -65,13 +65,13 @@ impl DetectInput {
             .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("."));
+        let [gh_bin, uvx_bin, gcloud_bin] = find_all_in_path(&["gh", "uvx", "gcloud"]);
         Self {
             env,
             home,
-            gh_bin: binary_override("NATIVE_CODE_GH_BIN").or_else(|| find_in_path("gh")),
-            uvx_bin: binary_override("NATIVE_CODE_UVX_BIN").or_else(|| find_in_path("uvx")),
-            gcloud_bin: binary_override("NATIVE_CODE_GCLOUD_BIN")
-                .or_else(|| find_in_path("gcloud")),
+            gh_bin: binary_override("NATIVE_CODE_GH_BIN").or(gh_bin),
+            uvx_bin: binary_override("NATIVE_CODE_UVX_BIN").or(uvx_bin),
+            gcloud_bin: binary_override("NATIVE_CODE_GCLOUD_BIN").or(gcloud_bin),
         }
     }
 }
@@ -82,34 +82,92 @@ fn binary_override(key: &str) -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    let extensions: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT")
-            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+fn find_all_in_path(names: &[&str]) -> [Option<PathBuf>; 3] {
+    let path = std::env::var_os("PATH");
+    let pathext = if cfg!(windows) {
+        Some(std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into()))
+    } else {
+        None
+    };
+    let results = find_in_paths(path.as_deref(), pathext.as_deref(), names);
+    let mut iter = results.into_iter();
+    [
+        iter.next().flatten(),
+        iter.next().flatten(),
+        iter.next().flatten(),
+    ]
+}
+
+/// Looks up several executables in one pass over PATH. Reading each directory
+/// once is much cheaper on Windows than stat-ing every name times every
+/// PATHEXT entry (11 extensions there) across the whole PATH.
+fn find_in_paths(
+    path: Option<&std::ffi::OsStr>,
+    pathext: Option<&str>,
+    names: &[&str],
+) -> Vec<Option<PathBuf>> {
+    let mut found = vec![None; names.len()];
+    let Some(path) = path else {
+        return found;
+    };
+    let extensions: Vec<String> = match pathext {
+        Some(raw) => raw
             .split(';')
             .filter(|ext| !ext.trim().is_empty())
             .map(|ext| ext.to_ascii_lowercase())
-            .collect()
-    } else {
-        vec![String::new()]
+            .collect(),
+        None => vec![String::new()],
     };
-    for dir in std::env::split_paths(&path) {
+    if extensions.is_empty() {
+        return found;
+    }
+    let key = |name: String| {
         if cfg!(windows) {
-            for ext in &extensions {
-                let candidate = dir.join(format!("{name}{ext}"));
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
+            name.to_ascii_lowercase()
         } else {
-            let candidate = dir.join(name);
+            name
+        }
+    };
+    let wanted: HashMap<String, (usize, usize)> = names
+        .iter()
+        .enumerate()
+        .flat_map(|(ix, name)| {
+            extensions
+                .iter()
+                .enumerate()
+                .map(move |(rank, ext)| (key(format!("{name}{ext}")), (ix, rank)))
+        })
+        .collect();
+    for dir in std::env::split_paths(path) {
+        if found.iter().all(Option::is_some) {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut best: Vec<Option<(usize, PathBuf)>> = vec![None; names.len()];
+        for entry in entries.flatten() {
+            let Some(file_name) = entry.file_name().into_string().ok() else {
+                continue;
+            };
+            let Some(&(ix, rank)) = wanted.get(&key(file_name)) else {
+                continue;
+            };
+            if found[ix].is_some() || best[ix].as_ref().is_some_and(|(old, _)| *old <= rank) {
+                continue;
+            }
+            let candidate = entry.path();
             if candidate.is_file() {
-                return Some(candidate);
+                best[ix] = Some((rank, candidate));
+            }
+        }
+        for ix in 0..names.len() {
+            if found[ix].is_none() {
+                found[ix] = best[ix].take().map(|(_, candidate)| candidate);
             }
         }
     }
-    None
+    found
 }
 
 /// Google OAuth desktop client configuration. Values stay in `Zeroizing`
@@ -679,5 +737,34 @@ mod tests {
             prefs.insert(app.id.into(), BackendPreference::Composio);
         }
         assert!(direct_servers(&detection, &prefs, CATALOG).is_empty());
+    }
+
+    #[test]
+    fn path_lookup_reads_each_directory_once_and_keeps_order() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(first.join("tool.exe"), b"").unwrap();
+        std::fs::write(first.join("tool.cmd"), b"").unwrap();
+        std::fs::write(second.join("tool.exe"), b"").unwrap();
+        // Directories with an executable-looking name are not executables.
+        std::fs::create_dir(first.join("other.exe")).unwrap();
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        let path = path.as_os_str();
+        let found = find_in_paths(
+            Some(path),
+            Some(".COM;.EXE;.BAT;.CMD"),
+            &["tool", "other", "missing"],
+        );
+        assert_eq!(found[0], Some(first.join("tool.exe")));
+        assert_eq!(found[1], None);
+        assert_eq!(found[2], None);
+        let found = find_in_paths(Some(path), Some(".CMD;.EXE"), &["tool"]);
+        assert_eq!(found[0], Some(first.join("tool.cmd")));
+        let only_second = std::env::join_paths([&second]).unwrap();
+        let found = find_in_paths(Some(only_second.as_os_str()), Some(".EXE"), &["tool"]);
+        assert_eq!(found[0], Some(second.join("tool.exe")));
     }
 }

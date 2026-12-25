@@ -978,6 +978,20 @@ impl Shell {
     ) -> Self {
         crate::accounts::install(store.clone(), cx);
         crate::usage_dashboard::install(store.clone(), cx);
+        let startup_started = std::time::Instant::now();
+        let mut startup_last = startup_started;
+        macro_rules! startup_step {
+            ($name:literal) => {{
+                let now = std::time::Instant::now();
+                log::debug!(
+                    target: "native_code_gpui::app_log",
+                    "Startup: {} ready in {} ms",
+                    $name,
+                    now.duration_since(startup_last).as_millis()
+                );
+                startup_last = now;
+            }};
+        }
         let remote_dir = locked(&store)
             .ok()
             .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
@@ -997,6 +1011,7 @@ impl Shell {
                 remote_dir.clone(),
             );
         }
+        startup_step!("skills and control");
         // The integrated browser lives beside the app data (isolated profile,
         // downloads, history and bookmarks) and is shared by every window.
         let browser_service = native_code_core::browser::init_global(remote_dir.join("browser"))
@@ -1007,34 +1022,40 @@ impl Shell {
                 ))
                 .expect("start integrated browser service")
             });
+        startup_step!("browser");
         // The encrypted vault lives beside the app data; the service is shared
         // by Settings, the secret-request form and every turn's bridge. It is
         // initialized before sandbox so provider API keys migrate into it.
         if let Err(error) = native_code_core::vault::init_global(remote_dir.join("vault")) {
             log::warn!("The vault is unavailable: {error}");
         }
+        startup_step!("vault");
         // Sandbox provider connections live beside the app data; their API keys
         // live in the Vault above. Shared by Settings and every turn's bridge.
         if let Err(error) = native_code_core::sandbox::init_global(remote_dir.join("sandbox")) {
             log::warn!("Sandbox providers are unavailable: {error}");
         }
+        startup_step!("sandbox");
         // Connected apps: the service keeps the Composio key in the vault and
         // detects direct MCP credentials; shared by Settings and the bridge.
         if let Err(error) = native_code_core::connectors::init_global(remote_dir.join("connectors"))
         {
             log::warn!("Connectors are unavailable: {error}");
         }
+        startup_step!("connectors");
         // The email client lives beside the app data; the service is shared by
         // the Email view, Settings and the agent's email tools. Credentials
         // stay in the vault, so the email service needs it initialized first.
         if let Err(error) = native_code_core::email::init_global(remote_dir.join("email")) {
             log::warn!("The email service is unavailable: {error}");
         }
+        startup_step!("email");
         // Image generation settings and `<data>/generated/` outputs; keys stay
         // in the Vault and are resolved only while a tool runs.
         if let Err(error) = native_code_core::image::init_global(remote_dir.clone()) {
             log::warn!("Image generation is unavailable: {error}");
         }
+        startup_step!("image");
         // Incoming webhooks live beside the app data; their secrets are Vault
         // entries, so the Vault above must be initialized first.
         if !cx.is_test()
@@ -1042,6 +1063,7 @@ impl Shell {
         {
             log::warn!("Incoming webhooks are unavailable: {error}");
         }
+        startup_step!("webhooks");
         let computer_service = native_code_core::computer::init_global(remote_dir.join("computer"))
             .unwrap_or_else(|error| {
                 log::warn!("The Computer Use service is unavailable: {error}");
@@ -1052,6 +1074,7 @@ impl Shell {
                     .expect("start Computer Use service"),
                 )
             });
+        startup_step!("computer");
         cx.on_app_quit(|_, cx| {
             cx.background_executor().spawn(async {
                 native_code_core::browser::shutdown_global();
@@ -1061,6 +1084,7 @@ impl Shell {
         .detach();
         let remote = Arc::new(native_code_core::remote::Connections::new(remote_dir));
         native_code_core::remote::set_default_connections(remote.clone());
+        startup_step!("remote connections");
         let quit_remote = remote.clone();
         cx.on_app_quit(move |_, cx| {
             let remote = quit_remote.clone();
@@ -1086,6 +1110,8 @@ impl Shell {
         let had_saved_state = saved.is_some();
         let workspace = Workspace::restore(saved.as_deref(), &metadata, &cwd);
         native_code_core::cli::initialize(&workspace.preferences.binary_paths);
+        startup_step!("workspace and CLI");
+        let _ = startup_last;
         let latest_state = Arc::new(Mutex::new(serde_json::to_string(&workspace).unwrap()));
         let quit_state = latest_state.clone();
         let quit_store = store.clone();
@@ -1575,6 +1601,11 @@ impl Shell {
         this.update_chat_visibility(cx);
         this.update_usage_provider(cx);
         this.apply_preferences(cx);
+        log::debug!(
+            target: "native_code_gpui::app_log",
+            "Startup: Shell constructed in {} ms",
+            startup_started.elapsed().as_millis()
+        );
         this.poll_reminders(cx);
         this.initialize_automations(cx);
         this.poll_budgets(cx);
@@ -9211,6 +9242,7 @@ fn enter_from(leaf: &LayoutLeaf) -> (Edge, Rect) {
 }
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::frame_stats::count("render:shell");
         self.keep_visible_idle_agents(cx);
         self.sync_ui_scale(window, cx);
         if self.mono_panes_unsettled(cx) {
