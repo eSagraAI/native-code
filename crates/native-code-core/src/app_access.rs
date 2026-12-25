@@ -670,10 +670,8 @@ fn todo_project_arg(input: &Value) -> Result<Option<Option<String>>, String> {
     }
 }
 
-fn todo_project_allowed(project: &str, projects: &[String]) -> bool {
-    projects
-        .iter()
-        .any(|allowed| crate::files::path_key(allowed) == crate::files::path_key(project))
+fn todo_project_allowed(project: &str, scope: &crate::project_scope::ProjectScope<'_>) -> bool {
+    scope.allows_path(project)
 }
 
 fn todo_status_arg(input: &Value) -> Result<Option<crate::todos::TodoStatus>, String> {
@@ -701,7 +699,8 @@ fn todo_priority_arg(input: &Value) -> Result<Option<crate::todos::TodoPriority>
 }
 
 /// To-dos are actionable work shared by threads, Bots and the board. Callers
-/// only address unassigned To-dos or those in their assigned projects.
+/// only address unassigned To-dos, those in their assigned projects or those
+/// in a worktree of an assigned project.
 pub fn todos_action(
     store: &Store,
     caller: i64,
@@ -710,7 +709,9 @@ pub fn todos_action(
     input: &Value,
     projects: &[String],
 ) -> Result<Value, String> {
-    let allowed = |todo: &crate::todos::Todo| todo.in_projects(projects);
+    let scope = crate::project_scope::ProjectScope::new(store, projects);
+    let allowed =
+        |todo: &crate::todos::Todo| scope.allows(todo.project.as_deref(), todo.session_id);
     let missing = || "To-do not found in this project".to_owned();
     let current = |id: &str| -> Result<crate::todos::Todo, String> {
         let todo = store.get_todo(id)?.ok_or_else(missing)?;
@@ -727,7 +728,7 @@ pub fn todos_action(
             let status = todo_status_arg(input)?;
             let project_filter = match todo_project_arg(input)? {
                 Some(Some(project)) => {
-                    if !todo_project_allowed(&project, projects) {
+                    if !todo_project_allowed(&project, &scope) {
                         return Err("Project is outside this scope".into());
                     }
                     Some(project)
@@ -742,9 +743,7 @@ pub fn todos_action(
                 .filter(|todo| status.is_none_or(|status| todo.status == status))
                 .filter(|todo| {
                     project_filter.as_deref().is_none_or(|project| {
-                        todo.project.as_deref().is_some_and(|cwd| {
-                            crate::files::path_key(cwd) == crate::files::path_key(project)
-                        })
+                        scope.matches_filter(todo.project.as_deref(), todo.session_id, project)
                     })
                 })
                 .collect();
@@ -794,7 +793,7 @@ pub fn todos_action(
             let priority = todo_priority_arg(input)?.unwrap_or_default();
             let project = match todo_project_arg(input)? {
                 Some(Some(project)) => {
-                    if !todo_project_allowed(&project, projects) {
+                    if !todo_project_allowed(&project, &scope) {
                         return Err("Project is outside this scope".into());
                     }
                     Some(project)
@@ -853,7 +852,7 @@ pub fn todos_action(
             let priority = todo_priority_arg(input)?;
             let project_patch = todo_project_arg(input)?;
             if let Some(Some(project)) = &project_patch {
-                if !todo_project_allowed(project, projects) {
+                if !todo_project_allowed(project, &scope) {
                     return Err("Project is outside this scope".into());
                 }
             }

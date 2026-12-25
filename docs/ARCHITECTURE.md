@@ -1112,6 +1112,14 @@ que el proveedor entrante no llegó a aceptar).
   El transcript no recibe filas de plan; la tarjeta desaparece cuando no hay
   plan. Los planes nativos del proveedor (Codex `turn/plan/updated`) siguen
   renderizándose en el transcript como hasta ahora.
+  `project_scope.rs` encapsula el ámbito de proyectos y sus worktrees (registro
+  Git, convención `<proyecto>-worktrees` y sesiones vinculadas por
+  `worktree_cwd`/cwd); `todos_action` lo usa para leer y mutar To-dos,
+  `session_plan::apply_update` guarda el proyecto raíz cuando el hilo ejecuta
+  en un worktree, y `worktree_management::remove_and_detach` /
+  `Store::detach_worktree` completan los To-dos `session-plan` abiertos de las
+  sesiones cuyo worktree se elimina (sin tocar To-dos manuales ni worktrees
+  vivos). `session_plan::load` refleja esos pasos como `done`.
 - **GenUI por defecto**: el bridge visual (`visual_bridge.rs`) sigue activo en
   todos los turnos foreground; su guía de sistema/MCP y la introducción CLI
   declaran los visuales nativos como capa de explicación por defecto

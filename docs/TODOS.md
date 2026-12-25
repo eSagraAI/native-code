@@ -111,8 +111,26 @@ Las acciones nativas `todos.*` están disponibles desde hilos con `/operator`
 (CLI/MCP `native-code app`) y desde Bots a través del puente `native_code_app`.
 Comparten implementación (`app_access::todos_action`) y respetan el alcance de
 proyectos del llamador: los To-dos sin proyecto son visibles; los de proyecto
-solo si pertenece a los proyectos asignados. Crear o mover un To-do a un
-proyecto fuera de alcance se rechaza.
+solo si pertenece a los proyectos asignados o a un **worktree** de uno de
+ellos. `ProjectScope` (`crates/native-code-core/src/project_scope.rs`) resuelve
+esa pertenencia con los worktrees registrados en Git, la convención de carpeta
+`<proyecto>-worktrees/...` y las sesiones vinculadas (su `worktree_cwd` o cwd);
+un To-do `session-plan` conserva `session_id`, por lo que su worktree sigue
+resolviéndose aunque se haya eliminado del registro y del disco. Crear o mover
+un To-do a un proyecto o worktree fuera de alcance se rechaza.
+
+- `todos.list {project}` acepta la ruta de un proyecto o de uno de sus
+  worktrees; un filtro por la ruta del proyecto raíz incluye también los
+  To-dos guardados con la ruta de sus worktrees. Sin filtro, el alcance sigue
+  siendo los proyectos asignados (y sus worktrees) más los To-dos generales.
+- Los pasos nuevos de un plan de sesión creados desde un hilo que ejecuta en
+  un worktree guardan como `project` la ruta del proyecto raíz cuando se
+  identifica (sesión, registro Git o convención); si no, dejan el cwd actual.
+- Al eliminar el worktree de un hilo (`worktree_management::remove_and_detach`
+  / `Store::detach_worktree`), los To-dos `session-plan` abiertos de las
+  sesiones vinculadas pasan a `done` con `completedAt` y `session_plan::load`
+  muestra el plan completado. No se modifican To-dos manuales ni planes de
+  worktrees vivos.
 
 | Acción | Entrada | Resultado |
 | --- | --- | --- |
