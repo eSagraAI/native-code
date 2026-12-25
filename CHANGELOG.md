@@ -7,6 +7,8 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-25
+
 ### Añadido
 
 - **Dónde trabaja cada Bot** ([`docs/BOT_DESKTOPS.md`](docs/BOT_DESKTOPS.md)):
