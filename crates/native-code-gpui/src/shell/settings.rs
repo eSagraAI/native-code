@@ -830,13 +830,15 @@ mod tests {
         let add = visual.debug_bounds("settings-add-mcp").unwrap();
         visual.simulate_click(add.center(), Default::default());
         visual.run_until_parked();
-        assert!(visual.debug_bounds("settings-management-dialog").is_some());
+        // The MCP redesign replaced the management modal with the inline form.
+        assert!(visual.debug_bounds("settings-mcp-form-name").is_some());
+        assert!(visual.debug_bounds("settings-management-dialog").is_none());
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
         window
             .update(visual, |shell, _, _| assert!(shell.settings.is_some()))
             .unwrap();
-        assert!(visual.debug_bounds("settings-management-dialog").is_none());
+        assert!(visual.debug_bounds("settings-mcp-form-name").is_none());
         visual.simulate_keystrokes("escape");
         visual.run_until_parked();
         window
@@ -914,6 +916,7 @@ mod tests {
             "settings-nav-appearance",
             "settings-nav-keybindings",
             "settings-nav-vault",
+            "settings-nav-diagnostics",
             "settings-nav-backup",
             "settings-nav-chat",
             "settings-nav-instructions",

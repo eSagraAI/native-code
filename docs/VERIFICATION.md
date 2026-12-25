@@ -100,6 +100,98 @@ internos; un turno ya iniciado termina al cruzar el tope; el aviso se evalúa
 cada 30 s o al guardar Settings; los turnos sin precio no suman coste; filas
 antiguas de un Bot renombrado sin `agent_id` solo se casan por su nombre actual.
 
+
+## Tests preexistentes de GPUI corregidos: layout del transcript, Settings y flake paralelo (2026-12-25)
+
+Rama `nc/native-5564753126678457-1798203203965` sobre `dev` (`355b604`, rebasada sobre `e9bb65a`),
+worktree `NativeCode-worktrees/nc-native-5564753126678457-1798203203965`,
+Windows 11 x64. Sin datos reales: los tests GPUI usan ventanas de test y los de
+core stores en memoria/temporales.
+
+**Fallos confirmados en la base (`355b604`) en aislamiento (`--test-threads=1`)**
+- `transcript::follow_tests::mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery`:
+  `78 -> 108` al entregar el prompt.
+- `transcript::follow_tests::mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload`:
+  burbujas en `380..416` y `450..486` (separación 34 en vez de 4).
+- `shell::settings::tests::escape_closes_the_inner_settings_dialog_first`:
+  fallaba en `settings-management-dialog` tras pulsar Add server.
+- `shell::settings::tests::settings_replace_native_rail_and_tabs_and_return_to_the_same_session`:
+  `Backup != Diagnostics` al recorrer `Section::ALL`.
+- `shell::app_commands::tests` en paralelo: 6/13 y 7/13 fallos en dos
+  ejecuciones, todos con `Detected activity on thread Some("...operator_todos...")
+  ... test scheduler is running on Some("...otro test...")`; en serie 13/13.
+
+**Causa raíz y cambio.**
+- **Transcript (implementación rota por la fila de decoraciones de #109/#124).**
+  `message_decorations` se montaba siempre bajo cada mensaje (`pt(6px)` +
+  `min_h(30px)`, 30 px), aunque no hubiera reacciones, fijado ni hover. Eso
+  añadía 30 px al prompt entregado respecto al pendiente (`78 -> 108`), separaba
+  las burbujas steer 30 px de más (`4 -> 34`) y desplazaba los tests clásicos de
+  notificación, clamp de mensajes largos y reemplazo de trabajo cerca del
+  viewport. Ahora la fila solo se monta con chips/badge Pinned, paleta/menú
+  abiertos o hover sobre la fila dueña de las decoraciones (`HoveredRow.decorated`,
+  la última fila de prosa/prompt); sin contenido visible los controles se pintan
+  en overlay absoluto, de modo que el hover no cambia alturas. Además,
+  `closing_shrink` suma el slack nuevo absorbido por el viewport para no volver a
+  animar el cierre de trabajo, y `hovered_decorations` mantiene el overlay
+  mientras el puntero está sobre los controles. Se preservan los tests de hover
+  de #124 y `mono_meta_line_reports_steps_memory_and_duration_and_opens_activity`
+  (el hover de un WorkLine ya no monta controles en otra fila ni desplaza el
+  mensaje a mitad de clic).
+- **Settings (aserciones obsoletas).** El rediseño MCP sustituyó el modal
+  `settings-management-dialog` por el formulario en línea actual
+  (`settings-mcp-form-name`); el test de Escape se actualiza a ese contrato
+  (Escape cierra primero el formulario y después Settings). La lista de
+  selectores del test de navegación quedó desactualizada al añadirse
+  `Section::Diagnostics` en el PR de logs/backup; se añade
+  `settings-nav-diagnostics` para cubrir las 21 secciones de `Section::ALL`.
+- **Flake paralelo de `shell::app_commands::tests` (estado global).** Los
+  listeners de To-dos eran un `CHANGE_LISTENERS` global por proceso: cada test
+  suscribía sus tareas GPUI y al completar un To-do en un test se despertaban
+  tareas de otro test en otro hilo, lo que el `TestScheduler` de GPUI detecta
+  como actividad no determinista. Ahora cada `Store` tiene su propio registro
+  (`subscribe_todo_changes` / `notify_todo_changes`); `Store`, `session_plan` y
+  `Conversation` usan el suyo y el test de `session_plan` verifica que otro
+  store no recibe el ping.
+
+**Verificación ejecutada.**
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml
+  --all-targets --profile native-dev`: OK (solo el aviso externo de
+  `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml
+  --all-targets --profile native-dev -- -D warnings`: OK, sin avisos.
+- Tests dirigidos de GPUI (`-p native-code-gpui --bin native-code --profile
+  native-dev -- <filtro>`), en serie (`--test-threads=1`) y en paralelo:
+  - `transcript::`: **180/180** en serie y **180/180** en paralelo (incluye los
+    54 `follow_tests` y las 17 pruebas `mono_*`).
+  - `conversation::menu_tests`: **23/23** en serie y **23/23** en paralelo.
+  - `shell::settings::tests`: **11/11** en serie y **11/11** en paralelo.
+  - `shell::app_commands::tests`: **13/13** en serie y **13/13** en paralelo;
+    3 repeticiones paralelas adicionales **13/13** cada una.
+  - `transcript::follow_tests::closing_work_above_the_answer_moves_it_one_way`:
+    **5/5** repeticiones aisladas OK.
+- Tests dirigidos de core (`-p native-code-core --profile native-dev`):
+  - `session_plan`: **4/4** en serie y **4/4** en paralelo (incluye el nuevo
+    aislamiento entre stores).
+  - `store::todos`: **5/5** en serie y **5/5** en paralelo.
+- `node scripts/check-repo.mjs`: OK (6/6: archivos obligatorios, versión única,
+  includes de `crates/`, enlaces Markdown y sin patrones de secretos).
+- Suite GPUI completa (`cargo test --locked --manifest-path
+  crates/native-code-gpui/Cargo.toml -p native-code-gpui --profile native-dev`):
+  **1230 passed, 3 failed** (162.63 s, en paralelo). Los 3 fallan también en
+  aislamiento y son ajenos a estos cambios (no se tocaron sus módulos):
+  `conversation::composer_motion_tests::first_submit_moves_the_painted_composer_down_without_resizing_chat`
+  y `monos::tests::bot_automations_actions_respect_permissions_scope_cards_and_idempotency`
+  ya estaban documentados como preexistentes en worktrees limpios
+  (`650d3a3` y `9a7d8f3`); `shell::sidebar_list::tests::focused_new_button_starts_a_blank_thread_in_the_current_project`
+  fija la creación inmediata de un hilo al pulsar New, pero
+  `request_new_thread` abre `NewThreadDialog` desde `a94bd95`. Todos los tests
+  de los módulos tocados (`transcript::`, `conversation::menu_tests`,
+  `shell::settings::tests`, `shell::app_commands::tests`, `session_plan`,
+  `store::todos`) pasan en serie y en paralelo.
+
 ## Logs de diagnóstico persistentes y Settings → Diagnostics (2026-12-25)
 
 Rama `nc/native-4565048807043509-1798197586531` sobre `dev` (`050ff28`),

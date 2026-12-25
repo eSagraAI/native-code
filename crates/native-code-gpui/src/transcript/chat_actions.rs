@@ -8,6 +8,10 @@ use gpui::{AnyElement, MouseButton, Point, Subscription};
 use native_code_core::transcript::{ChatMeta, LOCAL_AUTHOR, REACTION_PALETTE, Row, reaction_name};
 use std::time::{Duration, Instant};
 
+/// Reserved height of a message's decoration row, so hover controls never
+/// move the rows below.
+pub(super) const DECORATIONS_RESERVED_HEIGHT: f32 = 30.;
+
 pub(crate) struct ChatMetaChanged(pub(crate) ChatMeta);
 impl gpui::EventEmitter<ChatMetaChanged> for TranscriptView {}
 
@@ -295,7 +299,7 @@ impl TranscriptView {
         message_start: usize,
         user: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let reactions = self.chat_meta.reactions_for(message_start);
         let mut groups: Vec<(String, usize, bool)> = Vec::new();
         for reaction in reactions {
@@ -328,12 +332,21 @@ impl TranscriptView {
         // The circular controls appear while the message is hovered. An open
         // palette or context menu keeps them mounted so the popover keeps its
         // reaction anchor even after the pointer moves onto it.
-        let show_controls = self.message_hovered(message_start)
-            || palette_open
+        let keep_open = palette_open
             || self
                 .message_menu
                 .as_ref()
                 .is_some_and(|menu| menu.message == message_start);
+        let show_controls = self.message_hovered(message_start) || keep_open;
+        let has_visible = !groups.is_empty() || pinned;
+        // Only mount the row when it has something to show. An empty reserved
+        // row added 30px between messages and changed their height on delivery.
+        if !has_visible && !keep_open && !self.decorations_owner_hovered(message_start) {
+            return None;
+        }
+        // Controls with no chips or pinned badge float below the message so
+        // hovering never changes row heights or moves the chat.
+        let overlay = !has_visible;
         let chips = groups
             .into_iter()
             .enumerate()

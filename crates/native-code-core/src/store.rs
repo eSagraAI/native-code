@@ -36,6 +36,7 @@ use rusqlite::{params, Connection};
 pub use shared::{HistoryPage, PAGE_TURNS};
 pub use side_threads::DesktopSideThread;
 use std::path::Path;
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Session {
@@ -65,6 +66,9 @@ pub struct Store {
     conn: Connection,
     path: std::path::PathBuf,
     shared: Option<shared::Shared>,
+    /// Subscribers to this store's To-do changes. Scoped per store so separate
+    /// stores (including parallel tests) never wake each other's UI tasks.
+    todo_listeners: Mutex<Vec<async_channel::Sender<()>>>,
 }
 impl Store {
     pub fn reset_provider_id_if(&self, id: i64, expected: Option<&str>) -> Result<(), String> {
@@ -193,6 +197,7 @@ impl Store {
             conn,
             path: path.into(),
             shared: None,
+            todo_listeners: Mutex::new(Vec::new()),
         };
         store.migrate_notes_to_todos()?;
         Ok(store)
@@ -640,6 +645,7 @@ impl Store {
             conn,
             path: self.path.clone(),
             shared: None,
+            todo_listeners: Mutex::new(Vec::new()),
         }))
     }
     /// Stream saved message bodies without loading conversations into the UI.
