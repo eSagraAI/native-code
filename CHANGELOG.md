@@ -7,6 +7,45 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Cambiado
+
+- **Ventana flotante (PiP) premium para navegador y Computer Use
+  (2026-12-25)**
+  (`crates/native-code-gpui/src/{floating_pip,browser_pip,computer_pip}.rs`,
+  `docs/{ARCHITECTURE,VERIFICATION}.md`):
+  - **Superficie de cristal**: radio 18 px, backdrop blur del chat con el
+    marcador nativo de popovers/modales en macOS/Windows (fill translúcido
+    oscuro y tarjeta opaca en claro), borde hairline con highlight interior
+    superior, sombras en capas (ambiental, direccional y de contacto) y tinte
+    de acento + glow fino solo cuando el PiP está en vivo/trabajando; en reposo
+    queda neutro. `clamp_rect`, `FloatingPipState` y los ids de debug no
+    cambian.
+  - **Cabecera de 40 px**: icono (globo/ventana) en chip redondeado con
+    spinner mientras carga, título semibold de 12 px y subtítulo útil truncado
+    (host/URL en navegador; app y ventana objetivo en Computer Use), pill de
+    estado (`LIVE`/`WORKING`/`LOADING`/`PAUSED`/`READY`/`ERROR`/`IDLE`) con
+    punto animado en el reloj compartido y quieto con reduced-motion, botones
+    fantasma de 28 px con tooltip, aria-label y anillo de foco, y zona de
+    arrastre con cursor grab/grabbing y atenuación mientras se arrastra.
+  - **Cuerpo y estados**: marco de pantalla redondeado (radio 12 px) con
+    scrims suaves arriba/abajo, placeholders consistentes con icono en anillo,
+    título, hint y acciones reales (Reintentar y Abrir en sidebar en errores
+    del navegador; Abrir en settings en Computer Use; abrir en sidebar en
+    vacío), spinner en el reloj compartido y fade de 180 ms solo al montar el
+    primer frame (sin reasignar ni clonar píxeles por render).
+  - **Pie y resize**: barra translúcida de 28 px sobre el scrim inferior con
+    punto + etiqueta semántica, separador, URL monoespaciada (navegador) o
+    detalle de acción (Computer Use) y acción rápida real «abrir en sidebar»
+    (más reintento en error del navegador); chevron fino en la esquina
+    (hit area 26 px) que se realza en hover y borde/glow de acento mientras se
+    redimensiona. La geometría persistida y los eventos públicos
+    `BrowserPipEvent`/`ComputerPipEvent` se conservan; `shell.rs` no requiere
+    cambios.
+  - Tests nuevos de tokens/contraste AA (oscuro y claro, peor fondo posible
+    tras el cristal, el chip, el frame y el pie), mapeo de estados a pills,
+    subtítulos y heading de ambos PiP; los tests previos de geometría,
+    serialización, arrastre/cierre sin robo de foco siguen pasando.
+
 ### Corregido
 
 - **omp**: ya puedes cambiar de preset varias veces con `/modelpreset switch`
