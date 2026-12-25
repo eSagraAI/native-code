@@ -4458,3 +4458,45 @@ la verificación es la dirigida anterior. El único test nuevo de contraste AA
 inicialmente con `light Completed chip contrast 4.46` y se corrigió el tono
 `Completed` claro a `#0c6f4e` (contraste 5.10 sobre el lavado del chip, 5.77
 sobre la base).
+
+## Ventana flotante (PiP) premium para navegador y Computer Use (2026-12-25)
+
+Entorno: Windows 10.0.26300 x64, worktree
+`NativeCode-worktrees/nc-native-1499014589415184-1798222135330`, rama
+`nc/native-1499014589415184-1798222135330` (desde `dev`, `6a1d038`, v0.8.0),
+Rust 1.100.1, Node 24.22.3, perfil `native-dev` con `CARGO_TARGET_DIR`
+compartido desde el árbol principal (los binarios de test se escriben bajo
+`target/native-dev/build/...`; no se tocó el `native-code.exe` de la app
+abierta del usuario ni sus datos).
+
+**Cambios.** `floating_pip.rs` concentra el chrome premium de ambos PiP:
+superficie de cristal (radio 18 px, `backdrop_blur_marker(24)` en macOS/Windows
+con fill oscuro translúcido y tarjeta opaca en claro, borde hairline con
+highlight interior, sombras en capas y tinte/glow de acento solo en vivo o al
+redimensionar), cabecera de 40 px (chip de icono con spinner, título 12 px
+semibold + subtítulo útil, pill semántica con punto en el reloj compartido y
+acciones fantasma de 28 px con tooltip/aria/foco), marco de pantalla redondeado
+con scrims, placeholders con acciones reales (Reintentar/Abrir en sidebar/Open
+settings), fade único del primer frame, pie translúcido de 28 px con etiqueta
+semántica, URL monoespaciada y acción rápida, y chevron de resize de 26 px con
+feedback de borde. `browser_pip.rs` y `computer_pip.rs` aportan estados
+(`browser_pip_phase`, `computer_pip_phase`), subtítulos/heading, reintento real
+del navegador y acciones de pie; los eventos públicos, `shell.rs`, `clamp_rect`,
+`FloatingPipState` y los selectores de debug se conservan sin cambios.
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all --check` | **OK** — sin diferencias. |
+| `cargo check --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev --locked` | **OK** — core + gpui, todos los targets; solo el aviso no bloqueante preexistente de `imap-proto`. |
+| `cargo clippy --manifest-path crates/native-code-gpui/Cargo.toml --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores (mismo aviso no bloqueante de `imap-proto`). |
+| Tests GPUI dirigidos (`cargo test --manifest-path crates/native-code-gpui/Cargo.toml --profile native-dev --locked -- pip --test-threads=1`) | **OK — 10 passed, 0 failed**: `card_chrome_keeps_premium_geometry`, `glass_chrome_clears_wcag_aa_in_dark_and_light_over_worst_case_backdrops` (títulos/subtítulos, pills Running/Waiting/Failed/Idle, placeholders y pie sobre peor fondo blanco/negro tras cristal/scrim en oscuro y claro), `browser_pip_phase_maps_service_states_to_pills`, `browser_subtitle_prefers_the_host_and_keeps_a_readable_fallback`, `computer_phase_maps_stream_states_to_pills`, `computer_heading_prefers_the_target_app_and_window`, los tests previos de `clamp_rect`, round-trip de `FloatingPipState` y `shell::hub_tests::computer_pip_opens_drags_resizes_and_closes_without_stealing_focus`. |
+| Catch de regresión | El test de hub detectó un `percentage(-0.125)` inválido en el chevron del grip (`Percentage must be between 0 and 1`); se corrigió a `0.875` vueltas (= −45°). |
+| Captura real aislada (oscuro y claro) | **OK (parcial en juicio visual)** — `cargo build --bin native-code --profile native-dev` en un `CARGO_TARGET_DIR` temporal (con `subst` a unidad corta por `LNK1104` de longitud de línea) e instancia con `NATIVE_CODE_DATA_DIR` + `--dev-data --chat-fixture --cwd` temporales; dos frames sintéticos locales (mock de página web y de ventana de escritorio) sembrados con un hook temporal retirado antes del commit, sin tocar la app/datos del usuario. El árbol AX de la instancia mostró ambas regiones (`Floating live browser preview`, `Floating live Computer Use preview`), toolbars y botones (`Open browser in sidebar`, `Close floating preview`, `Resize floating preview`, `Open Computer Use settings`, `Close live preview`). Capturas en `docs/screenshots/pip-preview-{dark,light}-full.png` (1279×1093) y recortes 2× `docs/screenshots/pip-{browser,computer}-{dark,light}.png` (no versionadas). El modelo no tiene visión: la comprobación de píxeles fue por muestreo programático (bordes de 131 px en oscuro y 193 px en claro, cabecera/pill/pie en sus alturas 40/20/28 px, texto tinta oscura 34/94 en claro, fondos de pill, glifos de acción y marcos de pantalla). No se repitió un smoke interactivo de hover/tooltip/error ni se validó subjetivamente la estética en píxeles. |
+| Higiene del repo | `node scripts/check-repo.mjs` — **OK** tras el último cambio. |
+| `npm run check:fast` | **OK** — higiene, bundles del editor, fork GPUI y `node --test` (23 pass, 2 skip macOS). |
+
+No se ejecutó la suite completa de `native-code-core` ni de `native-code-gpui`;
+la verificación es la dirigida anterior. Los tests de captura no cubren
+explícitamente los estados vacío/error/cargando en píxeles reales: se cubren
+por el test de contraste y por la estructura compartida de
+`pip_placeholder`/`pip_footer`.

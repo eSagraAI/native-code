@@ -460,8 +460,10 @@
   las adjunta al composer del hilo activo mediante
   `Conversation::attach_browser_annotation`.
 - `crates/native-code-gpui/src/browser_pip.rs` implementa la tarjeta flotante
-  en vivo sobre el chat (cabecera arrastrable, asa de redimensión, botón para
-  abrir el navegador en el sidebar y pie `LIVE`). El shell persiste su
+  en vivo sobre el chat (superficie de cristal compartida con `floating_pip.rs`,
+  cabecera arrastrable con icono/título/subtítulo de host y pill de estado,
+  asa de redimensión, acciones para abrir en el sidebar/reintentar y pie
+  translúcido con la URL monoespaciada y acción rápida). El shell persiste su
   geometría en `Workspace` y la recorta a la ventana actual en cada frame; el
   motor referencia los visores (`Sidebar`, `Pip`, `Manual`) para que cerrar uno
   no corte el screencast del otro.
@@ -503,9 +505,18 @@
   background-only, preview y los toggles globales restantes, sin listas de
   hilos ni Bots. El menú **Tools** del composer y el perfil del Bot conservan
   los switches de las capacidades con override (sin Computer Use).
-- `crates/native-code-gpui/src/floating_pip.rs` comparte la carcasa y geometría
-  (`FloatingPipState`) entre `browser_pip.rs` y `computer_pip.rs`; el PiP de
-  Computer Use muestra un stream casi continuo de la ventana/escritorio
+- `crates/native-code-gpui/src/floating_pip.rs` comparte la carcasa de cristal
+  y la geometría (`FloatingPipState`) entre `browser_pip.rs` y
+  `computer_pip.rs`: radio 18 px, backdrop blur con el marcador nativo de
+  popovers en macOS/Windows (opaco en claro), borde hairline con highlight
+  interior y sombras en capas; tinte/glow de acento solo en vivo o al
+  redimensionar. La cabecera de 40 px (chip de icono, título + subtítulo,
+  pill semántica con punto animado y acciones fantasma con tooltip/foco), el
+  marco de pantalla redondeado con scrims, los placeholders con acciones
+  reales (reintentar/abrir en sidebar/settings), el fade del primer frame y el
+  pie translúcido con acción rápida viven una sola vez aquí; el gesto de
+  arrastre/resize lo sigue resolviendo `shell.rs` con los mismos eventos. El
+  PiP de Computer Use muestra un stream casi continuo de la ventana/escritorio
   objetivo solo mientras está visible y hay un turno activo, sin robar foco.
 - El detalle de versión/licencia/procedencia, límites de la “copia” en Windows,
   esquema de tools, seguridad y verificación está en
