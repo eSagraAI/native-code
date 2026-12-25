@@ -1005,15 +1005,16 @@ impl Shell {
                 ))
                 .expect("start integrated browser service")
             });
-        // Sandbox provider connections live beside the app data; the service is
-        // shared by Settings and by every turn's capability bridge.
-        if let Err(error) = native_code_core::sandbox::init_global(remote_dir.join("sandbox")) {
-            log::warn!("Sandbox providers are unavailable: {error}");
-        }
         // The encrypted vault lives beside the app data; the service is shared
-        // by Settings, the secret-request form and every turn's bridge.
+        // by Settings, the secret-request form and every turn's bridge. It is
+        // initialized before sandbox so provider API keys migrate into it.
         if let Err(error) = native_code_core::vault::init_global(remote_dir.join("vault")) {
             log::warn!("The vault is unavailable: {error}");
+        }
+        // Sandbox provider connections live beside the app data; their API keys
+        // live in the Vault above. Shared by Settings and every turn's bridge.
+        if let Err(error) = native_code_core::sandbox::init_global(remote_dir.join("sandbox")) {
+            log::warn!("Sandbox providers are unavailable: {error}");
         }
         // Connected apps: the service keeps the Composio key in the vault and
         // detects direct MCP credentials; shared by Settings and the bridge.

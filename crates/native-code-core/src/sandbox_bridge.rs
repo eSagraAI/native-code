@@ -471,15 +471,36 @@ fn capability_started(environment: &HashMap<String, String>) -> bool {
     ENV_KEYS.iter().any(|key| environment.contains_key(*key))
 }
 
+/// The Vault lives beside the sandbox connections under the app's data
+/// directory: `<data>/sandbox` -> `<data>/vault`.
+fn local_vault_root(sandbox_root: &std::path::Path) -> std::path::PathBuf {
+    sandbox_root
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(|parent| parent.join("vault"))
+        .unwrap_or_else(|| sandbox_root.join("vault"))
+}
+
 /// Opens the local Settings connections and runs the tool without a turn
 /// capability. Used by `native-code sandbox ...` from a terminal; a turn's
-/// capability environment still takes precedence.
+/// capability environment still takes precedence. Keys are read from the
+/// DPAPI Vault; a missing or legacy-passphrase Vault yields an actionable error.
 pub fn client_local(args: &[String], root: &std::path::Path) -> Result<Value, String> {
+    let vault_root = local_vault_root(root);
+    let vault = Arc::new(crate::vault::VaultService::start(vault_root)?);
+    client_local_with_vault(args, root, Some(vault))
+}
+
+fn client_local_with_vault(
+    args: &[String],
+    root: &std::path::Path,
+    vault: Option<Arc<crate::vault::VaultService>>,
+) -> Result<Value, String> {
     match parse_client(args)? {
         ClientInvocation::Help => Ok(json!({"help": HELP})),
         ClientInvocation::Docs => Ok(json!({"guide": sandbox::documentation_text()})),
         ClientInvocation::Tool { tool, input } => {
-            let service = sandbox::SandboxService::start(root.to_path_buf())?;
+            let service = sandbox::SandboxService::start_with(root.to_path_buf(), vault)?;
             let text = sandbox::execute_tool(&tool, &input, &service)?;
             Ok(json!({"tool": tool, "text": text}))
         }
@@ -860,7 +881,18 @@ mod tests {
     #[test]
     fn local_cli_reads_providers_without_a_turn_capability() {
         let dir = tempfile::tempdir().unwrap();
-        let service = sandbox::SandboxService::start(dir.path().to_path_buf()).unwrap();
+        let vault_root = dir.path().join("vault");
+        let vault = Arc::new(crate::vault::VaultService::start(vault_root).unwrap());
+        vault
+            .initialize(
+                crate::vault::KeyMode::Passphrase,
+                Some("fixture-passphrase"),
+            )
+            .unwrap();
+        let sandbox_root = dir.path().join("sandbox");
+        assert_eq!(local_vault_root(&sandbox_root), dir.path().join("vault"));
+        let service =
+            sandbox::SandboxService::start_with(sandbox_root.clone(), Some(vault.clone())).unwrap();
         service
             .save(
                 sandbox::ProviderId::Instabox,
@@ -873,13 +905,16 @@ mod tests {
             )
             .unwrap();
         let args = ["providers".to_owned(), "--json".to_owned(), "{}".to_owned()];
-        let reply = client_local(&args, dir.path()).unwrap();
+        let reply = client_local_with_vault(&args, &sandbox_root, Some(vault.clone())).unwrap();
         let text = reply["text"].as_str().unwrap();
         assert!(text.contains("\"provider\":\"instabox\""));
         assert!(text.contains("\"connected\":true"));
         assert!(text.contains("\"template\":\"ci\""));
         assert!(!text.contains("ibk_example_123456"));
-        let unknown = client_local(&["bogus".into()], dir.path()).unwrap_err();
+        let text = std::fs::read_to_string(sandbox_root.join("providers.json")).unwrap();
+        assert!(!text.contains("ibk_example_123456"));
+        let unknown =
+            client_local_with_vault(&["bogus".into()], &sandbox_root, Some(vault)).unwrap_err();
         assert!(unknown.contains("sandbox docs"));
     }
 }
