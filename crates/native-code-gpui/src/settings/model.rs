@@ -11,6 +11,7 @@ pub(crate) enum Section {
     Appearance,
     Keybindings,
     Vault,
+    Diagnostics,
     Chat,
     Instructions,
     ComputerUse,
@@ -36,6 +37,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Appearance,
             Section::Keybindings,
             Section::Vault,
+            Section::Diagnostics,
         ],
     ),
     (
@@ -65,12 +67,13 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 19] = [
+    pub(crate) const ALL: [Section; 20] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
         Section::Keybindings,
         Section::Vault,
+        Section::Diagnostics,
         Section::Chat,
         Section::Instructions,
         Section::ComputerUse,
@@ -93,6 +96,7 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Keybindings => "keybindings",
             Section::Vault => "vault",
+            Section::Diagnostics => "diagnostics",
             Section::Chat => "chat",
             Section::Instructions => "instructions",
             Section::ComputerUse => "computer-use",
@@ -116,6 +120,7 @@ impl Section {
             Section::Appearance => "Appearance",
             Section::Keybindings => "Keybindings",
             Section::Vault => "Vault",
+            Section::Diagnostics => "Diagnostics",
             Section::Chat => "Chat",
             Section::Instructions => "Agent instructions",
             Section::ComputerUse => "Computer Use",
@@ -139,6 +144,7 @@ impl Section {
             Section::Appearance => "Theme, tint, layout and backgrounds.",
             Section::Keybindings => "Shortcuts for every action.",
             Section::Vault => "Secrets ready at startup, encrypted with Windows DPAPI.",
+            Section::Diagnostics => "Persistent diagnostic logs and redacted summary.",
             Section::Chat => "Transcript, composer, editor and review.",
             Section::Instructions => "Global and project instructions injected into every harness.",
             Section::ComputerUse => "Computer Use, browser and global capability switches.",
@@ -165,6 +171,9 @@ impl Section {
             Section::Keybindings => "shortcut hotkey keyboard binding",
             Section::Vault => {
                 "vault secrets password api key token connection string store add delete search dpapi protected"
+            }
+            Section::Diagnostics => {
+                "logs log file diagnostic tracing panic debug support folder open copy summary redacted"
             }
             Section::Chat => {
                 "transcript composer prompt message diff review layout format save editor"
@@ -210,6 +219,7 @@ impl Section {
             Section::Appearance => "palette",
             Section::Keybindings => "keyboard",
             Section::Vault => "square-lock",
+            Section::Diagnostics => "bug",
             Section::Chat => "message-square",
             Section::Instructions => "file-text",
             Section::ComputerUse => "cursor-magic",
@@ -230,6 +240,12 @@ impl Section {
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
+    (
+        "diagnostics-logs",
+        Section::Diagnostics,
+        "Diagnostic logs",
+        "logs log file diagnostic tracing panic debug support folder open copy summary redacted",
+    ),
     (
         "remote-machines",
         Section::Connections,
@@ -812,5 +828,20 @@ mod tests {
         assert_eq!(Section::Images.id(), "images");
         assert_eq!(Section::Images.label(), "Images");
         assert!(Section::ALL.contains(&Section::Images));
+    }
+
+    #[test]
+    fn diagnostics_section_is_searchable_by_logs_and_support() {
+        for query in ["logs", "diagnostic", "support"] {
+            assert!(
+                search(query, "Wayland")
+                    .iter()
+                    .any(|result| result.section == Section::Diagnostics),
+                "{query} should reach Settings -> Diagnostics"
+            );
+        }
+        assert_eq!(Section::Diagnostics.id(), "diagnostics");
+        assert_eq!(Section::Diagnostics.label(), "Diagnostics");
+        assert!(Section::ALL.contains(&Section::Diagnostics));
     }
 }

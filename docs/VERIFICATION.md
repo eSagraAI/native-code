@@ -16,6 +16,71 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
  Última actualización: **2026-12-25**.
 
+## Logs de diagnóstico persistentes y Settings → Diagnostics (2026-12-25)
+
+Rama `nc/native-4565048807043509-1798197586531` sobre `dev` (`050ff28`),
+worktree `NativeCode-worktrees/nc-native-4565048807043509-1798197586531`,
+Windows 11 x64.
+
+**Cambios verificados** (`app_log.rs`, `main.rs`, `runtime.rs`,
+`browser.rs`, `computer_pip.rs`, `email/mod.rs`,
+`settings/{model,pages/diagnostics}.rs`,
+`shell/{app_commands,external_commands,mobile_host,ask_screen,notifications}.rs`,
+`monos/host.rs`, `crates/native-code-core/src/{app_access,mono/api,mono/bridge}.rs`).
+- `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check`:
+  OK.
+- `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev`:
+  OK (solo el aviso externo de `imap-proto` sobre futuras versiones de Rust).
+- `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p
+  native-code-core -p native-code-gpui --all-targets --profile native-dev --
+  -D warnings`: OK, sin avisos.
+- Tests dirigidos de GPUI (`-p native-code-gpui --bin native-code --profile
+  native-dev -- <filtro> -- --test-threads=1`):
+  - `app_log::tests`: **6/6** (directorio aislado vs. dev/instalada; formato
+    fecha/hora/nivel/módulo/mensaje; redacción de `Authorization`, `Cookie`,
+    API keys, passwords, credenciales en URL, JWT y token de GitHub; rotación
+    acotada a 3 archivos de 100 B con poda de copias extra; resumen con cola
+    redactada y estado; formato de pánico con hilo, ubicación y backtrace).
+  - `diagnostics`: **4/4** (los 2 propios:
+    `settings::layout_tests::diagnostics_page_exposes_log_actions` y
+    `settings::model::tests::diagnostics_section_is_searchable_by_logs_and_support`;
+    los otros 2 son tests preexistentes de editor que coinciden con el filtro).
+- Tests dirigidos de core (`-p native-code-core --lib --profile native-dev --
+  --test-threads=1`):
+  - `app_access::tests::operator_rejects_unknown_fields_and_mono_only_capabilities`:
+    **1/1** (incluye `logs.path` válido sin campos y rechazo de campos extra).
+  - `mono::api::tests::validates_before_mutation`: **1/1** (incluye validación
+    de `logs.path`).
+- Prueba real aislada en Windows 11 con `NATIVE_CODE_DATA_DIR` temporal bajo
+  `%TEMP%` y `--dev-data`, sin tocar el perfil real ni procesos ajenos:
+  - Binario `native-dev` compilado con `cargo build --locked --manifest-path
+    crates/native-code-gpui/Cargo.toml -p native-code-gpui --bin native-code
+    --profile native-dev`: OK.
+  - `--dev-data --check-data` sobre un directorio vacío: salida 1 por base
+    inexistente; `<aislado>/logs/native-code.log` contiene la línea
+    `INFO ... Native Code 0.7.0 starting ... data mode dev` y la línea
+    `ERROR ... Cannot open ...` (error fatal persistido con flush).
+  - Arranque real del binario aislado (`--dev-data --cwd <directorio aislado>`):
+    el log aislado registró `Workspace ready with 1 saved sessions`, la ruta
+    del log y un error real de UI (`Ask the screen shortcut unavailable...`).
+    Se detuvo solo el PID de ese proceso aislado; el `native-code.exe` del
+    usuario no se tocó.
+  - Segunda ejecución `--dev-data --check-data` sobre la base creada por el
+    arranque aislado: salida 0 y log con `Database checked ... (1 saved
+    sessions)` y `Native Code exiting` (cierre y flush). El directorio temporal
+    se eliminó al terminar.
+- `node scripts/check-repo.mjs`: OK (6/6; 806 archivos escaneados sin
+  patrones de secretos).
+- `npm run check:fast`: OK (23 pass, 2 skip, 0 fail).
+
+No verificado / límites: no se ejecutó la suite completa; no se probó el clic
+real de los botones de Settings → Diagnostics en la ventana aislada (sí su
+render/selectores en GPUI y la generación del resumen en tests unitarios); el
+hook de pánico se probó con el formateador, no provocando un pánico real en el
+proceso aislado; los fallos de email/browser/computer/sandbox se cubren por
+instrumentación y compilación, no por inyección real de cada fallo.
+
 ## To-dos de planes de sesión en worktrees (2026-12-25)
 
 Rama `nc/native-6640798244756208-1798159183581` sobre `dev` (`777dee1`),

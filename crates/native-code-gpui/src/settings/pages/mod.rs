@@ -4,6 +4,7 @@ mod archive;
 mod chat;
 mod computer;
 mod connections;
+mod diagnostics;
 mod email;
 mod general;
 mod images;
@@ -51,6 +52,7 @@ impl SettingsView {
             Section::Appearance => self.appearance_page(window, cx),
             Section::Keybindings => self.keybindings_page(cx),
             Section::Vault => self.vault_page(window, cx),
+            Section::Diagnostics => self.diagnostics_page(cx),
             Section::Chat => self.chat_page(cx),
             Section::Instructions => self.instructions_page(cx),
             Section::ComputerUse => self.computer_page(cx),

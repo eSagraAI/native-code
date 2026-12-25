@@ -70,6 +70,28 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Logs de diagnóstico persistentes y redactados, con Settings → Diagnostics
+  (2026-12-25)**
+  (`crates/native-code-gpui/src/{app_log,main,runtime,browser,computer_pip,email/mod}.rs`,
+  `crates/native-code-gpui/src/settings/{model,pages/diagnostics}.rs`,
+  `crates/native-code-gpui/src/shell/{app_commands,external_commands,mobile_host,ask_screen,notifications}.rs`,
+  `crates/native-code-gpui/src/monos/host.rs`,
+  `crates/native-code-core/src/{app_access,mono/api,mono/bridge}.rs`,
+  `docs/{LOGS,ARCHITECTURE,VERIFICATION}.md`):
+  - La app escribe `logs/native-code.log` en su carpeta de datos (respeta
+    `NATIVE_CODE_DATA_DIR`, `--dev-data` y dev vs. instalada), con formato
+    `fecha hora nivel módulo mensaje`, rotación por tamaño (5 MiB × 5 archivos)
+    y escritura fuera del hilo UI mediante cola acotada + hilo dedicado.
+  - Redacta tokens, API keys, passwords, cookies, cabeceras `Authorization`/
+    `Set-Cookie`/`X-Api-Key`, credenciales en URLs, JWT y bloques PEM antes de
+    escribir; un hook global de pánicos escribe pánico, ubicación y backtrace
+    de forma síncrona.
+  - Registra arranque/cierre, errores de turno/proveedor y fallback, fallos de
+    bridge/email/sandbox/browser/computer y errores graves de UI.
+  - Settings → Diagnostics abre la carpeta o el último log y copia un resumen
+    con versión, SO, estado del logger y últimas 200 líneas redactadas. La
+    acción `app logs.path {}` (CLI/MCP/Operator, solo lectura) devuelve
+    `{path,file}`. Detalle en `docs/LOGS.md`.
 - **Avatar del Bot y logo de Native Code en los toasts de Windows (2026-12-24)**
   (`crates/native-code-gpui/src/{monos/avatar,notifications/platform_windows}.rs`,
   `vendor/gpui-pre{,-windows}`, `docs/{BOTS,GPUI_FORK,LIMITATIONS,VERIFICATION}.md`):

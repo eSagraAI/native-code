@@ -683,6 +683,7 @@ impl BrowserView {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = result {
+                    log::error!("Browser navigation failed: {error}");
                     this.error = Some(error);
                 } else {
                     this.error = None;
@@ -724,7 +725,10 @@ impl BrowserView {
                         this.find_no_match = !found;
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        log::error!("Browser find failed: {error}");
+                        this.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -767,6 +771,7 @@ impl BrowserView {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = result {
+                    log::error!("Browser action failed: {error}");
                     this.error = Some(error);
                 }
                 this.tick(cx);
@@ -866,7 +871,10 @@ impl BrowserView {
                 });
                 self.bookmark_items = self.service.bookmarks();
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                log::error!("Browser bookmark failed: {error}");
+                self.error = Some(error);
+            }
         }
         cx.notify();
     }
@@ -914,6 +922,7 @@ impl BrowserView {
         match self.service.open_download(&id, reveal) {
             Ok(()) => {}
             Err(error) => {
+                log::error!("Browser download failed: {error}");
                 self.error = Some(error);
                 cx.notify();
             }
@@ -922,6 +931,7 @@ impl BrowserView {
 
     fn open_downloads_folder(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = self.service.open_downloads_folder() {
+            log::error!("Could not open the browser downloads folder: {error}");
             self.error = Some(error);
             cx.notify();
         }
@@ -929,6 +939,7 @@ impl BrowserView {
 
     fn cancel_download(&mut self, id: String, cx: &mut Context<Self>) {
         if let Err(error) = self.service.cancel_download(&id) {
+            log::error!("Browser download cancellation failed: {error}");
             self.error = Some(error);
             cx.notify();
         }
@@ -1083,7 +1094,10 @@ impl BrowserView {
                 this.file_picker_open = false;
                 match result {
                     Ok(message) => this.notice = Some(message),
-                    Err(error) => this.error = Some(format!("Upload failed: {error}")),
+                    Err(error) => {
+                        log::error!("Browser file upload failed: {error}");
+                        this.error = Some(format!("Upload failed: {error}"));
+                    }
                 }
                 cx.notify();
             });
@@ -1410,7 +1424,10 @@ impl BrowserView {
                         this.inspect_info = Some(info);
                         this.overlay = Some(OverlayKind::Inspector);
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => {
+                        log::error!("Browser inspect failed: {error}");
+                        this.error = Some(error);
+                    }
                 }
                 cx.notify();
             });

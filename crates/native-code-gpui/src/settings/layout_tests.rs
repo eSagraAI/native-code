@@ -668,6 +668,26 @@ fn settings_navigation_has_no_connectors_section(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn diagnostics_page_exposes_log_actions(cx: &mut TestAppContext) {
+    let window = tall_window(Section::Diagnostics, cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    for selector in [
+        "settings-row-diagnostics-folder",
+        "settings-row-diagnostics-current",
+        "settings-row-diagnostics-summary",
+        "diagnostics-open-folder",
+        "diagnostics-open-log",
+        "diagnostics-copy-summary",
+    ] {
+        assert!(
+            visual.debug_bounds(selector).is_some(),
+            "{selector} should be rendered in Settings -> Diagnostics"
+        );
+    }
+}
+
+#[gpui::test]
 fn keybindings_page_lists_the_live_shortcut_table(cx: &mut TestAppContext) {
     let window = tall_window(Section::Keybindings, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);

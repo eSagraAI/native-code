@@ -42,7 +42,10 @@ impl Shell {
                 })
                 .detach();
             }
-            Err(error) => self.error = Some(format!("Operator app access: {error}")),
+            Err(error) => {
+                log::error!("Operator app access unavailable: {error}");
+                self.error = Some(format!("Operator app access: {error}"));
+            }
         }
     }
     fn finish_app_call(
@@ -176,7 +179,8 @@ impl Shell {
             || caller.settings.access == native_code_core::agent::AccessMode::ReadOnly)
             && !matches!(
                 call.action.as_str(),
-                "models.list"
+                "logs.path"
+                    | "models.list"
                     | "sessions.list"
                     | "sessions.read"
                     | "sessions.notes.list"
@@ -342,6 +346,10 @@ impl Shell {
         let input = call.input.clone();
         let action = call.action.clone();
         let result: Result<Value, String> = match action.as_str() {
+            "logs.path" => Ok(json!({
+                "path": crate::app_log::log_dir().to_string_lossy(),
+                "file": crate::app_log::current_log_path().to_string_lossy(),
+            })),
             "sessions.list" => Ok(
                 json!({"cwd":project,"sessions":self.order.iter().filter_map(|id|{
                 let metadata=self.session_metadata(*id,cx);
@@ -796,7 +804,8 @@ impl Shell {
 fn mutating(action: &str) -> bool {
     !matches!(
         action,
-        "models.list"
+        "logs.path"
+            | "models.list"
             | "sessions.list"
             | "sessions.read"
             | "sessions.notes.list"

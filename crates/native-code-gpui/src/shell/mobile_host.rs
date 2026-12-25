@@ -219,6 +219,7 @@ impl Shell {
         let (host, events) = match MobileHost::open(path) {
             Ok(opened) => opened,
             Err(error) => {
+                log::error!("Mobile access unavailable: {error}");
                 self.error = Some(format!("Mobile access: {error}"));
                 return;
             }
@@ -289,6 +290,7 @@ impl Shell {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = result {
+                    log::error!("Mobile access configuration failed: {error}");
                     this.error = Some(format!("Mobile access: {error}"));
                 }
                 this.publish_mobile_catalog(cx);
@@ -309,7 +311,10 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(invite) => this.mobile.invite = Some(invite),
-                    Err(error) => this.error = Some(format!("Mobile access: {error}")),
+                    Err(error) => {
+                        log::error!("Mobile pairing failed: {error}");
+                        this.error = Some(format!("Mobile access: {error}"));
+                    }
                 }
                 this.sync_settings(cx);
                 cx.notify();
@@ -330,6 +335,7 @@ impl Shell {
         if let Some(host) = &self.mobile.host
             && let Err(error) = host.revoke(device_id)
         {
+            log::error!("Mobile device revoke failed: {error}");
             self.error = Some(format!("Mobile access: {error}"));
         }
         self.sync_settings(cx);

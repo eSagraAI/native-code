@@ -18,6 +18,7 @@ pub const HELP: &str = r#"Native Code app access
 Usage: native-code app ACTION --json '{...}' [--request-id ID]
 Pass --input FILE or --input - to read a JSON object instead.
 Actions:
+logs.path {}   (app data logs folder and current log file; redacted, never secrets)
 models.list {}
 sessions.list {project?}
 sessions.read {sessionId,project?,before?,limit?,maxChars?,charOffset?}

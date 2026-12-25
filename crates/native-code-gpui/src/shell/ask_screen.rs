@@ -20,6 +20,7 @@ impl Shell {
         let after = self.ask.error.clone();
         if before != after {
             if let Some(error) = after {
+                log::error!("Ask the screen shortcut unavailable: {error}");
                 self.ask.announced_error = Some(error.clone());
                 self.error = Some(error);
             } else if let Some(announced) = self.ask.announced_error.take()
@@ -55,6 +56,7 @@ impl Shell {
                 match result {
                     Ok(desktop) => this.show_ask_screen(desktop, cx),
                     Err(error) => {
+                        log::error!("Ask the screen capture failed: {error}");
                         this.ask.previous_foreground = None;
                         this.error = Some(error);
                         cx.notify();
@@ -107,6 +109,7 @@ impl Shell {
                 cx.notify();
             }
             Err(error) => {
+                log::error!("Ask the screen overlay failed: {error}");
                 self.ask.screen = None;
                 self.ask.events = None;
                 self.ask.previous_foreground = None;

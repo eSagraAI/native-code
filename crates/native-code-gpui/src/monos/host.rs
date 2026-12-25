@@ -750,6 +750,10 @@ impl Monos {
             .or_else(|| self.running.get(&call.session).map(|r| &r.view))
             .cloned();
         let result = match action.as_str() {
+            "logs.path" => Ok(json!({
+                "path": crate::app_log::log_dir().to_string_lossy(),
+                "file": crate::app_log::current_log_path().to_string_lossy(),
+            })),
             "models.list" => {
                 let profiles = Kind::ALL
                     .into_iter()

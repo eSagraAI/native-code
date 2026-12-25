@@ -99,6 +99,13 @@ impl ComputerPip {
         let mut changed = false;
         let snapshot = self.service.preview_snapshot();
         if snapshot != self.snapshot {
+            if snapshot.error.is_some() && snapshot.error != self.snapshot.error {
+                log::error!(
+                    target: "native_code_gpui::computer",
+                    "Computer Use failed: {}",
+                    snapshot.error.as_deref().unwrap_or("unknown error"),
+                );
+            }
             self.snapshot = snapshot;
             changed = true;
         }
