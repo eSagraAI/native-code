@@ -2,6 +2,7 @@
 //! overview, settings and floating windows.
 pub(crate) mod avatar;
 mod bloub_assets;
+mod budgets;
 pub(crate) mod cards;
 mod categories;
 mod changes;
@@ -58,6 +59,7 @@ use native_code_core::{
     },
     provider::Kind,
     store::Session,
+    usage_ledger::{BudgetOverview, BudgetTarget},
 };
 use panels::{OpenPicker, OverviewTab, PanelView, Route, SettingsSection};
 use std::{
@@ -102,6 +104,8 @@ pub(crate) struct Monos {
     root: PathBuf,
     prefs: crate::settings::Preferences,
     pub(crate) roster: Roster,
+    pub(crate) budget_overview: BudgetOverview,
+    pub(crate) budget_error: Option<String>,
     pub(crate) active: Option<String>,
     chats: HashMap<String, Entity<Conversation>>,
     browser_service: native_code_core::browser::BrowserService,
@@ -490,6 +494,18 @@ impl Monos {
             .iter()
             .flat_map(|m| m.outbox.iter().map(|q| q.id.clone()))
             .collect();
+        let budget_bots: Vec<(String, String)> = roster
+            .monos
+            .iter()
+            .map(|m| (m.id.clone(), m.label()))
+            .collect();
+        let budget_overview = locked(&store)
+            .ok()
+            .and_then(|db| {
+                let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+                db.usage_budget_overview(&budget_bots, now).ok()
+            })
+            .unwrap_or_default();
         let session_filters = locked(&store)
             .ok()
             .and_then(|s| s.setting("mono-session-filters").ok().flatten())
@@ -511,6 +527,8 @@ impl Monos {
             root,
             prefs,
             roster,
+            budget_overview,
+            budget_error: None,
             active: None,
             chats: HashMap::new(),
             browser_service,
@@ -868,8 +886,14 @@ impl Monos {
         attachments: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.roster.get(split_key(id).0).is_none() {
+        let bot = split_key(id).0;
+        if self.roster.get(bot).is_none() {
             return Err("Bot is no longer available".into());
+        }
+        if let Some(block) = self.budget_block_for(Some(bot)) {
+            self.error = Some(block.message.clone());
+            cx.notify();
+            return Err(block.message);
         }
         self.ensure_chat(id, cx);
         self.enqueue(id, text, attachments, false, cx);
@@ -957,6 +981,9 @@ impl Monos {
                 "The Bot assigned to this webhook is archived; restore it to receive events."
                     .into(),
             );
+        }
+        if let Some(block) = self.budget_block_for(Some(&target)) {
+            return Err(block.message);
         }
         self.ensure_chat(&target, cx);
         self.queue_announcement(&target, &card, false);
@@ -1293,6 +1320,13 @@ impl Monos {
                 ));
                 this.observations.push(cx.subscribe(
                     &view,
+                    move |this, _, event: &crate::conversation::BudgetBlocked, cx| {
+                        this.error = Some(event.0.clone());
+                        cx.notify();
+                    },
+                ));
+                this.observations.push(cx.subscribe(
+                    &view,
                     |this, _, event: &BranchCreated, cx| {
                         let event = event.clone();
                         let owner = this.owner.clone();
@@ -1475,6 +1509,12 @@ impl Monos {
         internal: bool,
         cx: &mut Context<Self>,
     ) {
+        let bot = split_key(id).0;
+        if let Some(block) = self.budget_block_for(Some(bot)) {
+            self.error = Some(block.message);
+            cx.notify();
+            return;
+        }
         let message = Message {
             id: mono::new_id(),
             text,
@@ -1497,6 +1537,11 @@ impl Monos {
         cx: &mut Context<Self>,
     ) {
         let (bot, thread) = split_key(key);
+        if let Some(block) = self.budget_block_for(Some(bot)) {
+            self.error = Some(block.message);
+            cx.notify();
+            return;
+        }
         if let Some(mono) = self.roster.get_mut(bot) {
             let thread = mono.route_thread(Some(thread)).to_owned();
             message.thread = stored_thread(&thread);
@@ -1613,6 +1658,25 @@ impl Monos {
         else {
             return;
         };
+        if let Some(block) = self.budget_block_for(Some(bot)) {
+            let changed = self.roster.get_mut(bot).is_some_and(|mono| {
+                mono.outbox
+                    .iter_mut()
+                    .find(|queued| queued.id == message.id)
+                    .filter(|queued| queued.error.as_deref() != Some(block.message.as_str()))
+                    .map(|queued| {
+                        queued.error = Some(block.message.clone());
+                    })
+                    .is_some()
+            });
+            self.error = Some(block.message);
+            if changed {
+                self.save(cx);
+                self.configure_chat(id, cx);
+            }
+            cx.notify();
+            return;
+        }
         if message.delegation.is_some() {
             // Cards may only be appended while idle; dispatching a queued
             // message is exactly that point for the recipient's incoming card

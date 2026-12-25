@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
   day TEXT NOT NULL,
   project TEXT NOT NULL DEFAULT '',
   agent TEXT NOT NULL DEFAULT '',
+  agent_id TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
   harness TEXT NOT NULL DEFAULT '',
   input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -35,10 +36,31 @@ CREATE INDEX IF NOT EXISTS usage_ledger_harness_day_idx ON usage_ledger(harness,
 ";
 
 pub(super) fn ensure(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(SCHEMA).map_err(|e| e.to_string())
+    conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
+    // Older sidecars kept only the display name. Add the stable Bot id in
+    // place: existing rows keep their data and match budgets by name fallback.
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(usage_ledger)")
+        .map_err(|e| e.to_string())?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    if !columns.iter().any(|column| column == "agent_id") {
+        conn.execute(
+            "ALTER TABLE usage_ledger ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS usage_ledger_agent_id_day_idx ON usage_ledger(agent_id, day);",
+    )
+    .map_err(|e| e.to_string())
 }
 
-fn has_ledger(conn: &Connection) -> Result<bool, String> {
+pub(super) fn has_ledger(conn: &Connection) -> Result<bool, String> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_ledger')",
         [],
@@ -70,13 +92,14 @@ impl Store {
         };
         conn.execute(
             "INSERT INTO usage_ledger(
-                session_id,turn_key,at_ms,day,project,agent,model,harness,
+                session_id,turn_key,at_ms,day,project,agent,agent_id,model,harness,
                 input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,
                 user_messages,assistant_messages,has_token_data,cost_usd
-             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
              ON CONFLICT(session_id,turn_key) DO UPDATE SET
                 at_ms=excluded.at_ms, day=excluded.day, project=excluded.project,
-                agent=excluded.agent, model=excluded.model, harness=excluded.harness,
+                agent=excluded.agent, agent_id=excluded.agent_id,
+                model=excluded.model, harness=excluded.harness,
                 input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
                 cache_read_tokens=excluded.cache_read_tokens,
                 cache_creation_tokens=excluded.cache_creation_tokens,
@@ -90,6 +113,7 @@ impl Store {
                 day,
                 record.project,
                 record.agent,
+                record.agent_id,
                 record.model,
                 record.harness,
                 db_i64(record.tokens.input),
@@ -392,6 +416,11 @@ mod tests {
             day: day.into(),
             project: "/repo".into(),
             agent: agent.into(),
+            agent_id: if agent == "Main" {
+                String::new()
+            } else {
+                format!("bot-{agent}")
+            },
             model: model.into(),
             harness: harness.into(),
             tokens: Tokens {
@@ -449,6 +478,7 @@ mod tests {
             day: "2026-12-20".into(),
             project: "/repo".into(),
             agent: "Main".into(),
+            agent_id: String::new(),
             model: "mistral-large-4".into(),
             harness: "mistral-vibe".into(),
             tokens: Tokens::default(),

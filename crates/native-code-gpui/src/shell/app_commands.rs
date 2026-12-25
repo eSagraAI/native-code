@@ -19,6 +19,7 @@ enum Effect {
     Archive(i64),
     Todos,
     Webhooks,
+    Budgets,
 }
 impl Shell {
     pub(super) fn init_app_bridge(&mut self, cx: &mut Context<Self>) {
@@ -130,6 +131,7 @@ impl Shell {
                             this.sync_webhook_server(false, cx);
                             this.sync_settings(cx);
                         }
+                        Effect::Budgets => this.budgets_changed(cx),
                     }
                     this.invalidate_chrome(cx);
                     cx.notify();
@@ -192,6 +194,7 @@ impl Shell {
                     | "webhooks.deliveries"
                     | "mcp.list"
                     | "mcp.test"
+                    | "budgets.list"
             )
         {
             return Err("This thread's access policy allows read-only app actions.".into());
@@ -341,6 +344,14 @@ impl Shell {
         let inherited = caller.settings.clone();
         let input = call.input.clone();
         let action = call.action.clone();
+        if matches!(action.as_str(), "sessions.start" | "sessions.send") {
+            let draft = action == "sessions.start"
+                && input.get("draft").and_then(Value::as_bool).unwrap_or(false);
+            if !draft && let Some(message) = self.global_budget_block(cx) {
+                self.finish_app_call(call, Err(message), cx);
+                return;
+            }
+        }
         let result: Result<Value, String> = match action.as_str() {
             "sessions.list" => Ok(
                 json!({"cwd":project,"sessions":self.order.iter().filter_map(|id|{
@@ -787,6 +798,42 @@ impl Shell {
                 );
                 return;
             }
+            "budgets.list" | "budgets.set" => {
+                let bots: Vec<(String, String)> = self
+                    .monos
+                    .as_ref()
+                    .map(|monos| {
+                        monos
+                            .read(cx)
+                            .roster
+                            .monos
+                            .iter()
+                            .map(|mono| (mono.id.clone(), mono.label()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let action_name = action.clone();
+                let input = input.clone();
+                self.app_background(
+                    call,
+                    move |store| {
+                        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+                        let db = locked(&store)?;
+                        if action_name == "budgets.list" {
+                            let overview = db.usage_budget_overview(&bots, now)?;
+                            Ok((
+                                json!({"budgets": budget_overview_json(&overview)}),
+                                Effect::None,
+                            ))
+                        } else {
+                            let result = apply_budget_action(&db, &input, &bots, now)?;
+                            Ok((result, Effect::Budgets))
+                        }
+                    },
+                    cx,
+                );
+                return;
+            }
             "inbox.list" | "inbox.resolve" => self.needs_you_api(call.session, &action, &input, cx),
             _ => Err("Unknown Operator action".into()),
         };
@@ -812,7 +859,113 @@ fn mutating(action: &str) -> bool {
             | "webhooks.deliveries"
             | "mcp.list"
             | "mcp.test"
+            | "budgets.list"
     )
+}
+fn budget_target_from_input(
+    input: &Value,
+    bots: &[(String, String)],
+) -> Result<native_code_core::usage_ledger::BudgetTarget, String> {
+    match input.get("scope").and_then(Value::as_str) {
+        Some("global") => Ok(native_code_core::usage_ledger::BudgetTarget::Global),
+        Some("bot") => {
+            let id = input
+                .get("botId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or("budgets.set with scope bot needs botId")?
+                .to_owned();
+            let name = input
+                .get("botName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    bots.iter()
+                        .find(|(bot, _)| bot == &id)
+                        .map(|(_, name)| name.clone())
+                })
+                .unwrap_or_default();
+            Ok(native_code_core::usage_ledger::BudgetTarget::bot(id, name))
+        }
+        _ => Err("budgets.set scope must be global or bot".into()),
+    }
+}
+
+fn budget_overview_json(overview: &native_code_core::usage_ledger::BudgetOverview) -> Value {
+    let bots: Vec<Value> = overview
+        .bot_effective
+        .values()
+        .map(|view| {
+            let block = view.block();
+            json!({
+                "id": view.id,
+                "name": view.name,
+                "override": view.override_status.as_ref().map(|status| serde_json::to_value(status).unwrap_or(Value::Null)),
+                "effectiveState": if block.is_some() { "paused" } else { "active" },
+                "blockedBy": block.as_ref().map(|block| match &block.target {
+                    native_code_core::usage_ledger::BudgetTarget::Global => "global",
+                    native_code_core::usage_ledger::BudgetTarget::Bot { .. } => "bot",
+                }),
+                "global": view.global_status.as_ref().map(|status| serde_json::to_value(status).unwrap_or(Value::Null)),
+            })
+        })
+        .collect();
+    json!({
+        "global": overview.global.as_ref().map(|status| serde_json::to_value(status).unwrap_or(Value::Null)),
+        "bots": bots,
+    })
+}
+
+fn apply_budget_action(
+    store: &native_code_core::store::Store,
+    input: &Value,
+    bots: &[(String, String)],
+    now: i64,
+) -> Result<Value, String> {
+    use native_code_core::usage_ledger::{
+        BudgetPeriod, BudgetRule, BudgetTarget, DEFAULT_WARNING_PERCENT,
+    };
+    let target = budget_target_from_input(input, bots)?;
+    let remove = input.get("remove").and_then(Value::as_bool) == Some(true);
+    let resume = input.get("resume").and_then(Value::as_bool) == Some(true);
+    if remove {
+        store.set_usage_budget(&target, None)?;
+    } else if resume {
+        store.resume_usage_budget(&target, now)?;
+    } else {
+        let period = input
+            .get("period")
+            .and_then(Value::as_str)
+            .and_then(BudgetPeriod::parse)
+            .unwrap_or_default();
+        let amount = input
+            .get("amountUsd")
+            .and_then(Value::as_f64)
+            .ok_or("budgets.set needs amountUsd")?;
+        let warning = input
+            .get("warningPercent")
+            .and_then(Value::as_f64)
+            .unwrap_or(DEFAULT_WARNING_PERCENT);
+        let rule = BudgetRule::new(period, amount, warning);
+        rule.validate()?;
+        store.set_usage_budget(&target, Some(rule))?;
+    }
+    let overview = store.usage_budget_overview(bots, now)?;
+    let status = match &target {
+        BudgetTarget::Global => overview.global.clone(),
+        BudgetTarget::Bot { id, .. } => overview
+            .bot_effective
+            .get(id)
+            .and_then(|view| view.override_status.clone()),
+    };
+    Ok(json!({
+        "target": target,
+        "status": status,
+        "budgets": budget_overview_json(&overview),
+    }))
 }
 pub(super) fn worktree_json(tree: &native_code_core::git::Worktree) -> Value {
     json!({"path":tree.path,"branch":tree.branch,"head":tree.head,"main":tree.main,"missing":tree.missing})

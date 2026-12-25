@@ -757,3 +757,92 @@ fn app_launch_submission_uses_the_saved_message_identity(cx: &mut TestAppContext
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn operator_budgets_api_lists_sets_gates_sends_and_resumes(cx: &mut TestAppContext) {
+    use native_code_core::usage_ledger::{Tokens, UsageRecord, local_day};
+    let (window, _, caller) = setup(cx);
+    let set = call(
+        window,
+        caller,
+        "budget-set",
+        "budgets.set",
+        json!({"scope":"global","amountUsd":1.0,"warningPercent":80,"period":"daily"}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(set["target"]["scope"], "global");
+    assert_eq!(set["status"]["amountUsd"], 1.0);
+    let list = call(window, caller, "budget-list", "budgets.list", json!({}), cx).unwrap();
+    assert_eq!(list["budgets"]["global"]["state"], "active");
+
+    // One $2 turn exceeds the $1 daily cap; the next send must be refused.
+    window
+        .update(cx, |shell, _, _| {
+            let db = locked(&shell.store).unwrap();
+            let day = local_day(native_code_core::time::now_ms().min(i64::MAX as u64) as i64);
+            db.record_usage(&UsageRecord {
+                session_id: 1,
+                turn_key: "seed".into(),
+                at_ms: 0,
+                day,
+                project: "/work/native-code".into(),
+                agent: "Main".into(),
+                agent_id: String::new(),
+                model: "claude-sonnet-5".into(),
+                harness: "claude".into(),
+                tokens: Tokens {
+                    input: 1_000_000,
+                    ..Default::default()
+                },
+                user_messages: 1,
+                assistant_messages: 1,
+                has_token_data: true,
+                cost_usd: Some(2.0),
+            })
+            .unwrap();
+        })
+        .unwrap();
+    let err = call(
+        window,
+        caller,
+        "blocked-send",
+        "sessions.send",
+        json!({"sessionId":caller,"prompt":"Hello"}),
+        cx,
+    )
+    .unwrap_err();
+    assert!(err.contains("Budget exceeded"), "got: {err}");
+    let start = call(
+        window,
+        caller,
+        "blocked-start",
+        "sessions.start",
+        json!({"prompt":"Hello"}),
+        cx,
+    )
+    .unwrap_err();
+    assert!(start.contains("Budget exceeded"), "got: {start}");
+
+    let resumed = call(
+        window,
+        caller,
+        "budget-resume",
+        "budgets.set",
+        json!({"scope":"global","resume":true}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(resumed["status"]["state"], "active");
+    assert_eq!(resumed["status"]["resumed"], true);
+    let list = call(
+        window,
+        caller,
+        "budget-list-2",
+        "budgets.list",
+        json!({}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(list["budgets"]["global"]["state"], "active");
+}

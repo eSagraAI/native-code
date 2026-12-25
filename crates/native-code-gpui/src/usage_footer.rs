@@ -1,5 +1,7 @@
 use crate::{
+    budget_ui::{progress_bar, status_summary, warning_banner},
     popover::{Anchor, AnchorSlot, Side, popover},
+    runtime::{Database, locked},
     theme::*,
 };
 use gpui::{
@@ -8,7 +10,11 @@ use gpui::{
 };
 #[cfg(test)]
 use native_code_core::usage::{FetchError, Snapshot};
-use native_code_core::{provider::Kind, usage};
+use native_code_core::{
+    provider::Kind,
+    usage,
+    usage_ledger::{BudgetStatus, BudgetTarget},
+};
 use std::time::{Duration, Instant};
 
 mod resets;
@@ -60,6 +66,9 @@ pub(crate) struct UsageFooter {
     /// UsageFooter's `footer` variant: the classic layout's bordered strip.
     classic: bool,
     show_remaining: bool,
+    store: Database,
+    budget: Option<BudgetStatus>,
+    budget_loaded: bool,
     _clock: gpui::Task<()>,
 }
 impl UsageFooter {
@@ -86,7 +95,7 @@ impl UsageFooter {
             cx.notify();
         }
     }
-    pub(crate) fn new(kind: Kind, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(kind: Kind, store: Database, cx: &mut Context<Self>) -> Self {
         let clock = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -95,6 +104,7 @@ impl UsageFooter {
                 if this
                     .update(cx, |this, cx| {
                         this.refresh(false, cx);
+                        this.refresh_budget(cx);
                         cx.notify();
                     })
                     .is_err()
@@ -152,9 +162,13 @@ impl UsageFooter {
             open: false,
             classic: false,
             show_remaining: false,
+            store,
+            budget: None,
+            budget_loaded: false,
             _clock: clock,
         };
         this.refresh(false, cx);
+        this.refresh_budget(cx);
         this
     }
     pub(crate) fn set_remaining(&mut self, remaining: bool, cx: &mut Context<Self>) {
@@ -237,6 +251,7 @@ impl UsageFooter {
             self.previous_focus = window.focused(cx).filter(|f| *f != self.trigger);
             self.open = true;
             self.show_accounts = false;
+            self.refresh_budget(cx);
             if let Some(center) = crate::accounts::get(cx) {
                 let kind = self.kind;
                 let key = self.key.clone();
@@ -255,6 +270,93 @@ impl UsageFooter {
             window.focus(&self.details, cx);
             cx.notify();
         }
+    }
+    /// Reloads the global spending budget for the usage popover.
+    pub(crate) fn refresh_budget(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let work = cx.background_executor().spawn(async move {
+            let db = locked(&store)?;
+            let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+            db.usage_budget_status(&BudgetTarget::Global, now)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.budget_loaded = true;
+                if let Ok(status) = result
+                    && this.budget != status
+                {
+                    this.budget = status;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn budget_section(&self) -> gpui::AnyElement {
+        let mut section = div()
+            .id("usage-budget")
+            .debug_selector(|| "usage-budget".into())
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .mb(px(10.));
+        if !self.budget_loaded {
+            return section.into_any_element();
+        }
+        match &self.budget {
+            Some(status) => {
+                section = section
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(content(0.82))
+                                    .child(status.target.scope_label(status.period)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.))
+                                    .text_color(content(0.55))
+                                    .child(status_summary(status)),
+                            ),
+                    )
+                    .child(progress_bar("usage-budget-bar", status, 7.));
+                if status.warning || status.paused {
+                    section = section.child(warning_banner("usage-budget-banner", status));
+                }
+                if status.unpriced_turns > 0 {
+                    section = section.child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(15.))
+                            .text_color(content(0.45))
+                            .child(format!(
+                                "{} turn(s) had no known price and are excluded from spend.",
+                                status.unpriced_turns
+                            )),
+                    );
+                }
+            }
+            None => {
+                section = section.child(
+                    div()
+                        .debug_selector(|| "usage-budget-empty".into())
+                        .text_size(px(11.))
+                        .line_height(px(16.))
+                        .text_color(content(0.45))
+                        .child("No spending budget set. Add one in Settings → Usage."),
+                );
+            }
+        }
+        section.into_any_element()
     }
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
@@ -879,6 +981,7 @@ impl UsageFooter {
             .text_size(px(11.))
             .text_color(content(1.))
             .child(self.header(state, updated, cx))
+            .child(self.budget_section())
             .child(body)
             .into_any_element()
     }
@@ -1370,7 +1473,16 @@ mod tests {
         cx.update(bind);
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| UsageFooter::new(Kind::Codex, cx))
+                cx.new(|cx| {
+                    UsageFooter::new(
+                        Kind::Codex,
+                        std::sync::Arc::new(std::sync::Mutex::new(
+                            native_code_core::store::Store::open(std::path::Path::new(":memory:"))
+                                .unwrap(),
+                        )),
+                        cx,
+                    )
+                })
             })
             .unwrap()
         });
@@ -1542,7 +1654,16 @@ mod tests {
         });
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| UsageFooter::new(Kind::Claude, cx))
+                cx.new(|cx| {
+                    UsageFooter::new(
+                        Kind::Claude,
+                        std::sync::Arc::new(std::sync::Mutex::new(
+                            native_code_core::store::Store::open(std::path::Path::new(":memory:"))
+                                .unwrap(),
+                        )),
+                        cx,
+                    )
+                })
             })
             .unwrap()
         });
@@ -1591,7 +1712,16 @@ mod tests {
         cx.update(|cx| crate::accounts::install(store, cx));
         let window = cx.update(|cx| {
             cx.open_window(Default::default(), |_, cx| {
-                cx.new(|cx| UsageFooter::new(Kind::OpenCode, cx))
+                cx.new(|cx| {
+                    UsageFooter::new(
+                        Kind::OpenCode,
+                        std::sync::Arc::new(std::sync::Mutex::new(
+                            native_code_core::store::Store::open(std::path::Path::new(":memory:"))
+                                .unwrap(),
+                        )),
+                        cx,
+                    )
+                })
             })
             .unwrap()
         });
@@ -1613,5 +1743,113 @@ mod tests {
         assert!(visual.debug_bounds("usage-connect-primary").is_some());
         assert!(visual.debug_bounds("usage-connect-secondary").is_some());
         assert!(visual.debug_bounds("usage-dashboard-button").is_some());
+    }
+
+    #[gpui::test]
+    fn popover_shows_budget_progress_remaining_banner_and_empty_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use native_code_core::usage_ledger::{
+            BudgetPeriod, BudgetRule, BudgetTarget, Tokens, UsageRecord,
+        };
+        let store = std::sync::Arc::new(std::sync::Mutex::new(
+            native_code_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        {
+            let db = locked(&store).unwrap();
+            let day = native_code_core::usage_ledger::local_day(
+                native_code_core::time::now_ms().min(i64::MAX as u64) as i64,
+            );
+            db.set_usage_budget(
+                &BudgetTarget::Global,
+                Some(BudgetRule::new(BudgetPeriod::Daily, 10., 80.)),
+            )
+            .unwrap();
+            let pricing = db.usage_pricing().unwrap();
+            for session in 1..=4 {
+                let mut row = UsageRecord {
+                    session_id: session,
+                    turn_key: "t".into(),
+                    at_ms: 0,
+                    day: day.clone(),
+                    project: "/repo".into(),
+                    agent: "Main".into(),
+                    agent_id: String::new(),
+                    model: "claude-sonnet-5".into(),
+                    harness: "claude".into(),
+                    tokens: Tokens {
+                        input: 1_000_000,
+                        ..Default::default()
+                    },
+                    user_messages: 1,
+                    assistant_messages: 1,
+                    has_token_data: true,
+                    cost_usd: None,
+                };
+                row.estimate_cost(&pricing);
+                db.record_usage(&row).unwrap();
+            }
+        }
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| UsageFooter::new(Kind::Codex, store.clone(), cx))
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |footer, window, cx| {
+                footer.cache[index(Kind::Codex)].complete(Ok(Snapshot {
+                    windows: vec![footer_window(14., 300, None)],
+                    updated_at: usage::now_ms(),
+                    ..Default::default()
+                }));
+                window.focus(&footer.trigger, cx);
+                footer.toggle(window, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        window
+            .update(visual, |footer, _, _| {
+                let budget = footer.budget.as_ref().expect("global budget loaded");
+                assert!((budget.percent_used - 80.).abs() < 1e-9);
+                assert!((budget.remaining_usd - 2.).abs() < 1e-9);
+                assert!(budget.warning);
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("usage-budget").is_some());
+        assert!(visual.debug_bounds("usage-budget-bar").is_some());
+        assert!(visual.debug_bounds("usage-budget-banner").is_some());
+        assert!(visual.debug_bounds("usage-budget-empty").is_none());
+
+        // An empty budget shows the empty-state hint instead of hiding usage.
+        let empty = std::sync::Arc::new(std::sync::Mutex::new(
+            native_code_core::store::Store::open(std::path::Path::new(":memory:")).unwrap(),
+        ));
+        let empty_window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| UsageFooter::new(Kind::Codex, empty, cx))
+            })
+            .unwrap()
+        });
+        empty_window
+            .update(cx, |footer, window, cx| {
+                footer.cache[index(Kind::Codex)].complete(Ok(Snapshot {
+                    windows: vec![footer_window(14., 300, None)],
+                    updated_at: usage::now_ms(),
+                    ..Default::default()
+                }));
+                window.focus(&footer.trigger, cx);
+                footer.toggle(window, cx);
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(empty_window.into(), cx);
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        assert!(visual.debug_bounds("usage-budget-empty").is_some());
+        assert!(visual.debug_bounds("usage-budget-bar").is_none());
     }
 }

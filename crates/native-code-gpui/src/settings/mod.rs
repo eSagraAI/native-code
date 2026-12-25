@@ -45,12 +45,14 @@ pub(crate) struct ArchivedSession {
 }
 
 /// What Settings shows about the workspace around it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SettingsContext {
     /// The desktop's shared remote connection and SSH setup service.
     pub remote: Option<std::sync::Arc<native_code_core::remote::Connections>>,
     /// App data folder holding the installed skills library and other data.
     pub data_dir: Option<std::path::PathBuf>,
+    /// The native store shared with the Shell for budgets and pricing edits.
+    pub store: Option<crate::runtime::Database>,
     /// The shared incoming-webhooks service, when the app initialized it.
     pub webhooks: Option<std::sync::Arc<native_code_core::webhooks::WebhookService>>,
     pub monos: Vec<MonoSetting>,
@@ -82,6 +84,11 @@ impl PartialEq for SettingsContext {
             _ => {}
         }
         match (&self.webhooks, &other.webhooks) {
+            (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
+            (None, Some(_)) | (Some(_), None) => return false,
+            _ => {}
+        }
+        match (&self.store, &other.store) {
             (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
             (None, Some(_)) | (Some(_), None) => return false,
             _ => {}
@@ -169,6 +176,8 @@ pub(crate) enum SettingsEvent {
     /// Webhook definitions, secrets or receiver settings changed: the shell
     /// re-applies the local receiver lifecycle.
     WebhooksChanged,
+    /// A spending budget was created, edited, removed or resumed.
+    BudgetsChanged,
     /// A managed provider CLI finished installing or updating.
     RuntimeInstalled(native_code_core::provider::Kind),
 }
@@ -309,6 +318,7 @@ pub(crate) struct SettingsView {
     mobile: pages::MobileState,
     computer: pages::ComputerState,
     images: pages::ImagesState,
+    pub(super) usage: pages::UsageBudgetState,
     sandbox: pages::SandboxState,
     vault: pages::VaultState,
     pub(super) webhooks: pages::WebhooksState,
@@ -471,6 +481,7 @@ impl SettingsView {
             mobile: pages::MobileState::default(),
             computer: pages::ComputerState::default(),
             images: pages::ImagesState::default(),
+            usage: pages::UsageBudgetState::default(),
             sandbox: pages::SandboxState::default(),
             vault: pages::VaultState::default(),
             webhooks: pages::WebhooksState::default(),
@@ -483,6 +494,7 @@ impl SettingsView {
         this.watch_connections(cx);
         this.watch_computer(cx);
         this.watch_images(cx);
+        this.watch_usage(cx);
         this.watch_sandbox(cx);
         this.watch_vault(cx);
         this.watch_webhooks(cx);
@@ -565,6 +577,7 @@ impl SettingsView {
             self.leave_mobile(cx);
             self.leave_connections(cx);
             self.leave_images(cx);
+            self.leave_usage(cx);
             self.leave_sandbox(cx);
             self.leave_vault(cx);
             self.leave_webhooks(cx);
@@ -575,6 +588,7 @@ impl SettingsView {
             self.watch_connections(cx);
             self.watch_computer(cx);
             self.watch_images(cx);
+            self.watch_usage(cx);
             self.watch_sandbox(cx);
             self.watch_vault(cx);
             self.watch_webhooks(cx);

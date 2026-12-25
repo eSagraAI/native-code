@@ -9,6 +9,7 @@ pub(crate) enum Section {
     General,
     Connections,
     Appearance,
+    Usage,
     Keybindings,
     Vault,
     Chat,
@@ -34,6 +35,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::General,
             Section::Connections,
             Section::Appearance,
+            Section::Usage,
             Section::Keybindings,
             Section::Vault,
         ],
@@ -65,10 +67,11 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 19] = [
+    pub(crate) const ALL: [Section; 20] = [
         Section::General,
         Section::Connections,
         Section::Appearance,
+        Section::Usage,
         Section::Keybindings,
         Section::Vault,
         Section::Chat,
@@ -91,6 +94,7 @@ impl Section {
             Section::General => "general",
             Section::Connections => "connections",
             Section::Appearance => "appearance",
+            Section::Usage => "usage",
             Section::Keybindings => "keybindings",
             Section::Vault => "vault",
             Section::Chat => "chat",
@@ -114,6 +118,7 @@ impl Section {
             Section::General => "General",
             Section::Connections => "Connections",
             Section::Appearance => "Appearance",
+            Section::Usage => "Usage",
             Section::Keybindings => "Keybindings",
             Section::Vault => "Vault",
             Section::Chat => "Chat",
@@ -137,6 +142,7 @@ impl Section {
             Section::General => "App, workspace and updates.",
             Section::Connections => "Remote machines and phones.",
             Section::Appearance => "Theme, tint, layout and backgrounds.",
+            Section::Usage => "Spending budgets, warnings and automatic pause.",
             Section::Keybindings => "Shortcuts for every action.",
             Section::Vault => "Secrets ready at startup, encrypted with Windows DPAPI.",
             Section::Chat => "Transcript, composer, editor and review.",
@@ -161,6 +167,9 @@ impl Section {
             Section::Connections => "ssh remote host machine server environment always on",
             Section::Appearance => {
                 "theme dark light color accent glass blur zoom scale wallpaper rail sidebar"
+            }
+            Section::Usage => {
+                "usage budget budgets spending spend cost costs usd limit cap threshold warning alert pause paused resume monthly weekly daily bot global"
             }
             Section::Keybindings => "shortcut hotkey keyboard binding",
             Section::Vault => {
@@ -208,6 +217,7 @@ impl Section {
             Section::General => "sliders",
             Section::Connections => "internet",
             Section::Appearance => "palette",
+            Section::Usage => "chart-square",
             Section::Keybindings => "keyboard",
             Section::Vault => "square-lock",
             Section::Chat => "message-square",
@@ -230,6 +240,12 @@ impl Section {
 
 /// SETTINGS_INDEX: (id, section, label, keywords).
 pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
+    (
+        "usage-budgets",
+        Section::Usage,
+        "Spending budgets",
+        "budget budgets spending limit cap usd warning pause resume monthly weekly daily global bot",
+    ),
     (
         "remote-machines",
         Section::Connections,

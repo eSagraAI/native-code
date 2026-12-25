@@ -865,6 +865,36 @@
   usada no tiene precio conocido (nunca coste cero inventado). Se puede
   sobrescribir con JSON validado en el ajuste `usage-pricing`
   (`Store::save_usage_pricing_override`).
+- **Presupuestos de gasto (`crates/native-code-core/src/usage_ledger/budget.rs`,
+  `store/usage_budget.rs`, `crates/native-code-gpui/src/{budget_ui,shell/budgets,monos/budgets,settings/pages/usage}.rs`):**
+  el ajuste nativo `usage-budgets` (JSON versionado `version: 1`) guarda un
+  `BudgetRule` global opcional y overrides por `botId` (`period` diario/semanal
+  con lunes como inicio/mensual en hora local, `amountUsd` positivo y
+  `warningPercent` 1–100, 80 por defecto) más marcadores por ámbito
+  (`warnedPeriod`, `pausedPeriod`, `resumedPeriod`) indexados por
+  `periodo:fechaInicio`. El gasto se agrega desde `usage_ledger` con SQL:
+  global sobre todas las filas con `has_token_data=1` y por Bot por `agent_id`
+  (columna añadida con `ALTER TABLE` idempotente; las filas anteriores sin id
+  se casan por el nombre `agent`). Los turnos sin métricas quedan fuera y los
+  modelos/categorías sin precio se exponen en `unpricedTurns` sin inventar
+  coste cero. `Store::evaluate_usage_budgets` emite como máximo un aviso de
+  umbral y un aviso de pausa por periodo; `usage_budget_block` es la puerta de
+  envío (`Budget exceeded: …`) y `resume_usage_budget` permite el resto del
+  periodo actual; editar o quitar un tope limpia el `resumedPeriod`. La puerta
+  se aplica en el chat (`conversation.rs`), dock/móvil, webhooks, delegaciones y
+  salas de Bots, acciones de app/CLI de Operator y Bots (`sessions.start`,
+  `sessions.send`, `monos.send`, `bots.send`), y en el planificador de hábitos,
+  heartbeats y `launch_automation`. El Shell evalúa los presupuestos cada 30 s
+  y al guardar Settings → Usage, actualiza la caché de Bots y muestra un toast
+  discreto con «Open Usage»; el popover/dashboard de uso y el perfil del Bot
+  pintan barra, restante y banner con la misma lógica (`budget_ui.rs`). La
+  sección Settings → Usage edita topes globales y por Bot, con estados vacíos y
+  controles accesibles. Operator dispone de `budgets.list` (solo lectura) y
+  `budgets.set` (crear/editar/eliminar/reanudar). Límites: el ledger no captura
+  turnos remotos ni trabajos internos; un turno ya iniciado termina aunque el
+  tope se alcance a mitad; renombrar un Bot conserva la atribución de filas
+  nuevas por `agent_id`, pero las filas antiguas sin id solo se casan por su
+  nombre actual.
 - **Popover y dashboard (`crates/native-code-gpui/src/usage_footer.rs`,
   `usage_dashboard.rs`):** el chip muestra porcentaje restante y cuenta atrás
   humanizada; el popover tiene cabecera con proveedor, refrescar y botón de

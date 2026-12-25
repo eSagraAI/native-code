@@ -16,8 +16,10 @@ mod monos;
 mod providers;
 mod sandbox;
 mod skills;
+mod usage;
 pub(crate) use mcp::McpState;
 pub(super) use skills::SkillsLibraryState;
+pub(crate) use usage::UsageBudgetState;
 mod vault;
 mod webhooks;
 mod worktrees;
@@ -49,6 +51,7 @@ impl SettingsView {
                 page
             }
             Section::Appearance => self.appearance_page(window, cx),
+            Section::Usage => self.usage_page(cx),
             Section::Keybindings => self.keybindings_page(cx),
             Section::Vault => self.vault_page(window, cx),
             Section::Chat => self.chat_page(cx),

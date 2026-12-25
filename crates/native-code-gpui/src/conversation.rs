@@ -1278,6 +1278,35 @@ impl Conversation {
     }
     /// `invert` sends a mid-turn message the opposite way from the follow-up
     /// preference: queued when it steers, steering when it queues.
+    /// Spending budget gate for this chat: a Bot chat checks global + its own
+    /// override; any other local chat checks the global cap. Remote threads
+    /// are not captured by the local ledger, so they are not budgeted here.
+    fn budget_block_for_send(&self) -> Option<native_code_core::usage_ledger::BudgetBlock> {
+        if self.is_remote() {
+            return None;
+        }
+        let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
+        let store = locked(&self.store).ok()?;
+        match self.settings.mono.as_ref() {
+            Some(context) => store
+                .usage_budget_block(
+                    Some((context.mono.id.as_str(), context.mono.name.as_str())),
+                    now,
+                )
+                .ok()
+                .flatten(),
+            None => store.usage_budget_block(None, now).ok().flatten(),
+        }
+    }
+    fn reject_budget(
+        &mut self,
+        block: native_code_core::usage_ledger::BudgetBlock,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = block.message.clone();
+        cx.emit(BudgetBlocked(block.message));
+        cx.notify();
+    }
     fn send_follow_up(&mut self, invert: bool, cx: &mut Context<Self>) {
         if self.is_remote() && self.remote_send_guard(cx) {
             return;
@@ -1294,6 +1323,10 @@ impl Conversation {
         }
         if self.settings.mono.is_some() {
             if self.attaching || self.input.read(cx).is_composing() {
+                return;
+            }
+            if let Some(block) = self.budget_block_for_send() {
+                self.reject_budget(block, cx);
                 return;
             }
             let text = self
@@ -1335,6 +1368,10 @@ impl Conversation {
             return;
         }
         if self.input.read(cx).is_composing() {
+            return;
+        }
+        if let Some(block) = self.budget_block_for_send() {
+            self.reject_budget(block, cx);
             return;
         }
         let raw = self
@@ -1950,6 +1987,9 @@ impl Conversation {
     }
 }
 
+/// A send was rejected because a spending budget is paused/exhausted.
+pub(crate) struct BudgetBlocked(pub String);
+impl EventEmitter<BudgetBlocked> for Conversation {}
 impl EventEmitter<SessionChanged> for Conversation {}
 impl EventEmitter<ChooseFolder> for Conversation {}
 impl EventEmitter<OpenSessionChanges> for Conversation {}

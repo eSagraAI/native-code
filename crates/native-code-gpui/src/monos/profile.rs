@@ -152,6 +152,7 @@ impl Monos {
             .unwrap_or_else(|| Anchor::Slot(self.settings_anchor.clone()));
         self.profile_restore = window.focused(cx);
         self.profile = Some((id.into(), editor, vec![changed]));
+        self.refresh_budgets(cx);
         window.focus(&focus, cx);
         cx.notify();
     }
@@ -769,6 +770,8 @@ impl Monos {
             .flex_col()
             .gap(px(14.))
             .child(header)
+            .child(divider())
+            .child(self.profile_budget(mono, cx))
             .child(divider())
             .child(self.profile_chats(mono, cx))
             .child(divider())
