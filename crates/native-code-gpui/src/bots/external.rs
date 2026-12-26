@@ -325,9 +325,102 @@ impl Bots {
                         return;
                     }
                 };
-                self.enqueue_from(&id, body, Vec::new(), false, true, cx);
+                let mode = match input.get("mode") {
+                    None | Some(Value::Null) => native_code_core::delivery::SendMode::Queue,
+                    Some(_) => match native_code_core::delivery::mode_from_input(&input) {
+                        Ok(mode) => mode,
+                        Err(error) => {
+                            self.finish_call(call, Err(error), cx);
+                            return;
+                        }
+                    },
+                };
+                let target_thread = match input
+                    .get("botThread")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|thread| !thread.is_empty())
+                {
+                    Some(requested) => match bot.find_thread(requested) {
+                        Ok(found) if found.archived => {
+                            self.finish_call(
+                                call,
+                                Err(format!(
+                                    "That thread of {} is archived; choose another one",
+                                    bot.label()
+                                )),
+                                cx,
+                            );
+                            return;
+                        }
+                        Ok(found) => found.id.clone(),
+                        Err(error) => {
+                            self.finish_call(call, Err(error), cx);
+                            return;
+                        }
+                    },
+                    None => MAIN_THREAD.to_owned(),
+                };
+                let message_id = format!(
+                    "external-{}",
+                    &files::content_hash(&format!(
+                        "external-bot-send:{}:{}:{}",
+                        id, target_thread, call.request_id
+                    ))[..32]
+                );
+                if let Some(existing) = self
+                    .roster
+                    .get(&id)
+                    .and_then(|record| record.outbox.iter().find(|m| m.id == message_id))
+                {
+                    self.finish_call(
+                        call,
+                        Ok(json!({
+                            "id": id,
+                            "queued": existing.delivery == native_code_core::delivery::DeliveryStatus::Queued,
+                            "status": existing.delivery.id(),
+                            "mode": existing.mode.id(),
+                            "botThread": existing.thread_id(),
+                            "messageId": existing.id,
+                            "duplicate": true,
+                        })),
+                        cx,
+                    );
+                    return;
+                }
+                let message = Message {
+                    id: message_id.clone(),
+                    text: body,
+                    sent_at: Some(native_code_core::time::now_ms()),
+                    internal: false,
+                    unattended: true,
+                    error: None,
+                    attachments: Vec::new(),
+                    delegation: None,
+                    room: None,
+                    thread: stored_thread(&target_thread),
+                    mode,
+                    delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                };
+                let key = chat_key(&id, &target_thread);
+                let (planned, steer_unavailable) = self.enqueue_message(&key, message, cx);
                 self.ensure_chat(&id, cx);
-                self.finish_call(call, Ok(json!({"id": id, "queued": true})), cx);
+                self.finish_call(
+                    call,
+                    Ok(json!({
+                        "id": id,
+                        "queued": planned == native_code_core::delivery::DeliveryStatus::Queued,
+                        "steered": planned == native_code_core::delivery::DeliveryStatus::Steered,
+                        "delivered": planned == native_code_core::delivery::DeliveryStatus::Delivered,
+                        "status": planned.id(),
+                        "mode": mode.id(),
+                        "botThread": target_thread,
+                        "messageId": message_id,
+                        "steerUnavailable": steer_unavailable,
+                        "duplicate": false,
+                    })),
+                    cx,
+                );
                 return;
             }
             "bots.chat" => {

@@ -49,6 +49,8 @@ fn bot_messages_steer_the_ready_provider_once_and_keep_their_send_time(cx: &mut 
                 delegation: None,
                 room: None,
                 thread: None,
+                mode: native_code_core::delivery::SendMode::Steer,
+                delivery: native_code_core::delivery::DeliveryStatus::Queued,
             };
             assert!(
                 !view.bot_dispatch(&message, cx),
@@ -89,6 +91,90 @@ fn bot_messages_steer_the_ready_provider_once_and_keep_their_send_time(cx: &mut 
                 vec![(second.id, "Could not steer".into())]
             );
             assert!(view.bot_ui.sending.is_none());
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn bot_queue_mode_and_non_steerable_harness_keep_messages_queued_visible(cx: &mut TestAppContext) {
+    use native_code_core::bot::Message;
+    use native_code_core::delivery::{DeliveryStatus, SendMode};
+    let window = conversation(cx);
+    let (send, receive) = std::sync::mpsc::channel();
+    window
+        .update(cx, |view, _, cx| {
+            view.configure_bot(
+                native_code_core::bot::Bot::default(),
+                "/tmp".into(),
+                Default::default(),
+                cx,
+            );
+            view.summary.provider = "codex".into();
+            view.busy = true;
+            view.follow_ups.ready = true;
+            view.controls = Some(send);
+            let base = Message {
+                id: "queue".into(),
+                text: "queue this".into(),
+                sent_at: Some(1),
+                internal: false,
+                unattended: false,
+                error: None,
+                attachments: Vec::new(),
+                delegation: None,
+                room: None,
+                thread: None,
+                mode: SendMode::Queue,
+                delivery: DeliveryStatus::Queued,
+            };
+            assert!(
+                !view.bot_dispatch(&base, cx),
+                "queue mode never steers a live turn"
+            );
+            assert_eq!(view.bot_delivery_plan(&base, cx).0, DeliveryStatus::Queued);
+            let steer = Message {
+                id: "steer".into(),
+                mode: SendMode::Steer,
+                text: "steer now".into(),
+                ..base.clone()
+            };
+            let (steered, reason) = view.bot_delivery_plan(&steer, cx);
+            assert_eq!(steered, DeliveryStatus::Steered);
+            assert!(reason.is_none());
+            assert!(view.bot_dispatch(&steer, cx));
+            let control = receive.try_recv().expect("ready provider accepts steer");
+            match control.decision {
+                Decision::Steer(message) => {
+                    assert_eq!(message.id, "steer");
+                    assert_eq!(message.text, "steer now");
+                }
+                _ => panic!("expected a steer decision"),
+            }
+            view.bot_ui.sending = None;
+            view.summary.provider = "fixture".into();
+            let (status, reason) = view.bot_delivery_plan(&steer, cx);
+            assert_eq!(status, DeliveryStatus::Queued);
+            assert!(
+                reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("cannot steer")),
+                "callers see why steering degraded to a queue: {reason:?}"
+            );
+            let unsupported = Message {
+                id: "unsupported".into(),
+                ..steer
+            };
+            assert!(
+                !view.bot_dispatch(&unsupported, cx),
+                "an unsupported harness queues instead of failing"
+            );
+            assert!(receive.try_recv().is_err());
+            assert!(Conversation::bot_internal_queue_visible(&Message {
+                id: "delegation".into(),
+                internal: true,
+                delegation: Some(Default::default()),
+                ..base
+            }));
         })
         .unwrap();
 }
@@ -491,6 +577,8 @@ fn bot_turns_keep_their_own_images_and_leave_composer_attachments_alone(cx: &mut
                 delegation: None,
                 room: None,
                 thread: None,
+                mode: native_code_core::delivery::SendMode::Steer,
+                delivery: native_code_core::delivery::DeliveryStatus::Queued,
             };
             assert!(
                 view.bot_dispatch(&message, cx),

@@ -23,7 +23,7 @@ models.list {}
 sessions.list {project?}
 sessions.read {sessionId,project?,before?,limit?,maxChars?,charOffset?}
 sessions.start {prompt,project?,harness?,model?,modelSettings?,effort?,runtimeMode?,title?,draft?,reveal?,workspaceMode?,worktreeBase?,worktreeCwd?,placement?,besideSessionId?,notifyOnComplete?}
-sessions.send {sessionId,prompt,project?,notifyOnComplete?}
+sessions.send {sessionId,prompt,project?,notifyOnComplete?,mode?:auto|steer|queue}
 sessions.draft {sessionId,prompt,project?}
 sessions.stop / sessions.archive / sessions.delete {sessionId,project?}
 sessions.notes.list {sessionId,project?}; sessions.notes.add {sessionId,text,project?}; sessions.notes.update {sessionId,id,text,project?}; sessions.notes.delete {sessionId,id,project?}
@@ -54,7 +54,7 @@ bots.update {id,name?,role?,mascot?,color?,projects?,proactivity?,notesPerTurn?,
 bots.categories.list {}
 bots.categories.create {name}; bots.categories.rename {id|name, newName}; bots.categories.delete {id|name}; bots.categories.reorder {order:[id|name,...]}
 bots.archive {id}; bots.restore {id}
-bots.send {id|name, text, threadId?, botThread?}   (send a message to another Bot as a visible delegation; botThread picks its conversation thread by id or title, threadId continues a delegation chain)
+bots.send {id|name, text, threadId?, botThread?, mode?:auto|steer|queue}   (send a message to another Bot as a visible delegation; botThread picks its conversation thread by id or title, threadId continues a delegation chain; default mode queue)
 bots.threads.list {id?, includeArchived?}; bots.threads.create {id?, title?, folder?}
 bots.threads.rename {id?, thread, title}; bots.threads.archive {id?, thread, archived?}; bots.threads.move {id?, thread, folder|null}
 bots.threads.folders.list {id?}; bots.threads.folders.create {id?, name, global?}; bots.threads.folders.rename {id?, folder, newName}; bots.threads.folders.delete {id?, folder}
@@ -69,6 +69,7 @@ mcp.list {}; mcp.add {name, server, enabled?}; mcp.update {name, server, enabled
 bots.list/read include pinned and category/categoryId. pinned is true/false; category is a category id or name, or null to move a Bot to Uncategorized. bots.categories.list returns ordered categories with their Bot counts; deleting a category never deletes Bots (they become uncategorized). bots.groups.* manage Bot rooms: shared conversations with up to 8 non-archived Bots and the user. botIds are Bot IDs; leadBotId may be an id, name or @handle among members (null clears it). instructions are shared by every member and injected as context into each room turn. A room message without @mentions goes to the room leader; @Name or @slug addresses the mentioned members.
 Ordinary Operator sessions are visible in project history. Bot launches follow its Show started sessions preference. reveal defaults to false and controls navigation, not history visibility. placement right/down explicitly opens a split beside besideSessionId (or the caller).
 sessions.start workspaceMode is current or worktree; continue an existing session with sessions.send instead of starting duplicates.
+sessions.send and bots.send accept mode auto|steer|queue. auto/steer inject into the active turn when the harness and conversation allow it; otherwise the message is durably queued (never failed or duplicated) and the result carries status queued|steered|delivered, messageId, duplicate and an optional steerUnavailable reason. Retrying with the same requestId/messageId never queues twice; failed attempts stay visible and retryable. bots.send queues by default; mode steer/auto joins the same active delegation thread or room turn when allowed.
 cards.list returns the Bot's saved chat cards newest first; cards.dismiss retires a stale choice or suggestion from the chat.
 chat.note posts a short progress note (up to 200 characters) under the running turn; the answer carries posted:false with a reason when proactivity is off, the turn reached its limit (notesPerTurn, 1-5), quiet hours cover an unprompted turn or the run is scheduled. proactivity is off|milestones|narrated (default milestones); quietHours is null or {from:"HH:MM",to:"HH:MM"} in local time.
 diary.add records a short dated continuity note (secrets redacted); diary.read returns recent entries and the latest travel in the Bot's context.

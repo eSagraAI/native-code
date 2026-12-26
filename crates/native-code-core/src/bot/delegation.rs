@@ -100,6 +100,16 @@ pub struct Delegation {
     /// the main one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_thread: Option<String>,
+    /// How the original message was requested to enter the recipient.
+    #[serde(default)]
+    pub mode: crate::delivery::SendMode,
+    /// Delivery state of the current leg (queued/steered/delivered/failed).
+    #[serde(default)]
+    pub delivery: crate::delivery::DeliveryStatus,
+    /// Request id that created this leg, so retries are idempotent even when
+    /// continuing a delegation chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 impl Delegation {
@@ -196,6 +206,23 @@ mod tests {
         assert!(DelegationStatus::parse("working").unwrap() == DelegationStatus::Working);
         let legacy: Delegation = serde_json::from_str(r#"{"threadId":"old"}"#).unwrap();
         assert_eq!(legacy.status, DelegationStatus::Sent);
+        assert_eq!(legacy.mode, crate::delivery::SendMode::Queue);
+        assert_eq!(legacy.delivery, crate::delivery::DeliveryStatus::Queued);
+        assert!(legacy.request_id.is_none());
+        let modern = Delegation {
+            mode: crate::delivery::SendMode::Steer,
+            delivery: crate::delivery::DeliveryStatus::Steered,
+            request_id: Some("req-1".into()),
+            ..record.clone()
+        };
+        let encoded = serde_json::to_value(&modern).unwrap();
+        assert_eq!(encoded["mode"], "steer");
+        assert_eq!(encoded["delivery"], "steered");
+        assert_eq!(encoded["requestId"], "req-1");
+        assert_eq!(
+            serde_json::from_value::<Delegation>(encoded).unwrap(),
+            modern
+        );
         let note = MessageDelegation {
             thread_id: "t".into(),
             from: record.to.clone(),

@@ -291,6 +291,8 @@ fn a_message_from_another_app_does_not_join_the_users_turn(cx: &mut TestAppConte
             delegation: None,
             room: None,
             thread: None,
+            mode: native_code_core::delivery::SendMode::Queue,
+            delivery: native_code_core::delivery::DeliveryStatus::Queued,
         };
         assert!(!view.bot_dispatch(&message, cx));
         assert!(!view.settings.unattended);

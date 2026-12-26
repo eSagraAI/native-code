@@ -246,15 +246,19 @@ Salidas compactas en JSON (contenido `text`). Los errores llegan como
 | `threads_list` | `{project?, includeArchived?}` | Lista hilos. Excluye los chats de Bot (se leen con `bots_chat`) y los archivados salvo `includeArchived`. Cada hilo trae `busy`, `hasDraft`, `archived`, `hidden` y `bot` (dueño). |
 | `threads_read` | `{sessionId, before?, limit?, maxChars?, charOffset?}` | Transcript en exchanges de prosa con estado. Pagina con `nextBefore`→`before` y `nextCharOffset`→`charOffset`. |
 | `threads_create` | `{project, prompt, title?, harness?, model?, modelSettings?, effort?, runtimeMode?, workspaceMode?, worktreeBase?, worktreeCwd?, draft?, notifyOnComplete?, requestId?}` | Crea un hilo en un directorio de proyecto existente. `workspaceMode` es `current` o `worktree`. `draft:true` guarda el prompt como borrador sin enviar. `notifyOnComplete:true` emite una `notifications/message` cuando settle el primer turno. |
-| `threads_send` | `{sessionId, prompt, requestId?}` | Envía un mensaje de usuario. Falla si el hilo está ocupado o tiene borrador sin enviar. |
+| `threads_send` | `{sessionId, prompt, mode?, requestId?}` | Envía un mensaje al hilo. `mode` (`auto` por defecto, `steer`, `queue`): con el turno activo y un harness que admita steering lo inyecta; si no, lo encola en la cola durable (nunca falla por busy ni lo duplica). Devuelve `status` (`queued`/`steered`/`delivered`), `messageId`, `duplicate` y `steerUnavailable?`. Un borrador sin enviar se conserva y sigue rechazando el envío. |
 | `threads_stop` | `{sessionId, requestId?}` | Detiene el turno en curso. |
 | `threads_archive` | `{sessionId, requestId?}` | Archiva (detiene el turno antes). |
 | `threads_delete` | `{sessionId, requestId?}` | Borra el hilo y sus datos. Irreversible. |
 | `thread_notes_list` | `{sessionId}` | Lista las notas cortas fijadas del hilo (`sessions.notes.list`): decisiones/hechos por sesión, independientes de la memoria del Bot. |
 | `thread_notes_add` | `{sessionId, text, requestId?}` | Añade una nota al hilo (`sessions.notes.add`): 1–500 caracteres, dedupe normalizado, máximo 50 notas; secretos redactados y tags de contexto neutralizados. |
 
-Los chats de los Bots **no** son hilos: las tools de hilos los rechazan con un
-error que apunta a las tools `bots_*`.
+ Los chats de los Bots **no** son hilos: las tools de hilos los rechazan con un
+ error que apunta a las tools `bots_*`. `threads_send` y `bots_send` comparten
+ la semántica de entrega de [`BOTS.md`](BOTS.md#steering-cola-y-entrega-entre-bots-e-hilos):
+ `queued` espera turno, `steered` se une al turno activo, `delivered` queda
+ aceptado en el transcript y `failed` conserva el error para reintentar; el
+ mismo `requestId` con el mismo input reproduce el resultado sin duplicar.
 
 ### Bots
 
@@ -265,7 +269,7 @@ error que apunta a las tools `bots_*`.
 | `bots_create` | `{name?, mascot?, color?, projects?, heartbeatMinutes?, maxActiveSessions?, showStartedSessionsInSidebar?, useSidebarFolders?, subsessions?, requestId?}` | Crea un Bot. `projects` solo admite proyectos conocidos; omitido hereda todos. `heartbeatMinutes` 0 (off) o 5–1440; `maxActiveSessions` 1–20. El id deriva del `requestId`: reintentar no duplica. |
 | `bots_update` | `{id, …mismos campos…, requestId?}` | Actualiza solo los campos dados. |
 | `bots_archive` / `bots_restore` | `{id, requestId?}` | Archiva (detiene turnos, heartbeats y sub-agentes; conserva archivos, memoria e historial) o restaura. |
-| `bots_send` | `{id, text, requestId?}` | Envía un mensaje de usuario al chat del Bot; la respuesta llega asíncrona. |
+| `bots_send` | `{id, text, botThread?, mode?, requestId?}` | Envía un mensaje de usuario al chat o hilo indicado del Bot; la respuesta llega asíncrona. `mode` es `queue` por defecto (`steer`/`auto` solo intenta unirse a un turno del mismo hilo cuando está permitido y nunca presta permisos de usuario a envíos `unattended`); devuelve `status`, `messageId`, `botThread` y `duplicate`. |
 | `bots_chat` | `{id, before?, limit?, maxChars?, charOffset?}` | Lee la conversación del Bot, paginada como `threads_read`. |
 | `bots_cards_list` | `{id, limit?}` | Tarjetas guardadas del chat del Bot, más nuevas primero. |
 | `bots_cards_dismiss` | `{id, cardId, requestId?}` | Retira una tarjeta obsoleta sin borrar historial. |

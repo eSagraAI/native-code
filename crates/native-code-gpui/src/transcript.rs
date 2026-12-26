@@ -95,6 +95,21 @@ pub(crate) struct PendingMessage {
     pub error: Option<String>,
     pub sent_at: Option<u64>,
     pub attachments: Vec<std::path::PathBuf>,
+    pub mode: native_code_core::delivery::SendMode,
+    pub delivery: native_code_core::delivery::DeliveryStatus,
+}
+impl Default for PendingMessage {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            text: SharedString::default(),
+            error: None,
+            sent_at: None,
+            attachments: Vec::new(),
+            mode: native_code_core::delivery::SendMode::Queue,
+            delivery: native_code_core::delivery::DeliveryStatus::Queued,
+        }
+    }
 }
 struct TakenMessage {
     text: SharedString,
@@ -2502,10 +2517,10 @@ impl TranscriptView {
             .is_some_and(|next| !dates::opens_stretch(next.sent_at, message.sent_at));
         let thinking = ix + 1 == self.pending.len()
             && !self.bot_pending_joins_live_turn()
-            && self
-                .pending
-                .first()
-                .is_some_and(|message| message.error.is_none());
+            && self.pending.first().is_some_and(|message| {
+                message.error.is_none()
+                    && message.delivery != native_code_core::delivery::DeliveryStatus::Delivered
+            });
         let (mut opacity, mut rise) = (1., 0.);
         if let Some(born) = self.pending_entrances.get(&message.id)
             && !cx.reduce_motion()
@@ -2587,7 +2602,57 @@ impl TranscriptView {
                                     .when(!message.text.is_empty(), |d| d.mb_2())
                                     .child(body)
                             }))
-                            .when(!message.text.is_empty(), |d| d.child(message.text.clone())),
+                            .when(!message.text.is_empty(), |d| {
+                                let status = (message.error.is_none()
+                                    && message.delivery
+                                        != native_code_core::delivery::DeliveryStatus::Delivered)
+                                    .then(|| {
+                                        use native_code_core::delivery::{
+                                            DeliveryStatus, SendMode,
+                                        };
+                                        let (glyph, label) =
+                                            if message.delivery == DeliveryStatus::Steered {
+                                                ("queue-steer", "Steered")
+                                            } else if matches!(
+                                                message.mode,
+                                                SendMode::Auto | SendMode::Steer
+                                            ) {
+                                                ("queue-steer", "Steer queued")
+                                            } else {
+                                                ("queue-list", "Queued")
+                                            };
+                                        (glyph, label)
+                                    });
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(message.text.clone())
+                                        .when_some(status, |bubble, (glyph, label)| {
+                                            bubble.child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "bot-pending-status-{}",
+                                                        message.id
+                                                    )))
+                                                    .debug_selector(|| "bot-pending-status".into())
+                                                    .flex()
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap(px(4.))
+                                                    .text_size(px(10.5))
+                                                    .line_height(px(14.))
+                                                    .text_color(content(0.5))
+                                                    .child(
+                                                        icon(glyph, 11.).text_color(content(0.5)),
+                                                    )
+                                                    .child(label),
+                                            )
+                                        }),
+                                )
+                            }),
                     )
                     .when_some(message.error.clone(), |d, error| {
                         d.child(
@@ -8305,6 +8370,8 @@ mod scroll_tests {
                     error: None,
                     sent_at: None,
                     attachments: Vec::new(),
+                    mode: native_code_core::delivery::SendMode::Queue,
+                    delivery: native_code_core::delivery::DeliveryStatus::Queued,
                 }],
                 cx,
             );
@@ -8413,6 +8480,8 @@ mod scroll_tests {
                     error: None,
                     sent_at: None,
                     attachments: Vec::new(),
+                    mode: native_code_core::delivery::SendMode::Queue,
+                    delivery: native_code_core::delivery::DeliveryStatus::Queued,
                 }],
                 cx,
             );

@@ -1120,6 +1120,8 @@ fn failed_completion_focus_scrolls_after_moving_between_windows(cx: &mut TestApp
                         delegation: None,
                         room: None,
                         thread: None,
+                        mode: native_code_core::delivery::SendMode::Queue,
+                        delivery: native_code_core::delivery::DeliveryStatus::Queued,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1599,6 +1601,8 @@ fn internal_completion_queue_stays_hidden_until_delivery_fails(cx: &mut TestAppC
                     delegation: None,
                     room: None,
                     thread: None,
+                    mode: native_code_core::delivery::SendMode::Queue,
+                    delivery: native_code_core::delivery::DeliveryStatus::Queued,
                 });
                 // Keep the notification queued without starting a provider.
                 m.configure_chat(&s.id, cx);
@@ -1647,6 +1651,8 @@ fn long_completion_error_keeps_composer_in_view(cx: &mut TestAppContext) {
                     delegation: None,
                     room: None,
                     thread: None,
+                    mode: native_code_core::delivery::SendMode::Queue,
+                    delivery: native_code_core::delivery::DeliveryStatus::Queued,
                 });
                 m.configure_chat(&s.id, cx);
             });
@@ -1685,6 +1691,8 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
                         delegation: None,
                         room: None,
                         thread: None,
+                        mode: native_code_core::delivery::SendMode::Queue,
+                        delivery: native_code_core::delivery::DeliveryStatus::Queued,
                     });
                 }
                 m.configure_chat(&s.id, cx);
@@ -1757,6 +1765,8 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             delegation: None,
             room: None,
             thread: None,
+            mode: native_code_core::delivery::SendMode::Queue,
+            delivery: native_code_core::delivery::DeliveryStatus::Queued,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -1892,6 +1902,8 @@ fn failed_completion_keyboard_recovery_reveals_controls(cx: &mut TestAppContext)
             delegation: None,
             room: None,
             thread: None,
+            mode: native_code_core::delivery::SendMode::Queue,
+            delivery: native_code_core::delivery::DeliveryStatus::Queued,
         });
         m.configure_chat(&s.id, cx);
     });
@@ -2006,6 +2018,8 @@ fn queued_messages_are_saved_before_dispatch_and_do_not_run_while_blocked(cx: &m
                 delegation: None,
                 room: None,
                 thread: None,
+                mode: native_code_core::delivery::SendMode::Queue,
+                delivery: native_code_core::delivery::DeliveryStatus::Queued,
             });
             m.save(cx);
             m.configure_chat(&s.id, cx);
@@ -5564,7 +5578,8 @@ fn bots_send_delegations_with_visible_attribution_cards_and_idempotence(cx: &mut
     assert_eq!(sent["id"], correo);
     assert_eq!(sent["name"], "Correo");
     assert_eq!(sent["hop"], 1);
-    assert_eq!(sent["status"], "sent");
+    assert_eq!(sent["status"], "queued");
+    assert_eq!(sent["delegationStatus"], "sent");
     // Retrying the same request replays the accepted result without queueing
     // a second message.
     let retry = call(&s, "delegation-send-1", "bots.send", input, cx)
@@ -7065,6 +7080,8 @@ fn room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped(cx: &mu
                 members: vec!["Atlas".into(), "Marea".into()],
             }),
             thread: None,
+            mode: native_code_core::delivery::SendMode::Queue,
+            delivery: native_code_core::delivery::DeliveryStatus::Queued,
         });
         m.persisted_messages.insert(hop_id.clone());
         m.dispatch(&marea, cx);
@@ -7911,6 +7928,310 @@ fn needs_you_lists_a_bots_choices_and_the_picked_reply_reaches_its_chat(cx: &mut
             .any(|row| row.role == "user" && row.text.contains("Ship it"));
         assert!(queued || shown, "the reply reaches the Bot's chat");
     });
+}
+
+#[gpui::test]
+fn delegation_follow_up_steers_same_chain_supersedes_and_retries_without_duplicates(
+    cx: &mut TestAppContext,
+) {
+    use native_code_core::agent::Decision;
+    use native_code_core::bot::delegation::{DelegationSide, DelegationStatus};
+    use native_code_core::delivery::{DeliveryStatus, SendMode};
+    let s = setup(cx);
+    block_bot(&s, &s.id, cx);
+    let correo = create_test_bot(&s, "delegation-steer-create", "Correo", cx);
+    block_bot(&s, &correo, cx);
+    let first = call(
+        &s,
+        "delegation-steer-first",
+        "bots.send",
+        json!({"id": correo, "text": "Draft the release"}),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let thread = first["threadId"].as_str().unwrap().to_owned();
+    assert_eq!(first["status"], "queued");
+
+    // Put the recipient in the middle of answering the first delegation.
+    let (rx, first_message_id) = s.manager.update(cx, |m, cx| {
+        let key = correo.clone();
+        let message = {
+            let outbox = &mut m.roster.get_mut(&correo).unwrap().outbox;
+            let index = outbox
+                .iter()
+                .position(|message| {
+                    message
+                        .delegation
+                        .as_ref()
+                        .is_some_and(|delegation| delegation.thread_id == thread)
+                })
+                .expect("the first delegation is queued");
+            outbox.remove(index)
+        };
+        let id = message.id.clone();
+        m.persisted_messages.remove(&id);
+        m.inflight.insert(key.clone(), message);
+        if let Some(bot) = m.roster.get_mut(&correo) {
+            for record in &mut bot.delegations {
+                if record.thread_id == thread && record.side == DelegationSide::Incoming {
+                    record.status = DelegationStatus::Working;
+                    record.delivery = DeliveryStatus::Delivered;
+                    record.started_at = Some(1);
+                }
+            }
+        }
+        let chat = m.chats[&key].clone();
+        let rx = chat.update(cx, |view, cx| view.bot_test_steerable_turn("codex", cx));
+        (rx, id)
+    });
+
+    let steer_input = json!({
+        "id": correo,
+        "text": "Actually target v0.8.2",
+        "threadId": thread,
+        "mode": "steer",
+    });
+    let steered = call(
+        &s,
+        "delegation-steer-followup",
+        "bots.send",
+        steer_input.clone(),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(steered["status"], "steered");
+    assert_eq!(steered["steered"], true);
+    assert_eq!(steered["queued"], false);
+    assert_eq!(steered["mode"], "steer");
+    assert_eq!(steered["hop"], 2);
+    let control = rx
+        .try_recv()
+        .expect("the follow-up steered the active turn");
+    let Decision::Steer(message) = control.decision else {
+        panic!("expected steer decision");
+    };
+    assert_eq!(message.text, "Actually target v0.8.2");
+
+    let target = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(&correo).unwrap().clone());
+    let incoming: Vec<_> = target
+        .delegations
+        .iter()
+        .filter(|record| record.thread_id == thread && record.side == DelegationSide::Incoming)
+        .collect();
+    assert_eq!(incoming.len(), 2);
+    let old = incoming.iter().find(|record| record.hop == 1).unwrap();
+    assert_eq!(old.message_id, first_message_id);
+    assert_eq!(old.status, DelegationStatus::Failed);
+    assert!(old.error.as_deref().unwrap().contains("Superseded"));
+    let new = incoming.iter().find(|record| record.hop == 2).unwrap();
+    assert_eq!(new.status, DelegationStatus::Working);
+    assert_eq!(new.delivery, DeliveryStatus::Steered);
+    assert_eq!(new.mode, SendMode::Steer);
+    let leader = s
+        .manager
+        .read_with(cx, |m, _| m.roster.get(&s.id).unwrap().clone());
+    assert!(leader.delegations.iter().any(|record| {
+        record.thread_id == thread
+            && record.hop == 1
+            && record.side == DelegationSide::Outgoing
+            && record.status == DelegationStatus::Failed
+    }));
+    assert!(leader.delegations.iter().any(|record| {
+        record.thread_id == thread
+            && record.hop == 2
+            && record.side == DelegationSide::Outgoing
+            && record.delivery == DeliveryStatus::Steered
+    }));
+
+    // Replaying the exact request (even without the app receipt cache) must
+    // neither queue nor steer a second time.
+    let retry = s.manager.update(cx, |m, cx| {
+        m.send_delegation(&s.id, "main", &steer_input, "delegation-steer-followup", cx)
+    });
+    assert_eq!(retry.unwrap()["duplicate"], true);
+    assert!(rx.try_recv().is_err());
+    let outbox_messages: Vec<Message> = s.manager.read_with(cx, |m, _| {
+        m.roster
+            .get(&correo)
+            .unwrap()
+            .outbox
+            .iter()
+            .filter(|message| message.delegation.is_some())
+            .cloned()
+            .collect()
+    });
+    assert_eq!(outbox_messages.len(), 1);
+    assert_eq!(outbox_messages[0].delivery, DeliveryStatus::Steered);
+
+    // Acknowledge the steer so another follow-up can be attempted, then make
+    // the harness non-steerable: it must degrade to a visible queue, not fail.
+    let new_message_id = new.message_id.clone();
+    let chat = s.manager.read_with(cx, |m, _| m.chats[&correo].clone());
+    chat.update(cx, |view, cx| {
+        view.bot_test_acknowledge_message(&new_message_id, cx)
+    });
+    cx.run_until_parked();
+    chat.update(cx, |view, _| view.bot_test_set_provider("fixture"));
+    let queued = call(
+        &s,
+        "delegation-steer-queued",
+        "bots.send",
+        json!({
+            "id": correo,
+            "text": "One more correction",
+            "threadId": thread,
+            "mode": "steer",
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["steered"], false);
+    assert_eq!(queued["queued"], true);
+    assert!(
+        queued["steerUnavailable"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("cannot steer"))
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[gpui::test]
+fn room_steer_replaces_the_same_room_turn_and_queue_mode_waits(cx: &mut TestAppContext) {
+    use native_code_core::agent::Decision;
+    use native_code_core::bot::room::RoomRequestStatus;
+    use native_code_core::delivery::{DeliveryStatus, SendMode};
+    let s = setup(cx);
+    s.manager.update(cx, |m, cx| {
+        m.roster.get_mut(&s.id).unwrap().name = "Atlas".into();
+        m.configure_chat(&s.id, cx);
+    });
+    let marea = create_test_bot(&s, "room-steer-marea", "Marea", cx);
+    let created = call(
+        &s,
+        "room-steer-create",
+        "bots.groups.create",
+        json!({
+            "name": "Equipo",
+            "botIds": [s.id, marea],
+            "leadBotId": s.id,
+        }),
+        cx,
+    )
+    .try_recv()
+    .unwrap()
+    .unwrap();
+    let room_id = created["id"].as_str().unwrap().to_owned();
+    open_room_for_test(&s, &room_id, cx);
+    block_bot(&s, &s.id, cx);
+    submit_room_text(&s, "Revisa el PR", cx);
+    let (rx, first_message_id) = s.manager.update(cx, |m, cx| {
+        let bot = s.id.clone();
+        let message = {
+            let outbox = &mut m.roster.get_mut(&bot).unwrap().outbox;
+            let index = outbox
+                .iter()
+                .position(|message| {
+                    message
+                        .room
+                        .as_ref()
+                        .is_some_and(|room| room.room_id == room_id)
+                })
+                .expect("the first room message is queued");
+            outbox.remove(index)
+        };
+        let room_message_id = message.room.as_ref().unwrap().message_id.clone();
+        m.persisted_messages.remove(&message.id);
+        m.inflight.insert(bot.clone(), message);
+        if let Some(group) = m.roster.group_mut(&room_id)
+            && let Some(request) = group.request_for_mut(&room_message_id, &bot)
+        {
+            request.status = RoomRequestStatus::Working;
+            request.delivery = DeliveryStatus::Delivered;
+            request.started_at = Some(1);
+        }
+        let chat = m.chats[&bot].clone();
+        let rx = chat.update(cx, |view, cx| view.bot_test_steerable_turn("codex", cx));
+        (rx, room_message_id)
+    });
+
+    // Default room mode is Steer: a second message to the same room joins the
+    // live room turn and supersedes the previous request for that Bot.
+    submit_room_text(&s, "Resume el PR", cx);
+    let control = rx
+        .try_recv()
+        .expect("room message steered the live room turn");
+    let Decision::Steer(message) = control.decision else {
+        panic!("expected steer decision");
+    };
+    assert_eq!(message.text, "Resume el PR");
+    let group = s
+        .manager
+        .read_with(cx, |m, _| m.roster.group(&room_id).unwrap().clone());
+    let old = group
+        .requests
+        .iter()
+        .find(|request| request.message_id == first_message_id)
+        .unwrap();
+    assert_eq!(old.status, RoomRequestStatus::Stopped);
+    assert!(old.error.as_deref().unwrap().contains("Superseded"));
+    let current = group.requests.last().unwrap();
+    assert_eq!(current.bot_id, s.id);
+    assert_eq!(current.status, RoomRequestStatus::Working);
+    assert_eq!(current.delivery, DeliveryStatus::Steered);
+    assert_eq!(current.mode, SendMode::Steer);
+    let cards = room_cards(&s, &room_id, cx);
+    let current_card = cards
+        .iter()
+        .find(|card| card["messageId"] == current.message_id.as_str())
+        .expect("the steered room card exists");
+    assert_eq!(current_card["status"], "working");
+    assert_eq!(current_card["delivery"], "steered");
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(
+        visual.debug_bounds("room-delivery-mode").is_some(),
+        "the room composer exposes the Steer/Queue affordance while a member is busy"
+    );
+    let selector: &'static str = Box::leak(
+        format!(
+            "room-card-status-{}-steered",
+            current_card["id"].as_str().unwrap()
+        )
+        .into_boxed_str(),
+    );
+    assert!(
+        visual.debug_bounds(selector).is_some(),
+        "the room card chip reflects the Steer state"
+    );
+
+    // Switching the affordance to Queue makes the next room message wait in
+    // FIFO order without steering.
+    s.manager.update(cx, |m, _| m.room_steer = false);
+    submit_room_text(&s, "Espera al siguiente turno", cx);
+    assert!(rx.try_recv().is_err(), "queue mode never steered");
+    let group = s
+        .manager
+        .read_with(cx, |m, _| m.roster.group(&room_id).unwrap().clone());
+    let queued = group.requests.last().unwrap();
+    assert_eq!(queued.status, RoomRequestStatus::Queued);
+    assert_eq!(queued.delivery, DeliveryStatus::Queued);
+    assert_eq!(queued.mode, SendMode::Queue);
+    let outbox = room_outbox(&s, &s.id, cx);
+    assert!(outbox.iter().any(|message| {
+        message.text == "Espera al siguiente turno"
+            && message.mode == SendMode::Queue
+            && message.delivery == DeliveryStatus::Queued
+    }));
 }
 
 #[gpui::test]

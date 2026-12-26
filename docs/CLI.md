@@ -26,7 +26,9 @@ datos.
 native-code run <prompt> [--project PATH] [--harness ID] [--model NAME]
     [--effort LEVEL] [--title TEXT] [--workspace current|worktree] [--draft]
     [--wait] [--timeout SECONDS] [--json] [--grant PATH]
-native-code run <prompt> --bot <id|name> [--wait] [--timeout SECONDS]
+native-code run <prompt> --bot <id|name> [--mode auto|steer|queue]
+    [--wait] [--timeout SECONDS] [--json] [--grant PATH]
+native-code send <session> <prompt> [--mode auto|steer|queue]
     [--json] [--grant PATH]
 native-code wait <session> [--timeout SECONDS] [--json] [--grant PATH]
 native-code status [--project PATH] [--all] [--json] [--grant PATH]
@@ -60,8 +62,11 @@ de datos de desarrollo y el de la app instalada.
   `--draft` guarda el prompt sin enviar y no puede combinarse con `--wait`.
 - Con `--bot <id|name>`: resuelve el Bot por id o por nombre (sin distinguir
   mayúsculas; un nombre ambiguo exige el id) y envía el prompt con
-  `bots.send`. No admite `--project`, `--harness`, `--model`, `--effort`,
-  `--title`, `--workspace` ni `--draft`.
+  `bots.send`. `--mode` (`auto`/`steer`/`queue`, por defecto `queue`) se
+  reenvía en el campo `mode` y la salida incluye `status`, `mode`,
+  `messageId` y `steerUnavailable?`. No admite `--project`, `--harness`,
+  `--model`, `--effort`, `--title`, `--workspace` ni `--draft`. Sin `--bot`,
+  `--mode` no aplica (usa `native-code send`).
 - `--wait`: espera a que el turno termine. En hilos usa `events.wait` (más
   comprobación de estado con `sessions.read`) hasta ver `busy: false` y la
   respuesta del asistente; en Bots consulta `bots.chat` hasta ver un turno
@@ -69,6 +74,23 @@ de datos de desarrollo y el de la app instalada.
   `reply` (texto del último mensaje del asistente).
 - `--timeout SECONDS`: presupuesto de espera (por defecto **600**; `0` sin
   límite; admite decimales). Al agotarse sale con **3**.
+
+### `send`
+
+Envía un mensaje a un hilo existente con `sessions.send` sin crear otro:
+
+```bash
+native-code send 12 "Cambia el enfoque a los tests" --mode steer --json
+```
+
+`<session>` acepta id numérico o UUID guardado. `--mode` (`auto` por defecto,
+`steer`, `queue`) aplica la misma semántica que `threads_send` y
+`sessions.send`: si el hilo está ocupado y el harness admite steering, el
+mensaje se inyecta en el turno activo; si no, se encola de forma durable y
+visible (nunca falla por busy ni se duplica). La salida JSON incluye `status`
+(`queued`/`steered`/`delivered`), `mode`, `messageId`, `duplicate`, `steered`,
+`queued`, `delivered` y `steerUnavailable?`. Los chats de Bot se rechazan: para
+ellos usa `native-code run <prompt> --bot <id|name> [--mode …]`.
 
 ### `wait`
 
@@ -161,6 +183,10 @@ Ejemplos:
 ```
 
 ```json
+{"ok":true,"kind":"thread","sessionId":12,"submitted":true,"status":"steered","mode":"steer","messageId":"app-send-…","duplicate":false,"steered":true,"queued":false,"delivered":false,"steerUnavailable":null}
+```
+
+```json
 {"ok":true,"sessionId":9,"title":"Work","busy":false,"settled":true}
 ```
 
@@ -194,9 +220,12 @@ Ejemplos:
 - Las acciones `automations.read` / `automations.run` entran por la misma
   validación estricta de campos (`external_bridge::validate`), la misma sesión
   externa 0 y el mismo libro de recibos idempotentes por `requestId`.
-- El servidor MCP (`native-code mcp serve`) conserva sus tools sin cambios; los
-  comandos CLI añaden acciones internas al mismo dispatch, sin alterar el
-  protocolo ni la lista de tools MCP.
+- `native-code send` usa `sessions.send` con `mode`; `run --bot` lo usa en
+  `bots.send`. Los envíos externos a Bots siguen siendo `unattended` y nunca
+  se inyectan en un turno del usuario.
+- El servidor MCP (`native-code mcp serve`) conserva sus tools y añade `mode` a
+  `threads_send` y `botThread`/`mode` a `bots_send`; los comandos CLI añaden
+  acciones internas al mismo dispatch sin alterar el protocolo.
 
 ## Pruebas
 

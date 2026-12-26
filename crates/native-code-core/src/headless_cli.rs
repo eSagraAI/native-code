@@ -31,7 +31,8 @@ Native Code headless CLI (drives the running app through its grant file)
 Usage:
   native-code run <prompt> [--project PATH] [--harness ID] [--model NAME] [--effort LEVEL]
       [--title TEXT] [--workspace current|worktree] [--draft] [--wait] [--timeout SECONDS] [--json] [--grant PATH]
-  native-code run <prompt> --bot <id|name> [--wait] [--timeout SECONDS] [--json] [--grant PATH]
+  native-code run <prompt> --bot <id|name> [--mode auto|steer|queue] [--wait] [--timeout SECONDS] [--json] [--grant PATH]
+  native-code send <session> <prompt> [--mode auto|steer|queue] [--json] [--grant PATH]
   native-code wait <session> [--timeout SECONDS] [--json] [--grant PATH]
   native-code status [--project PATH] [--all] [--json] [--grant PATH]
   native-code stop <session> [--json] [--grant PATH]
@@ -98,6 +99,7 @@ impl Access for ClientAccess {
 pub struct RunOptions {
     pub prompt: String,
     pub bot: Option<String>,
+    pub mode: Option<String>,
     pub project: Option<String>,
     pub harness: Option<String>,
     pub model: Option<String>,
@@ -107,6 +109,15 @@ pub struct RunOptions {
     pub draft: bool,
     pub wait: bool,
     pub timeout: Option<Duration>,
+    pub json: bool,
+    pub grant: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SendOptions {
+    pub session: String,
+    pub prompt: String,
+    pub mode: Option<String>,
     pub json: bool,
     pub grant: Option<PathBuf>,
 }
@@ -189,6 +200,7 @@ pub struct InboxOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Run(RunOptions),
+    Send(SendOptions),
     Wait(WaitOptions),
     Status(StatusOptions),
     Stop(StopOptions),
@@ -203,6 +215,7 @@ impl Command {
     fn json(&self) -> bool {
         match self {
             Self::Run(options) => options.json,
+            Self::Send(options) => options.json,
             Self::Wait(options) => options.json,
             Self::Status(options) => options.json,
             Self::Stop(options) => options.json,
@@ -217,6 +230,7 @@ impl Command {
     fn grant(&self) -> Option<&Path> {
         match self {
             Self::Run(options) => options.grant.as_deref(),
+            Self::Send(options) => options.grant.as_deref(),
             Self::Wait(options) => options.grant.as_deref(),
             Self::Status(options) => options.grant.as_deref(),
             Self::Stop(options) => options.grant.as_deref(),
@@ -331,10 +345,31 @@ impl Positionals {
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| usage(format!("{what} is required")))
     }
+    fn pair(self, first: &str, second: &str) -> Result<(String, String), Failure> {
+        if self.items.len() != 2 {
+            return Err(usage(format!("{first} and {second} are required")));
+        }
+        let mut items = self.items;
+        let second_value = items.pop().unwrap_or_default();
+        let first_value = items.pop().unwrap_or_default();
+        if first_value.trim().is_empty() || second_value.trim().is_empty() {
+            return Err(usage(format!("{first} and {second} cannot be empty")));
+        }
+        Ok((first_value, second_value))
+    }
+}
+
+fn parse_mode_flag(value: String) -> Result<String, Failure> {
+    if matches!(value.as_str(), "auto" | "steer" | "queue") {
+        Ok(value)
+    } else {
+        Err(usage("--mode must be auto, steer or queue"))
+    }
 }
 
 fn parse_run(args: &[String]) -> Result<Command, Failure> {
     let mut bot = None;
+    let mut mode = None;
     let mut project = None;
     let mut harness = None;
     let mut model = None;
@@ -367,6 +402,9 @@ fn parse_run(args: &[String]) -> Result<Command, Failure> {
             match flag.as_str() {
                 "--help" => return Ok(Command::Help(HELP.to_owned())),
                 "--bot" => bot = Some(flag_value(&flag, inline, &mut iter)?),
+                "--mode" => {
+                    mode = Some(parse_mode_flag(flag_value(&flag, inline, &mut iter)?)?);
+                }
                 "--project" => project = Some(flag_value(&flag, inline, &mut iter)?),
                 "--harness" => harness = Some(flag_value(&flag, inline, &mut iter)?),
                 "--model" => model = Some(flag_value(&flag, inline, &mut iter)?),
@@ -407,6 +445,7 @@ fn parse_run(args: &[String]) -> Result<Command, Failure> {
     Ok(Command::Run(RunOptions {
         prompt,
         bot,
+        mode,
         project,
         harness,
         model,
@@ -416,6 +455,56 @@ fn parse_run(args: &[String]) -> Result<Command, Failure> {
         draft,
         wait,
         timeout,
+        json,
+        grant,
+    }))
+}
+
+fn parse_send(args: &[String]) -> Result<Command, Failure> {
+    let mut mode = None;
+    let mut json = false;
+    let mut grant = None;
+    let mut positionals = Positionals::default();
+    let mut end_options = false;
+    let mut iter = args.iter();
+    while let Some(raw) = iter.next() {
+        let raw = raw.as_str();
+        if end_options {
+            positionals.items.push(raw.to_owned());
+            continue;
+        }
+        if raw == "--" {
+            end_options = true;
+            continue;
+        }
+        if raw == "-h" {
+            return Ok(Command::Help(HELP.to_owned()));
+        }
+        if raw.starts_with("--") {
+            let (flag, inline) = split_long(raw);
+            match flag.as_str() {
+                "--help" => return Ok(Command::Help(HELP.to_owned())),
+                "--mode" => {
+                    mode = Some(parse_mode_flag(flag_value(&flag, inline, &mut iter)?)?);
+                }
+                "--json" => {
+                    no_value(&flag, inline)?;
+                    json = true;
+                }
+                "--grant" => grant = Some(PathBuf::from(flag_value(&flag, inline, &mut iter)?)),
+                _ => return Err(usage(format!("Unknown option: {flag}"))),
+            }
+        } else if raw.starts_with('-') && raw.len() > 1 {
+            return Err(usage(format!("Unknown option: {raw}")));
+        } else {
+            positionals.items.push(raw.to_owned());
+        }
+    }
+    let (session, prompt) = positionals.pair("send session", "send prompt")?;
+    Ok(Command::Send(SendOptions {
+        session,
+        prompt,
+        mode,
         json,
         grant,
     }))
@@ -702,6 +791,7 @@ fn parse_automations(args: &[String]) -> Result<Command, Failure> {
 pub fn parse_command(command: &str, args: &[String]) -> Result<Command, Failure> {
     match command {
         "run" => parse_run(args),
+        "send" => parse_send(args),
         "wait" => parse_wait(args),
         "status" => parse_status(args),
         "stop" => parse_stop(args),
@@ -1145,7 +1235,43 @@ fn execute_run(
         }
         return run_bot(options, access, timing);
     }
+    if options.mode.is_some() {
+        return Err(usage(
+            "--mode is only valid with --bot; use `native-code send` for an existing thread",
+        ));
+    }
     run_thread(options, access, timing)
+}
+
+fn execute_send(options: &SendOptions, access: &dyn Access) -> Result<(Value, String), Failure> {
+    let mut input = json!({
+        "sessionId": session_value(&options.session),
+        "prompt": options.prompt,
+    });
+    if let Some(mode) = &options.mode {
+        input["mode"] = json!(mode);
+    }
+    let sent = call(access, "sessions.send", input)?;
+    let status = sent["status"].as_str().unwrap_or("queued");
+    let value = json!({
+        "ok": true,
+        "kind": "thread",
+        "sessionId": sent.get("sessionId").cloned().unwrap_or_else(|| session_value(&options.session)),
+        "submitted": sent["submitted"].as_bool().unwrap_or(true),
+        "status": status,
+        "mode": sent.get("mode").cloned().unwrap_or(Value::Null),
+        "messageId": sent.get("messageId").cloned().unwrap_or(Value::Null),
+        "duplicate": sent["duplicate"].as_bool().unwrap_or(false),
+        "steered": sent["steered"].as_bool().unwrap_or(status == "steered"),
+        "queued": sent["queued"].as_bool().unwrap_or(status == "queued"),
+        "delivered": sent["delivered"].as_bool().unwrap_or(status == "delivered"),
+        "steerUnavailable": sent.get("steerUnavailable").cloned().unwrap_or(Value::Null),
+    });
+    let text = format!(
+        "Sent message to session {} ({status}).",
+        id_label(&value["sessionId"])
+    );
+    Ok((value, text))
 }
 
 fn run_thread(
@@ -1287,11 +1413,11 @@ fn run_bot(
         Err(error) if error.contains("no conversation yet") => None,
         Err(error) => return Err(classify_call_error(error)),
     };
-    let sent = call(
-        access,
-        "bots.send",
-        json!({"id": bot_id, "text": options.prompt}),
-    )?;
+    let mut input = json!({"id": bot_id, "text": options.prompt});
+    if let Some(mode) = &options.mode {
+        input["mode"] = json!(mode);
+    }
+    let sent = call(access, "bots.send", input)?;
     let mut result = json!({
         "ok": true,
         "kind": "bot",
@@ -1299,6 +1425,10 @@ fn run_bot(
         "name": name,
         "sessionId": bot["sessionId"].clone(),
         "queued": sent["queued"].as_bool().unwrap_or(true),
+        "status": sent.get("status").cloned().unwrap_or_else(|| json!("queued")),
+        "mode": sent.get("mode").cloned().unwrap_or(Value::Null),
+        "messageId": sent.get("messageId").cloned().unwrap_or(Value::Null),
+        "steerUnavailable": sent.get("steerUnavailable").cloned().unwrap_or(Value::Null),
         "waited": false,
         "completed": false,
         "reply": Value::Null,
@@ -1856,6 +1986,7 @@ fn execute_command(
 ) -> Result<(Value, String), Failure> {
     match command {
         Command::Run(options) => execute_run(options, access, timing),
+        Command::Send(options) => execute_send(options, access),
         Command::Wait(options) => execute_wait(options, access),
         Command::Status(options) => execute_status(options, access),
         Command::Stop(options) => execute_stop(options, access),
@@ -2471,6 +2602,86 @@ mod tests {
         assert_eq!(runner.code, EXIT_USAGE);
         assert!(runner.stderr.contains("--bot"));
         assert!(empty.calls().is_empty());
+    }
+
+    #[test]
+    fn send_and_bot_run_forward_delivery_mode_and_report_status() {
+        let mock = MockAccess::sequence(vec![Ok(json!({
+            "sessionId": 9,
+            "submitted": true,
+            "status": "steered",
+            "mode": "steer",
+            "messageId": "msg-9",
+            "steered": true,
+            "queued": false,
+            "delivered": false,
+        }))]);
+        let runner = run_mock(
+            mock.clone(),
+            "send",
+            &["9", "Change course", "--mode", "steer", "--json"],
+        );
+        assert_eq!(runner.code, EXIT_OK, "{}", runner.stdout + &runner.stderr);
+        let value = parse_json(&runner.stdout);
+        assert_eq!(value["status"], "steered");
+        assert_eq!(value["steered"], true);
+        assert_eq!(value["sessionId"], 9);
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "sessions.send");
+        assert_eq!(
+            calls[0].1,
+            json!({"sessionId": 9, "prompt": "Change course", "mode": "steer"})
+        );
+
+        let bad = MockAccess::handler(|_, _| Err("unexpected bridge call".into()));
+        let runner = run_mock(bad, "send", &["9", "Hi", "--mode", "later"]);
+        assert_eq!(runner.code, EXIT_USAGE);
+        assert!(runner
+            .stderr
+            .contains("--mode must be auto, steer or queue"));
+
+        let bot_mock = MockAccess::sequence(vec![
+            Ok(json!({
+                "count": 1,
+                "bots": [{
+                    "id": "bot-1",
+                    "name": "Helper",
+                    "sessionId": 10,
+                    "busy": false,
+                    "archived": false,
+                    "heartbeatMinutes": 0,
+                    "launches": 0,
+                    "projects": ["/repo"],
+                }],
+            })),
+            Ok(json!({
+                "sessionId": 10,
+                "busy": false,
+                "turns": [],
+            })),
+            Ok(json!({
+                "id": "bot-1",
+                "queued": true,
+                "status": "queued",
+                "mode": "queue",
+                "messageId": "bot-msg",
+                "steerUnavailable": "This harness cannot steer an active turn; queued for the next turn.",
+            })),
+        ]);
+        let runner = run_mock(
+            bot_mock.clone(),
+            "run",
+            &["Hello", "--bot", "Helper", "--mode", "queue", "--json"],
+        );
+        assert_eq!(runner.code, EXIT_OK, "{}", runner.stdout + &runner.stderr);
+        let value = parse_json(&runner.stdout);
+        assert_eq!(value["status"], "queued");
+        assert_eq!(value["mode"], "queue");
+        assert_eq!(
+            bot_mock.calls()[2].1,
+            json!({"id": "bot-1", "text": "Hello", "mode": "queue"})
+        );
     }
 
     #[test]

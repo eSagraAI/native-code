@@ -29,6 +29,7 @@ pub(super) struct ChatState {
 pub(crate) struct Submitted {
     pub text: String,
     pub attachments: Vec<PathBuf>,
+    pub mode: native_code_core::delivery::SendMode,
 }
 pub(crate) struct QueueChanged {
     pub id: String,
@@ -123,6 +124,32 @@ impl Conversation {
     #[cfg(test)]
     pub(crate) fn bot_set_stopping(&mut self, stopping: bool) {
         self.stopping = stopping;
+    }
+    /// Test hook: put the chat in a live, steerable turn with a real control
+    /// channel and return its receiver so tests observe the steer decision.
+    #[cfg(test)]
+    pub(crate) fn bot_test_steerable_turn(
+        &mut self,
+        provider: &str,
+        cx: &mut Context<Self>,
+    ) -> std::sync::mpsc::Receiver<Control> {
+        self.summary.provider = provider.into();
+        self.busy = true;
+        self.follow_ups.ready = true;
+        self.settings.usage_limit = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.controls = Some(tx);
+        cx.notify();
+        rx
+    }
+    #[cfg(test)]
+    pub(crate) fn bot_test_set_provider(&mut self, provider: &str) {
+        self.summary.provider = provider.into();
+    }
+    #[cfg(test)]
+    pub(crate) fn bot_test_acknowledge_message(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.bot_message_delivered(id.to_owned(), cx);
+        cx.emit(SessionChanged);
     }
     #[cfg(test)]
     pub(crate) fn bot_set_status(&mut self, status: &str) {
@@ -227,15 +254,91 @@ impl Conversation {
                 error: m.error.clone(),
                 sent_at: m.sent_at,
                 attachments: m.attachments.iter().map(PathBuf::from).collect(),
+                mode: m.mode,
+                delivery: m.delivery,
             })
             .collect();
         self.transcript
             .update(cx, |t, cx| t.set_pending(pending, cx));
     }
+    /// What dispatch will do with `message` if nothing changes before the
+    /// durable outbox write completes, plus why steering is unavailable when
+    /// the caller asked for it and the message must queue.
+    pub(crate) fn bot_delivery_plan(
+        &self,
+        message: &Message,
+        cx: &gpui::App,
+    ) -> (native_code_core::delivery::DeliveryStatus, Option<String>) {
+        use native_code_core::delivery::DeliveryStatus;
+        if self.bot_ui.delivered.contains(&message.id) {
+            return (DeliveryStatus::Delivered, None);
+        }
+        if !self.busy {
+            return if self.bot_can_start() {
+                (DeliveryStatus::Delivered, None)
+            } else {
+                (DeliveryStatus::Queued, None)
+            };
+        }
+        if !message.mode.may_steer() {
+            return (DeliveryStatus::Queued, None);
+        }
+        if self.bot_can_steer(message, cx) {
+            return (DeliveryStatus::Steered, None);
+        }
+        let reason = if message.unattended && !self.settings.unattended {
+            "This turn belongs to the user; queued for the next turn."
+        } else if !native_code_core::engines::can_steer_harness(&self.summary.provider) {
+            "This harness cannot steer an active turn; queued for the next turn."
+        } else if self.stopping {
+            "The active turn is stopping; queued for the next turn."
+        } else if self.settings.usage_limit.is_some() {
+            "The Bot is waiting on its usage limit; queued."
+        } else if self
+            .questions
+            .iter()
+            .any(|(card, _)| card.read(cx).blocks_steering())
+        {
+            "A question is waiting for your answer; queued for the next turn."
+        } else if self.bot_ui.sending.is_some() {
+            "Another message is being handed over; steering next."
+        } else if !self.follow_ups.ready || self.controls.is_none() {
+            "The active turn is not ready for steering yet; it will steer when ready, or queue for the next turn."
+        } else {
+            "Queued for the next turn."
+        };
+        (DeliveryStatus::Queued, Some(reason.into()))
+    }
+    pub(crate) fn bot_can_steer(&self, message: &Message, cx: &gpui::App) -> bool {
+        self.busy
+            && message.mode.may_steer()
+            && message.delivery != native_code_core::delivery::DeliveryStatus::Steered
+            && !(message.unattended && !self.settings.unattended)
+            && self.bot_ui.sending.is_none()
+            && self.follow_ups.ready
+            && self.controls.is_some()
+            && !self.stopping
+            && self.settings.usage_limit.is_none()
+            && !self.account_switching
+            && native_code_core::engines::can_steer_harness(&self.summary.provider)
+            && !self
+                .questions
+                .iter()
+                .any(|(card, _)| card.read(cx).blocks_steering())
+    }
+    fn bot_can_start(&self) -> bool {
+        !self.busy
+            && !self.stopping
+            && self.loaded
+            && self.history_ready()
+            && self.settings.usage_limit.is_none()
+            && !self.account_switching
+    }
     pub(crate) fn bot_dispatch(&mut self, message: &Message, cx: &mut Context<Self>) -> bool {
-        if self.bot_ui.delivered.contains(&message.id) || (self.busy && message.internal)
+        if self.bot_ui.delivered.contains(&message.id)
             // Steering it into a turn the user started would lend it their limits.
             || (self.busy && message.unattended && !self.settings.unattended)
+            || (self.busy && !message.mode.may_steer())
         {
             return false;
         }
@@ -261,13 +364,8 @@ impl Conversation {
             return false;
         }
         if self.busy {
-            if self.bot_ui.sending.is_some()
-                || !self.follow_ups.ready
-                || !native_code_core::engines::can_steer_harness(&self.summary.provider)
-                || self
-                    .questions
-                    .iter()
-                    .any(|(card, _)| card.read(cx).blocks_steering())
+            if message.delivery == native_code_core::delivery::DeliveryStatus::Steered
+                || !self.bot_can_steer(message, cx)
             {
                 return false;
             }
@@ -753,12 +851,29 @@ impl Conversation {
         cx.notify();
         Ok(())
     }
+    pub(crate) fn bot_internal_queue_visible(message: &Message) -> bool {
+        message.internal
+            && (message.error.is_some()
+                || message.delegation.is_some()
+                || message.room.is_some()
+                || message.delivery == native_code_core::delivery::DeliveryStatus::Steered)
+    }
+    fn bot_internal_queue_state(&self, message: &Message) -> String {
+        use native_code_core::delivery::DeliveryStatus;
+        match message.delivery {
+            DeliveryStatus::Steered => "Steered into the active turn".into(),
+            DeliveryStatus::Delivered => "Delivered".into(),
+            DeliveryStatus::Failed => "Failed".into(),
+            DeliveryStatus::Queued if message.mode.may_steer() => "Queued · steer requested".into(),
+            DeliveryStatus::Queued => "Queued for the next turn".into(),
+        }
+    }
     pub(super) fn render_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let failed_ids: Vec<_> = self
+        let queue_ids: Vec<_> = self
             .bot_ui
             .pending
             .iter()
-            .filter(|m| m.internal && m.error.is_some())
+            .filter(|m| Self::bot_internal_queue_visible(m))
             .map(|m| m.id.clone())
             .collect();
         let list_focus = self
@@ -766,7 +881,7 @@ impl Conversation {
             .queue_list_focus
             .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
-        if self.bot_ui.queue_ids != failed_ids {
+        if self.bot_ui.queue_ids != queue_ids {
             let queue_focused = list_focus.is_focused(window)
                 || self
                     .bot_ui
@@ -774,7 +889,7 @@ impl Conversation {
                     .values()
                     .any(|(handles, _)| handles.iter().any(|handle| handle.is_focused(window)));
             if queue_focused {
-                let focus = if failed_ids.is_empty() {
+                let focus = if queue_ids.is_empty() {
                     self.input.focus_handle(cx)
                 } else {
                     list_focus.clone()
@@ -782,7 +897,7 @@ impl Conversation {
                 window.focus(&focus, cx);
             }
             self.bot_ui.queue_scroll = gpui::ScrollHandle::new();
-            self.bot_ui.queue_ids.clone_from(&failed_ids);
+            self.bot_ui.queue_ids.clone_from(&queue_ids);
         }
         if self.bot_ui.queue_window != Some(window.window_handle()) {
             self.bot_ui.queue_focus.clear();
@@ -790,8 +905,8 @@ impl Conversation {
         }
         self.bot_ui
             .queue_focus
-            .retain(|id, _| failed_ids.contains(id));
-        for id in &failed_ids {
+            .retain(|id, _| queue_ids.contains(id));
+        for id in &queue_ids {
             if !self.bot_ui.queue_focus.contains_key(id) {
                 let handles = [
                     cx.focus_handle().tab_stop(true),
@@ -805,7 +920,7 @@ impl Conversation {
                                 .bot_ui
                                 .pending
                                 .iter()
-                                .filter(|m| m.internal && m.error.is_some())
+                                .filter(|m| Conversation::bot_internal_queue_visible(m))
                                 .position(|m| m.id == id)
                             {
                                 this.bot_ui.queue_scroll.scroll_to_top_of_item(index);
@@ -941,7 +1056,7 @@ impl Conversation {
                     .pb_1p5()
                     .flex()
                     .flex_col()
-                    .when(!failed_ids.is_empty(), |d| d.child(
+                    .when(!queue_ids.is_empty(), |d| d.child(
                         div()
                             .id("bot-internal-queue-list")
                             .debug_selector(|| "bot-internal-queue-list".into())
@@ -969,7 +1084,7 @@ impl Conversation {
                                 self.bot_ui
                                     .pending
                                     .iter()
-                                    .filter(|m| m.internal && m.error.is_some())
+                                    .filter(|m| Self::bot_internal_queue_visible(m))
                                     .map(|message| {
                                         let retry = message.id.clone();
                                         let remove = retry.clone();
@@ -980,6 +1095,22 @@ impl Conversation {
                                                 message.id
                                             )))
                                             .debug_selector(|| "bot-internal-queue".into())
+                                            .role(Role::Group)
+                                            .aria_label(format!(
+                                                "{}. {}",
+                                                message
+                                                    .delegation
+                                                    .as_ref()
+                                                    .map(|delegation| delegation.label())
+                                                    .or_else(|| message.room.as_ref().map(|room| {
+                                                        format!("Room: {}", room.room_name)
+                                                    }))
+                                                    .unwrap_or_else(|| "Completion update".into()),
+                                                message
+                                                    .error
+                                                    .clone()
+                                                    .unwrap_or_else(|| self.bot_internal_queue_state(message))
+                                            ))
                                             .mb_1()
                                             .flex()
                                             .justify_end()
@@ -1053,6 +1184,13 @@ impl Conversation {
                                                     })
                                                     .child(
                                                         div()
+                                                            .id(SharedString::from(format!(
+                                                                "bot-internal-queue-status-{}",
+                                                                message.id
+                                                            )))
+                                                            .debug_selector(|| {
+                                                                "bot-internal-queue-status".into()
+                                                            })
                                                             .text_size(px(11.))
                                                             .text_color(content(0.4))
                                                             .child(
@@ -1060,7 +1198,7 @@ impl Conversation {
                                                                     .error
                                                                     .clone()
                                                                     .unwrap_or_else(|| {
-                                                                        "Pending".into()
+                                                                        self.bot_internal_queue_state(message)
                                                                     }),
                                                             ),
                                                     ),
@@ -1068,8 +1206,8 @@ impl Conversation {
                                     }),
                             ),
                     ))
-                    .when(!failed_ids.is_empty(), |d| {
-                        d.child(div().text_size(px(11.)).text_color(content(0.5)).child("Scroll for completion updates"))
+                    .when(!queue_ids.is_empty(), |d| {
+                        d.child(div().text_size(px(11.)).text_color(content(0.5)).child("Scroll for queued updates"))
                     })
                     .children(self.usage_notice(true, cx))
                     .children(self.auth_notice(cx))
@@ -1825,6 +1963,57 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn bot_composer_offers_steer_and_queue_affordances(cx: &mut TestAppContext) {
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/project").unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            cx.set_global(crate::settings::Preferences {
+                follow_up: "steer".into(),
+                ..Default::default()
+            });
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut chat = Conversation::new(summary, store, cx);
+                    chat.loaded = true;
+                    chat
+                })
+            })
+            .unwrap()
+        });
+        window
+            .update(cx, |chat, _, cx| {
+                chat.settings.bot = Some(native_code_core::agent::BotRuntime {
+                    bot: Bot {
+                        name: "Brody".into(),
+                        ..Default::default()
+                    },
+                    root: PathBuf::from("/project"),
+                    executable: PathBuf::from("/bin/codex"),
+                });
+                chat.busy = true;
+                assert_eq!(
+                    chat.follow_up_action(false, cx),
+                    Some(("Steer", "queue-steer"))
+                );
+                assert_eq!(
+                    chat.follow_up_action(true, cx),
+                    Some(("Queue", "queue-list")),
+                    "holding Ctrl/Cmd flips Steer to Queue"
+                );
+                chat.summary.provider = "fixture".into();
+                assert_eq!(
+                    chat.follow_up_action(false, cx),
+                    Some(("Queue", "queue-list")),
+                    "a harness without steering only advertises Queue"
+                );
+            })
+            .unwrap();
     }
 
     #[gpui::test]

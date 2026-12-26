@@ -210,21 +210,31 @@ fn peer_look(value: &Value) -> (String, String, u32) {
     )
 }
 
-fn status_label(status: &str) -> &'static str {
+fn status_label(status: &str, delivery: &str) -> &'static str {
     match status {
+        "working" if delivery == "steered" => "Steered",
         "working" => "Working",
         "replied" => "Replied",
         "failed" => "Failed",
         "stopped" => "Stopped",
+        _ if delivery == "steered" => "Steered",
+        _ if delivery == "failed" => "Failed",
         _ => "Queued",
     }
 }
 
-fn status_chip(status: &str, card_id: &str, reduced: bool) -> AnyElement {
-    let label = status_label(status);
-    let semantic = crate::status::State::from_status_slug(status);
+fn status_chip(status: &str, delivery: &str, card_id: &str, reduced: bool) -> AnyElement {
+    let label = status_label(status, delivery);
+    let display = if status == "working" && delivery == "steered" {
+        "steered"
+    } else if status == "queued" && delivery == "failed" {
+        "failed"
+    } else {
+        status
+    };
+    let semantic = crate::status::State::from_status_slug(display);
     let wrapper = card_id.to_owned();
-    let slug = status.to_owned();
+    let slug = display.to_owned();
     div()
         .debug_selector(move || format!("room-card-status-{wrapper}-{slug}"))
         .flex_shrink_0()
@@ -566,6 +576,11 @@ impl Bots {
             self.set_room_error(Some(error), cx);
             return;
         }
+        let mode = if self.room_steer {
+            native_code_core::delivery::SendMode::Steer
+        } else {
+            native_code_core::delivery::SendMode::Queue
+        };
         let mut targets = Vec::new();
         for bot_id in &allowed_targets {
             let Some(bot) = self.roster.get(bot_id).cloned() else {
@@ -575,24 +590,6 @@ impl Bots {
                 continue;
             }
             self.ensure_chat(bot_id, cx);
-            let request = RoomRequest {
-                room_id: room_id.clone(),
-                message_id: message_id.clone(),
-                bot_id: bot_id.clone(),
-                from: native_code_core::bot::delegation::DelegationPeer::of(&bot),
-                text: text.clone(),
-                status: RoomRequestStatus::Queued,
-                reply: None,
-                error: None,
-                hop: 1,
-                sent_at: now,
-                started_at: None,
-                replied_at: None,
-            };
-            if let Some(slot) = self.roster.group_mut(&room_id) {
-                slot.requests.push(request);
-                room::trim_group_requests(slot);
-            }
             let outbox_id = format!(
                 "room-{}",
                 &files::content_hash(&format!(
@@ -618,7 +615,30 @@ impl Bots {
                     members: member_names.clone(),
                 }),
                 thread: None,
+                mode,
+                delivery: native_code_core::delivery::DeliveryStatus::Queued,
             };
+            let (planned, _) = self.plan_bot_delivery(bot_id, MAIN_THREAD, &message, cx);
+            let request = RoomRequest {
+                room_id: room_id.clone(),
+                message_id: message_id.clone(),
+                bot_id: bot_id.clone(),
+                from: native_code_core::bot::delegation::DelegationPeer::of(&bot),
+                text: text.clone(),
+                status: RoomRequestStatus::Queued,
+                reply: None,
+                error: None,
+                hop: 1,
+                sent_at: now,
+                started_at: None,
+                replied_at: None,
+                mode,
+                delivery: planned,
+            };
+            if let Some(slot) = self.roster.group_mut(&room_id) {
+                slot.requests.push(request);
+                room::trim_group_requests(slot);
+            }
             if let Some(slot) = self.roster.get_mut(bot_id) {
                 slot.outbox.push(message);
             }
@@ -634,11 +654,12 @@ impl Bots {
         cx.notify();
     }
 
-    /// Marks a room request working as its Bot's turn starts.
+    /// Marks a room request working as its Bot's turn starts or steers.
     pub(super) fn mark_room_dispatched(
         &mut self,
         bot_id: &str,
         message: &Message,
+        delivery: native_code_core::delivery::DeliveryStatus,
         cx: &mut Context<Self>,
     ) {
         let Some(room) = &message.room else {
@@ -655,11 +676,45 @@ impl Bots {
             request.started_at.get_or_insert(now);
             request.error = None;
             request.replied_at = None;
+            request.delivery = delivery;
+            request.mode = message.mode;
             changed = true;
         }
         if changed {
             self.save(cx);
             self.sync_room_cards(&room_id, cx);
+        }
+    }
+    /// A steered room message replaces this Bot's still-working request in the
+    /// same room so only the newest message receives the final reply.
+    pub(super) fn supersede_room(
+        &mut self,
+        bot_id: &str,
+        message: &Message,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(room) = &message.room else {
+            return;
+        };
+        let now = now_ms();
+        let mut changed = false;
+        if let Some(group) = self.roster.group_mut(&room.room_id) {
+            for request in &mut group.requests {
+                if request.bot_id == bot_id
+                    && request.status == RoomRequestStatus::Working
+                    && request.message_id != room.message_id
+                {
+                    request.status = RoomRequestStatus::Stopped;
+                    request.delivery = native_code_core::delivery::DeliveryStatus::Failed;
+                    request.error = Some("Superseded by a newer steered message.".into());
+                    request.replied_at = Some(now);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save(cx);
+            self.sync_room_cards(&room.room_id, cx);
         }
     }
 
@@ -687,6 +742,7 @@ impl Bots {
             && let Some(request) = group.request_for_mut(&message_id, bot_id)
         {
             request.status = RoomRequestStatus::Failed;
+            request.delivery = native_code_core::delivery::DeliveryStatus::Failed;
             request.error = Some(format!(
                 "Room chain limit reached ({} hops)",
                 room::MAX_ROOM_HOPS
@@ -774,6 +830,11 @@ impl Bots {
             && let Some(request) = group.request_for_mut(&message_id, bot_id)
         {
             request.status = status;
+            request.delivery = if status == RoomRequestStatus::Replied {
+                native_code_core::delivery::DeliveryStatus::Delivered
+            } else {
+                native_code_core::delivery::DeliveryStatus::Failed
+            };
             request.reply = reply;
             request.error = error;
             request.replied_at = Some(now);
@@ -835,6 +896,7 @@ impl Bots {
             && let Some(record) = slot.request_for_mut(&request.message_id, bot_id)
         {
             record.status = RoomRequestStatus::Stopped;
+            record.delivery = native_code_core::delivery::DeliveryStatus::Failed;
             record.replied_at = Some(now_ms());
         }
         self.save(cx);
@@ -1612,6 +1674,7 @@ impl Bots {
     ) -> AnyElement {
         let card_id = value["id"].as_str().unwrap_or_default().to_owned();
         let status = value["status"].as_str().unwrap_or("queued").to_owned();
+        let delivery = value["delivery"].as_str().unwrap_or("queued").to_owned();
         let bot_id = value["botId"]
             .as_str()
             .or_else(|| value["from"]["id"].as_str())
@@ -1673,7 +1736,7 @@ impl Bots {
                 .text_size(px(12.))
                 .line_height(px(18.))
                 .text_color(content(0.5))
-                .child("Stopped by the user.")
+                .child(error.unwrap_or_else(|| "Stopped by the user.".into()))
                 .into_any_element()
         } else if status == "working" {
             let status_word = if stopping {
@@ -1760,7 +1823,12 @@ impl Bots {
                                     .text_color(content(0.92))
                                     .child(name.clone()),
                             )
-                            .child(status_chip(&status, &status_selector, cx.reduce_motion()))
+                            .child(status_chip(
+                                &status,
+                                &delivery,
+                                &status_selector,
+                                cx.reduce_motion(),
+                            ))
                             .when(can_stop, |d| {
                                 d.child(
                                     div()
@@ -1945,6 +2013,21 @@ impl Bots {
             .is_focused(window);
         let has_text = !self.room_composer.read(cx).content.trim().is_empty();
         let working = group.requests.iter().any(|request| request.active());
+        let busy_steerable = group.members(&self.roster).into_iter().any(|bot| {
+            self.chats.get(&bot.id).is_some_and(|chat| {
+                let chat = chat.read(cx);
+                chat.busy
+                    && !chat.bot_stopping()
+                    && native_code_core::engines::can_steer_harness(&chat.summary.provider)
+            })
+        });
+        let any_active = working
+            || group.members(&self.roster).into_iter().any(|bot| {
+                self.chats
+                    .get(&bot.id)
+                    .is_some_and(|chat| chat.read(cx).busy)
+            });
+        let steer_mode = self.room_steer && busy_steerable;
         let lead_hint = group
             .lead_bot_id
             .as_deref()
@@ -2024,6 +2107,58 @@ impl Bots {
                                     .pb(px(3.))
                                     .child(self.room_composer.clone()),
                             )
+                            .when(any_active, |d| {
+                                let label = if steer_mode { "Steer" } else { "Queue" };
+                                let glyph = if steer_mode {
+                                    "queue-steer"
+                                } else {
+                                    "queue-list"
+                                };
+                                let mut pill = div()
+                                    .id("room-delivery-mode")
+                                    .debug_selector(|| "room-delivery-mode".into())
+                                    .role(Role::Button)
+                                    .aria_label(if busy_steerable && self.room_steer {
+                                        "Delivery mode: Steer busy members"
+                                    } else if busy_steerable {
+                                        "Delivery mode: Queue for the next turn"
+                                    } else {
+                                        "Delivery mode: Queue for the next turn (steering unavailable)"
+                                    })
+                                    .focusable()
+                                    .tab_stop(true)
+                                    .focus_visible(|s| {
+                                        s.border_2().border_color(content(0.8))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .h(px(28.))
+                                    .mb(px(1.))
+                                    .px(px(9.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(content(0.12))
+                                    .bg(content(0.05))
+                                    .text_size(px(11.))
+                                    .line_height(px(14.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(content(0.78))
+                                    .child(icon(glyph, 13.).text_color(content(0.72)))
+                                    .child(label);
+                                if busy_steerable {
+                                    pill = pill
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.bg(content(0.1)).text_color(content(1.))
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.room_steer = !this.room_steer;
+                                            cx.notify();
+                                        }));
+                                }
+                                d.child(pill)
+                            })
                             .child(
                                 div()
                                     .id("room-send")

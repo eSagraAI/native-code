@@ -635,20 +635,43 @@ impl Shell {
                                     Ok(json!({"sessionId":id,"stopped":true}))
                                 } else {
                                     view.update(cx, |v, cx| v.load(cx));
-                                    if !view.read(cx).ready_for_external(cx)
-                                        || view.read(cx).has_saved_draft()
-                                    {
-                                        Err("Session is busy, loading, or has an unsent draft. Its draft was preserved.".into())
-                                    } else {
-                                        match app::prompt(&input) {
-                                            Err(e) => Err(e),
-                                            Ok(prompt) => {
-                                                view.update(cx, |v, cx| {
-                                                    let mut settings = v.settings.clone();
-                                                    settings.attachments.clear();
-                                                    v.install_transfer(settings, Some(prompt), cx)
-                                                });
-                                                Ok(json!({"sessionId":id,"submitted":true}))
+                                    match app::prompt(&input) {
+                                        Err(e) => Err(e),
+                                        Ok(prompt) => {
+                                            match native_code_core::delivery::mode_from_input(
+                                                &input,
+                                            ) {
+                                                Err(e) => Err(e),
+                                                Ok(mode) => {
+                                                    let message_id = format!(
+                                                        "ext-send-{}",
+                                                        &native_code_core::bot::files::content_hash(
+                                                            &format!(
+                                                                "external-session-send:{}:{}",
+                                                                id, call.request_id
+                                                            )
+                                                        )[..32]
+                                                    );
+                                                    match view.update(cx, |v, cx| {
+                                                        v.deliver_external_message(
+                                                            message_id, prompt, mode, cx,
+                                                        )
+                                                    }) {
+                                                        Ok(outcome) => Ok(json!({
+                                                            "sessionId": id,
+                                                            "submitted": true,
+                                                            "messageId": outcome.message_id,
+                                                            "status": outcome.status.id(),
+                                                            "mode": outcome.mode.id(),
+                                                            "duplicate": outcome.duplicate,
+                                                            "steered": outcome.status == native_code_core::delivery::DeliveryStatus::Steered,
+                                                            "queued": outcome.status == native_code_core::delivery::DeliveryStatus::Queued,
+                                                            "delivered": outcome.status == native_code_core::delivery::DeliveryStatus::Delivered,
+                                                            "steerUnavailable": outcome.steer_unavailable,
+                                                        })),
+                                                        Err(e) => Err(e),
+                                                    }
+                                                }
                                             }
                                         }
                                     }

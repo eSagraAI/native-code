@@ -7,7 +7,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "sessions.list" | "folders.list" | "worktrees.list" => "project",
         "sessions.read" => "sessionId project before limit maxChars charOffset",
         "sessions.start" => "prompt project harness model modelSettings effort runtimeMode title draft reveal workspaceMode worktreeBase worktreeCwd placement besideSessionId notifyOnComplete",
-        "sessions.send" => "sessionId prompt project notifyOnComplete",
+        "sessions.send" => "sessionId prompt project notifyOnComplete mode",
         "sessions.draft" => "sessionId prompt project",
         "sessions.stop" | "sessions.archive" | "sessions.delete" => "sessionId project",
         "sessions.notes.list" => "sessionId project",
@@ -62,7 +62,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.groups.read" | "bots.groups.delete" => "id name",
         "bots.groups.create" => "name mascot color botIds leadBotId instructions",
         "bots.groups.update" => "id name mascot color botIds leadBotId instructions",
-        "bots.send" => "id name text threadId botThread",
+        "bots.send" => "id name text threadId botThread mode",
         "bots.threads.list" => "id includeArchived",
         "bots.threads.create" => "id title folder",
         "bots.threads.rename" => "id thread title",
@@ -545,6 +545,16 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err("threadId must be a non-empty string of at most 128 bytes".into());
         }
+        if input
+            .get("botThread")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.trim().is_empty() || id.len() > 128)
+        {
+            return Err("botThread must be a non-empty string of at most 128 bytes".into());
+        }
+    }
+    if input.get("mode").is_some() && crate::delivery::mode_from_input(input).is_err() {
+        return Err("mode must be auto, steer or queue".into());
     }
     if matches!(
         action,

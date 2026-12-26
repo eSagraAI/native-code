@@ -21,11 +21,39 @@ pub(super) struct QueueEdit {
     _submit: Subscription,
 }
 
+/// Result of sending a message into a conversation through an app/tool API.
+#[derive(Debug)]
+pub(crate) struct ExternalDelivery {
+    pub message_id: String,
+    pub status: native_code_core::delivery::DeliveryStatus,
+    pub mode: native_code_core::delivery::SendMode,
+    pub duplicate: bool,
+    pub steer_unavailable: Option<String>,
+}
+
 impl Conversation {
     pub(super) fn draft_active(&self, cx: &gpui::App) -> bool {
         self.follow_ups.draft_selected
             || native_code_core::composer::consume_command(&self.input.read(cx).content, "draft")
                 .is_some()
+    }
+    fn follow_up_message(
+        &mut self,
+        id: String,
+        text: String,
+        attachments: Vec<std::path::PathBuf>,
+        mode: Option<String>,
+        cx: &gpui::App,
+    ) -> Message {
+        let prepared = self.completion.read(cx).prepare_prompt(&text);
+        Message {
+            prepared_prompt: (prepared != text).then_some(prepared),
+            id,
+            text,
+            attachments,
+            mode,
+            ..Default::default()
+        }
     }
     pub(super) fn message(
         &mut self,
@@ -34,21 +62,172 @@ impl Conversation {
         mode: Option<String>,
         cx: &gpui::App,
     ) -> Message {
-        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let prepared = self.completion.read(cx).prepare_prompt(&text);
-        Message {
-            prepared_prompt: (prepared != text).then_some(prepared),
-            id: format!(
-                "composer-{}-{}-{}",
-                self.summary.id,
-                native_code_core::time::now_ms(),
-                SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            ),
-            text,
-            attachments,
-            mode,
-            ..Default::default()
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = format!(
+            "composer-{}-{}-{}",
+            self.summary.id,
+            native_code_core::time::now_ms(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        self.follow_up_message(id, text, attachments, mode, cx)
+    }
+    /// Whether the composer owns text, attachments or a saved draft that an
+    /// external send must not overwrite.
+    pub(crate) fn has_unsent_draft_input(&self, cx: &gpui::App) -> bool {
+        self.has_saved_draft()
+            || !self.input.read(cx).content.trim().is_empty()
+            || !self.attachments.is_empty()
+            || self.bot_ui.external.is_some()
+    }
+    /// Sends a message from app access, MCP/CLI or a Bot tool into this
+    /// conversation. Busy targets steer when the harness allows it and queue
+    /// otherwise; the message id is the idempotency key.
+    pub(crate) fn deliver_external_message(
+        &mut self,
+        id: String,
+        prompt: String,
+        mode: native_code_core::delivery::SendMode,
+        cx: &mut Context<Self>,
+    ) -> Result<ExternalDelivery, String> {
+        use native_code_core::delivery::DeliveryStatus;
+        if self.has_unsent_draft_input(cx) {
+            return Err("That thread has an unsent draft. Its draft was preserved.".into());
         }
+        if self.editing_last_turn.pending()
+            || self.preparing_worktree
+            || self.attaching
+            || self.account_switching
+        {
+            return Err(
+                "Thread is busy, loading, or has an unsent draft. Its draft was preserved.".into(),
+            );
+        }
+        if !self.history_ready() || !self.loaded {
+            self.load(cx);
+            return Err("Thread is still loading; retry with the same request ID".into());
+        }
+        let delivered = locked(&self.store)
+            .ok()
+            .and_then(|db| {
+                db.setting(&format!("bot-delivered:{}:{}", self.summary.id, id))
+                    .ok()
+                    .flatten()
+            })
+            .is_some();
+        if delivered {
+            return Ok(ExternalDelivery {
+                message_id: id,
+                status: DeliveryStatus::Delivered,
+                mode,
+                duplicate: true,
+                steer_unavailable: None,
+            });
+        }
+        let was_busy = self.busy;
+        let harness_can_steer =
+            native_code_core::engines::can_steer_harness(&self.summary.provider);
+        let can_steer_now = was_busy
+            && self.follow_ups.sending.is_none()
+            && self.follow_ups.ready
+            && self.controls.is_some()
+            && !self.stopping
+            && self.settings.usage_limit.is_none()
+            && harness_can_steer
+            && !self
+                .questions
+                .iter()
+                .any(|(card, _)| card.read(cx).blocks_steering());
+        if let Some(existing) = self
+            .follow_ups
+            .state
+            .messages
+            .iter()
+            .find(|message| message.id == id)
+        {
+            let steered = existing.steer
+                && (can_steer_now || self.follow_ups.sending.as_deref() == Some(id.as_str()));
+            return Ok(ExternalDelivery {
+                message_id: id,
+                status: if steered {
+                    DeliveryStatus::Steered
+                } else {
+                    DeliveryStatus::Queued
+                },
+                mode,
+                duplicate: true,
+                steer_unavailable: None,
+            });
+        }
+        let mut steer_unavailable = None;
+        let mut request_steer = false;
+        if was_busy && mode.may_steer() {
+            if !harness_can_steer {
+                steer_unavailable = Some(
+                    "This harness cannot steer an active turn; queued for the next turn.".into(),
+                );
+            } else if self.stopping {
+                steer_unavailable =
+                    Some("The active turn is stopping; queued for the next turn.".into());
+            } else if self.settings.usage_limit.is_some() {
+                steer_unavailable =
+                    Some("The thread is waiting on its usage limit; queued.".into());
+            } else if self
+                .questions
+                .iter()
+                .any(|(card, _)| card.read(cx).blocks_steering())
+            {
+                steer_unavailable =
+                    Some("A question is waiting for your answer; queued for the next turn.".into());
+            } else if self.follow_ups.sending.is_some() {
+                request_steer = true;
+                steer_unavailable =
+                    Some("Another message is being handed over; steering next.".into());
+            } else {
+                request_steer = true;
+                if !self.follow_ups.ready || self.controls.is_none() {
+                    steer_unavailable = Some(
+                        "The active turn is not ready for steering yet; it will steer when ready, or queue for the next turn."
+                            .into(),
+                    );
+                }
+            }
+        }
+        let was_empty = self.follow_ups.state.messages.is_empty();
+        let mut message = self.follow_up_message(id.clone(), prompt, Vec::new(), None, cx);
+        message.steer = request_steer;
+        self.follow_ups
+            .motion
+            .insert(&message.id, was_empty, !cx.reduce_motion());
+        self.follow_ups.state.messages.push(message);
+        if request_steer && (was_empty || self.follow_ups.requested.is_none()) {
+            self.follow_ups.requested = Some(id.clone());
+        } else if was_empty && self.follow_ups.requested.is_none() {
+            self.follow_ups.requested = Some(id.clone());
+        }
+        let will_start = !was_busy
+            && was_empty
+            && !self.stopping
+            && self.settings.usage_limit.is_none()
+            && !self.account_switching
+            && !self.settings.worktree_removed;
+        self.save_follow_ups(cx);
+        self.pump_follow_ups(cx);
+        let status = if request_steer && can_steer_now {
+            DeliveryStatus::Steered
+        } else if will_start {
+            DeliveryStatus::Delivered
+        } else {
+            DeliveryStatus::Queued
+        };
+        cx.emit(SessionChanged);
+        cx.notify();
+        Ok(ExternalDelivery {
+            message_id: id,
+            status,
+            mode,
+            duplicate: false,
+            steer_unavailable,
+        })
     }
     pub(super) fn save_follow_ups(&mut self, cx: &mut Context<Self>) {
         self.follow_ups.state.revision += 1;
@@ -534,7 +713,20 @@ impl Conversation {
                             .child(queue_button("queue-cancel", "Cancel queued message edit", "close").on_click(cx.listener(|this, _, window, cx| this.finish_queue_edit(false, window, cx))))
                     } else {
                         let (steer, edit, remove) = (id.clone(), id.clone(), id);
-                        row.child(div().flex_1().min_w_0().py_1().child(div().id("queued-message-text").role(Role::Label).aria_label(message.label()).truncate().text_color(content(0.75)).child(message.label())).when_some(message.error.clone(), |d, error| d.child(div().id("queue-error").role(Role::Alert).text_color(gpui::rgb(0xf87171)).child(error))))
+                        let delivery_state = if sending {
+                            if message.steer { "Steering…" } else { "Sending…" }
+                        } else if self.busy && message.error.is_none() {
+                            if message.steer && native_code_core::engines::can_steer_harness(&self.summary.provider) {
+                                "Steer queued"
+                            } else {
+                                "Queued"
+                            }
+                        } else {
+                            ""
+                        };
+                        row.child(div().flex_1().min_w_0().py_1().child(div().id("queued-message-text").role(Role::Label).aria_label(message.label()).truncate().text_color(content(0.75)).child(message.label())).when(!delivery_state.is_empty(), |d| {
+                            d.child(div().id("queued-message-state").debug_selector(|| "queued-message-state".into()).text_size(px(10.5)).line_height(px(14.)).text_color(content(0.45)).child(delivery_state))
+                        }).when_some(message.error.clone(), |d, error| d.child(div().id("queue-error").role(Role::Alert).text_color(gpui::rgb(0xf87171)).child(error))))
                             .when(native_code_core::engines::can_steer_harness(&self.summary.provider), |d| d.child(queue_button("queue-steer", "Steer queued message", "queue-steer").w_auto().px_2().gap(px(6.)).opacity(if sending { 0.4 } else { 1. }).child("Steer").on_click(cx.listener(move |this, _, _, cx| {
                                 if !sending && let Some(message) = this.follow_ups.state.messages.iter_mut().find(|m| m.id == steer) {
                                     if !message.can_steer() && this.busy { return; }
@@ -608,6 +800,94 @@ mod tests {
             })
             .unwrap()
         })
+    }
+
+    #[gpui::test]
+    fn external_send_steers_or_queues_idempotently_and_preserves_drafts(cx: &mut TestAppContext) {
+        use native_code_core::delivery::{DeliveryStatus, SendMode};
+        let window = conversation(cx);
+        let (send, receive) = std::sync::mpsc::channel();
+        window
+            .update(cx, |view, _, cx| {
+                view.summary.provider = "codex".into();
+                view.busy = true;
+                view.controls = Some(send);
+                view.follow_ups.ready = true;
+                let outcome = view
+                    .deliver_external_message(
+                        "ext-1".into(),
+                        "Change direction".into(),
+                        SendMode::Steer,
+                        cx,
+                    )
+                    .unwrap();
+                assert_eq!(outcome.status, DeliveryStatus::Steered);
+                assert!(!outcome.duplicate);
+                assert_eq!(view.follow_ups.state.messages.len(), 1);
+                assert!(view.follow_ups.state.messages[0].steer);
+                let duplicate = view
+                    .deliver_external_message(
+                        "ext-1".into(),
+                        "Change direction".into(),
+                        SendMode::Steer,
+                        cx,
+                    )
+                    .unwrap();
+                assert!(duplicate.duplicate);
+                assert_eq!(view.follow_ups.state.messages.len(), 1);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                let control = receive.try_recv().expect("steer reached the active turn");
+                let Decision::Steer(message) = control.decision else {
+                    panic!("expected steer decision");
+                };
+                assert_eq!(message.id, "ext-1");
+                assert_eq!(message.text, "Change direction");
+                view.summary.provider = "fixture".into();
+                let queued = view
+                    .deliver_external_message(
+                        "ext-2".into(),
+                        "Wait for the next turn".into(),
+                        SendMode::Steer,
+                        cx,
+                    )
+                    .unwrap();
+                assert_eq!(queued.status, DeliveryStatus::Queued);
+                assert!(
+                    queued
+                        .steer_unavailable
+                        .as_deref()
+                        .is_some_and(|reason| reason.contains("cannot steer"))
+                );
+                assert!(!view.follow_ups.state.messages.last().unwrap().steer);
+                view.summary.provider = "codex".into();
+                let explicit_queue = view
+                    .deliver_external_message(
+                        "ext-3".into(),
+                        "Queue explicitly".into(),
+                        SendMode::Queue,
+                        cx,
+                    )
+                    .unwrap();
+                assert_eq!(explicit_queue.status, DeliveryStatus::Queued);
+                assert!(!view.follow_ups.state.messages.last().unwrap().steer);
+                view.input
+                    .update(cx, |input, cx| input.set_text("my draft".into(), cx));
+                let draft = view
+                    .deliver_external_message(
+                        "ext-4".into(),
+                        "Do not overwrite".into(),
+                        SendMode::Queue,
+                        cx,
+                    )
+                    .unwrap_err();
+                assert!(draft.contains("draft"));
+                assert_eq!(view.input.read(cx).content.as_ref(), "my draft");
+            })
+            .unwrap();
     }
 
     #[gpui::test]

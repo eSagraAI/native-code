@@ -421,12 +421,25 @@ impl Default for DelegationMotion {
 pub(crate) const DELEGATION_ENTER_SECS: f32 = 0.32;
 pub(crate) const DELEGATION_STATUS_SECS: f32 = 0.28;
 
-fn delegation_status_label(status: &str) -> &'static str {
+fn delegation_status_label(status: &str, delivery: &str) -> &'static str {
     match status {
+        "working" if delivery == "steered" => "Steered",
         "working" => "Working",
         "replied" => "Replied",
         "failed" => "Failed",
-        _ => "Sent",
+        _ => match delivery {
+            "queued" => "Queued",
+            "steered" => "Steered",
+            "delivered" => "Delivered",
+            "failed" => "Failed",
+            _ => "Sent",
+        },
+    }
+}
+fn delegation_display_slug<'a>(status: &'a str, delivery: &'a str) -> &'a str {
+    match status {
+        "working" | "replied" | "failed" => status,
+        _ => delivery,
     }
 }
 
@@ -454,13 +467,20 @@ fn peer_avatar(mascot: &str, color: u32) -> AnyElement {
         .into_any_element()
 }
 
-fn status_chip(status: &str, card_id: &str, transition: Option<f32>, reduced: bool) -> AnyElement {
-    let label = delegation_status_label(status);
-    let semantic = crate::status::State::from_status_slug(status);
+fn status_chip(
+    status: &str,
+    delivery: &str,
+    card_id: &str,
+    transition: Option<f32>,
+    reduced: bool,
+) -> AnyElement {
+    let label = delegation_status_label(status, delivery);
+    let display = delegation_display_slug(status, delivery);
+    let semantic = crate::status::State::from_status_slug(display);
     let t = transition.unwrap_or(1.).clamp(0., 1.);
     let flash = if transition.is_some() { 1. - t } else { 0. };
     let state_id = card_id.to_string();
-    let state_slug = status.to_string();
+    let state_slug = display.to_string();
     let wrapper_id = card_id.to_string();
     let chip = crate::status::chip_labeled(
         SharedString::from(format!("delegation-dot-{card_id}")),
@@ -521,6 +541,13 @@ fn delegation_card(
     } else {
         value["status"].as_str().unwrap_or("sent")
     };
+    let delivery = value["delivery"]
+        .as_str()
+        .unwrap_or(if reply || status == "replied" {
+            "delivered"
+        } else {
+            "queued"
+        });
     let card_id = value["id"].as_str().unwrap_or_default().to_string();
     let header = if reply {
         format!("{from_name} replied to {to_name}")
@@ -566,7 +593,7 @@ fn delegation_card(
     let state_label = if reply {
         "Replied"
     } else {
-        delegation_status_label(status)
+        delegation_status_label(status, delivery)
     };
     let toggle_id = card_id.clone();
     let time_label = sent_at.map(|at| {
@@ -710,6 +737,7 @@ fn delegation_card(
                 )
                 .child(status_chip(
                     status,
+                    delivery,
                     &card_id,
                     motion.status,
                     cx.reduce_motion(),

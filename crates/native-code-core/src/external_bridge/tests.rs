@@ -212,6 +212,16 @@ fn validate_whitelists_fields_and_types() {
     )
     .is_err());
     assert!(validate("sessions.send", &json!({"sessionId":"abc","prompt":"hi"})).is_ok());
+    assert!(validate(
+        "sessions.send",
+        &json!({"sessionId":"abc","prompt":"hi","mode":"steer"})
+    )
+    .is_ok());
+    assert!(validate(
+        "sessions.send",
+        &json!({"sessionId":"abc","prompt":"hi","mode":"later"})
+    )
+    .is_err());
     assert!(validate("sessions.stop", &json!({"sessionId":7,"force":true})).is_err());
     assert!(validate("sessions.notes.list", &json!({"sessionId":7})).is_ok());
     assert!(validate("sessions.notes.list", &json!({"sessionId":"thread-uuid"})).is_ok());
@@ -257,6 +267,17 @@ fn validate_whitelists_fields_and_types() {
     assert!(validate("bots.create", &json!({"projects":"/work"})).is_err());
     assert!(validate("bots.send", &json!({"id":"m","text":"hello"})).is_ok());
     assert!(validate("bots.send", &json!({"id":"m","text":7})).is_err());
+    assert!(validate(
+        "bots.send",
+        &json!({"id":"m","text":"hello","botThread":"Triage","mode":"auto"})
+    )
+    .is_ok());
+    assert!(validate(
+        "bots.send",
+        &json!({"id":"m","text":"hello","botThread":" "})
+    )
+    .is_err());
+    assert!(validate("bots.send", &json!({"id":"m","text":"hello","mode":"now"})).is_err());
     assert!(validate("bots.cards.dismiss", &json!({"id":"m","cardId":"c-1"})).is_ok());
     assert!(validate("bots.cards.dismiss", &json!({"id":"m","cardId":""})).is_err());
     assert!(validate("events.wait", &json!({"sessionId":7,"timeoutMs":50000})).is_ok());
@@ -267,6 +288,31 @@ fn validate_whitelists_fields_and_types() {
     assert!(validate("automations.run", &json!({"id":""})).is_err());
     assert!(validate("automations.run", &json!({"id":"auto-1","force":true})).is_err());
     assert!(validate("sessions.list", &json!("not an object")).is_err());
+}
+
+#[test]
+fn tool_definitions_expose_delivery_mode_and_bot_thread() {
+    let tools = tool_definitions();
+    let find = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing tool {name}"))
+    };
+    let send = find("threads_send");
+    assert_eq!(
+        send["inputSchema"]["properties"]["mode"]["enum"],
+        json!(["auto", "steer", "queue"])
+    );
+    let bot_send = find("bots_send");
+    assert_eq!(
+        bot_send["inputSchema"]["properties"]["mode"]["enum"],
+        json!(["auto", "steer", "queue"])
+    );
+    assert!(bot_send["inputSchema"]["properties"]
+        .get("botThread")
+        .is_some());
 }
 
 #[test]

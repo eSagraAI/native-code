@@ -1114,9 +1114,10 @@ impl Bots {
                     return;
                 };
                 if action == "sessions.send" || action == "sessions.draft" {
-                    if view.read(cx).busy
-                        || view.read(cx).bot_external_pending()
-                        || !view.read(cx).input.read(cx).content.trim().is_empty()
+                    if action == "sessions.draft"
+                        && (view.read(cx).busy
+                            || view.read(cx).bot_external_pending()
+                            || !view.read(cx).input.read(cx).content.trim().is_empty())
                     {
                         self.finish_call(
                             call,
@@ -1127,13 +1128,37 @@ impl Bots {
                     }
                     match app::prompt(&input) {
                         Ok(prompt) => {
-                            let sent = view.update(cx, |v, cx| {
-                                v.bot_external_send(prompt, action == "sessions.draft", cx)
-                            });
-                            if let Err(e) = sent {
-                                self.finish_call(call, Err(e), cx);
-                                return;
-                            }
+                            let sent = if action == "sessions.draft" {
+                                view.update(cx, |v, cx| v.bot_external_send(prompt, true, cx))
+                                    .map(|()| None)
+                            } else {
+                                let mode = match native_code_core::delivery::mode_from_input(&input)
+                                {
+                                    Ok(mode) => mode,
+                                    Err(error) => {
+                                        self.finish_call(call, Err(error), cx);
+                                        return;
+                                    }
+                                };
+                                let message_id = format!(
+                                    "app-send-{}",
+                                    &files::content_hash(&format!(
+                                        "bot-session-send:{}:{}:{}",
+                                        call.session, session, call.request_id
+                                    ))[..32]
+                                );
+                                view.update(cx, |v, cx| {
+                                    v.deliver_external_message(message_id, prompt, mode, cx)
+                                })
+                                .map(Some)
+                            };
+                            let outcome = match sent {
+                                Ok(outcome) => outcome,
+                                Err(e) => {
+                                    self.finish_call(call, Err(e), cx);
+                                    return;
+                                }
+                            };
                             if flag(&input, "notifyOnComplete", false) {
                                 if let Some(m) = self.roster.get_mut(&bot.id) {
                                     let origin = source.map(|v| v.read(cx).bot_turn).unwrap_or(0);
@@ -1172,7 +1197,24 @@ impl Bots {
                                 }
                                 self.save(cx);
                             }
-                            Ok(json!({"accepted":true}))
+                            match outcome {
+                                Some(outcome) => Ok(json!({
+                                    "accepted": true,
+                                    "submitted": true,
+                                    "sessionId": session,
+                                    "messageId": outcome.message_id,
+                                    "status": outcome.status.id(),
+                                    "mode": outcome.mode.id(),
+                                    "duplicate": outcome.duplicate,
+                                    "steered": outcome.status == native_code_core::delivery::DeliveryStatus::Steered,
+                                    "queued": outcome.status == native_code_core::delivery::DeliveryStatus::Queued,
+                                    "delivered": outcome.status == native_code_core::delivery::DeliveryStatus::Delivered,
+                                    "steerUnavailable": outcome.steer_unavailable,
+                                })),
+                                None => Ok(
+                                    json!({"accepted": true, "submitted": false, "saved": true, "sessionId": session}),
+                                ),
+                            }
                         }
                         Err(e) => Err(e),
                     }
