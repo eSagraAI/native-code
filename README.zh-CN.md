@@ -173,6 +173,12 @@ shell 以及尚未适配的遗留组件（移动应用和远程主机）**不**
   （Running/Waiting/Needs you/Failed…）和高级进程卡片；10,000 行
   线程滚动从每帧 6.41 ms 降到 1.92 ms，窗口 CPU 下降 66%。
 
+- **每个 Bot 的桌面**：每个 Bot 自行选择工作位置——Automatic、Docker
+  中的私有或共享 Linux 桌面、本机、云 sandbox、仅浏览器或无——镜像按
+  digest 和 SHA-256 固定，带 CPU/内存限制和空闲停止，不点 Download
+  就不会下载任何东西。Bot 不再因为 Computer Use 开启就使用本机：
+  每个 Bot 需要自己的权限，无人值守的回合还需要单独授权。
+
 ## 环境要求
 
 | 工具 | 版本 | 说明 |

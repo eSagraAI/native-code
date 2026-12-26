@@ -194,6 +194,14 @@ The detailed architecture is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
   the app; scrolling a 10,000-row thread drops from 6.41 ms to 1.92 ms
   per frame, with window CPU down 66%.
 
+- **Bot desktops**: each Bot chooses where it works — Automatic, a
+  private or shared Linux desktop in Docker, this PC, a cloud sandbox,
+  browser only, or nothing — with the image pinned by digest and
+  SHA-256, CPU/memory limits, idle stop, and nothing downloading until
+  you press Download. Bots no longer use this PC just because Computer
+  Use is on: each one needs its own permission, plus a separate one
+  for unattended turns.
+
 ## Requirements
 
 | Tool | Version | Notes |

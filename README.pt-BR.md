@@ -196,6 +196,14 @@ A arquitetura detalhada está em [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
   processos em todo o app; o scroll de uma thread de 10.000 linhas cai
   de 6,41 ms para 1,92 ms por frame, com CPU da janela 66 % menor.
 
+- **Desktops por Bot**: cada Bot escolhe onde trabalha —Automatic,
+  desktop Linux privado ou compartilhado no Docker, este PC, sandbox
+  na nuvem, só navegador ou nada— com imagem fixada por digest e
+  SHA-256, limites de CPU/memória, parada por inatividade e nada
+  baixando sem apertar Download. Os Bots não usam mais este PC só
+  porque o Computer Use está ligado: cada um precisa da sua permissão,
+  e outra separada para turnos sem ninguém na frente.
+
 ## Requisitos
 
 | Ferramenta | Versão | Notas |
