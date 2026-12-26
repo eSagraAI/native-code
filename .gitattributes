@@ -12,8 +12,10 @@
 # Signature verification requires identical package bytes on every platform.
 crates/native-code-core/src/app_update/fixtures/package.txt text eol=lf
 
-# Binary branding assets.
+# Binary assets.
 *.png binary
 *.ico binary
 *.icns binary
 *.car binary
+*.jpg binary
+*.mp4 binary
