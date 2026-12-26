@@ -325,6 +325,8 @@ mod tests {
                     error: None,
                     sent_at: Some(at(6, 0, 5)),
                     attachments: Vec::new(),
+                    mode: native_code_core::delivery::SendMode::Queue,
+                    delivery: native_code_core::delivery::DeliveryStatus::Queued,
                 }],
                 cx,
             );

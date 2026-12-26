@@ -96,12 +96,11 @@ impl State {
     /// Maps a thread/card status slug to the shared state.
     pub(crate) fn from_status_slug(status: &str) -> Self {
         match status {
-            "thinking" | "working" | "running" | "started" => Self::Running,
+            "thinking" | "working" | "running" | "started" | "steered" => Self::Running,
             "waiting" | "blocked" | "queued" | "pending" | "sent" => Self::Waiting,
             "waiting_account" | "needs-you" | "needs_you" | "input" => Self::NeedsYou,
-            "completed" | "complete" | "succeeded" | "done" | "replied" | "subscribed" => {
-                Self::Completed
-            }
+            "completed" | "complete" | "succeeded" | "done" | "replied" | "subscribed"
+            | "delivered" => Self::Completed,
             "failed" | "error" | "errored" => Self::Failed,
             "cancelled" | "canceled" | "stopped" | "skipped" => Self::Cancelled,
             _ => Self::Idle,

@@ -16,6 +16,34 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-26**.
 
+## Coordinación y steering entre Bots e hilos (2026-12-26)
+
+Rama `feat/bot-thread-steering` sobre `dev` (`5c60942`), Windows 11 x64,
+perfil `native-dev`. La app y los datos del usuario no se tocaron ni se
+recompilaron: las pruebas GPUI usaron una copia hardlink del `target` en una
+carpeta temporal fuera del repo, y el smoke lanzó el binario construido allí
+con `NATIVE_CODE_DATA_DIR` desechable (PID propio detenido al terminar).
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** |
+| `npm run check:fast` (incluye `scripts/check-repo.mjs`) | **OK** — 23 passed, 2 skipped; 6 comprobaciones de higiene y 578 enlaces Markdown válidos |
+| Core dirigido (`--test-threads=1`) | `delivery` (10, incluye receipts/store/webhooks), `bot::delegation` (1), `bot::room` (6), `external_bridge::tests` (13): **OK** |
+| GPUI dirigido tras el último cambio (`--test-threads=1`) | **11/11 OK**: `bots_send_delegations_with_visible_attribution_cards_and_idempotence`, `delegation_chain_hops_are_bounded`, `delegation_follow_up_steers_same_chain_supersedes_and_retries_without_duplicates`, `delegation_replies_route_back_once_and_never_auto_loop`, `internal_completion_queue_stays_hidden_until_delivery_fails`, `room_replies_are_attributed_once_never_re_dispatch_and_can_be_stopped`, `room_steer_replaces_the_same_room_turn_and_queue_mode_waits`, `bot_composer_offers_steer_and_queue_affordances`, `external_send_steers_or_queues_idempotently_and_preserves_drafts`, `bot_queue_mode_and_non_steerable_harness_keep_messages_queued_visible`, `bot_pending_messages_show_thinking_and_keep_the_same_height_on_delivery` |
+| GPUI regresión dirigida | `conversation::follow_up::tests` (15), `conversation::submission_tests` (9), `shell::app_commands::tests` (14), `shell::external_commands::tests` (7), `transcript::follow_tests` (55, incluida la pasada posterior al arreglo de altura), `transcript::scroll_tests` (25), `transcript::dates` (6), `mobile::transcript::tests` (14): **OK**. En la primera pasada amplia de `bots::tests::` se ejecutaron 206 OK y 2 fallos: el preexistente documentado `bot_automations_actions_respect_permissions_scope_cards_and_idempotency` (doble préstamo de `Bots` en `Shell::launch_automation`, ya listado en entradas anteriores) y una regresión propia de altura de la burbuja pendiente al añadir el estado; se corrigió colocando el estado inline en la burbuja y el test quedó verde en las pasadas posteriores |
+| Smoke en app real aislada | **OK (arranque y bridge)** — binario `native-dev` construido en la copia temporal del target, lanzado con `--dev-data --fixture --cwd <temp>` y `NATIVE_CODE_DATA_DIR=<temp>/data`; el log registró `First frame presented 1057 ms after process start`, el proceso respondió y `native-code status --json --grant <temp>/external-access.json` devolvió `{"ok":true,"threads":[],"bots":[]}`. Solo se detuvo el PID propio; la app del usuario (PID distinto) siguió abierta |
+
+Límites: no se ejecutó un turno real contra un proveedor ni se comprobó el
+steering contra un harness real (la lógica de `turn/steer`/`session/steer` ya
+tiene pruebas de proveedor y aquí se cubre con canales de control GPUI y
+tarjetas/API); el smoke aislado no hizo clics interactivos en la UI nueva
+(cubierta por los tests GPUI y de transcript), solo arranque, frame real y
+bridge externo. No se ejecutó la suite GPUI completa ni la core completa; se
+filtraron los módulos afectados y el fallo preexistente de automatizaciones se
+deja fuera de este cambio. La copia temporal del target y los datos del smoke
+se eliminaron después.
+
 ## Settings: rediseño y rendimiento (2026-12-26)
 
 Rama `feat/settings-premium` sobre `dev` (`dd36970`), Windows 11 x64, perfil

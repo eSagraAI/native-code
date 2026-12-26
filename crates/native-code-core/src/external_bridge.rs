@@ -425,7 +425,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "sessions.start" => {
             "prompt project harness model modelSettings effort runtimeMode title draft workspaceMode worktreeBase worktreeCwd"
         }
-        "sessions.send" => "sessionId prompt",
+        "sessions.send" => "sessionId prompt mode",
         "sessions.stop" | "sessions.archive" | "sessions.delete" => "sessionId",
         "sessions.notes.list" => "sessionId",
         "sessions.notes.add" => "sessionId text",
@@ -449,7 +449,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         "bots.groups.read" | "bots.groups.delete" => "id name",
         "bots.groups.create" => "name mascot color botIds leadBotId instructions",
         "bots.groups.update" => "id name mascot color botIds leadBotId instructions",
-        "bots.send" => "id text",
+        "bots.send" => "id text botThread mode",
         "bots.chat" => "id before limit maxChars charOffset",
         "bots.cards.list" => "id limit",
         "bots.cards.dismiss" => "id cardId",
@@ -525,6 +525,21 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         }
         if key == "cardId" && value.as_str().is_none_or(|s| s.trim().is_empty()) {
             return Err("cardId must be a card ID string".into());
+        }
+        if key == "mode"
+            && value
+                .as_str()
+                .and_then(crate::delivery::SendMode::parse)
+                .is_none()
+        {
+            return Err("mode must be auto, steer or queue".into());
+        }
+        if key == "botThread"
+            && value
+                .as_str()
+                .is_none_or(|thread| thread.trim().is_empty() || thread.len() > 128)
+        {
+            return Err("botThread must be a non-empty string of at most 128 bytes".into());
         }
         if ![
             "draft",
@@ -951,7 +966,7 @@ fn tool_definitions() -> Vec<Value> {
         &["project", "prompt"],
     );
     for (name, description) in [
-        ("threads_send", "Send a user message to an existing thread. Fails while the thread is busy or has an unsent draft."),
+        ("threads_send", "Send a user message to an existing thread. mode: auto (default) steers an active turn when the harness allows it, otherwise queues; steer prefers steering and falls back to queue; queue always waits for the next turn. draft:true stays unsupported and an unsent draft is preserved."),
         ("threads_stop", "Stop a thread's running turn."),
         ("threads_archive", "Archive a thread (stops its turn first). It stays readable with includeArchived."),
         ("threads_delete", "Delete a thread and its data. Cannot be undone."),
@@ -960,6 +975,10 @@ fn tool_definitions() -> Vec<Value> {
         properties.insert("sessionId".into(), session_id());
         if name == "threads_send" {
             properties.insert("prompt".into(), json!({"type":"string","maxLength":240000}));
+            properties.insert(
+                "mode".into(),
+                json!({"type":"string","enum":["auto","steer","queue"],"default":"auto","description":"auto steers an active turn when possible, otherwise queues; steer prefers steering and falls back to queue; queue waits for the next turn"}),
+            );
         }
         request_id_property(&mut properties);
         let required: &[&str] = if name == "threads_send" {
@@ -1099,10 +1118,18 @@ fn tool_definitions() -> Vec<Value> {
     let mut properties = Map::new();
     properties.insert("id".into(), bot_id());
     properties.insert("text".into(), json!({"type":"string","maxLength":240000}));
+    properties.insert(
+        "botThread".into(),
+        json!({"type":"string","maxLength":128,"description":"Recipient Bot thread id or unique title; omitted targets its main chat"}),
+    );
+    properties.insert(
+        "mode".into(),
+        json!({"type":"string","enum":["auto","steer","queue"],"default":"queue","description":"queue waits for the next turn; steer/auto join an active same-thread turn when allowed and otherwise queue"}),
+    );
     request_id_property(&mut properties);
     add(
         "bots_send",
-        "Send a user message to a Bot's chat. The Bot answers asynchronously; read the reply with bots_chat.",
+        "Send a user message to a Bot's chat (optionally a chosen thread). The Bot answers asynchronously; read the reply with bots_chat. mode: queue (default) waits, steer prefers joining the active turn when allowed.",
         properties,
         &["id", "text"],
     );

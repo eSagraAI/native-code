@@ -31,6 +31,8 @@ pub(super) fn card_value(record: &Delegation) -> Value {
         "text": record.text,
         "reply": record.reply,
         "status": record.status.id(),
+        "mode": record.mode.id(),
+        "delivery": record.delivery.id(),
         "hop": record.hop,
         "isReply": record.is_reply,
         "sentAt": record.sent_at,
@@ -56,6 +58,8 @@ fn reply_card_value(record: &Delegation) -> Option<Value> {
         "to": peer_json(&record.from),
         "text": reply,
         "status": "replied",
+        "mode": record.mode.id(),
+        "delivery": "delivered",
         "hop": record.hop.saturating_add(1),
         "sentAt": record.replied_at.unwrap_or(record.sent_at),
     }))
@@ -147,6 +151,36 @@ impl Bots {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|thread| !thread.is_empty());
+        let mode = match input.get("mode") {
+            None | Some(Value::Null) => native_code_core::delivery::SendMode::Queue,
+            Some(_) => native_code_core::delivery::mode_from_input(input)?,
+        };
+        if let Some(existing) = caller.delegations.iter().rev().find(|record| {
+            record.side == DelegationSide::Outgoing
+                && record.request_id.as_deref() == Some(request_id)
+                && record.to.id == target.id
+                && record.text == body
+                && requested_thread.is_none_or(|thread| record.thread_id == thread)
+        }) {
+            let recipient = target.delegations.iter().rev().find(|record| {
+                record.thread_id == existing.thread_id && record.side == DelegationSide::Incoming
+            });
+            return Ok(json!({
+                "accepted": true,
+                "queued": existing.delivery == native_code_core::delivery::DeliveryStatus::Queued,
+                "steered": existing.delivery == native_code_core::delivery::DeliveryStatus::Steered,
+                "delivered": existing.delivery == native_code_core::delivery::DeliveryStatus::Delivered,
+                "botThread": recipient.map_or(MAIN_THREAD, Delegation::bot_thread_id),
+                "id": target.id,
+                "name": target.label(),
+                "threadId": existing.thread_id,
+                "hop": existing.hop,
+                "status": existing.delivery.id(),
+                "delegationStatus": existing.status.id(),
+                "mode": existing.mode.id(),
+                "duplicate": true,
+            }));
+        }
 
         let (thread_id, hop) = if let Some(thread_id) = requested_thread {
             let previous = caller
@@ -189,7 +223,9 @@ impl Bots {
                 // a second message on the recipient.
                 return Ok(json!({
                     "accepted": true,
-                    "queued": existing.status != DelegationStatus::Failed,
+                    "queued": existing.delivery == native_code_core::delivery::DeliveryStatus::Queued,
+                    "steered": existing.delivery == native_code_core::delivery::DeliveryStatus::Steered,
+                    "delivered": existing.delivery == native_code_core::delivery::DeliveryStatus::Delivered,
                     "botThread": target
                         .delegations
                         .iter()
@@ -199,7 +235,9 @@ impl Bots {
                     "name": target.label(),
                     "threadId": existing.thread_id,
                     "hop": existing.hop,
-                    "status": existing.status.id(),
+                    "status": existing.delivery.id(),
+                    "delegationStatus": existing.status.id(),
+                    "mode": existing.mode.id(),
                     "duplicate": true,
                 }));
             }
@@ -262,6 +300,8 @@ impl Bots {
             }),
             room: None,
             thread: stored_thread(&target_thread),
+            mode,
+            delivery: native_code_core::delivery::DeliveryStatus::Queued,
         };
         if let Some(bot) = self.roster.get_mut(caller_id) {
             bot.delegations.push(Delegation {
@@ -281,6 +321,9 @@ impl Bots {
                 replied_at: None,
                 error: None,
                 bot_thread: stored_thread(caller_thread),
+                mode,
+                delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                request_id: Some(request_id.to_owned()),
             });
             trim_delegations(bot);
         }
@@ -296,30 +339,48 @@ impl Bots {
                 status: DelegationStatus::Sent,
                 hop,
                 is_reply: false,
-                message_id,
+                message_id: message_id.clone(),
                 reply_message_id: None,
                 sent_at: now,
                 started_at: None,
                 replied_at: None,
                 error: None,
                 bot_thread: stored_thread(&target_thread),
+                mode,
+                delivery: native_code_core::delivery::DeliveryStatus::Queued,
+                request_id: Some(request_id.to_owned()),
             });
             trim_delegations(bot);
         }
         let target_key = chat_key(&target_id, &target_thread);
         self.ensure_chat(&target_key, cx);
-        self.enqueue_message(&target_key, message, cx);
+        let (planned, steer_unavailable) = self.enqueue_message(&target_key, message, cx);
+        for id in [caller_id, target_id.as_str()] {
+            if let Some(record) = self.roster.get_mut(id).and_then(|bot| {
+                bot.delegations
+                    .iter_mut()
+                    .rev()
+                    .find(|r| r.message_id == message_id)
+            }) {
+                record.delivery = planned;
+            }
+        }
         self.sync_delegation_cards(&chat_key(caller_id, caller_thread), cx);
         self.sync_delegation_cards(&target_key, cx);
         Ok(json!({
             "accepted": true,
-            "queued": true,
+            "queued": planned == native_code_core::delivery::DeliveryStatus::Queued,
+            "steered": planned == native_code_core::delivery::DeliveryStatus::Steered,
+            "delivered": planned == native_code_core::delivery::DeliveryStatus::Delivered,
             "id": target_id,
             "name": to.name,
             "threadId": thread_id,
             "botThread": target_thread,
             "hop": hop,
-            "status": "sent",
+            "status": planned.id(),
+            "delegationStatus": "sent",
+            "mode": mode.id(),
+            "steerUnavailable": steer_unavailable,
         }))
     }
 
@@ -329,6 +390,62 @@ impl Bots {
     pub(super) fn mark_delegation_dispatched(
         &mut self,
         id: &str,
+        message: &Message,
+        delivery: native_code_core::delivery::DeliveryStatus,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(delegation) = &message.delegation else {
+            return;
+        };
+        if delegation.is_reply {
+            return;
+        }
+        let now = native_code_core::time::now_ms();
+        let mut changed = false;
+        let recipient_bot = split_key(id).0;
+        if let Some(bot) = self.roster.get_mut(recipient_bot)
+            && let Some(record) = bot.delegations.iter_mut().rev().find(|record| {
+                record.message_id == message.id && record.side == DelegationSide::Incoming
+            })
+            && !record.status.terminal()
+        {
+            record.status = DelegationStatus::Working;
+            record.started_at.get_or_insert(now);
+            record.delivery = delivery;
+            record.mode = message.mode;
+            changed = true;
+        }
+        let sender_id = delegation.from.id.clone();
+        let mut sender_key = None;
+        if sender_id != recipient_bot
+            && let Some(sender) = self.roster.get_mut(&sender_id)
+            && let Some(outgoing) = sender.delegations.iter_mut().rev().find(|record| {
+                record.side == DelegationSide::Outgoing
+                    && record.thread_id == delegation.thread_id
+                    && record.hop == delegation.hop
+            })
+        {
+            if outgoing.delivery != delivery {
+                outgoing.delivery = delivery;
+                changed = true;
+            }
+            sender_key = Some(chat_key(&sender_id, outgoing.bot_thread_id()));
+        }
+        if changed {
+            self.save(cx);
+            self.sync_delegation_cards(id, cx);
+            if let Some(key) = sender_key {
+                self.sync_delegation_cards(&key, cx);
+            }
+        }
+    }
+    /// A steered follow-up inside the same delegation chain replaces the
+    /// pending leg: older Working/Sent legs become Failed with a clear reason
+    /// so no sender waits forever or receives a crossed reply.
+    pub(super) fn supersede_delegation(
+        &mut self,
+        bot_id: &str,
+        thread: &str,
         message: &Message,
         cx: &mut Context<Self>,
     ) {
@@ -340,19 +457,48 @@ impl Bots {
         }
         let now = native_code_core::time::now_ms();
         let mut changed = false;
-        if let Some(bot) = self.roster.get_mut(split_key(id).0)
-            && let Some(record) = bot.delegations.iter_mut().rev().find(|record| {
-                record.message_id == message.id && record.side == DelegationSide::Incoming
-            })
-            && !record.status.terminal()
+        if let Some(bot) = self.roster.get_mut(bot_id) {
+            for record in &mut bot.delegations {
+                if record.side == DelegationSide::Incoming
+                    && record.status == DelegationStatus::Working
+                    && record.bot_thread_id() == thread
+                    && record.thread_id == delegation.thread_id
+                    && record.message_id != message.id
+                {
+                    record.status = DelegationStatus::Failed;
+                    record.delivery = native_code_core::delivery::DeliveryStatus::Failed;
+                    record.error = Some("Superseded by a steered follow-up.".into());
+                    record.replied_at = Some(now);
+                    changed = true;
+                }
+            }
+        }
+        let sender_id = delegation.from.id.clone();
+        let mut sender_key = None;
+        if sender_id != bot_id
+            && let Some(sender) = self.roster.get_mut(&sender_id)
         {
-            record.status = DelegationStatus::Working;
-            record.started_at.get_or_insert(now);
-            changed = true;
+            for record in &mut sender.delegations {
+                if record.side == DelegationSide::Outgoing
+                    && record.thread_id == delegation.thread_id
+                    && record.status == DelegationStatus::Sent
+                    && record.hop < delegation.hop
+                {
+                    record.status = DelegationStatus::Failed;
+                    record.delivery = native_code_core::delivery::DeliveryStatus::Failed;
+                    record.error = Some("Superseded by a steered follow-up.".into());
+                    record.replied_at = Some(now);
+                    sender_key = Some(chat_key(&sender_id, record.bot_thread_id()));
+                    changed = true;
+                }
+            }
         }
         if changed {
             self.save(cx);
-            self.sync_delegation_cards(id, cx);
+            self.sync_delegation_cards(&chat_key(bot_id, thread), cx);
+            if let Some(key) = sender_key {
+                self.sync_delegation_cards(&key, cx);
+            }
         }
     }
 
@@ -455,6 +601,7 @@ impl Bots {
             && let Some(record) = bot.delegations.get_mut(index)
         {
             record.status = DelegationStatus::Failed;
+            record.delivery = native_code_core::delivery::DeliveryStatus::Failed;
             record.error = Some(error.clone());
             record.replied_at = Some(now);
         }
@@ -469,6 +616,7 @@ impl Bots {
             })
         {
             outgoing.status = DelegationStatus::Failed;
+            outgoing.delivery = native_code_core::delivery::DeliveryStatus::Failed;
             outgoing.error = Some(error);
             outgoing.replied_at = Some(now);
             sender_key = Some(chat_key(&sender_id, outgoing.bot_thread_id()));
@@ -590,6 +738,7 @@ impl Bots {
             && let Some(current) = bot.delegations.get_mut(index)
         {
             current.status = DelegationStatus::Replied;
+            current.delivery = native_code_core::delivery::DeliveryStatus::Delivered;
             current.reply = Some(reply.clone());
             current.replied_at = Some(now);
         }
@@ -619,6 +768,7 @@ impl Bots {
             let mut reply_message = None;
             if let Some(outgoing) = outgoing {
                 outgoing.status = DelegationStatus::Replied;
+                outgoing.delivery = native_code_core::delivery::DeliveryStatus::Delivered;
                 outgoing.reply = Some(reply.clone());
                 outgoing.replied_at = Some(now);
                 outgoing.bot_thread = stored_thread(&reply_thread);
@@ -648,6 +798,8 @@ impl Bots {
                         }),
                         room: None,
                         thread: stored_thread(&reply_thread),
+                        mode: native_code_core::delivery::SendMode::Queue,
+                        delivery: native_code_core::delivery::DeliveryStatus::Queued,
                     });
                 }
             }

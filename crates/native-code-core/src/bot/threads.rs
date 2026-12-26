@@ -593,6 +593,8 @@ mod tests {
             delegation: None,
             room: None,
             thread: thread.map(str::to_owned),
+            mode: crate::delivery::SendMode::Queue,
+            delivery: crate::delivery::DeliveryStatus::Queued,
         }
     }
 

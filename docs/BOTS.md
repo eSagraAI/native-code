@@ -220,7 +220,7 @@ Acciones disponibles:
 - `models.list`
 - `sessions.list {project?}` / `sessions.read {sessionId, project?, before?, limit?, maxChars?, charOffset?}`
 - `sessions.start {prompt, project?, harness?, model?, modelSettings?, effort?, runtimeMode?, title?, draft?, reveal?, workspaceMode?, worktreeBase?, worktreeCwd?, placement?, besideSessionId?, notifyOnComplete?}`
-- `sessions.send` / `sessions.draft` `{sessionId, prompt, project?, notifyOnComplete?}`
+- `sessions.send` / `sessions.draft` `{sessionId, prompt, project?, notifyOnComplete?, mode?}` (`mode`: `auto` por defecto, `steer` o `queue`; ver «Steering, cola y entrega»)
 - `sessions.stop` / `sessions.archive` / `sessions.delete` `{sessionId, project?}`
 - `sessions.notes.list {sessionId, project?}` / `sessions.notes.add {sessionId, text, project?}` / `sessions.notes.update {sessionId, id, text, project?}` / `sessions.notes.delete {sessionId, id, project?}` (notas fijadas de un hilo, independientes de la memoria del Bot)
 - `worktrees.list` / `worktrees.create`, `folders.list` / `folders.move`
@@ -234,7 +234,7 @@ Acciones disponibles:
 - `webhooks.list/read/create/update/delete/rotate_secret/test/deliveries` (webhooks entrantes con scoping por Bot/eventos; nunca devuelven secretos; `native-code webhooks docs` tiene la guía con `curl` y verificación HMAC en Python/Node)
 - `chat.note {text, kind?: "progress"}` (nota breve de progreso en el turno en curso), `chat.card` (pr, session, choices, habit), `cards.list {limit?}`, `cards.dismiss {id}`
 - `bots.list {includeArchived?}`, `bots.read {id}`, `bots.create`, `bots.update` (incluye `proactivity`, `notesPerTurn`, `quietHours`), `bots.archive`, `bots.restore`
-- `bots.send {id|name, text, threadId?, botThread?}`: envía un mensaje visible a otro Bot como delegación; `botThread` elige su hilo por id o título
+- `bots.send {id|name, text, threadId?, botThread?, mode?}`: envía un mensaje visible a otro Bot como delegación; `botThread` elige su hilo por id o título; `mode` (`queue` por defecto, `steer` o `auto`) decide si intenta unirse al turno activo o espera
 - `bots.threads.list/create/rename/archive/move` y `bots.threads.folders.list/create/rename/delete`: gestiona los hilos y carpetas de conversación de un Bot (ver «Hilos de conversación y carpetas»)
 - `bots.groups.list/read/create/update/delete`: gestiona Salas de Bots (miembros no archivados, líder, instrucciones compartidas, transcript y enrutado por `@`/líder)
 
@@ -353,6 +353,75 @@ un mensaje en otro Bot del roster:
   el dock/sidebar a través del estado normal del Bot. Al archivar un hilo, las
   delegaciones entrantes en espera y sus mensajes pasan al hilo principal.
 
+## Steering, cola y entrega entre Bots e hilos
+
+Todas las superficies que envían trabajo a una conversación en curso comparten
+el mismo modelo (`native_code_core::delivery`):
+
+- **Intención (`mode`)**: `auto` (por defecto en APIs de envío: intenta steering
+  si el turno está activo y el harness lo permite; si no, encola), `steer`
+  (prefiere steering y degrada a cola indicando `steerUnavailable`) y `queue`
+  (siempre espera en orden FIFO al siguiente turno). Los mensajes persistidos
+  antiguos sin `mode` se cargan como `queue`, de modo que una actualización
+  nunca empieza a inyectar steering por su cuenta.
+- **Estados (`status`/`delivery`)**: `queued` (aceptado y esperando turno),
+  `steered` (inyectado en el turno activo mediante el control de steering del
+  proveedor), `delivered` (aceptado por el proveedor/turno y comprometido en el
+  transcript) y `failed` (rechazado o interrumpido; conserva el error y se
+  puede reintentar). Las respuestas de `sessions.send`, `bots.send` y
+  `threads_send` devuelven `status`, `mode`, `messageId`, `duplicate`,
+  `steered`/`queued`/`delivered` y, si procede, `steerUnavailable`; las
+  tarjetas de delegación/sala y la cola visible del composer muestran esos
+  estados en vivo.
+- **Orden e idempotencia**: los mensajes en cola son FIFO por hilo; un steering
+  explícito puede adelantar a la cola para unirse al turno actual. Cada envío
+  tiene un `messageId` determinista derivado del `requestId` (y en
+  delegaciones del hilo/eslabón), se comprueba el recibo durable
+  `bot-delivered:<sesión>:<id>` y la libreta de delegaciones guarda
+  `requestId`, por lo que un reintento con el mismo `requestId` —incluso al
+  continuar una cadena con `threadId`— devuelve el mismo estado y nunca encola
+  ni inyecta dos veces. Un fallo de aceptación deja el mensaje visible con
+  `error` y botones Retry/Discard en lugar de perderse.
+- **Dónde actúa**:
+  - **Chats del Bot e hilos del Bot**: el composer muestra **Steer**/**Queue**
+    (con `Ctrl`/`Cmd` invirtiendo la preferencia) cuando el Bot está ocupado;
+    si el harness no permite steering solo ofrece **Queue**. El mensaje
+    encolado aparece en el transcript con su estado y los mensajes internos de
+    coordinación (delegaciones/salas) en la cola discreta sobre el composer.
+    Un mensaje de usuario solo hace steering en un turno normal del usuario; si
+    el Bot está respondiendo a otro Bot o a una sala, espera. Los informes de
+    hilo (`[Delegated work completed]`) se encolan y siguen su tarjeta de hilo.
+  - **Hilos lanzados/delegados** (`sessions.send` desde app access, MCP/CLI
+    `native-code send`, `threads_send` externo): si el hilo está ocupado y el
+    harness admite steering, se inyecta en el turno activo; si no, se encola en
+    la cola durable de follow-ups del hilo con el mismo `messageId`. Un
+    borrador sin enviar del composer se preserva y sigue rechazando el envío.
+    La cola del composer muestra `Queued`, `Steer queued`, `Steering…` o
+    `Sending…`.
+  - **Bot↔Bot** (`bots.send`): por defecto encola. Con `mode: "steer"`/`"auto"`
+    solo se une al turno activo si ese turno pertenece a la **misma cadena de
+    delegación** (`threadId`) en el hilo indicado; entonces el nuevo eslabón
+    pasa a `working`/`steered` y los eslabones anteriores aún `working`/`sent`
+    se marcan `failed` («Superseded by a steered follow-up»), de modo que la
+    respuesta se relaya solo al eslabón vigente y nadie queda esperando. En
+    cualquier otro caso (turno del usuario, otra cadena, otra sala) se encola
+    con `steerUnavailable` y el límite de saltos (`MAX_DELEGATION_HOPS`) sigue
+    vigente.
+  - **Salas**: el composer ofrece un pill **Steer**/**Queue** cuando hay
+    miembros ocupados (si el harness no permite steering muestra **Queue**).
+    Un mensaje en modo Steer dirigido al mismo Bot y la misma sala se une a su
+    turno activo de sala; la petición anterior de ese Bot en la sala pasa a
+    `stopped` («Superseded by a newer steered message») y solo la vigente
+    recibe la respuesta. Si el Bot está en un turno de usuario, otra sala o
+    una delegación, el mensaje espera en cola.
+- **Permisos y límites**: un mensaje `unattended` (otra app/CLI externa) nunca
+  se inyecta en un turno del usuario para no prestarle sus permisos; las
+  delegaciones y salas conservan el ámbito de proyectos y capacidades del Bot
+  destinatario, y los mensajes internos de fondo (webhooks, hábitos, informes)
+  se encolan siempre. Las tarjetas y la cola se reconcilian al recargar; los
+  campos nuevos (`mode`, `delivery`, `requestId`) tienen `serde(default)` y no
+  requieren migración destructiva.
+
 ## Salas de Bots (Rooms)
 
 Una **sala** (`BotGroup`, `crates/native-code-core/src/bot/room.rs`) es una
@@ -428,6 +497,11 @@ conversación compartida entre el usuario y varios Bots. El roster guarda
   tira de miembros con estado vivo y Stop por Bot, transcript único con
   burbujas del usuario y tarjetas de cada Bot, estado vacío con chips `@` para
   dirigir y composer «Message room — @name to direct a message» (Enter envía).
+  Cuando hay miembros ocupados o peticiones activas, el composer muestra el
+  pill `room-delivery-mode` **Steer**/**Queue** (foco visible; sin steering
+  disponible queda en Queue) y las tarjetas de sala muestran
+  `Queued`/`Steered`/`Working`/`Replied`/`Failed`/`Stopped` con el detalle de
+  sustitución cuando aplica.
   El editor (`room-editor`) permite crear/editar nombre, miembros (hasta 8, no
   archivados), líder y instrucciones; eliminar exige confirmación
   (`room-delete-confirm`). El tema es monocromo y reutiliza los tokens del chat.

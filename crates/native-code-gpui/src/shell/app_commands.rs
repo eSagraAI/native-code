@@ -535,26 +535,54 @@ impl Shell {
                             Ok(json!({"sessionId":id,"stopped":true}))
                         } else {
                             view.update(cx, |v, cx| v.load(cx));
-                            if !view.read(cx).ready_for_external(cx)
-                                || view.read(cx).has_saved_draft()
-                            {
-                                Err("Session is busy, loading, or has an unsent draft. Its draft was preserved.".into())
-                            } else {
-                                match app::prompt(&input) {
-                                    Err(e) => Err(e),
-                                    Ok(prompt) => {
-                                        view.update(cx, |v, cx| {
-                                            if action == "sessions.draft" {
-                                                v.save_app_draft(prompt, cx)
-                                            } else {
-                                                let mut settings = v.settings.clone();
-                                                settings.attachments.clear();
-                                                v.install_transfer(settings, Some(prompt), cx)
+                            match app::prompt(&input) {
+                                Err(e) => Err(e),
+                                Ok(prompt) => {
+                                    if action == "sessions.draft" {
+                                        if !view.read(cx).ready_for_external(cx)
+                                            || view.read(cx).has_saved_draft()
+                                        {
+                                            Err("Session is busy, loading, or has an unsent draft. Its draft was preserved.".into())
+                                        } else {
+                                            view.update(cx, |v, cx| v.save_app_draft(prompt, cx));
+                                            Ok(
+                                                json!({"sessionId":id,"submitted":false,"saved":true}),
+                                            )
+                                        }
+                                    } else {
+                                        match native_code_core::delivery::mode_from_input(&input) {
+                                            Err(e) => Err(e),
+                                            Ok(mode) => {
+                                                let message_id = format!(
+                                                    "app-send-{}",
+                                                    &native_code_core::bot::files::content_hash(
+                                                        &format!(
+                                                            "operator-session-send:{}:{}:{}",
+                                                            call.session, id, call.request_id
+                                                        )
+                                                    )[..32]
+                                                );
+                                                match view.update(cx, |v, cx| {
+                                                    v.deliver_external_message(
+                                                        message_id, prompt, mode, cx,
+                                                    )
+                                                }) {
+                                                    Ok(outcome) => Ok(json!({
+                                                        "sessionId": id,
+                                                        "submitted": true,
+                                                        "messageId": outcome.message_id,
+                                                        "status": outcome.status.id(),
+                                                        "mode": outcome.mode.id(),
+                                                        "duplicate": outcome.duplicate,
+                                                        "steered": outcome.status == native_code_core::delivery::DeliveryStatus::Steered,
+                                                        "queued": outcome.status == native_code_core::delivery::DeliveryStatus::Queued,
+                                                        "delivered": outcome.status == native_code_core::delivery::DeliveryStatus::Delivered,
+                                                        "steerUnavailable": outcome.steer_unavailable,
+                                                    })),
+                                                    Err(e) => Err(e),
+                                                }
                                             }
-                                        });
-                                        Ok(
-                                            json!({"sessionId":id,"submitted":action=="sessions.send","saved":action=="sessions.draft"}),
-                                        )
+                                        }
                                     }
                                 }
                             }
