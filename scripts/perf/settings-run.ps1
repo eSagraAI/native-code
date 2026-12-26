@@ -121,7 +121,7 @@ while (-not $app.HasExited -and (Get-Date) -lt $deadline) {
 $finished = $app.HasExited
 if (-not $finished) { Stop-Process -Id $app.Id -Force; $app.WaitForExit() }
 if ($Mode -eq "perf") {
-    if (-not (Test-Path $result)) { throw "The app wrote no profile" }
+    if (-not (Test-Path $result)) { throw "The app wrote no profile (exit code $($app.ExitCode))" }
     $total = "process`tcpu={0:N2}s`tpeak={1:N0}MB" -f $app.TotalProcessorTime.TotalSeconds, ($peak / 1MB)
     @(Get-Content $result) + $total | Set-Content $Out
     Get-Content $Out

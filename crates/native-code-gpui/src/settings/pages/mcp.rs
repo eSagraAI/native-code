@@ -882,7 +882,7 @@ impl SettingsView {
                 .border_color(gpui::transparent_black())
                 .when(!testing && !busy, |d| {
                     d.tab_index(0)
-                        .focus(crate::primitives::focus_ring)
+                        .focus_visible(crate::primitives::focus_ring)
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.75))
                         .on_click(

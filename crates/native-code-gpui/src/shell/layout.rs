@@ -769,11 +769,16 @@ impl Shell {
                 .min_w_0()
                 .flex()
                 .overflow_hidden()
-                .child(
+                .child(if window.is_a11y_active() {
+                    // A replayed view adds no nodes to the accessibility tree,
+                    // so a screen reader would find the page empty.
+                    settings.clone().into_any_element()
+                } else {
                     settings
                         .clone()
-                        .cached(StyleRefinement::default().size_full()),
-                );
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element()
+                });
         }
         let panel: Option<Entity<RightPanel>> = self
             .right_panel

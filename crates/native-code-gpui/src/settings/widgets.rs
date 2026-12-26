@@ -134,7 +134,7 @@ pub(super) fn help(text: impl Into<SharedString>) -> AnyElement {
         .tab_index(0)
         .border_1()
         .border_color(gpui::transparent_black())
-        .focus(crate::primitives::focus_ring)
+        .focus_visible(crate::primitives::focus_ring)
         .opacity(0.55)
         .hover(|s| s.opacity(1.))
         .child(icon("help", 13.).text_color(content(0.6)))
@@ -432,7 +432,7 @@ pub(super) fn switch(
                 d.opacity(0.4)
             } else {
                 d.tab_index(0)
-                    .focus(crate::primitives::focus_ring)
+                    .focus_visible(crate::primitives::focus_ring)
                     .cursor_pointer()
             }
         })
@@ -599,13 +599,13 @@ fn secondary_style(d: Stateful<Div>, danger: bool, disabled: bool) -> Stateful<D
             })
         } else if danger {
             d.tab_index(0)
-                .focus(crate::primitives::focus_ring)
+                .focus_visible(crate::primitives::focus_ring)
                 .cursor_pointer()
                 .text_color(rgb(RED))
                 .hover(|s| s.bg(red(0.12)))
         } else {
             d.tab_index(0)
-                .focus(crate::primitives::focus_ring)
+                .focus_visible(crate::primitives::focus_ring)
                 .cursor_pointer()
                 .text_color(content(0.85))
                 .hover(|s| s.bg(content(0.11)).text_color(content(1.)))
@@ -679,7 +679,7 @@ pub(super) fn icon_action(
         .when(disabled, |d| d.opacity(0.4))
         .when(!disabled, |d| {
             d.tab_index(0)
-                .focus(crate::primitives::focus_ring)
+                .focus_visible(crate::primitives::focus_ring)
                 .cursor_pointer()
                 .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
         })
@@ -721,7 +721,7 @@ fn primary_style(base: Stateful<Div>, disabled: bool) -> Stateful<Div> {
             d.opacity(0.4)
         } else {
             d.tab_index(0)
-                .focus(crate::primitives::focus_ring)
+                .focus_visible(crate::primitives::focus_ring)
                 .cursor_pointer()
                 .hover(move |s| s.bg(content(0.85)).text_color(ink))
         }
@@ -874,7 +874,7 @@ impl SettingsView {
             .aria_label(aria_title)
             .aria_expanded(open)
             .tab_index(0)
-            .focus(crate::primitives::focus_ring)
+            .focus_visible(crate::primitives::focus_ring)
             .border_1()
             .border_color(gpui::transparent_black())
             .rounded(px(11.))
@@ -1277,7 +1277,7 @@ impl SettingsView {
                     .py(px(3.))
                     .font_weight(FontWeight::MEDIUM)
                     .tab_index(0)
-                    .focus(crate::primitives::focus_ring)
+                    .focus_visible(crate::primitives::focus_ring)
                     .cursor_pointer()
                     .map(|d| {
                         if selected {
@@ -1402,6 +1402,8 @@ impl SettingsView {
             .or_default()
             .clone();
         let selected = options.iter().position(|(v, _, _)| v == value);
+        // The trigger borrows the selected icon; its row keeps the space.
+        let icons = options.iter().any(|(_, _, icon)| icon.is_some());
         let mut options = options;
         let (trigger_label, trigger_icon) = match selected {
             Some(ix) => {
@@ -1453,7 +1455,7 @@ impl SettingsView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(content(0.95))
                     .tab_index(0)
-                    .focus(crate::primitives::focus_ring)
+                    .focus_visible(crate::primitives::focus_ring)
                     .cursor_pointer()
                     .hover(|s| s.bg(content(0.1)))
                     .child(slot.probe())
@@ -1538,7 +1540,7 @@ impl SettingsView {
                                     d.hover(|s| s.bg(content(0.05)))
                                 }
                             })
-                            .when_some(icon_el, |d, icon_el| {
+                            .when(icons, |d| {
                                 d.child(
                                     div()
                                         .size_4()
@@ -1546,7 +1548,7 @@ impl SettingsView {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(icon_el),
+                                        .children(icon_el),
                                 )
                             })
                             .child(div().min_w_0().flex_1().truncate().child(text))

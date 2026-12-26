@@ -777,7 +777,7 @@ impl SettingsView {
                                     .border_1()
                                     .border_color(gpui::transparent_black())
                                     .tab_index(0)
-                                    .focus(crate::primitives::focus_ring)
+                                    .focus_visible(crate::primitives::focus_ring)
                                     .cursor_pointer()
                                     .flex_1()
                                     .min_w(px(180.))

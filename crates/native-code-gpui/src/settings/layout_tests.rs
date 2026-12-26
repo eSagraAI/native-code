@@ -1006,12 +1006,11 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
     );
     assert!(visual.debug_bounds("settings-mcp-menu-searxng").is_some());
     assert!(visual.debug_bounds("settings-add-mcp").is_some());
-    for selector in ["settings-button-label-Add server"] {
-        assert!(
-            visual.debug_bounds(selector).is_some(),
-            "{selector} should be painted inside its MCP button"
-        );
-    }
+    assert!(
+        visual
+            .debug_bounds("settings-button-label-Add server")
+            .is_some()
+    );
     // CLI discovery starts collapsed: no Import all and no grouped rows yet.
     assert!(visual.debug_bounds("settings-mcp-import-all").is_none());
     assert!(visual.debug_bounds("settings-mcp-import-xkit").is_none());

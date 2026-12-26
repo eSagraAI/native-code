@@ -650,16 +650,13 @@ impl SettingsView {
 
     fn destination_label(&self, webhook: &WebhookView) -> String {
         match webhook.destination {
-            Destination::Bot => {
-                let name = self
-                    .ctx
-                    .bots
-                    .iter()
-                    .find(|bot| bot.id == webhook.target)
-                    .map(|bot| bot.name.clone())
-                    .unwrap_or_else(|| webhook.target.clone());
-                name
-            }
+            Destination::Bot => self
+                .ctx
+                .bots
+                .iter()
+                .find(|bot| bot.id == webhook.target)
+                .map(|bot| bot.name.clone())
+                .unwrap_or_else(|| webhook.target.clone()),
             Destination::Automation => format!("Event “{}”", webhook.target),
         }
     }
@@ -1347,7 +1344,7 @@ impl SettingsView {
                         .shadow_2xl()
                         .border_1()
                         .border_color(content(0.08))
-                        .bg(shell_fill())
+                        .child(crate::modal::surface(15.))
                         .text_color(content(1.))
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(

@@ -832,7 +832,8 @@
   Composio viven en Marketplace → Apps.
 - **Rendimiento:** `settings_context` (hilos, proyectos, red, dispositivos) se
   recalcula solo cuando cambia el Shell, no en cada frame; Settings es una vista
-  cacheada, así que un hover o un scroll no repinta el resto de la ventana; la
+  cacheada (salvo con tecnología de asistencia activa, porque GPUI no publica
+  los nodos de accesibilidad de una vista reutilizada); la
   E/S de las páginas va al executor de fondo y las listas largas
   (`windowed_rows`) solo construyen las filas visibles. `settings_perf.rs` y
   `scripts/perf/settings-run.ps1` miden todo el recorrido (ver

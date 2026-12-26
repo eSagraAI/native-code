@@ -28,9 +28,13 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 - **Settings ya no va a tirones**: en cada frame se volvían a leer la red, la
   base de datos y todos los hilos, y las listas largas construían filas que no
   se ven. Ahora ese trabajo se hace solo cuando algo cambia. En la misma máquina
-  y con los mismos datos, cambiar de página baja de 11,4 a 5,3 ms, el scroll de
-  Skills de 33,7 a 5,3 ms y el hover de 50 a 4,5 ms por frame. La página
-  Connections deja de repintar en reposo.
+  y con los mismos datos, cambiar de página baja de 10,1 a 5,0 ms, el scroll de
+  Skills de 35 a menos de 6 ms y el hover de 50 a menos de 8 ms por frame.
+- **Diálogos y foco en Settings**: los diálogos de webhooks y copias usan el fondo
+  de cristal común (antes se leía la página a través) y el anillo de foco solo
+  aparece al usar el teclado.
+- **Needs you**: un Bot vuelve a ver solo sus propias peticiones pendientes y las
+  de sus proyectos. Desde el cambio de terminología podía ver las de otros Bots.
 - **Settings → Usage**: la tarjeta de presupuesto global vacía ya no se estira a lo alto de la ventana. GPUI reutilizaba en sondas sin restricción una medición de texto envuelta a ancho 0 (pasada min-content); ahora una sonda sin ancho no reutiliza layouts envueltos.
 
 ## [0.8.1] - 2026-12-25

@@ -122,7 +122,7 @@ impl SettingsView {
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .tab_index(0)
-                    .focus(crate::primitives::focus_ring)
+                    .focus_visible(crate::primitives::focus_ring)
                     .text_size(px(13.))
                     .cursor_pointer()
                     .hover(|s| s.text_color(content(1.)))

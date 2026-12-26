@@ -16,6 +16,56 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-26**.
 
+## Settings: rediseño y rendimiento (2026-12-26)
+
+Rama `feat/settings-premium` sobre `dev` (`dd36970`), Windows 11 x64, perfil
+`native-dev`. La app y los datos del usuario no se tocaron: cada prueba usó
+`NATIVE_CODE_DATA_DIR` y carpeta de usuario desechables y solo se detuvieron
+procesos propios.
+
+**Causa de la lentitud.** Settings recalculaba en cada frame todo su contexto
+(tarjetas de red, base de datos, hilos y proyectos), construía completas las
+listas largas y varias páginas leían disco al pintar. Ahora el contexto se
+rehace solo cuando cambia el Shell, la página es una vista cacheada, las listas
+largas solo construyen lo visible y la E/S va en segundo plano.
+
+Medido con `scripts/perf/settings-run.ps1` (400 hilos, 120 skills), los dos
+binarios seguidos en la misma sesión. Milisegundos de dibujo por paso:
+
+| Recorrido | Antes (`dd36970`) | Después |
+| --- | --- | --- |
+| Abrir y cerrar | 20,8 | 11,6 |
+| Primera visita a cada página | 18,7 (frame peor 33,6) | 7,0 (10,9) |
+| Volver a cada página | 10,1 (19,8) | 5,0 (7,4) |
+| Scroll en Skills | 35,2 (39,9) | 1,2 (1,5); en otra pasada, 5,3 (6,8) |
+| Scroll en Keybindings | 10,7 | 2,9 |
+| Scroll en General | 8,2 | 2,7 |
+| Escribir en la búsqueda | 11,3 | 6,4 |
+| Arrastrar un slider | 20,9 | 8,3 |
+| Redimensionar | 8,7 | 3,5 |
+| CPU total del proceso, arranque incluido | 30,4 s | 27,9 s |
+| Memoria máxima | 141 MB | 120 MB |
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --all -- --check` | **OK** |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** |
+| Clippy estricto (`-D warnings`, core y GPUI, `--all-targets`) | **OK**. Antes hubo que corregir dos avisos del core y una comparación errónea en `needs_you.rs`, los tres del cambio anterior |
+| GPUI dirigido (`--test-threads=1`) | `shell::settings` **12**, `settings::layout_tests` **21**, `settings::pages` **25**, resto de `settings::` **20**, `needs_you` **7**, `mobile` **47**, `accounts` **19**, `notification` **21**, `classic_surface` **18**, `project_rail` **6**, `budgets` **4**, Computer Use del hub **1**: OK. `sidebar_list` **12 OK, 1 fallo** ya existente en la base (`focused_new_button_starts_a_blank_thread_in_the_current_project`). Core: `bot::` **106**, `needs_you::` **13**, `mobile::` **15**: OK |
+| `npm run check:fast` (incluye `scripts/check-repo.mjs`) | **OK** — 23 passed, 2 skipped |
+| Persistencia en la app real aislada | **OK** — se cambiaron Notifications, File tabs, Tab animations, To-dos y el permiso de Email con clics reales, se cerró la app a la fuerza y al reabrir seguían igual |
+| Recorrido visual | **OK** — las 23 páginas en oscuro, claro, estrecho (836 px) y con todo desplegado; además General en ancho (1816 px), diálogo de webhook con texto, selectores, Escape y cambio de tema en vivo |
+| Accesibilidad | **OK** — con UI Automation activa la página aparece en el árbol; al principio la vista cacheada la dejaba fuera y se corrigió (la caché se desactiva con tecnología de asistencia) |
+
+Límites: no se ejecutó la suite completa, solo los módulos afectados; no se
+probaron cuentas, sandboxes, correo ni emparejamiento de móvil reales; con un
+lector de pantalla activo no se aplica la caché de la página, así que esa parte
+de la mejora no llega ahí. Las demás vistas cacheadas de la app siguen
+omitiéndose del árbol de accesibilidad, igual que antes. De 10
+ejecuciones completas del perfilador con el binario final, una terminó a los
+pocos segundos sin pánico en el registro ni fallo anotado por Windows; otras
+cinco más cortas pasaron ese punto y no se pudo reproducir ni explicar.
+
 ## Terminología Bot y migración de datos legacy (2026-12-26)
 
 Rama `chore/bot-terminology` sobre `dev` (`41b4b63`), worktree

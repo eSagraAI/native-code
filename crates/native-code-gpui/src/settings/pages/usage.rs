@@ -230,7 +230,7 @@ impl SettingsView {
                     .py_1()
                     .rounded(px(6.))
                     .tab_index(0)
-                    .focus(crate::primitives::focus_ring)
+                    .focus_visible(crate::primitives::focus_ring)
                     .cursor_pointer()
                     .map(|d| {
                         if is_selected {

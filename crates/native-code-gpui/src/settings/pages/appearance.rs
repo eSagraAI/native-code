@@ -429,7 +429,7 @@ impl SettingsView {
                                     .border_1()
                                     .border_color(gpui::transparent_black())
                                     .tab_index(0)
-                                    .focus(crate::primitives::focus_ring)
+                                    .focus_visible(crate::primitives::focus_ring)
                                     .cursor_pointer()
                                     .child(dot(preset == Some(ix), color))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -453,7 +453,7 @@ impl SettingsView {
                             .border_1()
                             .border_color(gpui::transparent_black())
                             .tab_index(0)
-                            .focus(crate::primitives::focus_ring)
+                            .focus_visible(crate::primitives::focus_ring)
                             .cursor_pointer()
                             .child(
                                 div()
@@ -687,7 +687,7 @@ impl SettingsView {
                             .border_1()
                             .border_color(content(if selected { 0.55 } else { 0.08 }))
                             .tab_index(0)
-                            .focus(crate::primitives::focus_ring)
+                            .focus_visible(crate::primitives::focus_ring)
                             .when(selected, |d| d.bg(content(0.06)))
                             .cursor_pointer()
                             .hover(|s| s.bg(content(0.05)))

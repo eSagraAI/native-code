@@ -991,7 +991,7 @@ impl SettingsView {
                                 .role(Role::Button)
                                 .aria_label("Clear settings search")
                                 .tab_index(0)
-                                .focus(crate::primitives::focus_ring)
+                                .focus_visible(crate::primitives::focus_ring)
                                 .size_4()
                                 .flex_shrink_0()
                                 .flex()
@@ -1096,7 +1096,7 @@ impl SettingsView {
                                     .aria_label(label)
                                     .aria_selected(ix == active)
                                     .tab_index(0)
-                                    .focus(crate::primitives::focus_ring)
+                                    .focus_visible(crate::primitives::focus_ring)
                                     .flex()
                                     .items_center()
                                     .gap_2()
@@ -1172,11 +1172,15 @@ pub(crate) fn nav(
             .px(px(7.))
             .py(px(5.))
             .tab_index(0)
-            .focus(crate::primitives::focus_ring)
+            .focus_visible(crate::primitives::focus_ring)
             .cursor_pointer()
             .map(|d| {
                 if active {
-                    d.bg(content(0.09)).text_color(content(1.))
+                    // The same hover either way: a row that stops tracking it
+                    // while selected would stay lit after the next click.
+                    d.bg(content(0.09))
+                        .text_color(content(1.))
+                        .hover(|s| s.bg(content(0.09)).text_color(content(1.)))
                 } else {
                     d.text_color(content(0.65))
                         .hover(|s| s.bg(content(0.05)).text_color(content(1.)))
@@ -1279,7 +1283,7 @@ pub(crate) fn nav(
                         .role(Role::Button)
                         .aria_label("Back to app")
                         .tab_index(0)
-                        .focus(crate::primitives::focus_ring)
+                        .focus_visible(crate::primitives::focus_ring)
                         .flex()
                         .items_center()
                         // The nav rows' inset, icon column and gap, so the

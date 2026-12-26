@@ -724,7 +724,7 @@ impl SettingsView {
                         .shadow_2xl()
                         .border_1()
                         .border_color(content(0.08))
-                        .bg(shell_fill())
+                        .child(crate::modal::surface(15.))
                         .text_color(content(1.))
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(

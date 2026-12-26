@@ -597,7 +597,7 @@ impl SettingsView {
                     .when(!row.fixed, |d| {
                         d.bg(content(0.06))
                             .tab_index(0)
-                            .focus(crate::primitives::focus_ring)
+                            .focus_visible(crate::primitives::focus_ring)
                             .cursor_pointer()
                             .hover(|s| s.bg(content(0.11)))
                             .on_click(cx.listener(move |this, _, window, cx| {
