@@ -85,7 +85,7 @@ impl Source {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Bot {
+pub struct BotRef {
     pub id: String,
     pub name: String,
 }
@@ -97,7 +97,7 @@ pub struct Origin {
     pub title: String,
     pub project: String,
     pub provider: String,
-    pub bot: Option<Bot>,
+    pub bot: Option<BotRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -396,7 +396,7 @@ pub struct PendingCard {
 pub fn pending_cards(rows: &[Row]) -> Vec<PendingCard> {
     let start = rows
         .iter()
-        .rposition(crate::mono::cards::answers_choices)
+        .rposition(crate::bot::cards::answers_choices)
         .map_or(0, |index| index + 1);
     let mut context = String::new();
     let mut sent_at = None;
@@ -407,7 +407,7 @@ pub fn pending_cards(rows: &[Row]) -> Vec<PendingCard> {
                 context = row.text.clone();
                 sent_at = row.sent_at.or(sent_at);
             }
-            "mono-card" => {
+            "bot-card" => {
                 let Ok(card) = serde_json::from_str::<Value>(&row.text) else {
                     continue;
                 };
@@ -444,7 +444,7 @@ pub fn pending_cards(rows: &[Row]) -> Vec<PendingCard> {
 pub struct Group<'a> {
     pub key: String,
     pub label: &'a str,
-    pub bot: Option<&'a Bot>,
+    pub bot: Option<&'a BotRef>,
     pub items: Vec<&'a Item>,
 }
 

@@ -1,13 +1,13 @@
 //! A Bot's progress notes: discrete bubbles while its turn runs, folded into
 //! "N updates" once it settles.
 //!
-//! Notes are `mono-card` rows of type `progress` (see `mono::proactivity`), so
+//! Notes are `bot-card` rows of type `progress` (see `bot::proactivity`), so
 //! they persist and reload with the chat. One list row per turn group holds
 //! them all; it sits where the first note was posted.
 use super::TranscriptView;
 use crate::theme::*;
 use gpui::{AnyElement, Context, Role, SharedString, div, prelude::*, px};
-use native_code_core::mono::proactivity;
+use native_code_core::bot::proactivity;
 use native_code_core::transcript::Row;
 use std::time::Instant;
 
@@ -27,7 +27,7 @@ impl TranscriptView {
                 else {
                     break;
                 };
-                if self.mono_group_start(next) != turn {
+                if self.bot_group_start(next) != turn {
                     break;
                 }
                 at = next;
@@ -59,7 +59,7 @@ impl TranscriptView {
         let reduced = cx.reduce_motion();
         let now = Instant::now();
         let mut column = div()
-            .debug_selector(move || format!("mono-progress-{turn}"))
+            .debug_selector(move || format!("bot-progress-{turn}"))
             .flex()
             .flex_col()
             .items_start()
@@ -70,8 +70,8 @@ impl TranscriptView {
             let label = format!("{} updates", notes.len());
             column = column.child(
                 div()
-                    .id(("mono-progress-toggle", turn))
-                    .debug_selector(move || format!("mono-progress-toggle-{turn}"))
+                    .id(("bot-progress-toggle", turn))
+                    .debug_selector(move || format!("bot-progress-toggle-{turn}"))
                     .role(Role::Button)
                     .aria_label(label.clone())
                     .aria_expanded(open)
@@ -117,8 +117,8 @@ impl TranscriptView {
             });
             column = column.child(
                 div()
-                    .id(("mono-progress-note", at))
-                    .debug_selector(move || format!("mono-progress-note-{turn}-{k}"))
+                    .id(("bot-progress-note", at))
+                    .debug_selector(move || format!("bot-progress-note-{turn}-{k}"))
                     .role(Role::Label)
                     .aria_label(format!("Progress: {text}"))
                     .max_w(px(520.))

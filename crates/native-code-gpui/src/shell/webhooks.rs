@@ -226,12 +226,12 @@ impl Shell {
                     "source": event.source,
                 });
                 let outcome = self
-                    .monos
+                    .bots
                     .clone()
                     .ok_or_else(|| "Bots are unavailable in this window.".to_string())
-                    .and_then(|monos| {
-                        monos.update(cx, |monos, cx| {
-                            monos.deliver_webhook(&webhook, &event.delivery_id, rendered, card, cx)
+                    .and_then(|bots| {
+                        bots.update(cx, |bots, cx| {
+                            bots.deliver_webhook(&webhook, &event.delivery_id, rendered, card, cx)
                         })
                     });
                 match outcome {

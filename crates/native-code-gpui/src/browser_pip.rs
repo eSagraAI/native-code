@@ -407,7 +407,7 @@ impl BrowserPip {
         } else {
             "Isolated profile".into()
         };
-        let footer_mono = error.is_none() && self.ui.dialog.is_none() && tab.is_some();
+        let footer_bot = error.is_none() && self.ui.dialog.is_none() && tab.is_some();
         let quick = pip_footer_button(
             "browser-pip-footer-sidebar",
             "Open browser in sidebar",
@@ -460,7 +460,7 @@ impl BrowserPip {
                     pulse: phase.2,
                     reduced: cx.reduce_motion(),
                     text: footer_text,
-                    mono: footer_mono,
+                    bot: footer_bot,
                 },
                 footer_actions,
             ))

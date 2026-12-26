@@ -84,14 +84,18 @@ se rechazan con un error claro.
   tablas de la app. Se copia con `VACUUM INTO`, que incluye los frames
   confirmados del WAL y produce una base autocontenida sin `-wal`/`-shm`.
 - `native-code.db.gpui.sqlite3`: ajustes nativos, `workspace` (preferencias de
-  UI), roster de Bots (`mono-roster`), To-dos, recibos y ledger de uso.
+  UI), roster de Bots (`bot-roster`), To-dos, recibos y ledger de uso.
   También se copia con `VACUUM INTO`.
 - `native-code.db.gpui.json` (metadatos legacy, si existe).
-- `monos/`: `index.json` y `monos/<id>/` con `SOUL.md`, `MEMORY.md`,
+- `bots/`: `index.json` y `bots/<id>/` con `SOUL.md`, `MEMORY.md`,
   `DIARY.md`, `habits.json`, `heartbeat.json`, `memory/*.md` y
   `memory/revisions.sqlite3` (copiada como snapshot SQLite consistente).
-  **Se excluye** `monos/<id>/workspace/`: es un árbol de trabajo arbitrario del
+  **Se excluye** `bots/<id>/workspace/`: es un árbol de trabajo arbitrario del
   Bot, no estado de Bot, y puede contener repositorios completos.
+  Los backups de versiones anteriores pueden usar `monos/`; el export lo
+  admite y restore lo migra a `bots/`.
+  Los ajustes legacy (`mono-roster`, `monos`, `mono-app-receipt:*`) se
+  recolectan y renombran a sus claves actuales.
 - `skills-library/`: índice y skills instaladas (`index.json`, `skills/**`).
 - Ajustes/preferencias: `engines.json`, `mcp-servers.json`, `images.json`,
   `remote-machines.json`, `connectors/connectors.json`, `webhooks/webhooks.db`
@@ -109,7 +113,7 @@ se rechazan con un error claro.
   proyecto).
 - `browser/`, `computer/`, `runtimes/`, `control/`, `email/` (caché y
   adjuntos), `localstorage/` y logs/cachés efímeros.
-- `monos/<id>/workspace/` (ver arriba).
+- `bots/<id>/workspace/` (ver arriba).
 
 Decisión sobre credenciales: los secretos del Vault, logins de proveedores y
 grants de acceso **nunca** se copian. Otros ajustes que podrían contener
@@ -177,7 +181,7 @@ backup::discard_pending_restore(data_dir)?; // descarta la pendiente sin tocar d
 
 Objetivos gestionados por el swap: las dos bases SQLite y sus `-wal`/`-shm`
 (se eliminan los WAL antiguos al restaurar), `native-code.db.gpui.json`,
-`monos/`, `skills-library/`, `backgrounds/`, `project-images/`, `generated/`,
+`bots/`, `skills-library/`, `backgrounds/`, `project-images/`, `generated/`,
 `engines.json`, `mcp-servers.json`, `images.json`, `remote-machines.json`,
 `connectors/connectors.json`, `webhooks/webhooks.db` y sus `-wal`/`-shm`.
 Cualquier cosa fuera de esa lista (incluido `vault/` y las credenciales) no se
@@ -239,7 +243,7 @@ acciones (su despacho no las implementa).
 
 - No hay copias incrementales, automáticas ni en la nube: una exportación es
   una instantánea completa.
-- `monos/<id>/workspace`, checkpoints, correo y perfiles de navegador/computer
+- `bots/<id>/workspace`, checkpoints, correo y perfiles de navegador/computer
   no se copian; una restauración no los restaura ni los modifica.
 - Los secretos del Vault y las credenciales de proveedor no se copian; tras
   restaurar en otra máquina/usuario habrá que volver a añadirlos. Los ajustes

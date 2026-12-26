@@ -4,14 +4,15 @@
 
 use super::*;
 use crate::{
-    monos::BotCards,
+    bots::BotCards,
     needs_you::{Event, NeedsYou},
     notifications::{approvals::SessionInputs, delivery},
 };
 use native_code_core::agent::Decision;
 use native_code_core::{
     needs_you::{
-        self as model, Action, Actor, Board, Bot, Filter, Item, Kind, Origin, PendingCard, Source,
+        self as model, Action, Actor, Board, BotRef, Filter, Item, Kind, Origin, PendingCard,
+        Source,
     },
     vault::RequestDecision,
 };
@@ -102,9 +103,9 @@ impl Shell {
             .map(|chat| &chat.summary)
             .or_else(|| self.session_summaries.get(&session))?;
         let bot = self
-            .monos
+            .bots
             .as_ref()
-            .and_then(|monos| monos.read(cx).needs_you_bot(session));
+            .and_then(|bots| bots.read(cx).needs_you_bot(session));
         let title = match &bot {
             Some((bot, true)) => bot.name.clone(),
             _ => chat.map_or_else(|| summary.title.clone(), |c| c.display_title().to_owned()),
@@ -157,12 +158,12 @@ impl Shell {
     }
 
     fn collect_bot_cards(&mut self, items: &mut Vec<Item>, cx: &mut Context<Self>) {
-        let Some(monos) = self.monos.clone() else {
+        let Some(bots) = self.bots.clone() else {
             self.needs_you.loaded = true;
             return;
         };
-        let (live, stored) = monos.read(cx).needs_you_cards(cx);
-        let revision = monos.read(cx).cards_revision;
+        let (live, stored) = bots.read(cx).needs_you_cards(cx);
+        let revision = bots.read(cx).cards_revision;
         let stale = self.needs_you.cards_revision != revision
             || self
                 .needs_you
@@ -171,7 +172,7 @@ impl Shell {
             || stored
                 .iter()
                 .any(|(_, session)| !self.needs_you.cards.contains_key(session));
-        let mut bots: Vec<(Bot, i64, Vec<PendingCard>)> = Vec::new();
+        let mut bots: Vec<(BotRef, i64, Vec<PendingCard>)> = Vec::new();
         for BotCards {
             bot,
             session,
@@ -193,7 +194,7 @@ impl Shell {
                 if !self.needs_you.unopened.contains_key(&session) {
                     let summary = locked(&self.store)
                         .ok()
-                        .and_then(|store| store.mono_session(session).ok().flatten())?;
+                        .and_then(|store| store.bot_session(session).ok().flatten())?;
                     self.needs_you
                         .unopened
                         .insert(session, (summary.cwd, summary.provider));
@@ -226,7 +227,7 @@ impl Shell {
     /// Reads the choices of Bot chats that are not in memory, off the UI thread.
     fn read_stored_cards(
         &mut self,
-        stored: Vec<(Bot, i64)>,
+        stored: Vec<(BotRef, i64)>,
         revision: u64,
         cx: &mut Context<Self>,
     ) {
@@ -386,16 +387,16 @@ impl Shell {
             }
             (Source::ChatCard, _) => {
                 let bot = item.origin.bot.as_ref().ok_or(GONE)?.id.clone();
-                let monos = self.monos.clone().ok_or(GONE)?;
+                let bots = self.bots.clone().ok_or(GONE)?;
                 match action {
                     Action::Choose(reply) => {
-                        monos.update(cx, |monos, cx| monos.needs_you_choose(&bot, reply, cx));
+                        bots.update(cx, |bots, cx| bots.needs_you_choose(&bot, reply, cx));
                         // The reply answers every card of that chat.
                         self.needs_you.cards.remove(&session);
                     }
                     _ => {
-                        monos.update(cx, |monos, cx| {
-                            monos.needs_you_dismiss_card(&bot, session, &request, cx)
+                        bots.update(cx, |bots, cx| {
+                            bots.needs_you_dismiss_card(&bot, session, &request, cx)
                         })?;
                         if let Some(cards) = self.needs_you.cards.get_mut(&session) {
                             cards.retain(|card| card.id != request);
@@ -426,13 +427,13 @@ impl Shell {
         self.refresh_needs_you(cx);
         let may_grant = self.workspace.preferences.inbox_agent_grants;
         let items = self.needs_you.board.items();
-        let monos = self.monos.as_ref().map(|monos| monos.read(cx));
+        let bots = self.bots.as_ref().map(|bots| bots.read(cx));
         // What the caller sees, and which of it is the caller itself.
         let mut visible = HashSet::new();
         let mut own = HashSet::new();
         for item in items {
             let session = item.origin.session;
-            let as_bot = monos.and_then(|monos| monos.needs_you_visible_to(caller, item));
+            let as_bot = bots.and_then(|bots| bots.needs_you_visible_to(caller, item));
             let seen = caller == 0
                 || as_bot.unwrap_or_else(|| {
                     self.session_summaries.get(&caller).is_some_and(|summary| {
@@ -443,7 +444,7 @@ impl Shell {
             if seen {
                 visible.insert(item.id.clone());
             }
-            if monos.is_some_and(|monos| monos.needs_you_is_self(caller, session)) {
+            if bots.is_some_and(|bots| bots.needs_you_is_self(caller, session)) {
                 own.insert(item.id.clone());
             }
         }

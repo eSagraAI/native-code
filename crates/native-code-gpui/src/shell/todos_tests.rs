@@ -22,7 +22,7 @@ fn card_point(visual: &mut VisualTestContext, lane: &'static str) -> gpui::Point
 fn working_on_a_todo_opens_a_linked_thread_with_a_preloaded_prompt(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let root =
-        std::env::temp_dir().join(format!("native-todos-{}", native_code_core::mono::new_id()));
+        std::env::temp_dir().join(format!("native-todos-{}", native_code_core::bot::new_id()));
     let project = root.join("atlas-app");
     std::fs::create_dir_all(&project).unwrap();
     let project = project.to_string_lossy().into_owned();

@@ -14,9 +14,9 @@ use gpui::{
 };
 use native_code_core::visual::{ChartKind, PointSeries, Series, Slice, ThemeColor};
 
-/// Axis type: the shared mono caption.
+/// Axis type: the shared bot caption.
 fn axis() -> Label {
-    Label::mono(10., content(0.45))
+    Label::bot(10., content(0.45))
 }
 
 fn faint(color: Hsla, alpha: f32) -> Hsla {
@@ -453,7 +453,7 @@ fn bar_marks(
         && hovered.is_none()
         && let Some(value) = s.values.get(last)
     {
-        Label::mono(10., content(0.9)).paint(
+        Label::bot(10., content(0.9)).paint(
             &compact(*value, scale.step / 10.),
             grid.origin + point(px(band * (last as f32 + 0.5)), px(top as f32 * CELL - 9.)),
             Align::Center,

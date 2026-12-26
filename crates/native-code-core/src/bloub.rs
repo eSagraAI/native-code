@@ -20,7 +20,7 @@
 //!   id resolution ([`resolve_bloub_avatar`]).
 //!
 //! Rendering (SVG path generation, texture decode/tint/cache, GPUI paint)
-//! lives in `crates/native-code-gpui/src/monos/avatar.rs`.
+//! lives in `crates/native-code-gpui/src/bots/avatar.rs`.
 
 use std::f32::consts::TAU;
 

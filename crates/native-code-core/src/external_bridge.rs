@@ -88,16 +88,16 @@ impl Drop for Server {
 
 impl Server {
     /// Binds a loopback listener and writes the grant file. Calls arrive on the
-    /// returned receiver as `mono::bridge::Call` with session `EXTERNAL_SESSION`.
+    /// returned receiver as `bot::bridge::Call` with session `EXTERNAL_SESSION`.
     pub fn start(
         grant_path: &Path,
-    ) -> Result<(Self, async_channel::Receiver<crate::mono::bridge::Call>), String> {
+    ) -> Result<(Self, async_channel::Receiver<crate::bot::bridge::Call>), String> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
         let endpoint = listener
             .local_addr()
             .map_err(|e| e.to_string())?
             .to_string();
-        let token = format!("{:032x}", rand::random::<u128>()) + &crate::mono::new_id();
+        let token = format!("{:032x}", rand::random::<u128>()) + &crate::bot::new_id();
         write_grant(
             grant_path,
             &Grant {
@@ -215,7 +215,7 @@ fn write_grant(path: &Path, grant: &Grant) -> Result<(), String> {
 fn serve(
     mut stream: TcpStream,
     token: &str,
-    tx: &async_channel::Sender<crate::mono::bridge::Call>,
+    tx: &async_channel::Sender<crate::bot::bridge::Call>,
 ) -> Result<(), String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -250,7 +250,7 @@ fn serve(
     }
     let (reply, result) = mpsc::channel();
     let request_id = wire.request_id;
-    tx.send_blocking(crate::mono::bridge::Call {
+    tx.send_blocking(crate::bot::bridge::Call {
         session: EXTERNAL_SESSION,
         request_id: request_id.clone(),
         action: wire.action,
@@ -337,7 +337,7 @@ impl Client {
             tried.push(path.display().to_string());
             let client = Self { grant };
             if client
-                .call("ping", json!({}), &crate::mono::new_id())
+                .call("ping", json!({}), &crate::bot::new_id())
                 .is_ok()
             {
                 return Ok(client);
@@ -578,7 +578,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         }
         if key == "botIds"
             && value.as_array().is_none_or(|items| {
-                items.len() > crate::mono::room::MAX_GROUP_MEMBERS
+                items.len() > crate::bot::room::MAX_GROUP_MEMBERS
                     || items.iter().any(|item| {
                         item.as_str()
                             .is_none_or(|id| id.trim().is_empty() || id.len() > 128)
@@ -587,7 +587,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         {
             return Err(format!(
                 "botIds must be an array of up to {} Bot IDs",
-                crate::mono::room::MAX_GROUP_MEMBERS
+                crate::bot::room::MAX_GROUP_MEMBERS
             ));
         }
         if key == "leadBotId"
@@ -600,7 +600,7 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         }
         if key == "order"
             && value.as_array().is_none_or(|items| {
-                items.len() > crate::mono::MAX_CATEGORIES
+                items.len() > crate::bot::MAX_CATEGORIES
                     || items.iter().any(|item| {
                         item.as_str()
                             .is_none_or(|name| name.trim().is_empty() || name.len() > 256)
@@ -638,12 +638,12 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     if let Some(new_name) = input.get("newName") {
         let valid = new_name.as_str().is_some_and(|name| {
             let trimmed = name.trim();
-            !trimmed.is_empty() && trimmed.chars().count() <= crate::mono::MAX_CATEGORY_NAME_CHARS
+            !trimmed.is_empty() && trimmed.chars().count() <= crate::bot::MAX_CATEGORY_NAME_CHARS
         });
         if !valid {
             return Err(format!(
                 "newName must contain 1–{} characters",
-                crate::mono::MAX_CATEGORY_NAME_CHARS
+                crate::bot::MAX_CATEGORY_NAME_CHARS
             ));
         }
     }
@@ -679,11 +679,11 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
     }
     if let Some(instructions) = input.get("instructions") {
         if instructions.as_str().is_none_or(|text| {
-            text.chars().count() > crate::mono::room::MAX_GROUP_INSTRUCTIONS_CHARS
+            text.chars().count() > crate::bot::room::MAX_GROUP_INSTRUCTIONS_CHARS
         }) {
             return Err(format!(
                 "instructions must be at most {} characters",
-                crate::mono::room::MAX_GROUP_INSTRUCTIONS_CHARS
+                crate::bot::room::MAX_GROUP_INSTRUCTIONS_CHARS
             ));
         }
     }
@@ -744,10 +744,10 @@ pub fn validate(action: &str, input: &Value) -> Result<(), String> {
         }
     }
     if let Some(max) = input.get("maxActiveSessions").and_then(Value::as_u64) {
-        if !(1..=crate::mono::MAX_ACTIVE_SESSIONS as u64).contains(&max) {
+        if !(1..=crate::bot::MAX_ACTIVE_SESSIONS as u64).contains(&max) {
             return Err(format!(
                 "maxActiveSessions must be from 1 to {}",
-                crate::mono::MAX_ACTIVE_SESSIONS
+                crate::bot::MAX_ACTIVE_SESSIONS
             ));
         }
     }
@@ -828,7 +828,7 @@ impl AppAccess for McpClient {
     }
 }
 
-const INSTRUCTIONS: &str = "Native Code external access. Threads are the user's conversations; Bots are persistent Monos. Use projects_list to find project paths, threads_create to start a thread (draft:true saves an unsent draft), threads_read to page a transcript (pass nextBefore as before, nextCharOffset as charOffset), thread_notes_list/thread_notes_add for short user-fixed facts or decisions of one thread (independent of Bot memory), bots_send to message a Bot and bots_chat to read its conversation. Bot rooms (bots_groups_*) are shared conversations with several Bots: a message without @mentions goes to the room leader, while @Name or @slug addresses mentioned members and shared instructions travel as context. Mutating tools accept an optional requestId: retry an uncertain mutation with the same requestId and identical arguments. threads_create with notifyOnComplete:true emits a notifications/message when the thread's turn settles. Never print credentials; the app never returns them.";
+const INSTRUCTIONS: &str = "Native Code external access. Threads are the user's conversations; Bots are persistent agents with memory, files and projects. Use projects_list to find project paths, threads_create to start a thread (draft:true saves an unsent draft), threads_read to page a transcript (pass nextBefore as before, nextCharOffset as charOffset), thread_notes_list/thread_notes_add for short user-fixed facts or decisions of one thread (independent of Bot memory), bots_send to message a Bot and bots_chat to read its conversation. Bot rooms (bots_groups_*) are shared conversations with several Bots: a message without @mentions goes to the room leader, while @Name or @slug addresses mentioned members and shared instructions travel as context. Mutating tools accept an optional requestId: retry an uncertain mutation with the same requestId and identical arguments. threads_create with notifyOnComplete:true emits a notifications/message when the thread's turn settles. Never print credentials; the app never returns them.";
 
 fn schema(properties: Map<String, Value>, required: &[&str]) -> Value {
     let mut value = json!({"type":"object","properties":Value::Object(properties),"additionalProperties":false});
@@ -1005,7 +1005,7 @@ fn tool_definitions() -> Vec<Value> {
     );
     add(
         "bots_list",
-        "List Bots (Monos). Archived Bots are hidden unless includeArchived is true.",
+        "List Bots. Archived Bots are hidden unless includeArchived is true.",
         properties,
         &[],
     );
@@ -1362,7 +1362,7 @@ fn spawn_watcher(
             match access.call(
                 "events.wait",
                 json!({"sessionId":session,"timeoutMs":50000}),
-                &crate::mono::new_id(),
+                &crate::bot::new_id(),
             ) {
                 Ok(value) => {
                     let Some(event) = value.get("event") else {
@@ -1409,7 +1409,7 @@ impl Mcp {
                 let request_id = arguments["requestId"]
                     .as_str()
                     .filter(|id| !id.is_empty() && id.len() <= 128)
-                    .map_or_else(crate::mono::new_id, str::to_owned);
+                    .map_or_else(crate::bot::new_id, str::to_owned);
                 let result = tool_action(name, arguments).and_then(|(action, input, watch)| {
                     let value = self.access.call(&action, input, &request_id)?;
                     if watch {

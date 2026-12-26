@@ -265,10 +265,10 @@ impl SettingsView {
         let error = view.error(&desktop.name).map(str::to_owned);
         let owner = self
             .ctx
-            .monos
+            .bots
             .iter()
-            .find(|mono| mono.id == desktop.bot)
-            .map(|mono| mono.name.clone());
+            .find(|bot| bot.id == desktop.bot)
+            .map(|bot| bot.name.clone());
         let title = if desktop.shared {
             "Shared desktop".to_owned()
         } else {
@@ -522,10 +522,10 @@ impl SettingsView {
                 .map(|entry| {
                     let who = self
                         .ctx
-                        .monos
+                        .bots
                         .iter()
-                        .find(|mono| mono.id == entry.bot)
-                        .map(|mono| mono.name.clone())
+                        .find(|bot| bot.id == entry.bot)
+                        .map(|bot| bot.name.clone())
                         .unwrap_or_else(|| "A Bot".into());
                     let place = match entry.target.as_str() {
                         "host" => "this PC",

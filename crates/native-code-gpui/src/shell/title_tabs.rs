@@ -36,11 +36,11 @@ impl Shell {
         }
     }
 
-    pub(crate) fn click_mono_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn click_bot_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.skip_tab_click) {
             return;
         }
-        self.open_title_tab(&self.mono_tab(id.into()), window, cx);
+        self.open_title_tab(&self.bot_tab(id.into()), window, cx);
     }
     pub(super) fn tab_scope(&self) -> String {
         format!(
@@ -50,8 +50,8 @@ impl Shell {
         )
     }
 
-    pub(super) fn mono_tab(&self, id: String) -> TitleTab {
-        TitleTab::Mono {
+    pub(super) fn bot_tab(&self, id: String) -> TitleTab {
+        TitleTab::Bot {
             id,
             project: self.workspace.project.clone(),
             worktree: self.working_copy().into(),
@@ -100,7 +100,7 @@ impl Shell {
                             && self.in_worktree_scope(id, cx)
                     }
                 }
-                TitleTab::Mono {
+                TitleTab::Bot {
                     id,
                     project,
                     worktree,
@@ -108,9 +108,9 @@ impl Shell {
                     !self.workspace.classic_layout
                         && *project == self.workspace.project
                         && path_key(worktree) == path_key(self.working_copy())
-                        && self.workspace.preferences.monos
+                        && self.workspace.preferences.bots
                         && self
-                            .monos
+                            .bots
                             .as_ref()
                             .is_some_and(|m| m.read(cx).roster.get(id).is_some())
                 }
@@ -126,10 +126,10 @@ impl Shell {
         if self.search_page() {
             return Some(TitleTab::Search);
         }
-        self.monos
+        self.bots
             .as_ref()
             .and_then(|m| m.read(cx).active.clone())
-            .map(|id| self.mono_tab(id))
+            .map(|id| self.bot_tab(id))
             .or_else(|| self.workspace.active_tab().map(TitleTab::Session))
     }
 
@@ -146,7 +146,7 @@ impl Shell {
     }
 
     pub(super) fn remember_title_tab(&mut self, tab: TitleTab) {
-        if self.workspace.classic_layout && matches!(tab, TitleTab::Mono { .. }) {
+        if self.workspace.classic_layout && matches!(tab, TitleTab::Bot { .. }) {
             return;
         }
         if !self.workspace.title_order.contains(&tab) {
@@ -155,12 +155,12 @@ impl Shell {
         self.workspace.scope_focus.insert(self.tab_scope(), tab);
     }
 
-    pub(super) fn mono_opened(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(super) fn bot_opened(&mut self, id: String, cx: &mut Context<Self>) {
         if !self
-            .monos
+            .bots
             .as_ref()
             .is_some_and(|m| m.read(cx).active.as_deref() == Some(&id))
-            || self.redirect_mono_to_pane(&id, cx)
+            || self.redirect_bot_to_pane(&id, cx)
         {
             return;
         }
@@ -173,7 +173,7 @@ impl Shell {
         self.leave_app_search(cx);
         self.close_preview(cx);
         self.review_focused = false;
-        self.remember_title_tab(self.mono_tab(id));
+        self.remember_title_tab(self.bot_tab(id));
         self.reveal_active_tab(cx);
         self.persist(cx);
         cx.notify();
@@ -209,9 +209,9 @@ impl Shell {
                     review.update(cx, |r, cx| r.focus_active(window, cx));
                 }
             }
-            TitleTab::Mono { id, .. } => {
-                if let Some(monos) = self.monos.clone() {
-                    monos.update(cx, |m, cx| m.open(id, window, cx));
+            TitleTab::Bot { id, .. } => {
+                if let Some(bots) = self.bots.clone() {
+                    bots.update(cx, |m, cx| m.open(id, window, cx));
                 }
             }
         }
@@ -224,7 +224,7 @@ impl Shell {
     ) -> bool {
         let tab = self.workspace.scope_focus.get(&self.tab_scope()).cloned();
         if let Some(tab) = tab.filter(|tab| self.visible_tabs(cx).contains(tab)) {
-            if matches!(tab, TitleTab::Mono { .. }) {
+            if matches!(tab, TitleTab::Bot { .. }) {
                 self.workspace.active = None;
             }
             self.open_title_tab(&tab, window, cx);
@@ -233,10 +233,10 @@ impl Shell {
         false
     }
 
-    pub(crate) fn close_mono_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_bot_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.classic_layout {
             if self
-                .monos
+                .bots
                 .as_ref()
                 .is_some_and(|m| m.read(cx).active.as_deref() == Some(id))
             {
@@ -244,7 +244,7 @@ impl Shell {
             }
             return;
         }
-        self.close_title_tabs(&[self.mono_tab(id.into())], None, window, cx);
+        self.close_title_tabs(&[self.bot_tab(id.into())], None, window, cx);
     }
 
     pub(super) fn run_title_tab_menu(
@@ -379,8 +379,8 @@ impl Shell {
             .retain(|_, tab| !closing.contains(tab));
         self.workspace.prune_pinned_tabs();
         if replace {
-            if let Some(monos) = self.monos.clone() {
-                monos.update(cx, |m, cx| m.close(cx));
+            if let Some(bots) = self.bots.clone() {
+                bots.update(cx, |m, cx| m.close(cx));
             }
             self.workspace.active = None;
             self.review_focused = false;
@@ -395,10 +395,10 @@ impl Shell {
             self.workspace.active =
                 session_active.filter(|id| self.workspace.tab_of(*id).is_some());
         }
-        self.settle_mono_panes(window, cx);
+        self.settle_bot_panes(window, cx);
         self.history
             .prune(&self.workspace.open_sessions(), self.workspace.active);
-        if self.workspace.active.is_none() && !self.mono_active(cx) && !self.app_view_open() {
+        if self.workspace.active.is_none() && !self.bot_active(cx) && !self.app_view_open() {
             self.focus_active(window, cx);
         }
         self.persist(cx);
@@ -448,10 +448,10 @@ mod tests {
         id
     }
 
-    fn add_mono(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> TitleTab {
+    fn add_bot(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> TitleTab {
         window
             .update(cx, |shell, w, cx| {
-                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
+                shell.bot_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
@@ -463,28 +463,28 @@ mod tests {
     #[gpui::test]
     fn mixed_tabs_open_in_order_and_close_to_the_visible_neighbor(cx: &mut TestAppContext) {
         let (window, other_project, first) = window(cx);
-        let mono = add_mono(window, cx);
+        let bot = add_bot(window, cx);
         let second = window.update(cx, add_session).unwrap();
         cx.run_until_parked();
-        let last = add_mono(window, cx);
+        let last = add_bot(window, cx);
         window
             .update(cx, |shell, w, cx| {
                 assert_eq!(
                     shell.visible_tabs(cx),
                     [
                         TitleTab::Session(first),
-                        mono.clone(),
+                        bot.clone(),
                         TitleTab::Session(second),
                         last.clone()
                     ]
                 );
-                shell.open_title_tab(&mono, w, cx);
+                shell.open_title_tab(&bot, w, cx);
             })
             .unwrap();
         cx.run_until_parked();
         window
             .update(cx, |shell, w, cx| {
-                shell.close_title_tabs(std::slice::from_ref(&mono), None, w, cx);
+                shell.close_title_tabs(std::slice::from_ref(&bot), None, w, cx);
                 assert_eq!(shell.active_title_tab(cx), Some(TitleTab::Session(second)));
                 shell.close_title_tabs(&[last], None, w, cx);
                 assert_eq!(
@@ -508,21 +508,21 @@ mod tests {
     }
 
     #[gpui::test]
-    fn mono_close_button_and_cmd_w_share_selection_and_focus(cx: &mut TestAppContext) {
+    fn bot_close_button_and_cmd_w_share_selection_and_focus(cx: &mut TestAppContext) {
         let (window, _, first) = window(cx);
         cx.update(|cx| {
             bind_keys(cx);
             input::bind(cx);
             cx.set_reduce_motion(true);
         });
-        let mono = add_mono(window, cx);
+        let bot = add_bot(window, cx);
         let second = window.update(cx, add_session).unwrap();
         window
-            .update(cx, |shell, w, cx| shell.open_title_tab(&mono, w, cx))
+            .update(cx, |shell, w, cx| shell.open_title_tab(&bot, w, cx))
             .unwrap();
         cx.run_until_parked();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let close = visual.debug_bounds("close-mono-tab-button").unwrap();
+        let close = visual.debug_bounds("close-bot-tab-button").unwrap();
         visual.simulate_click(close.center(), Default::default());
         visual.run_until_parked();
         window
@@ -541,7 +541,7 @@ mod tests {
                 );
             })
             .unwrap();
-        let mono = add_mono(window, visual);
+        let bot = add_bot(window, visual);
         let modifier = if cfg!(target_os = "macos") {
             "cmd"
         } else {
@@ -551,7 +551,7 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, w, cx| {
-                assert!(!shell.visible_tabs(cx).contains(&mono));
+                assert!(!shell.visible_tabs(cx).contains(&bot));
                 assert_eq!(shell.workspace.active, Some(second));
                 assert!(
                     shell.sessions[&second]
@@ -567,7 +567,7 @@ mod tests {
     #[gpui::test]
     fn worktree_tabs_cycle_close_and_return_without_touching_other_scopes(cx: &mut TestAppContext) {
         let (window, other_project, main) = window(cx);
-        let mono_main = add_mono(window, cx);
+        let bot_main = add_bot(window, cx);
         let feature = crate::worktree_switcher::WorktreeFocus {
             path: "/work/feature".into(),
             branch: Some("feature".into()),
@@ -581,12 +581,12 @@ mod tests {
         let feature_session = window
             .update(cx, |shell, _, _| shell.workspace.active.unwrap())
             .unwrap();
-        let mono_feature = add_mono(window, cx);
+        let bot_feature = add_bot(window, cx);
         window
             .update(cx, |shell, w, cx| {
                 assert_eq!(
                     shell.visible_tabs(cx),
-                    [TitleTab::Session(feature_session), mono_feature.clone()]
+                    [TitleTab::Session(feature_session), bot_feature.clone()]
                 );
                 shell.cycle(1, w, cx);
                 assert_eq!(shell.workspace.active, Some(feature_session));
@@ -596,14 +596,14 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |shell, w, cx| {
-                assert_eq!(shell.active_title_tab(cx), Some(mono_feature.clone()));
-                let TitleTab::Mono { id, .. } = &mono_feature else {
-                    panic!("expected a Mono");
+                assert_eq!(shell.active_title_tab(cx), Some(bot_feature.clone()));
+                let TitleTab::Bot { id, .. } = &bot_feature else {
+                    panic!("expected a Bot");
                 };
-                shell.run_menu(MenuTarget::MonoTab(id.clone()), "others", None, w, cx);
+                shell.run_menu(MenuTarget::BotTab(id.clone()), "others", None, w, cx);
                 assert_eq!(
                     shell.visible_tabs(cx).as_slice(),
-                    std::slice::from_ref(&mono_feature)
+                    std::slice::from_ref(&bot_feature)
                 );
                 assert!(shell.workspace.tabs.contains(&main));
                 assert!(shell.workspace.tabs.contains(&other_project));
@@ -613,10 +613,10 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |shell, w, cx| {
-                assert_eq!(shell.active_title_tab(cx), Some(mono_main.clone()));
+                assert_eq!(shell.active_title_tab(cx), Some(bot_main.clone()));
                 assert_eq!(
                     shell.visible_tabs(cx),
-                    [TitleTab::Session(main), mono_main.clone()]
+                    [TitleTab::Session(main), bot_main.clone()]
                 );
                 shell.select_worktree(Some(feature), w, cx);
             })
@@ -624,7 +624,7 @@ mod tests {
         cx.run_until_parked();
         window
             .update(cx, |shell, w, cx| {
-                assert_eq!(shell.active_title_tab(cx), Some(mono_feature));
+                assert_eq!(shell.active_title_tab(cx), Some(bot_feature));
                 shell.close_title_tabs(&shell.visible_tabs(cx), None, w, cx);
             })
             .unwrap();
@@ -634,21 +634,21 @@ mod tests {
                 assert_eq!(shell.workspace.project, "/work/native-code");
                 assert_eq!(shell.working_copy(), "/work/feature");
                 assert_eq!(shell.visible_tabs(cx).len(), 1);
-                assert!(shell.workspace.title_order.contains(&mono_main));
+                assert!(shell.workspace.title_order.contains(&bot_main));
                 assert!(shell.workspace.tabs.contains(&other_project));
             })
             .unwrap();
     }
 
     #[gpui::test]
-    fn mixed_reorder_and_restart_preserve_order_and_selected_mono(cx: &mut TestAppContext) {
+    fn mixed_reorder_and_restart_preserve_order_and_selected_bot(cx: &mut TestAppContext) {
         let (window, _, first) = window(cx);
-        let mono = add_mono(window, cx);
+        let bot = add_bot(window, cx);
         let second = window.update(cx, add_session).unwrap();
         window
             .update(cx, |shell, w, cx| {
-                shell.reorder_title_tab(&mono, 0, cx);
-                shell.open_title_tab(&mono, w, cx);
+                shell.reorder_title_tab(&bot, 0, cx);
+                shell.open_title_tab(&bot, w, cx);
             })
             .unwrap();
         cx.run_until_parked();
@@ -657,7 +657,7 @@ mod tests {
                 assert_eq!(
                     shell.visible_tabs(cx),
                     [
-                        mono.clone(),
+                        bot.clone(),
                         TitleTab::Session(first),
                         TitleTab::Session(second)
                     ]
@@ -690,12 +690,12 @@ mod tests {
                 assert_eq!(
                     shell.visible_tabs(cx),
                     [
-                        mono.clone(),
+                        bot.clone(),
                         TitleTab::Session(first),
                         TitleTab::Session(second)
                     ]
                 );
-                assert_eq!(shell.active_title_tab(cx), Some(mono));
+                assert_eq!(shell.active_title_tab(cx), Some(bot));
             })
             .unwrap();
     }
@@ -768,7 +768,7 @@ mod interaction_tests {
     }
 
     #[gpui::test]
-    fn sidebar_highlights_only_the_visible_mono_in_the_bots_column(cx: &mut TestAppContext) {
+    fn sidebar_highlights_only_the_visible_bot_in_the_bots_column(cx: &mut TestAppContext) {
         let (window, other, session) = window(cx);
         window
             .update(cx, |shell, w, cx| {
@@ -778,23 +778,23 @@ mod interaction_tests {
                         view.summary.has_messages = true;
                     });
                 }
-                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
+                shell.bot_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
-        let mono = window
+        let bot = window
             .update(cx, |shell, w, cx| {
-                let mono = shell.active_title_tab(cx).unwrap();
+                let bot = shell.active_title_tab(cx).unwrap();
                 shell.open(session, w, cx);
-                mono
+                bot
             })
             .unwrap();
         cx.run_until_parked();
         cx.refresh().unwrap();
-        let TitleTab::Mono { id, .. } = &mono else {
-            panic!("expected a Mono");
+        let TitleTab::Bot { id, .. } = &bot else {
+            panic!("expected a Bot");
         };
-        let mono_row = format!("mono-rail-{id}");
+        let bot_row = format!("bot-rail-{id}");
         let session_row = format!("sidebar-session-{session}");
         // The Focused column lists Bots only; a visible session has no row.
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -804,7 +804,7 @@ mod interaction_tests {
                 .is_none(),
             "sessions live in Projects & threads, not the Bot column"
         );
-        assert!(!sidebar_highlight(window, mono_row.clone(), cx));
+        assert!(!sidebar_highlight(window, bot_row.clone(), cx));
         let click = |selector: &str, cx: &mut TestAppContext| {
             let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
             let bounds = visual
@@ -815,8 +815,8 @@ mod interaction_tests {
             visual.run_until_parked();
             visual.refresh().unwrap();
         };
-        click(&mono_row, cx);
-        assert!(sidebar_highlight(window, mono_row.clone(), cx));
+        click(&bot_row, cx);
+        assert!(sidebar_highlight(window, bot_row.clone(), cx));
         window
             .update(cx, |shell, _, _| {
                 assert_eq!(shell.workspace.active, Some(session));
@@ -828,8 +828,8 @@ mod interaction_tests {
         cx.run_until_parked();
         cx.refresh().unwrap();
         assert!(
-            !sidebar_highlight(window, mono_row.clone(), cx),
-            "a remembered Mono must not look active while a session is visible"
+            !sidebar_highlight(window, bot_row.clone(), cx),
+            "a remembered Bot must not look active while a session is visible"
         );
         // Opening from the title strip must also clear an old bulk selection.
         window
@@ -846,7 +846,7 @@ mod interaction_tests {
                     );
                 }
                 assert_eq!(shell.selected_sessions.len(), 2);
-                shell.open_title_tab(&mono, w, cx);
+                shell.open_title_tab(&bot, w, cx);
             })
             .unwrap();
         cx.run_until_parked();
@@ -858,7 +858,7 @@ mod interaction_tests {
                 assert!(shell.sidebar_target.is_none());
             })
             .unwrap();
-        assert!(sidebar_highlight(window, mono_row, cx));
+        assert!(sidebar_highlight(window, bot_row, cx));
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         assert!(
             visual
@@ -871,21 +871,21 @@ mod interaction_tests {
     }
 
     #[gpui::test]
-    fn closing_a_session_button_selects_the_adjacent_mono_and_restores_its_composer(
+    fn closing_a_session_button_selects_the_adjacent_bot_and_restores_its_composer(
         cx: &mut TestAppContext,
     ) {
         let (window, _, first) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
+                shell.bot_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
-        let mono = window
+        let bot = window
             .update(cx, |shell, w, cx| {
-                let mono = shell.active_title_tab(cx).unwrap();
+                let bot = shell.active_title_tab(cx).unwrap();
                 shell.open(first, w, cx);
-                mono
+                bot
             })
             .unwrap();
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -899,8 +899,8 @@ mod interaction_tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, w, cx| {
-                assert_eq!(shell.active_title_tab(cx), Some(mono));
-                let chat = shell.mono_manager().read(cx).chat().unwrap();
+                assert_eq!(shell.active_title_tab(cx), Some(bot));
+                let chat = shell.bot_manager().read(cx).chat().unwrap();
                 assert!(chat.read(cx).input.focus_handle(cx).is_focused(w));
                 assert_eq!(shell.workspace.project, "/work/native-code");
             })
@@ -908,56 +908,52 @@ mod interaction_tests {
     }
 
     #[gpui::test]
-    fn dragging_a_mono_uses_the_mixed_strip_slots_and_keeps_the_active_session(
+    fn dragging_a_bot_uses_the_mixed_strip_slots_and_keeps_the_active_session(
         cx: &mut TestAppContext,
     ) {
         let (window, _, first) = window(cx);
         window
             .update(cx, |shell, w, cx| {
-                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
+                shell.bot_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
-        let mono = window
+        let bot = window
             .update(cx, |shell, w, cx| {
-                let mono = shell.active_title_tab(cx).unwrap();
+                let bot = shell.active_title_tab(cx).unwrap();
                 shell.open(first, w, cx);
-                mono
+                bot
             })
             .unwrap();
-        let TitleTab::Mono { id, .. } = &mono else {
-            panic!("expected a Mono");
+        let TitleTab::Bot { id, .. } = &bot else {
+            panic!("expected a Bot");
         };
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let session_bounds = visual
             .debug_bounds(Box::leak(format!("title-tab-{first}").into_boxed_str()))
             .unwrap();
-        let mono_bounds = visual
-            .debug_bounds(Box::leak(format!("mono-title-tab-{id}").into_boxed_str()))
+        let bot_bounds = visual
+            .debug_bounds(Box::leak(format!("bot-title-tab-{id}").into_boxed_str()))
             .unwrap();
-        visual.simulate_mouse_down(
-            mono_bounds.center(),
-            MouseButton::Left,
-            Modifiers::default(),
-        );
+        visual.simulate_mouse_down(bot_bounds.center(), MouseButton::Left, Modifiers::default());
         visual.simulate_mouse_move(
-            point(session_bounds.center().x, mono_bounds.center().y),
+            point(session_bounds.center().x, bot_bounds.center().y),
             MouseButton::Left,
             Modifiers::default(),
         );
         visual.run_until_parked();
         visual.simulate_mouse_up(
-            point(session_bounds.center().x, mono_bounds.center().y),
+            point(session_bounds.center().x, bot_bounds.center().y),
             MouseButton::Left,
             Modifiers::default(),
         );
         visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
-                assert_eq!(shell.visible_tabs(cx), [mono, TitleTab::Session(first)]);
+                assert_eq!(shell.visible_tabs(cx), [bot, TitleTab::Session(first)]);
                 assert_eq!(shell.workspace.active, Some(first));
-                assert!(!shell.mono_active(cx));
+                assert!(!shell.bot_active(cx));
             })
             .unwrap();
     }

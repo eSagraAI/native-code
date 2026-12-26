@@ -2,7 +2,7 @@
 //! Edits the global cap and optional per-Bot overrides, shows progress and
 //! remaining USD, and offers a manual resume for the current period.
 use super::super::widgets::{note, primary_button, secondary_button};
-use super::super::{MonoSetting, Section, SettingsEvent, SettingsView};
+use super::super::{BotSetting, Section, SettingsEvent, SettingsView};
 use crate::budget_ui::{progress_bar, status_summary, warning_banner};
 use crate::input::Input;
 use crate::theme::*;
@@ -37,9 +37,9 @@ fn warning_key(target: &BudgetTarget) -> String {
 impl SettingsView {
     fn usage_bots(&self) -> Vec<(String, String)> {
         self.ctx
-            .monos
+            .bots
             .iter()
-            .map(|mono| (mono.id.clone(), mono.name.clone()))
+            .map(|bot| (bot.id.clone(), bot.name.clone()))
             .collect()
     }
 
@@ -564,20 +564,20 @@ impl SettingsView {
 
     fn usage_bot_card(
         &mut self,
-        mono: MonoSetting,
+        bot: BotSetting,
         global: Option<&BudgetStatus>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let target = BudgetTarget::bot(mono.id.clone(), mono.name.clone());
+        let target = BudgetTarget::bot(bot.id.clone(), bot.name.clone());
         let override_status = self
             .usage
             .overview
             .bot_effective
-            .get(&mono.id)
+            .get(&bot.id)
             .and_then(|view| view.override_status.clone());
         let mut card = div()
             .debug_selector({
-                let selector = format!("settings-usage-bot-{}", mono.id);
+                let selector = format!("settings-usage-bot-{}", bot.id);
                 move || selector.clone()
             })
             .px(px(16.))
@@ -598,7 +598,7 @@ impl SettingsView {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(content(0.92))
-                            .child(mono.name.clone()),
+                            .child(bot.name.clone()),
                     )
                     .when_some(override_status.as_ref(), |d, status| {
                         d.child(crate::settings::widgets::status_badge(
@@ -616,8 +616,8 @@ impl SettingsView {
             );
         match override_status {
             Some(status) => {
-                let bar = format!("usage-bot-bar-{}", mono.id);
-                let banner = format!("usage-bot-banner-{}", mono.id);
+                let bar = format!("usage-bot-bar-{}", bot.id);
+                let banner = format!("usage-bot-banner-{}", bot.id);
                 card = card
                     .child(self.usage_status_block(&status, &bar, &banner))
                     .when_some(global.filter(|global| global.paused && !status.paused), |d, global| {
@@ -651,7 +651,7 @@ impl SettingsView {
                     ),
                     None => "No Bot override · no global budget applies.".to_owned(),
                 };
-                let add_id = format!("usage-bot-add-{}", mono.id);
+                let add_id = format!("usage-bot-add-{}", bot.id);
                 let target_add = target.clone();
                 card = card
                     .child(
@@ -675,7 +675,7 @@ impl SettingsView {
                         .h(px(28.))
                         .on_click({
                             let id = target_add.bot_id().unwrap_or_default().to_owned();
-                            let name = mono.name.clone();
+                            let name = bot.name.clone();
                             cx.listener(move |this, _, _, cx| {
                                 this.usage_add_bot(id.clone(), name.clone(), cx);
                             })
@@ -779,11 +779,11 @@ impl SettingsView {
             global_children,
         ));
 
-        let bots: Vec<MonoSetting> = self
+        let bots: Vec<BotSetting> = self
             .ctx
-            .monos
+            .bots
             .iter()
-            .filter(|mono| !mono.archived)
+            .filter(|bot| !bot.archived)
             .cloned()
             .collect();
         let mut bot_children = Vec::new();
@@ -800,8 +800,8 @@ impl SettingsView {
                     .into_any_element(),
             );
         } else {
-            for mono in bots {
-                bot_children.push(self.usage_bot_card(mono, global_status.as_ref(), cx));
+            for bot in bots {
+                bot_children.push(self.usage_bot_card(bot, global_status.as_ref(), cx));
             }
         }
         page.push(self.group(
@@ -887,8 +887,8 @@ mod tests {
         (Arc::new(Mutex::new(store)), day)
     }
 
-    fn mono_setting(id: &str, name: &str) -> MonoSetting {
-        MonoSetting {
+    fn bot_setting(id: &str, name: &str) -> BotSetting {
+        BotSetting {
             id: id.into(),
             name: name.into(),
             mascot: "bloub".into(),
@@ -941,7 +941,7 @@ mod tests {
         let (store, _day) = seeded_store();
         let context = SettingsContext {
             store: Some(store.clone()),
-            monos: vec![mono_setting("bot-memoria", "Memoria")],
+            bots: vec![bot_setting("bot-memoria", "Memoria")],
             ..Default::default()
         };
         let first = window(context, cx);
@@ -1009,7 +1009,7 @@ mod tests {
         let store = Store::open(std::path::Path::new(":memory:")).unwrap();
         let context = SettingsContext {
             store: Some(Arc::new(Mutex::new(store))),
-            monos: vec![],
+            bots: vec![],
             ..Default::default()
         };
         let first_window = window(context.clone(), cx);
@@ -1068,7 +1068,7 @@ mod tests {
         // A Bot with no override offers adding one; it then renders its own bar.
         let context = SettingsContext {
             store: context.store.clone(),
-            monos: vec![mono_setting("bot-dev", "Developer")],
+            bots: vec![bot_setting("bot-dev", "Developer")],
             ..Default::default()
         };
         let second = window(context.clone(), cx);

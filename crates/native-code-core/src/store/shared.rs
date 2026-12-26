@@ -3,7 +3,7 @@
 mod accounts;
 pub(super) mod blocks;
 mod edit;
-mod settings;
+pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
 mod window;
@@ -30,7 +30,7 @@ pub(super) struct Shared {
     extras: RefCell<BTreeMap<String, String>>,
     extras_db: Option<Connection>,
     snapshots: RefCell<HashMap<i64, HistoryRevision>>,
-    /// The first block sequence of each indexed Mono's row numbering.
+    /// The first block sequence of each indexed Bot's row numbering.
     windows: RefCell<HashMap<i64, i64>>,
     queues: RefCell<HashMap<i64, String>>,
     account_source: RefCell<Option<crate::accounts::Book>>,
@@ -133,10 +133,318 @@ pub(crate) fn handle(id: &str) -> i64 {
 }
 pub(super) fn has_table(conn: &Connection, table: &str) -> Result<bool, String> {
     sql(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?1)
+            OR EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type IN ('table','view') AND name=?1)",
+        [table],
+        |r| r.get(0),
+    ))
+}
+fn has_main_table(conn: &Connection, table: &str) -> Result<bool, String> {
+    sql(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
         [table],
         |r| r.get(0),
     ))
+}
+
+const LEGACY_BLOCK_KEYS: [(&str, &str); 4] = [
+    ("monoCard", "botCard"),
+    ("monoSpawnedSessions", "botSpawnedSessions"),
+    ("monoHabit", "botHabit"),
+    ("monoSessionCompletion", "botSessionCompletion"),
+];
+
+fn rename_block_keys(value: &mut Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let mut changed = false;
+            for (old, new) in LEGACY_BLOCK_KEYS {
+                if let Some(old_value) = fields.remove(old) {
+                    fields.entry(new.to_owned()).or_insert(old_value);
+                    changed = true;
+                }
+            }
+            for field in fields.values_mut() {
+                changed |= rename_block_keys(field);
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= rename_block_keys(item);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Renames the legacy SQLite transcript tables (and the JSON keys inside their
+/// blocks) to their current names. Idempotent: already-migrated databases are
+/// left unchanged on every later open.
+fn migrate_transcript_tables(conn: &Connection) -> Result<(), String> {
+    for (old, new) in [
+        ("mono_transcripts", "bot_transcripts"),
+        ("mono_turns", "bot_turns"),
+        ("mono_blocks", "bot_blocks"),
+    ] {
+        if has_main_table(conn, old)? && !has_main_table(conn, new)? {
+            sql(conn.execute_batch(&format!("ALTER TABLE {old} RENAME TO {new};")))?;
+        }
+    }
+    let old_index = sql(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='mono_blocks_user')",
+        [],
+        |r| r.get::<_, bool>(0),
+    ))?;
+    if old_index && has_main_table(conn, "bot_blocks")? {
+        sql(conn.execute_batch(
+            "DROP INDEX IF EXISTS mono_blocks_user;
+             CREATE INDEX IF NOT EXISTS bot_blocks_user ON bot_blocks(session_id, is_user, is_draft);",
+        ))?;
+    }
+    if has_main_table(conn, "bot_blocks")? {
+        let rows: Vec<(i64, String)> = {
+            let mut query = sql(conn.prepare(
+                "SELECT rowid,block_json FROM bot_blocks
+                 WHERE instr(block_json,'\"monoCard\"')>0 OR instr(block_json,'\"monoSpawnedSessions\"')>0
+                 OR instr(block_json,'\"monoHabit\"')>0 OR instr(block_json,'\"monoSessionCompletion\"')>0",
+            ))?;
+            let rows = sql(query.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            }))?;
+            sql(rows.collect())?
+        };
+        for (rowid, raw) in rows {
+            let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if rename_block_keys(&mut value) {
+                sql(conn.execute(
+                    "UPDATE bot_blocks SET block_json=?2 WHERE rowid=?1",
+                    params![rowid, encode(&value)?],
+                ))?;
+            }
+        }
+    }
+    let rows: Vec<(String, String)> = {
+        let mut query = sql(conn.prepare(
+            "SELECT id,blocks_json FROM sessions
+             WHERE instr(blocks_json,'\"monoCard\"')>0 OR instr(blocks_json,'\"monoSpawnedSessions\"')>0
+             OR instr(blocks_json,'\"monoHabit\"')>0 OR instr(blocks_json,'\"monoSessionCompletion\"')>0",
+        ))?;
+        let rows = sql(query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }))?;
+        sql(rows.collect())?
+    };
+    for (id, raw) in rows {
+        let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if rename_block_keys(&mut value) {
+            sql(conn.execute(
+                "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
+                params![id, encode(&value)?],
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+/// Read-only connections cannot rename tables. Expose legacy transcript tables
+/// through temporary views so reads and `--check-data` keep working.
+fn alias_legacy_tables(conn: &Connection) -> Result<(), String> {
+    for (old, new) in [
+        ("mono_transcripts", "bot_transcripts"),
+        ("mono_turns", "bot_turns"),
+        ("mono_blocks", "bot_blocks"),
+    ] {
+        if has_main_table(conn, old)? && !has_main_table(conn, new)? {
+            sql(conn.execute_batch(&format!(
+                "CREATE TEMP VIEW IF NOT EXISTS {new} AS SELECT * FROM main.{old}"
+            )))?;
+        }
+    }
+    Ok(())
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    sql(conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"),
+        [column],
+        |row| row.get(0),
+    ))
+}
+
+fn migrate_automation_json(value: &mut Value, data_dir: &Path) -> bool {
+    let mut changed = false;
+    match value {
+        Value::Object(fields) => {
+            if let Some(id) = fields.remove("monoId") {
+                fields.entry("botId".to_owned()).or_insert(id);
+                changed = true;
+            }
+            for key in ["cwd", "worktreeCwd", "project"] {
+                if let Some(Value::String(path)) = fields.get_mut(key) {
+                    if let Some(migrated) = crate::bot::migrate_bot_path(path, data_dir) {
+                        *path = migrated;
+                        changed = true;
+                    }
+                }
+            }
+            for field in fields.values_mut() {
+                changed |= migrate_automation_json(field, data_dir);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                changed |= migrate_automation_json(item, data_dir);
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+/// Rewrites persisted references to Bot workspaces from the old
+/// `<data>/monos/<id>/workspace` path to `<data>/bots/<id>/workspace`.
+fn migrate_bot_paths(conn: &Connection, has_worktree: bool, data_dir: &Path) -> Result<(), String> {
+    let map = |value: &str| crate::bot::migrate_bot_path(value, data_dir);
+
+    let session_rows: Vec<(i64, String, Option<String>)> = {
+        let mut query = sql(conn.prepare(if has_worktree {
+            "SELECT rowid,cwd,worktree_cwd FROM sessions"
+        } else {
+            "SELECT rowid,cwd,NULL FROM sessions"
+        }))?;
+        let rows = sql(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))))?;
+        sql(rows.collect())?
+    };
+    for (rowid, cwd, worktree) in session_rows {
+        if let Some(cwd) = map(&cwd) {
+            sql(conn.execute(
+                "UPDATE sessions SET cwd=?2 WHERE rowid=?1",
+                params![rowid, cwd],
+            ))?;
+        }
+        if has_worktree {
+            if let Some(worktree) = worktree.as_deref().and_then(map) {
+                sql(conn.execute(
+                    "UPDATE sessions SET worktree_cwd=?2 WHERE rowid=?1",
+                    params![rowid, worktree],
+                ))?;
+            }
+        }
+    }
+
+    for (table, column, nullable) in [
+        ("in_flight_sessions", "cwd", false),
+        ("notes", "source_cwd", true),
+        ("artifacts", "project", false),
+        ("todos", "project", false),
+    ] {
+        if !has_main_table(conn, table)? || !table_has_column(conn, table, column)? {
+            continue;
+        }
+        let rows: Vec<(i64, String)> = {
+            let filter = if nullable {
+                " WHERE source_cwd IS NOT NULL"
+            } else {
+                ""
+            };
+            let mut query =
+                sql(conn.prepare(&format!("SELECT rowid,{column} FROM {table}{filter}")))?;
+            let rows = sql(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))))?;
+            sql(rows.collect())?
+        };
+        for (rowid, value) in rows {
+            if let Some(value) = map(&value) {
+                sql(conn.execute(
+                    &format!("UPDATE {table} SET {column}=?2 WHERE rowid=?1"),
+                    params![rowid, value],
+                ))?;
+            }
+        }
+    }
+
+    for table in ["automations", "automation_undo"] {
+        if !has_main_table(conn, table)? || !table_has_column(conn, table, "definition_json")? {
+            continue;
+        }
+        let rows: Vec<(i64, String)> = {
+            let mut query =
+                sql(conn.prepare(&format!("SELECT rowid,definition_json FROM {table}")))?;
+            let rows = sql(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))))?;
+            sql(rows.collect())?
+        };
+        for (rowid, raw) in rows {
+            let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            if migrate_automation_json(&mut value, data_dir) {
+                sql(conn.execute(
+                    &format!("UPDATE {table} SET definition_json=?2 WHERE rowid=?1"),
+                    params![rowid, encode(&value)?],
+                ))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rename_workspace_field(fields: &mut serde_json::Map<String, Value>, old: &str, new: &str) {
+    if let Some(value) = fields.remove(old) {
+        fields.entry(new.to_owned()).or_insert(value);
+    }
+}
+
+fn rename_title_tab(value: &mut Value) {
+    if let Some(fields) = value.as_object_mut() {
+        if let Some(tab) = fields.remove("Mono") {
+            fields.entry("Bot".to_owned()).or_insert(tab);
+        }
+    }
+}
+
+/// Migrates the persisted workspace JSON written before Bots replaced the old
+/// naming: preference keys, split-pane map and serialized `TitleTab::Mono`.
+fn migrate_workspace_json(workspace: &mut Value) {
+    let Some(object) = workspace.as_object_mut() else {
+        return;
+    };
+    rename_workspace_field(object, "mono_panes", "bot_panes");
+    rename_workspace_field(
+        object,
+        "project_rail_monos_pinned",
+        "project_rail_bots_pinned",
+    );
+    for parent in ["preferences", "desktop_project_preferences"] {
+        if let Some(fields) = object.get_mut(parent).and_then(Value::as_object_mut) {
+            for (old, new) in [
+                ("monos", "bots"),
+                ("rail_monos_pinned", "rail_bots_pinned"),
+                ("mono_menu_bar_icon", "bot_menu_bar_icon"),
+            ] {
+                rename_workspace_field(fields, old, new);
+            }
+        }
+    }
+    for field in ["title_order", "pinned_tabs"] {
+        if let Some(items) = object.get_mut(field).and_then(Value::as_array_mut) {
+            for item in items {
+                rename_title_tab(item);
+            }
+        }
+    }
+    for field in ["scope_focus", "bot_panes"] {
+        if let Some(map) = object.get_mut(field).and_then(Value::as_object_mut) {
+            for value in map.values_mut() {
+                rename_title_tab(value);
+            }
+        }
+    }
 }
 /// Clock slack between a prompt's send time and its run's start.
 const START_SLACK_MS: u64 = 1_000;
@@ -286,8 +594,16 @@ impl Store {
             }
         }
         if !read_only {
+            migrate_transcript_tables(&conn)?;
+            if !memory {
+                if let Some(data_dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+                    migrate_bot_paths(&conn, columns.contains("worktree_cwd"), data_dir)?;
+                }
+            }
             super::artifacts::ensure(&conn)?;
             super::todos::ensure(&conn)?;
+        } else {
+            alias_legacy_tables(&conn)?;
         }
         let (extras, extras_db) = settings::open(path, read_only)?;
         let store = Self {
@@ -475,7 +791,7 @@ impl Store {
     }
     pub(super) fn shared_setting(&self, key: &str) -> Result<Option<String>, String> {
         if let Some((id, message)) = key
-            .strip_prefix("mono-delivered:")
+            .strip_prefix("bot-delivered:")
             .and_then(|v| v.split_once(':'))
         {
             if let Ok(id) = id.parse::<i64>() {
@@ -580,8 +896,8 @@ impl Store {
             });
         }
         // Keep the source sidebar's compatibility exception for hidden
-        // /operator launches. A Mono's own hidden conversation cannot be a
-        // listed caller. The UI also checks project/worktree and Mono scope.
+        // /operator launches. A Bot's own hidden conversation cannot be a
+        // listed caller. The UI also checks project/worktree and Bot scope.
         let shown: HashMap<_, _> = result
             .iter()
             .filter(|s| !hidden.contains(&s.id) && s.has_messages)
@@ -1002,7 +1318,7 @@ impl Store {
             window: window.filter(|w| *w > 0).map(|w| w as u64),
         }))
     }
-    /// The blocks whose rows this store numbers: an indexed Mono's window, or
+    /// The blocks whose rows this store numbers: an indexed Bot's window, or
     /// the whole history of one stored as a blob.
     pub(super) fn shared_blocks(&self, id: i64) -> Result<Vec<Value>, String> {
         let original = self.persisted_session_id(id)?;
@@ -1020,12 +1336,12 @@ impl Store {
     pub(super) fn shared_load(&self, id: i64) -> Result<Transcript, String> {
         let original = self.persisted_session_id(id)?;
         if let Some(from) = self.shared_window(id, &original)? {
-            // Project one source block at a time. A long Mono must not retain
+            // Project one source block at a time. A long Bot must not retain
             // a second complete JSON history alongside its display rows.
             // The scalar count and the rows share one SQLite read snapshot.
             let mut query = sql(self.conn.prepare(
-                "SELECT block_json,(SELECT count(*) FROM mono_blocks WHERE session_id=?1 AND seq>=?2)
-                 FROM mono_blocks WHERE session_id=?1 AND seq>=?2 ORDER BY seq",
+                "SELECT block_json,(SELECT count(*) FROM bot_blocks WHERE session_id=?1 AND seq>=?2)
+                 FROM bot_blocks WHERE session_id=?1 AND seq>=?2 ORDER BY seq",
             ))?;
             let mut records = sql(query.query(params![original, from]))?;
             let mut rows = Vec::new();
@@ -1065,8 +1381,8 @@ impl Store {
             self.shared_store_indexed_blocks(&original, from, blocks)?;
             // Blocks before the window count too, and were never read.
             sql(self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM mono_blocks WHERE session_id=?1 AND is_user=1),
-                 EXISTS(SELECT 1 FROM mono_blocks WHERE session_id=?1 AND is_user=1 AND is_draft=1)",
+                "SELECT EXISTS(SELECT 1 FROM bot_blocks WHERE session_id=?1 AND is_user=1),
+                 EXISTS(SELECT 1 FROM bot_blocks WHERE session_id=?1 AND is_user=1 AND is_draft=1)",
                 [&original],
                 |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
             ))?
@@ -1096,13 +1412,13 @@ impl Store {
         blocks: &[Value],
     ) -> Result<(), String> {
         let mut query = sql(self.conn.prepare(
-            "SELECT seq,block_id,block_json FROM mono_blocks WHERE session_id=?1 AND seq>=?2 ORDER BY seq",
+            "SELECT seq,block_id,block_json FROM bot_blocks WHERE session_id=?1 AND seq>=?2 ORDER BY seq",
         ))?;
         let mut old = HashMap::new();
         // New blocks always land inside the window, after everything stored.
         let first = from.max(1);
         let mut max_seq = sql(self.conn.query_row(
-            "SELECT coalesce(max(seq),0) FROM mono_blocks WHERE session_id=?1",
+            "SELECT coalesce(max(seq),0) FROM bot_blocks WHERE session_id=?1",
             [original],
             |row| row.get::<_, i64>(0),
         ))?
@@ -1138,11 +1454,11 @@ impl Store {
             // An explicit insertion/reorder changes turn positions. Payloads
             // and block identities survive, in one enclosing transaction.
             sql(self.conn.execute(
-                "DELETE FROM mono_turns WHERE session_id=?1 AND seq>=?2",
+                "DELETE FROM bot_turns WHERE session_id=?1 AND seq>=?2",
                 params![original, from],
             ))?;
             sql(self.conn.execute(
-                "DELETE FROM mono_blocks WHERE session_id=?1 AND seq>=?2",
+                "DELETE FROM bot_blocks WHERE session_id=?1 AND seq>=?2",
                 params![original, from],
             ))?;
             old.clear();
@@ -1151,11 +1467,11 @@ impl Store {
             for (id, (seq, _)) in &old {
                 if !retained.contains(id.as_str()) {
                     sql(self.conn.execute(
-                        "DELETE FROM mono_turns WHERE session_id=?1 AND seq=?2",
+                        "DELETE FROM bot_turns WHERE session_id=?1 AND seq=?2",
                         params![original, seq],
                     ))?;
                     sql(self.conn.execute(
-                        "DELETE FROM mono_blocks WHERE session_id=?1 AND block_id=?2",
+                        "DELETE FROM bot_blocks WHERE session_id=?1 AND block_id=?2",
                         params![original, id],
                     ))?;
                 }
@@ -1187,7 +1503,7 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join("\n")
                 .to_lowercase();
-                sql(self.conn.execute("INSERT INTO mono_blocks(session_id,seq,block_id,block_json,search_text,is_user,is_draft)
+                sql(self.conn.execute("INSERT INTO bot_blocks(session_id,seq,block_id,block_json,search_text,is_user,is_draft)
                     VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session_id,seq) DO UPDATE SET block_json=excluded.block_json,
                     search_text=excluded.search_text,is_user=excluded.is_user,is_draft=excluded.is_draft",
                     params![original,seq,id,encode(block)?,search,block["role"]=="user",block["draft"]==true]))?;
@@ -1195,10 +1511,11 @@ impl Store {
             if ix == 0
                 || after_handoff
                 || (block["role"] == "user" && block["internal"] != true)
+                || block.get("botHabit").is_some()
                 || block.get("monoHabit").is_some()
             {
                 sql(self.conn.execute(
-                    "INSERT OR IGNORE INTO mono_turns(session_id,seq) VALUES(?1,?2)",
+                    "INSERT OR IGNORE INTO bot_turns(session_id,seq) VALUES(?1,?2)",
                     params![original, seq],
                 ))?;
             }
@@ -1428,6 +1745,7 @@ impl Store {
             }
         }
         let mut merged = workspace.clone().unwrap_or_else(|| json!({}));
+        migrate_workspace_json(&mut merged);
         if let Some(preferences) = self.desktop_preferences() {
             preferences.apply_workspace(&mut merged);
         }
@@ -1527,9 +1845,9 @@ impl Store {
         let tx = sql(self.conn.unchecked_transaction())?;
         for (table, column) in [
             ("session_reminders", "session_id"),
-            ("mono_blocks", "session_id"),
-            ("mono_turns", "session_id"),
-            ("mono_transcripts", "session_id"),
+            ("bot_blocks", "session_id"),
+            ("bot_turns", "session_id"),
+            ("bot_transcripts", "session_id"),
             ("in_flight_sessions", "session_id"),
             ("orchestration_workers", "session_id"),
             ("orchestration_sidebar", "lead_id"),

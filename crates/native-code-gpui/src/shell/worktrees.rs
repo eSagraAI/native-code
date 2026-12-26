@@ -172,8 +172,8 @@ impl Shell {
         self.navigation_revision += 1;
         self.leave_app_views(cx);
         self.close_preview(cx);
-        if let Some(monos) = self.monos.clone() {
-            monos.update(cx, |m, cx| m.close(cx));
+        if let Some(bots) = self.bots.clone() {
+            bots.update(cx, |m, cx| m.close(cx));
         }
         if self.restore_scope_tab(window, cx) {
             return;

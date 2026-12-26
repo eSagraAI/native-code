@@ -420,6 +420,10 @@ pub(crate) fn apply_pending(data_dir: &Path) -> Result<Option<RestoreReport>, St
     let _ = fs::remove_file(&pending_path);
     let _ = fs::remove_file(&journal_path);
     let _ = fs::remove_dir_all(&work);
+    // Backups created before the terminology rename carry `monos/`; move it
+    // into `bots/` now. A failure here is retried by `bot::root` on open, so
+    // it must not turn an applied restore into an error.
+    let _ = crate::bot::migrate_data_dir(data_dir);
     Ok(Some(RestoreReport {
         info: pending.info,
         applied: true,

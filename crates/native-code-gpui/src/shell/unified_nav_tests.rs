@@ -22,11 +22,11 @@ fn add_bot(
     cx: &mut Context<Shell>,
 ) {
     shell
-        .monos
+        .bots
         .as_ref()
-        .expect("the Monos manager is always created")
-        .update(cx, |monos, cx| {
-            monos.roster.monos.push(native_code_core::mono::Mono {
+        .expect("the Bots manager is always created")
+        .update(cx, |bots, cx| {
+            bots.roster.bots.push(native_code_core::bot::Bot {
                 id: id.into(),
                 name: name.into(),
                 projects,
@@ -63,8 +63,8 @@ fn sidebar_lists_every_bot_regardless_of_the_active_project(cx: &mut TestAppCont
     cx.refresh().unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     // Both Bots are listed although only one is assigned to the active project.
-    assert!(visual.debug_bounds("mono-rail-bot-one").is_some());
-    assert!(visual.debug_bounds("mono-rail-bot-two").is_some());
+    assert!(visual.debug_bounds("bot-rail-bot-one").is_some());
+    assert!(visual.debug_bounds("bot-rail-bot-two").is_some());
     // Switching the active project keeps every Bot visible and reachable.
     window
         .update(visual, |shell, w, cx| {
@@ -73,8 +73,8 @@ fn sidebar_lists_every_bot_regardless_of_the_active_project(cx: &mut TestAppCont
         .unwrap();
     visual.run_until_parked();
     visual.refresh().unwrap();
-    assert!(visual.debug_bounds("mono-rail-bot-one").is_some());
-    assert!(visual.debug_bounds("mono-rail-bot-two").is_some());
+    assert!(visual.debug_bounds("bot-rail-bot-one").is_some());
+    assert!(visual.debug_bounds("bot-rail-bot-two").is_some());
 }
 
 #[gpui::test]
@@ -89,11 +89,11 @@ fn bots_section_collapses_and_expands_from_its_heading(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.refresh().unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(visual.debug_bounds("mono-rail-bot-one").is_some());
+    assert!(visual.debug_bounds("bot-rail-bot-one").is_some());
     let heading = visual.debug_bounds("sidebar-bots-heading").unwrap();
     visual.simulate_click(heading.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-rail-bot-one").is_none());
+    assert!(visual.debug_bounds("bot-rail-bot-one").is_none());
     window
         .update(visual, |shell, _, _| {
             assert!(shell.workspace.sidebar_bots_collapsed);
@@ -102,7 +102,7 @@ fn bots_section_collapses_and_expands_from_its_heading(cx: &mut TestAppContext) 
     let heading = visual.debug_bounds("sidebar-bots-heading").unwrap();
     visual.simulate_click(heading.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-rail-bot-one").is_some());
+    assert!(visual.debug_bounds("bot-rail-bot-one").is_some());
     window
         .update(visual, |shell, _, _| {
             assert!(!shell.workspace.sidebar_bots_collapsed);
@@ -129,19 +129,19 @@ fn bots_column_is_bots_only_without_the_projects_section(cx: &mut TestAppContext
     cx.refresh().unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     let card = visual
-        .debug_bounds("mono-rail-bot-one")
+        .debug_bounds("bot-rail-bot-one")
         .expect("the Bot card is listed");
     // Dense Dot-style row: a 56px card with a 38px avatar.
     assert_eq!(card.size.height, px(56.));
     let avatar = visual
-        .debug_bounds("mono-rail-avatar-bot-one")
+        .debug_bounds("bot-rail-avatar-bot-one")
         .expect("the card leads with a large Bloub avatar");
     assert_eq!(avatar.size, gpui::size(px(38.), px(38.)));
-    assert!(visual.debug_bounds("mono-rail-name-bot-one").is_some());
-    assert!(visual.debug_bounds("mono-rail-subtitle-bot-one").is_some());
+    assert!(visual.debug_bounds("bot-rail-name-bot-one").is_some());
+    assert!(visual.debug_bounds("bot-rail-subtitle-bot-one").is_some());
     // A roster-only Bot has no chat yet: no time, no status dot.
-    assert!(visual.debug_bounds("mono-rail-time-bot-one").is_none());
-    assert!(visual.debug_bounds("mono-rail-status-bot-one").is_none());
+    assert!(visual.debug_bounds("bot-rail-time-bot-one").is_none());
+    assert!(visual.debug_bounds("bot-rail-status-bot-one").is_none());
     // The old Projects & threads section left the column: the Bots column
     // only holds Bots, and the destination lives in the icon rail.
     assert!(visual.debug_bounds("sidebar-bots-heading").is_some());

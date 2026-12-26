@@ -1661,12 +1661,12 @@ impl ModelList {
 
 pub(crate) enum ProjectPicked {
     Project(String),
-    Mono(String),
+    Bot(String),
     New,
     Remote,
 }
 
-pub(crate) struct PickerMono {
+pub(crate) struct PickerBot {
     pub id: String,
     pub name: String,
     pub mascot: String,
@@ -1679,8 +1679,8 @@ pub(crate) struct ProjectPicker {
     appearance:
         std::collections::HashMap<String, native_code_core::project_appearance::ProjectAppearance>,
     projects: Vec<String>,
-    monos: Vec<PickerMono>,
-    active_mono: Option<String>,
+    bots: Vec<PickerBot>,
+    active_bot: Option<String>,
     current: String,
     active: usize,
     allow_remote: bool,
@@ -1703,8 +1703,8 @@ impl ProjectPicker {
         Self {
             appearance: Default::default(),
             projects,
-            monos: Vec::new(),
-            active_mono: None,
+            bots: Vec::new(),
+            active_bot: None,
             current: current.into(),
             active: 0,
             allow_remote: false,
@@ -1729,26 +1729,26 @@ impl ProjectPicker {
         self.appearance = appearance;
         self
     }
-    pub(crate) fn monos(
+    pub(crate) fn bots(
         mut self,
-        monos: Vec<PickerMono>,
+        bots: Vec<PickerBot>,
         active: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        self.active_mono = active.filter(|id| monos.iter().any(|mono| &mono.id == id));
-        if !monos.is_empty() {
+        self.active_bot = active.filter(|id| bots.iter().any(|bot| &bot.id == id));
+        if !bots.is_empty() {
             self.search.update(cx, |search, cx| {
                 search.set_placeholder("Search bots and projects...", cx)
             });
         }
-        self.monos = monos;
+        self.bots = bots;
         self
     }
-    fn matching_monos(&self, cx: &gpui::App) -> Vec<&PickerMono> {
+    fn matching_bots(&self, cx: &gpui::App) -> Vec<&PickerBot> {
         let query = self.search.read(cx).content.trim().to_lowercase();
-        self.monos
+        self.bots
             .iter()
-            .filter(|mono| mono.name.to_lowercase().contains(&query))
+            .filter(|bot| bot.name.to_lowercase().contains(&query))
             .collect()
     }
     fn label(&self, path: &str) -> String {
@@ -1770,20 +1770,20 @@ impl ProjectPicker {
             .collect()
     }
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let count = self.matching_monos(cx).len() + self.matches(cx).len();
+        let count = self.matching_bots(cx).len() + self.matches(cx).len();
         if count > 0 {
             self.active = (self.active as isize + direction).clamp(0, count as isize - 1) as usize;
             cx.notify();
         }
     }
     fn pick(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let monos = self.matching_monos(cx);
-        if let Some(mono) = monos.get(ix) {
-            cx.emit(ProjectPicked::Mono(mono.id.clone()));
+        let bots = self.matching_bots(cx);
+        if let Some(bot) = bots.get(ix) {
+            cx.emit(ProjectPicked::Bot(bot.id.clone()));
         } else if let Some(path) = self
             .matches(cx)
             .into_iter()
-            .nth(ix.saturating_sub(monos.len()))
+            .nth(ix.saturating_sub(bots.len()))
         {
             cx.emit(ProjectPicked::Project(path));
         }
@@ -1806,22 +1806,22 @@ impl Render for ProjectPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let matches = self.matches(cx);
         let focused = self.search.focus_handle(cx).is_focused(window);
-        let matching_monos = self.matching_monos(cx);
-        let mono_count = matching_monos.len();
-        let mut rows: Vec<AnyElement> = matching_monos
+        let matching_bots = self.matching_bots(cx);
+        let bot_count = matching_bots.len();
+        let mut rows: Vec<AnyElement> = matching_bots
             .into_iter()
             .enumerate()
-            .map(|(ix, mono)| {
+            .map(|(ix, bot)| {
                 let active = self.active == ix;
-                let current = self.active_mono.as_ref() == Some(&mono.id);
+                let current = self.active_bot.as_ref() == Some(&bot.id);
                 div()
-                    .id(("project-picker-mono", ix))
+                    .id(("project-picker-bot", ix))
                     .debug_selector({
-                        let id = mono.id.clone();
-                        move || format!("project-picker-mono-{id}")
+                        let id = bot.id.clone();
+                        move || format!("project-picker-bot-{id}")
                     })
                     .role(Role::ListBoxOption)
-                    .aria_label(format!("{}, Bot", mono.name))
+                    .aria_label(format!("{}, Bot", bot.name))
                     .aria_selected(current)
                     .cursor_pointer()
                     .flex_shrink_0()
@@ -1848,9 +1848,9 @@ impl Render for ProjectPicker {
                                     .text_color(content(1.))
                                     .into_any_element()
                             } else {
-                                crate::monos::avatar::avatar(
-                                    &mono.mascot,
-                                    mono.color,
+                                crate::bots::avatar::avatar(
+                                    &bot.mascot,
+                                    bot.color,
                                     "idle",
                                     16.,
                                     true,
@@ -1864,7 +1864,7 @@ impl Render for ProjectPicker {
                             .truncate()
                             .text_size(px(13.))
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(mono.name.clone()),
+                            .child(bot.name.clone()),
                     )
                     .child(
                         div()
@@ -1884,9 +1884,9 @@ impl Render for ProjectPicker {
             })
             .collect();
         rows.extend(matches.into_iter().enumerate().map(|(project_ix, path)| {
-            let ix = mono_count + project_ix;
+            let ix = bot_count + project_ix;
             let active = self.active == ix;
-            let current = self.active_mono.is_none() && path == self.current;
+            let current = self.active_bot.is_none() && path == self.current;
             div()
                 .id(("project-option", ix))
                 .debug_selector(move || format!("project-picker-project-{project_ix}"))
@@ -2007,7 +2007,7 @@ impl Render for ProjectPicker {
                 div()
                     .id("project-list")
                     .role(Role::ListBox)
-                    .aria_label(if self.monos.is_empty() {
+                    .aria_label(if self.bots.is_empty() {
                         "Projects"
                     } else {
                         "Bots and projects"
@@ -2027,7 +2027,7 @@ impl Render for ProjectPicker {
                                 .justify_center()
                                 .text_size(px(12.))
                                 .text_color(content(0.45))
-                                .child(if self.monos.is_empty() {
+                                .child(if self.bots.is_empty() {
                                     "No projects found"
                                 } else {
                                     "No bots or projects found"

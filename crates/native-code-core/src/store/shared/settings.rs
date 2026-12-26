@@ -7,6 +7,48 @@ use std::{collections::BTreeMap, path::Path};
 
 type Snapshot = BTreeMap<String, String>;
 
+/// Settings written by versions that still named Bots "monos". They are moved
+/// once to their current keys so receipts, delivery markers, cached context
+/// fingerprints and the roster survive the rename.
+pub(crate) fn migrated_key(key: &str) -> Option<String> {
+    for (from, to) in [
+        ("mono-roster", "bot-roster"),
+        ("mono-session-filters", "bot-session-filters"),
+    ] {
+        if key == from {
+            return Some(to.into());
+        }
+    }
+    for (from, to) in [
+        ("mono-app-receipt:", "bot-app-receipt:"),
+        ("mono-delivered:", "bot-delivered:"),
+        ("mono-context:", "bot-context:"),
+    ] {
+        if let Some(rest) = key.strip_prefix(from) {
+            return Some(format!("{to}{rest}"));
+        }
+    }
+    None
+}
+
+fn migrate_snapshot(values: Snapshot) -> (Snapshot, Vec<String>, Vec<(String, String)>) {
+    let mut next = Snapshot::new();
+    let mut removed = Vec::new();
+    let mut inserted = Vec::new();
+    for (key, value) in values {
+        if let Some(new_key) = migrated_key(&key) {
+            removed.push(key);
+            if !next.contains_key(&new_key) {
+                next.insert(new_key.clone(), value.clone());
+                inserted.push((new_key, value));
+            }
+        } else {
+            next.insert(key, value);
+        }
+    }
+    (next, removed, inserted)
+}
+
 fn legacy(path: &Path) -> Result<Snapshot, String> {
     match std::fs::read_to_string(path) {
         Ok(raw) => parse(&raw),
@@ -26,7 +68,8 @@ pub(super) fn open(
     let path = database.with_file_name(format!("{name}.gpui.sqlite3"));
     let old_path = database.with_file_name(format!("{name}.gpui.json"));
     if read_only && !path.exists() {
-        return Ok((legacy(&old_path)?, None));
+        let (values, _, _) = migrate_snapshot(legacy(&old_path)?);
+        return Ok((values, None));
     }
     if !read_only {
         // Match the old metadata file's permissions before storing any values.
@@ -56,7 +99,8 @@ pub(super) fn open(
     }
     if read_only && version == 0 {
         // An interrupted initial import has not replaced the legacy snapshot.
-        return Ok((legacy(&old_path)?, None));
+        let (values, _, _) = migrate_snapshot(legacy(&old_path)?);
+        return Ok((values, None));
     }
     if !read_only {
         sql(conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;"))?;
@@ -69,7 +113,7 @@ pub(super) fn open(
             ))?;
             let version: i64 = sql(tx.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
             if version == 0 {
-                let values = legacy(&old_path)?;
+                let (values, _, _) = migrate_snapshot(legacy(&old_path)?);
                 sql(tx.execute_batch(
                     "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
                 ))?;
@@ -93,6 +137,23 @@ pub(super) fn open(
         let values = sql(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?))))?;
         sql(values.collect())?
     };
+    let (values, removed, inserted) = migrate_snapshot(values);
+    if !read_only && (!removed.is_empty() || !inserted.is_empty()) {
+        let tx = sql(Transaction::new_unchecked(
+            &conn,
+            TransactionBehavior::Immediate,
+        ))?;
+        for old in &removed {
+            sql(tx.execute("DELETE FROM settings WHERE key=?1", params![old]))?;
+        }
+        for (key, value) in &inserted {
+            sql(tx.execute(
+                "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,?2)",
+                params![key, value],
+            ))?;
+        }
+        sql(tx.commit())?;
+    }
     Ok((values, Some(conn)))
 }
 
@@ -112,7 +173,7 @@ mod tests {
         let receipt = "large result".repeat(100_000);
         let values = BTreeMap::from([
             ("workspace", "saved tabs"),
-            ("mono-app-receipt:1:request", receipt.as_str()),
+            ("bot-app-receipt:1:request", receipt.as_str()),
         ]);
         let original = serde_json::to_vec(&values).unwrap();
         std::fs::write(&old, &original).unwrap();
@@ -123,7 +184,7 @@ mod tests {
             Some("saved tabs")
         );
         assert_eq!(
-            store.setting("mono-app-receipt:1:request").unwrap(),
+            store.setting("bot-app-receipt:1:request").unwrap(),
             Some(receipt.clone())
         );
         store.save_setting("workspace", "new tabs").unwrap();
@@ -136,7 +197,7 @@ mod tests {
             Some("new tabs")
         );
         assert_eq!(
-            reopened.setting("mono-app-receipt:1:request").unwrap(),
+            reopened.setting("bot-app-receipt:1:request").unwrap(),
             Some(receipt)
         );
         #[cfg(unix)]
@@ -158,7 +219,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open_desktop(&dir.path().join("native-code.db")).unwrap();
         store
-            .save_setting("mono-app-receipt:1:large", &"x".repeat(10_000_000))
+            .save_setting("bot-app-receipt:1:large", &"x".repeat(10_000_000))
             .unwrap();
         let conn = store.shared.as_ref().unwrap().extras_db.as_ref().unwrap();
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -217,6 +278,74 @@ mod tests {
             Some("current")
         );
         assert!(reader.save_setting("workspace", "wrong").is_err());
+    }
+
+    #[test]
+    fn legacy_mono_settings_keys_are_renamed_without_overwriting_current_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native-code.db");
+        let old = dir.path().join("native-code.db.gpui.json");
+        let values = BTreeMap::from([
+            ("mono-roster", r#"{"monos":[]}"#),
+            ("mono-session-filters", "filters"),
+            ("mono-app-receipt:1:request", "old receipt"),
+            ("mono-delivered:1", "old delivered"),
+            ("mono-context:abc", "old context"),
+            ("bot-context:abc", "current context"),
+        ]);
+        std::fs::write(&old, serde_json::to_vec(&values).unwrap()).unwrap();
+        let store = Store::open_desktop(&path).unwrap();
+        assert_eq!(
+            store.setting("bot-roster").unwrap().as_deref(),
+            Some(r#"{"monos":[]}"#)
+        );
+        assert_eq!(
+            store.setting("bot-session-filters").unwrap().as_deref(),
+            Some("filters")
+        );
+        assert_eq!(
+            store
+                .setting("bot-app-receipt:1:request")
+                .unwrap()
+                .as_deref(),
+            Some("old receipt")
+        );
+        assert_eq!(
+            store.setting("bot-delivered:1").unwrap().as_deref(),
+            Some("old delivered")
+        );
+        assert_eq!(
+            store.setting("bot-context:abc").unwrap().as_deref(),
+            Some("current context")
+        );
+        for legacy_key in [
+            "mono-roster",
+            "mono-session-filters",
+            "mono-app-receipt:1:request",
+            "mono-delivered:1",
+            "mono-context:abc",
+        ] {
+            assert_eq!(store.setting(legacy_key).unwrap(), None, "{legacy_key}");
+        }
+        drop(store);
+        let (stored, conn) = open(&path, true).unwrap();
+        assert!(conn.is_some());
+        assert!(!stored.contains_key("mono-roster"));
+        assert_eq!(stored["bot-context:abc"], "current context");
+        // A read-only legacy backup without a sidecar is migrated in memory.
+        let backup = tempfile::tempdir().unwrap();
+        let backup_path = backup.path().join("native-code.db");
+        std::fs::write(
+            backup.path().join("native-code.db.gpui.json"),
+            r#"{"mono-context:abc":"legacy","mono-roster":"{}"}"#,
+        )
+        .unwrap();
+        let (snapshot, conn) = open(&backup_path, true).unwrap();
+        assert!(conn.is_none());
+        assert_eq!(snapshot["bot-context:abc"], "legacy");
+        assert_eq!(snapshot["bot-roster"], "{}");
+        assert!(!snapshot.contains_key("mono-context:abc"));
+        assert!(!backup.path().join("native-code.db.gpui.sqlite3").exists());
     }
 
     #[test]

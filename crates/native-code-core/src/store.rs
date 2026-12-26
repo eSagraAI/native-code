@@ -1,11 +1,11 @@
 //! Session storage. Desktop launches use the desktop schema directly.
 mod app_access;
 mod artifacts;
+mod bots;
 mod chat;
 mod contributions;
 mod legacy_import;
 mod managed_sessions;
-mod monos;
 mod notes;
 mod remote;
 mod remote_legacy;
@@ -70,6 +70,45 @@ pub struct Store {
     /// stores (including parallel tests) never wake each other's UI tasks.
     todo_listeners: Mutex<Vec<async_channel::Sender<()>>>,
 }
+
+fn migrate_native_settings_keys(conn: &Connection) -> Result<(), String> {
+    let rows = {
+        let mut query = conn
+            .prepare("SELECT key,value FROM native_settings")
+            .map_err(|error| error.to_string())?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?
+    };
+    let mut changed = false;
+    let transaction = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    for (key, value) in rows {
+        let Some(new_key) = shared::settings::migrated_key(&key) else {
+            continue;
+        };
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO native_settings(key,value) VALUES(?1,?2)",
+                params![new_key, value],
+            )
+            .map_err(|error| error.to_string())?;
+        transaction
+            .execute("DELETE FROM native_settings WHERE key=?1", params![key])
+            .map_err(|error| error.to_string())?;
+        changed = true;
+    }
+    if changed {
+        transaction.commit().map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn reset_provider_id_if(&self, id: i64, expected: Option<&str>) -> Result<(), String> {
         if self.shared.is_some() {
@@ -170,6 +209,7 @@ impl Store {
         artifacts::ensure(&conn)?;
         todos::ensure(&conn)?;
         usage_ledger::ensure(&conn)?;
+        migrate_native_settings_keys(&conn)?;
         // Older native histories have completion times in their turn receipts.
         // Preserve unknown ages instead of stamping all old conversations now.
         let recorded = conn.prepare("SELECT s.id,a.value FROM native_sessions s JOIN native_settings a ON a.key='agent:'||s.id WHERE s.updated_at=0")
@@ -752,7 +792,7 @@ impl Store {
             result
         }
     }
-    /// The cursor for the turns before `load`'s rows, when a Mono's history
+    /// The cursor for the turns before `load`'s rows, when a Bot's history
     /// is paged rather than loaded whole.
     pub fn history_before(&self, session: i64) -> Result<Option<i64>, String> {
         if self.shared.is_none() || self.remote_session(session)?.is_some() {
@@ -875,7 +915,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         }
         if let Some(id) = message_id {
-            tx.execute("INSERT INTO native_settings(key,value) VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'",[format!("mono-delivered:{session}:{id}")]).map_err(|e|e.to_string())?;
+            tx.execute("INSERT INTO native_settings(key,value) VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'",[format!("bot-delivered:{session}:{id}")]).map_err(|e|e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())
     }
@@ -1112,7 +1152,7 @@ impl Store {
                 format!("agent:{id}"),
                 format!("context:{id}"),
                 format!("follow-up:{id}"),
-                format!("mono-delivered:{id}:%"),
+                format!("bot-delivered:{id}:%"),
                 format!("started-by:{id}"),
                 format!("orchestration:{id}"),
                 format!("inbox-ask:{id}"),
@@ -1476,13 +1516,13 @@ mod tests {
         store
             .write_rows(session.id, answer, &transcript.rows[answer..])
             .unwrap();
-        let mut roster = crate::mono::Roster::default();
-        let mono = roster.create(Vec::new()).id.clone();
+        let mut roster = crate::bot::Roster::default();
+        let bot = roster.create(Vec::new()).id.clone();
         roster
-            .get_mut(&mono)
+            .get_mut(&bot)
             .unwrap()
             .outbox
-            .push(crate::mono::Message {
+            .push(crate::bot::Message {
                 id: "queued".into(),
                 text: "Tomorrow".into(),
                 sent_at,
@@ -1501,7 +1541,7 @@ mod tests {
         assert_eq!(saved.rows, transcript.rows);
         assert_eq!(saved.rows[answer].sent_at, answer_time);
         assert_eq!(
-            crate::mono::Roster::load(&store).unwrap().monos[0].outbox[0].sent_at,
+            crate::bot::Roster::load(&store).unwrap().bots[0].outbox[0].sent_at,
             sent_at
         );
         let legacy: Row =

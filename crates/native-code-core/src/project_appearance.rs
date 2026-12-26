@@ -12,7 +12,7 @@ pub const COLORS: [u32; 9] = [
     0x8b949c, 0x459cf7, 0xea603e, 0xf4bf25, 0x39c363, 0xe45a9f, 0xb168d4, 0x37beb4, 0xef8c39,
 ];
 /// The SVG-avatar mascots, then the procedural plush blobs painted in
-/// `monos/avatar.rs`: organic silhouettes with per-state expressions, the
+/// `bots/avatar.rs`: organic silhouettes with per-state expressions, the
 /// OpenBot/MausBot-grade cast (fase P0).
 pub const MASCOTS: [&str; 16] = [
     "ghost", "cat", "rocket", "brain", "star", "cloud", "egg", "book", "shield", "bunny", "blob",

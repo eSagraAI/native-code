@@ -45,7 +45,7 @@ pub(crate) fn install(store: Database, cx: &mut App) {
     let root = root.unwrap_or_else(|| {
         std::env::temp_dir().join(format!(
             "native-code-test-accounts-{}",
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ))
     });
     let center = cx.new(|cx| Accounts::new(root, book, store, cx));

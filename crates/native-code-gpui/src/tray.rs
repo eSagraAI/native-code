@@ -3,7 +3,7 @@
 //! The app owns a hidden message window and the notification-area icon; every
 //! click travels back to the shell as a [`Command`] over a channel, so no
 //! window procedure ever borrows the app. Windows only: macOS keeps its own
-//! status item in `monos/status.rs`, and elsewhere closing a window quits.
+//! status item in `bots/status.rs`, and elsewhere closing a window quits.
 use std::cell::RefCell;
 
 /// A tray action the shell performs on the main thread.
@@ -18,7 +18,7 @@ pub(crate) enum Command {
     /// Focus a running thread.
     Session(i64),
     /// Open a Bot's chat.
-    Mono(String),
+    Bot(String),
 }
 
 /// What the tray menu and tooltip show, published by the shell.
@@ -294,7 +294,7 @@ mod platform {
         } else if command >= ID_BOT_BASE
             && let Some((id, _)) = model.bots.get(command - ID_BOT_BASE)
         {
-            send(Command::Mono(id.clone()));
+            send(Command::Bot(id.clone()));
         } else if command >= ID_THREAD_BASE
             && let Some((id, _)) = model.threads.get(command - ID_THREAD_BASE)
         {

@@ -753,7 +753,7 @@ impl QuickComposer {
             let dir = paste_staging_dir();
             let path = dir.join(format!(
                 "pasted-{}.{}",
-                native_code_core::mono::new_id(),
+                native_code_core::bot::new_id(),
                 image.format().extension()
             ));
             match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, image.bytes())) {
@@ -798,7 +798,7 @@ impl QuickComposer {
             .join("native-code-quick-composer")
             .join(format!(
                 "screenshot-{}.png",
-                native_code_core::mono::new_id()
+                native_code_core::bot::new_id()
             ));
         let work = cx.background_executor().spawn({
             let path = path.clone();

@@ -65,7 +65,7 @@ pub(super) fn disclosure_for(setting: &str) -> Option<&'static str> {
         | "composer-mascot"
         | "empty-session" => Some("chat-advanced"),
         "hue" | "saturation" | "dark-lightness" | "theme-file" => Some("appearance-advanced"),
-        "rail-monos-pinned" | "mono-menu-bar-icon" | "mono-archived-list" => Some("monos-advanced"),
+        "rail-bots-pinned" | "bot-menu-bar-icon" | "bot-archived-list" => Some("bots-advanced"),
         "claude-hooks" | "claude-entrypoint" | "idle-agents" => Some("providers-advanced"),
         "computer-engine" | "computer-requirements" => Some("computer-advanced"),
         _ => None,
@@ -215,7 +215,7 @@ fn button_base(
     )
 }
 
-/// Borderless, square icon actions used by SkillsPage and MonoRow.
+/// Borderless, square icon actions used by SkillsPage and BotRow.
 pub(super) fn icon_action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -498,9 +498,9 @@ impl SettingsView {
                     | "mask-emails"
                     | "claude-hooks"
                     | "claude-entrypoint"
-                    | "monos-enabled"
-                    | "rail-monos-pinned"
-                    | "mono-menu-bar-icon"
+                    | "bots-enabled"
+                    | "rail-bots-pinned"
+                    | "bot-menu-bar-icon"
                     | "show-archived"
             )
         });

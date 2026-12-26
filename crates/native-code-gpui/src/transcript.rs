@@ -12,11 +12,11 @@ mod follow_tests;
 pub(crate) mod git_turns;
 mod history;
 pub(crate) use history::{HistoryPager, PreparedHistory};
+mod bot_divider;
 mod links;
 mod live_phase;
 mod mascot;
 mod measurements;
-mod mono_divider;
 mod notices;
 mod outline;
 #[cfg(test)]
@@ -87,7 +87,7 @@ pub(crate) struct LaunchView {
     pub bot_mascot: Option<String>,
     pub bot_color: Option<u32>,
 }
-/// A message the Mono has not taken yet, shown where it will land.
+/// A message the Bot has not taken yet, shown where it will land.
 #[derive(Clone, PartialEq)]
 pub(crate) struct PendingMessage {
     pub id: String,
@@ -111,13 +111,13 @@ struct DelegationCardState {
 impl DelegationCardState {
     fn entered_at(&self, now: Instant) -> f32 {
         (now.saturating_duration_since(self.born).as_secs_f32()
-            / crate::monos::cards::DELEGATION_ENTER_SECS)
+            / crate::bots::cards::DELEGATION_ENTER_SECS)
             .clamp(0., 1.)
     }
     fn status_at(&self, now: Instant) -> Option<f32> {
         self.status_born.map(|born| {
             (now.saturating_duration_since(born).as_secs_f32()
-                / crate::monos::cards::DELEGATION_STATUS_SECS)
+                / crate::bots::cards::DELEGATION_STATUS_SECS)
                 .clamp(0., 1.)
         })
     }
@@ -125,7 +125,7 @@ impl DelegationCardState {
         self.entered_at(now) < 1. || self.status_at(now).is_some_and(|t| t < 1.)
     }
 }
-pub(crate) enum MonoResponseAction {
+pub(crate) enum BotResponseAction {
     Quote {
         text: String,
         window: gpui::AnyWindowHandle,
@@ -133,7 +133,7 @@ pub(crate) enum MonoResponseAction {
     /// Retry or discard a message that was not sent.
     Queue { id: String, remove: bool },
 }
-impl gpui::EventEmitter<MonoResponseAction> for TranscriptView {}
+impl gpui::EventEmitter<BotResponseAction> for TranscriptView {}
 
 fn work_title(model: Option<&str>, elapsed_ms: Option<u64>, live: bool) -> String {
     let model = model.map(str::trim).filter(|model| !model.is_empty());
@@ -185,13 +185,13 @@ enum Body {
     RemotePlan(crate::conversation::remote_plans::Plan),
     SavedDraft,
     Markdown(Arc<MarkdownRow>),
-    /// A dithered break between text replies in one Mono turn.
-    MonoDivider,
+    /// A dithered break between text replies in one Bot turn.
+    BotDivider,
     Visual(Arc<native_code_core::visual::VisualDocument>),
     Artifact(Arc<native_code_core::artifacts::ArtifactCardRef>),
     Plain(SharedString),
     Interjection(native_code_core::transcript::Interjection),
-    MonoCard(serde_json::Value),
+    BotCard(serde_json::Value),
     /// A queued message's bubble, by its index in `pending`.
     Pending(usize),
     /// LaunchedSessionCard for a session the run started.
@@ -316,7 +316,7 @@ const SPRING_FRAME: f32 = 1000. / 60.;
 /// Row motion redraws the whole transcript, so it runs at no more than 60fps
 /// even on 120Hz displays; the slack keeps a 60Hz display at its full rate.
 const MOTION_FRAME: std::time::Duration = std::time::Duration::from_millis(15);
-/// Mono replies can appear together; keep their glide below 1080px/second.
+/// Bot replies can appear together; keep their glide below 1080px/second.
 const CHAT_FOLLOW_MAX_SPEED: f32 = 18.;
 /// Steady frames only measure the tail. A large reveal measures its full
 /// new distance once before handing over to this bounded window.
@@ -399,10 +399,10 @@ impl Follow {
         self.velocity = velocity;
         offset
     }
-    fn add_shift(&mut self, shift: f32, viewport_height: f32, mono: bool) {
+    fn add_shift(&mut self, shift: f32, viewport_height: f32, bot: bool) {
         let limit = (viewport_height * 0.75).max(0.);
         let offset = self.offset + shift;
-        self.offset = if mono {
+        self.offset = if bot {
             offset.max(-limit)
         } else {
             offset.clamp(-limit, limit)
@@ -427,7 +427,7 @@ impl Follow {
     }
 }
 
-/// monoSpawnedSessions: sessions the run at `turn..end` started with
+/// botSpawnedSessions: sessions the run at `turn..end` started with
 /// `sessions.start`, and those `known` to be launched that it followed up with
 /// `sessions.send`.
 pub(crate) fn run_launches(
@@ -440,11 +440,11 @@ pub(crate) fn run_launches(
     let mut at = turn;
     while at < end {
         let next = (at + 1..end).find(|&i| source[i].first).unwrap_or(end);
-        if source[at].role == "mono-launch" {
+        if source[at].role == "bot-launch" {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&source[at].text)
                 && let Some(id) = value["sessionId"]
                     .as_i64()
-                    .or_else(|| native_code_core::mono::work::session_handle(&value["sessionId"]))
+                    .or_else(|| native_code_core::bot::work::session_handle(&value["sessionId"]))
                 && !found.contains(&id)
             {
                 found.push(id);
@@ -452,17 +452,17 @@ pub(crate) fn run_launches(
         } else if source[at].role == "tool" {
             let text: String = source[at..next].iter().map(|r| r.text.as_str()).collect();
             if let Ok(tool) = serde_json::from_str::<ToolCall>(&text) {
-                for (action, result) in native_code_core::mono::work::app_session_receipts(&tool) {
+                for (action, result) in native_code_core::bot::work::app_session_receipts(&tool) {
                     let id = result["sessionId"]
                         .as_i64()
                         .or_else(|| {
-                            native_code_core::mono::work::session_handle(&result["sessionId"])
+                            native_code_core::bot::work::session_handle(&result["sessionId"])
                         })
-                        .or_else(|| native_code_core::mono::work::session_handle(&result["id"]))
+                        .or_else(|| native_code_core::bot::work::session_handle(&result["id"]))
                         .or_else(|| {
                             (result["submitted"] == true)
                                 .then(|| {
-                                    native_code_core::mono::work::session_handle(
+                                    native_code_core::bot::work::session_handle(
                                         &result["sessionId"],
                                     )
                                 })
@@ -482,10 +482,10 @@ pub(crate) fn run_launches(
     found
 }
 
-/// Whether the Mono has said something the user can read in `from..to`: the
+/// Whether the Bot has said something the user can read in `from..to`: the
 /// opening sentence of any run there. A message the user sends after it reads
 /// as the next line of the chat, not as part of the prompt above.
-pub(crate) fn mono_spoke(source: &[Row], from: usize, to: usize) -> bool {
+pub(crate) fn bot_spoke(source: &[Row], from: usize, to: usize) -> bool {
     let mut working = false;
     for (at, row) in source[from.min(to)..to].iter().enumerate() {
         if row.is_prompt() {
@@ -516,17 +516,17 @@ pub(crate) fn prompt_start(source: &[Row], turn: usize) -> usize {
     }
     at
 }
-/// groupMonoChatTurns: the turn a completion run at `turn` continues, if any.
-pub(crate) fn mono_continues(source: &[Row], turn: usize) -> Option<usize> {
+/// groupBotChatTurns: the turn a completion run at `turn` continues, if any.
+pub(crate) fn bot_continues(source: &[Row], turn: usize) -> Option<usize> {
     let last = turn.checked_sub(1)?;
     if !source.get(last).is_some_and(|r| r.is_prompt()) {
         return None;
     }
     let prompt = prompt_start(source, turn);
     if prompt == 0
-        || source[prompt..turn].iter().any(|r| r.role != "mono-system")
+        || source[prompt..turn].iter().any(|r| r.role != "bot-system")
         || source[prompt - 1].is_prompt()
-        || dates::mono_opens_stretch(source, prompt)
+        || dates::bot_opens_stretch(source, prompt)
     {
         return None;
     }
@@ -537,8 +537,8 @@ pub(crate) fn mono_continues(source: &[Row], turn: usize) -> Option<usize> {
             .map_or(0, |i| i + 1),
     )
 }
-/// monoWorkStatus: a short status for the turn's latest activity.
-pub(crate) fn mono_work_label(source: &[Row], group: usize) -> String {
+/// botWorkStatus: a short status for the turn's latest activity.
+pub(crate) fn bot_work_label(source: &[Row], group: usize) -> String {
     let turn = source[group.min(source.len())..]
         .iter()
         .rposition(|r| r.is_prompt())
@@ -752,10 +752,10 @@ pub(crate) struct TranscriptView {
     history_failed: bool,
     history_search: Option<(usize, String)>,
     prepared_parsers: HashMap<usize, MarkdownParser>,
-    mono: bool,
-    mono_groups: std::cell::RefCell<HashMap<usize, usize>>,
-    /// The Mono's mascot, colour and name, which sign its turns.
-    mono_look: Option<(String, u32, SharedString)>,
+    bot: bool,
+    bot_groups: std::cell::RefCell<HashMap<usize, usize>>,
+    /// The Bot's mascot, colour and name, which sign its turns.
+    bot_look: Option<(String, u32, SharedString)>,
     /// Absolute source index of the first row the reader has not seen yet;
     /// the first assistant reply at or after it gets the "NEW" divider.
     unread_from: Option<usize>,
@@ -774,7 +774,7 @@ pub(crate) struct TranscriptView {
     hover_rows: HashMap<(usize, usize), HoveredRow>,
     /// Messages entering the chat, by source start, as useBottomChatMotion.
     entrances: HashMap<usize, Instant>,
-    /// The emoji a Mono answered a prompt with, by the prompt's start.
+    /// The emoji a Bot answered a prompt with, by the prompt's start.
     reactions: HashMap<usize, (String, Option<Instant>)>,
     /// Persisted reactions and pins for this conversation.
     chat_meta: native_code_core::transcript::ChatMeta,
@@ -789,11 +789,11 @@ pub(crate) struct TranscriptView {
     /// Pinned message waiting for its historical page to load.
     pending_jump: Option<usize>,
     follow: Follow,
-    /// monoPendingTranscriptBlocks: queued messages, after the transcript.
+    /// botPendingTranscriptBlocks: queued messages, after the transcript.
     pending: Vec<PendingMessage>,
     /// The outbox keeps this message until storage accepts it, but its prompt
     /// and Thinking header are already painted in the source transcript.
-    submitted_mono_message: Option<String>,
+    submitted_bot_message: Option<String>,
     saved_draft: Option<native_code_core::follow_up::Message>,
     /// Pending messages just taken, including any entrance still in flight.
     taken: Vec<TakenMessage>,
@@ -935,12 +935,12 @@ impl TranscriptView {
         });
         view
     }
-    /// A user bubble's fill: a Mono signs its user turns with the Bot's
+    /// A user bubble's fill: a Bot signs its user turns with the Bot's
     /// identity colour (AA-darkened for white ink); other threads keep the
     /// theme accent.
     fn bubble_fill(&self) -> gpui::Hsla {
-        if self.mono
-            && let Some((_, color, _)) = &self.mono_look
+        if self.bot
+            && let Some((_, color, _)) = &self.bot_look
         {
             identity_bubble_fill(*color)
         } else {
@@ -948,14 +948,14 @@ impl TranscriptView {
         }
     }
     fn bubble_ink(&self) -> gpui::Hsla {
-        if self.mono && self.mono_look.is_some() {
+        if self.bot && self.bot_look.is_some() {
             identity_bubble_ink()
         } else {
             user_bubble_ink()
         }
     }
     /// Marks the first unseen source row (`rows` is counted in the Bot's
-    /// displayed rows, like `Mono.seen_rows`). `None` clears the divider.
+    /// displayed rows, like `Bot.seen_rows`). `None` clears the divider.
     pub(crate) fn set_unread_from(&mut self, rows: Option<usize>, cx: &mut Context<Self>) {
         let absolute = rows.map(|rows| self.base + rows);
         if self.unread_from == absolute {
@@ -969,7 +969,7 @@ impl TranscriptView {
     }
     /// The thin accent rule between read and unseen replies, labelled NEW.
     fn unread_separator(&self, start: usize) -> Option<gpui::AnyElement> {
-        if !self.mono || self.document {
+        if !self.bot || self.document {
             return None;
         }
         let from = self.unread_from?;
@@ -989,14 +989,14 @@ impl TranscriptView {
             return None;
         }
         let accent: gpui::Hsla = self
-            .mono_look
+            .bot_look
             .as_ref()
             .map(|(_, color, _)| rgb(*color).into())
             .unwrap_or_else(accent_color);
         Some(
             div()
-                .id("mono-unread-separator")
-                .debug_selector(|| "mono-unread-separator".into())
+                .id("bot-unread-separator")
+                .debug_selector(|| "bot-unread-separator".into())
                 .aria_label("New messages")
                 .w_full()
                 .flex()
@@ -1018,12 +1018,12 @@ impl TranscriptView {
         )
     }
     /// AgentTranscript with `agentMascot`, `bottomAligned` and `inlineWork`.
-    pub(crate) fn mono_mode(&mut self, mascot: &str, color: u32, name: &str) {
-        self.mono_look = Some((mascot.into(), color, name.to_owned().into()));
-        if self.mono {
+    pub(crate) fn bot_mode(&mut self, mascot: &str, color: u32, name: &str) {
+        self.bot_look = Some((mascot.into(), color, name.to_owned().into()));
+        if self.bot {
             return;
         }
-        self.mono = true;
+        self.bot = true;
         self.anchor_prompts = false;
         self.chat_layout = true;
         // A short chat rests on the composer, like `justify-end`.
@@ -1208,7 +1208,7 @@ impl TranscriptView {
     fn response_range(&self, turn: usize) -> std::ops::Range<usize> {
         let end = (turn..self.source.len())
             .find(|&i| {
-                self.source[i].is_prompt() && !(self.mono && self.mono_next_run_continues(turn, i))
+                self.source[i].is_prompt() && !(self.bot && self.bot_next_run_continues(turn, i))
             })
             .unwrap_or(self.source.len());
         let mut start = self.source[..turn.min(self.source.len())]
@@ -1262,7 +1262,7 @@ impl TranscriptView {
     }
     /// TurnDuration with `revealOnHover`: copy, save as to-do and activity in
     /// the turn's fixed gap, then its time, shown while the turn is hovered.
-    fn mono_actions(
+    fn bot_actions(
         &mut self,
         turn: usize,
         message_start: usize,
@@ -1288,7 +1288,7 @@ impl TranscriptView {
         let completed_at = self
             .turns
             .iter()
-            .filter(|(run, _)| self.mono_group_start(**run) == turn)
+            .filter(|(run, _)| self.bot_group_start(**run) == turn)
             .max_by_key(|(run, _)| *run)
             .and_then(|(_, info)| info.completed_at);
         let dot = || {
@@ -1319,7 +1319,7 @@ impl TranscriptView {
                 .child(
                     response_actions::button(
                         turn,
-                        "mono-copy-response",
+                        "bot-copy-response",
                         if copied { "Copied" } else { "Copy response" },
                         if copied { "check" } else { "response-copy" },
                         false,
@@ -1346,7 +1346,7 @@ impl TranscriptView {
                 .child(
                     response_actions::button(
                         turn,
-                        "mono-note-response",
+                        "bot-note-response",
                         if saved {
                             "Saved to To-dos"
                         } else if pending {
@@ -1373,13 +1373,13 @@ impl TranscriptView {
                 .child(
                     response_actions::button(
                         turn,
-                        "mono-quote-response",
+                        "bot-quote-response",
                         "Quote response",
                         "comment-add",
                         false,
                     )
                     .on_click(cx.listener(move |_, _, window, cx| {
-                        cx.emit(MonoResponseAction::Quote {
+                        cx.emit(BotResponseAction::Quote {
                             text: quote.clone(),
                             window: window.window_handle(),
                         })
@@ -1391,7 +1391,7 @@ impl TranscriptView {
             actions = actions.child(
                 response_actions::button(
                     turn,
-                    "mono-response-activity",
+                    "bot-response-activity",
                     if open {
                         "Hide activity"
                     } else {
@@ -1401,12 +1401,12 @@ impl TranscriptView {
                     open,
                 )
                 .aria_expanded(open)
-                .debug_selector(move || format!("mono-response-activity-{turn}"))
+                .debug_selector(move || format!("bot-response-activity-{turn}"))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_activity(turn, cx))),
             );
         }
         div()
-            .id(("mono-turn-actions", turn))
+            .id(("bot-turn-actions", turn))
             .relative()
             .top(px(-4.))
             .h(px(24.))
@@ -1431,19 +1431,19 @@ impl TranscriptView {
             })
             .into_any_element()
     }
-    /// The Mono signs its turn with its mascot and name, beside a live ticker.
-    fn mono_turn_header(&self, turn: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The Bot signs its turn with its mascot and name, beside a live ticker.
+    fn bot_turn_header(&self, turn: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         // Completion runs share the original turn's header.
         let label = self
-            .mono_activity()
+            .bot_activity()
             .filter(|(group, _)| *group == turn)
             .map(|(_, label)| label);
-        self.mono_header(turn, label, cx)
+        self.bot_header(turn, label, cx)
     }
     /// The latest live activity, without relabeling a completed turn before
     /// the next prompt arrives.
-    fn mono_activity(&self) -> Option<(usize, String)> {
-        if !self.mono || !self.streaming || self.source.len() <= self.live_start {
+    fn bot_activity(&self) -> Option<(usize, String)> {
+        if !self.bot || !self.streaming || self.source.len() <= self.live_start {
             return None;
         }
         let latest = self
@@ -1462,29 +1462,29 @@ impl TranscriptView {
                     && self.source[message..]
                         .iter()
                         .any(|row| !row.text.trim().is_empty())
-                    && self.mono_prose_hidden(message)
+                    && self.bot_prose_hidden(message)
             });
-        let group = self.mono_group_start(latest);
+        let group = self.bot_group_start(latest);
         Some((
             group,
             if typing {
                 "Typing…".into()
             } else {
-                mono_work_label(&self.source, group)
+                bot_work_label(&self.source, group)
             },
         ))
     }
-    fn mono_header(
+    fn bot_header(
         &self,
         turn: usize,
         label: Option<String>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let Some((mascot, color, name)) = self.mono_look.clone() else {
+        let Some((mascot, color, name)) = self.bot_look.clone() else {
             return div().into_any_element();
         };
         let live = label.is_some();
-        let meta = self.mono_turn_meta(turn, live);
+        let meta = self.bot_turn_meta(turn, live);
         let activity_open = self.activity_open.contains(&turn);
         let activity_enabled = self.activity_enabled() && turn < self.source.len();
         let steps = if meta.steps == 1 {
@@ -1521,11 +1521,11 @@ impl TranscriptView {
                 ". Show activity"
             });
         }
-        // The Mono's meta line: mascot and name, the turn's steps, memory
+        // The Bot's meta line: mascot and name, the turn's steps, memory
         // events and total duration, with the live ticker while it works.
         // Clicking anywhere on the line expands the inline activity panel.
         let pill = div()
-            .debug_selector(|| "mono-signature-pill".into())
+            .debug_selector(|| "bot-signature-pill".into())
             .flex()
             .min_w_0()
             .flex_shrink_0()
@@ -1535,7 +1535,7 @@ impl TranscriptView {
                 crate::tab_tile::mark_tile(
                     &crate::tab_tile::ACTIVITY_TILE,
                     crate::tab_tile::Face::Neutral,
-                    crate::monos::avatar::avatar(&mascot, color, "idle", 14., false),
+                    crate::bots::avatar::avatar(&mascot, color, "idle", 14., false),
                 )
                 .flex_shrink_0(),
             )
@@ -1551,8 +1551,8 @@ impl TranscriptView {
             );
         let dot = || div().flex_shrink_0().text_color(content(0.25)).child("·");
         let mut row = div()
-            .id(("mono-turn-header", turn))
-            .debug_selector(move || format!("mono-turn-meta-{turn}"))
+            .id(("bot-turn-header", turn))
+            .debug_selector(move || format!("bot-turn-meta-{turn}"))
             .role(if activity_enabled {
                 Role::Button
             } else {
@@ -1573,7 +1573,7 @@ impl TranscriptView {
             .child(
                 div()
                     .debug_selector({
-                        let selector = format!("mono-turn-steps-{turn}");
+                        let selector = format!("bot-turn-steps-{turn}");
                         move || selector.clone()
                     })
                     .flex_shrink_0()
@@ -1583,7 +1583,7 @@ impl TranscriptView {
                 d.child(dot()).child(
                     div()
                         .debug_selector({
-                            let selector = format!("mono-turn-memory-{turn}");
+                            let selector = format!("bot-turn-memory-{turn}");
                             move || selector.clone()
                         })
                         .flex_shrink_0()
@@ -1600,15 +1600,15 @@ impl TranscriptView {
                         .min_w_0()
                         .flex_1()
                         .child(crate::primitives::working_dots(
-                            ("mono-working-dots", turn),
+                            ("bot-working-dots", turn),
                             rgb(color).into(),
                             4.,
                             2.5,
                         ))
                         .child(
                             div()
-                                .id(("mono-turn-ticker", turn))
-                                .debug_selector(|| "mono-turn-ticker".into())
+                                .id(("bot-turn-ticker", turn))
+                                .debug_selector(|| "bot-turn-ticker".into())
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()
@@ -1628,7 +1628,7 @@ impl TranscriptView {
             row = row.child(dot()).child(
                 div()
                     .debug_selector({
-                        let selector = format!("mono-turn-duration-{turn}");
+                        let selector = format!("bot-turn-duration-{turn}");
                         move || selector.clone()
                     })
                     .flex_shrink_0()
@@ -1665,7 +1665,7 @@ impl TranscriptView {
         }
         row.into_any_element()
     }
-    /// MonoReactionBadge, on the top left corner of the message it answers.
+    /// BotReactionBadge, on the top left corner of the message it answers.
     fn reaction_badge(&self, prompt: usize) -> Option<gpui::AnyElement> {
         let (emoji, born) = self.reactions.get(&prompt)?;
         // agent-chat-bubble-in: it lands with a small bounce.
@@ -1679,7 +1679,7 @@ impl TranscriptView {
         let height = 22. * scale;
         Some(
             div()
-                .id(("mono-reaction", prompt))
+                .id(("bot-reaction", prompt))
                 .role(Role::Image)
                 .absolute()
                 .top(px(-10. - (height - 22.) / 2.))
@@ -1717,9 +1717,9 @@ impl TranscriptView {
             .entry((start, "sent-at"))
             .or_default()
             .clone();
-        // Mono prompts get the same reaction/pin controls in their own hover
+        // Bot prompts get the same reaction/pin controls in their own hover
         // strip, instead of a floating pair drawn on top of these actions.
-        let controls = (self.mono
+        let controls = (self.bot
             && (self.message_hovered(start) || self.controls_keep_open(start)))
         .then(|| self.decoration_controls(start, cx));
         div()
@@ -1744,7 +1744,7 @@ impl TranscriptView {
             .child(
                 response_actions::button(
                     start,
-                    "mono-copy-message",
+                    "bot-copy-message",
                     if copied { "Copied" } else { "Copy message" },
                     if copied { "check" } else { "response-copy" },
                     false,
@@ -1756,7 +1756,7 @@ impl TranscriptView {
                 })),
             )
             .when(
-                !self.mono
+                !self.bot
                     && !self.side_question
                     && !self.streaming
                     && native_code_core::provider::Kind::parse(&self.provider)
@@ -1835,7 +1835,7 @@ impl TranscriptView {
     }
     /// `.transcript-turn:hover` shows the reply's actions; hovering a prompt
     /// shows only its own.
-    fn mono_hover(
+    fn bot_hover(
         &mut self,
         prompt: bool,
         start: usize,
@@ -1905,8 +1905,8 @@ impl TranscriptView {
                 })
         };
         // Classic chats only need their rows recorded for message hover; the
-        // animated turn actions belong to Mono.
-        if self.mono && current != self.hovered_turn.map(|(t, _)| t) {
+        // animated turn actions belong to Bot.
+        if self.bot && current != self.hovered_turn.map(|(t, _)| t) {
             self.hovered_turn = current.map(|t| (t, Instant::now()));
         }
         cx.notify();
@@ -1934,7 +1934,7 @@ impl TranscriptView {
             .iter()
             .rposition(|r| r.is_prompt())
             .map_or(0, |ix| ix + 1);
-        let prompt = self.prompt_start(self.mono_group_start(turn));
+        let prompt = self.prompt_start(self.bot_group_start(turn));
         let group = self
             .messages
             .iter()
@@ -1969,7 +1969,7 @@ impl TranscriptView {
             let height = f32::from(self.measure_row_height(ix, window, cx));
             measured.rows.push((self.rows[ix].key, height));
         }
-        if !self.mono {
+        if !self.bot {
             measured.footer = f32::from(self.footer_height(window, cx));
             let mut height = TOP_INSET
                 + measured.footer
@@ -2010,8 +2010,7 @@ impl TranscriptView {
             }
         });
         let resized = self.follow.measured.as_ref().is_some_and(|m| {
-            measured.resized_from(m)
-                || (!self.mono && measured.viewport.height != m.viewport.height)
+            measured.resized_from(m) || (!self.bot && measured.viewport.height != m.viewport.height)
         });
         let shift = self.follow.measured.as_ref().map_or(0., |previous| {
             measured.shift_from(previous) - self.closing_shrink(&measured, previous)
@@ -2048,7 +2047,7 @@ impl TranscriptView {
             }
             self.follow.settled_at = None;
             self.follow
-                .add_shift(shift, f32::from(self.viewport.size.height), self.mono);
+                .add_shift(shift, f32::from(self.viewport.size.height), self.bot);
         }
         if let Some(overflow) = prompt_overflow {
             self.follow.offset = self.follow.offset.min(overflow);
@@ -2070,7 +2069,7 @@ impl TranscriptView {
                 grown,
                 elapsed / SPRING_FRAME,
                 sample.min(60.),
-                if self.mono {
+                if self.bot {
                     CHAT_FOLLOW_MAX_SPEED
                 } else {
                     f32::INFINITY
@@ -2093,7 +2092,7 @@ impl TranscriptView {
         };
         let resized = measured.viewport.width != bounds.size.width
             || measured.window_size != window.viewport_size()
-            || (!self.mono && measured.viewport.height != bounds.size.height);
+            || (!self.bot && measured.viewport.height != bounds.size.height);
         let shift = f32::from(measured.bottom - bounds.bottom());
         measured.viewport = bounds.size;
         measured.bottom = bounds.bottom();
@@ -2109,7 +2108,7 @@ impl TranscriptView {
                 || self.follow.offset.abs() >= 0.25
             {
                 self.follow
-                    .add_shift(shift, f32::from(bounds.size.height), self.mono);
+                    .add_shift(shift, f32::from(bounds.size.height), self.bot);
             } else {
                 self.follow.reset();
             }
@@ -2170,9 +2169,9 @@ impl TranscriptView {
             .collect();
         self.pending = pending;
         if !self.pending.iter().any(|message| {
-            message.error.is_none() && Some(&message.id) == self.submitted_mono_message.as_ref()
+            message.error.is_none() && Some(&message.id) == self.submitted_bot_message.as_ref()
         }) {
-            self.submitted_mono_message = None;
+            self.submitted_bot_message = None;
         }
         if animate {
             for id in added {
@@ -2201,7 +2200,7 @@ impl TranscriptView {
     }
     fn push_pending(&mut self, at: usize) {
         for i in 0..self.pending.len() {
-            if Some(&self.pending[i].id) == self.submitted_mono_message.as_ref() {
+            if Some(&self.pending[i].id) == self.submitted_bot_message.as_ref() {
                 continue;
             }
             self.rows.push(UiRow {
@@ -2218,7 +2217,7 @@ impl TranscriptView {
     }
     /// Starting the provider precedes its new prompt. Until that prompt
     /// arrives, the previous answer remains a finished turn.
-    fn mono_pending_joins_live_turn(&self) -> bool {
+    fn bot_pending_joins_live_turn(&self) -> bool {
         self.streaming
             && self
                 .source
@@ -2226,19 +2225,19 @@ impl TranscriptView {
                 .rposition(Row::is_prompt)
                 .is_some_and(|prompt| {
                     prompt >= self.live_start
-                        && !mono_spoke(
+                        && !bot_spoke(
                             &self.source,
-                            self.mono_group_start(prompt + 1),
+                            self.bot_group_start(prompt + 1),
                             self.source.len(),
                         )
                 })
     }
     /// Whether `at` sits in a completion run that continues the turn above,
-    /// returning the turn that opens the group: groupMonoChatTurns.
-    fn mono_group_start(&self, mut turn: usize) -> usize {
+    /// returning the turn that opens the group: groupBotChatTurns.
+    fn bot_group_start(&self, mut turn: usize) -> usize {
         let mut visited = Vec::new();
         let group = loop {
-            if let Some(group) = self.mono_groups.borrow().get(&turn).copied() {
+            if let Some(group) = self.bot_groups.borrow().get(&turn).copied() {
                 break group;
             }
             visited.push(turn);
@@ -2247,41 +2246,41 @@ impl TranscriptView {
                 .get(&turn)
                 .and_then(|info| info.joined_turn)
                 // A steer stays beside the prompt it joins only until the
-                // Mono has replied in words; after that, the chat reads in order.
+                // Bot has replied in words; after that, the chat reads in order.
                 .filter(|&root| {
-                    root < turn && !mono_spoke(&self.source, root, prompt_start(&self.source, turn))
+                    root < turn && !bot_spoke(&self.source, root, prompt_start(&self.source, turn))
                 })
-                .or_else(|| mono_continues(&self.source, turn))
+                .or_else(|| bot_continues(&self.source, turn))
             {
                 Some(previous) => turn = previous,
                 None => break turn,
             }
         };
-        let mut groups = self.mono_groups.borrow_mut();
+        let mut groups = self.bot_groups.borrow_mut();
         for turn in visited {
             groups.insert(turn, group);
         }
         group
     }
-    fn mono_next_run_continues(&self, turn: usize, end: usize) -> bool {
+    fn bot_next_run_continues(&self, turn: usize, end: usize) -> bool {
         end < self.source.len()
-            && self.mono_group_start(
+            && self.bot_group_start(
                 (end..self.source.len())
                     .find(|&at| !self.source[at].is_prompt())
                     .unwrap_or(self.source.len()),
-            ) == self.mono_group_start(turn)
+            ) == self.bot_group_start(turn)
     }
     /// While a Bot works, its current step closes the running turn: as a card,
     /// or as the panel once opened. Added apart from the actions row so that a
     /// trailing note or card never hides it.
     fn push_live_step(&mut self) {
-        if !self.mono || self.document || !self.show_activity || !self.streaming {
+        if !self.bot || self.document || !self.show_activity || !self.streaming {
             return;
         }
         let Some(run) = self.active_turn() else {
             return;
         };
-        let turn = self.mono_group_start(run);
+        let turn = self.bot_group_start(run);
         // There is no current step until this run has used a tool; before that
         // the header's ticker says it is thinking.
         if !self.source[run.min(self.source.len())..]
@@ -2322,9 +2321,9 @@ impl TranscriptView {
     fn prompt_start(&self, turn: usize) -> usize {
         prompt_start(&self.source, turn)
     }
-    /// groupMonoTurnItems: prose stays in the activity trail while its run is
+    /// groupBotTurnItems: prose stays in the activity trail while its run is
     /// live, and when later work in the run follows it.
-    fn mono_prose_hidden(&self, at: usize) -> bool {
+    fn bot_prose_hidden(&self, at: usize) -> bool {
         let end = (at + 1..self.source.len())
             .find(|&i| self.source[i].is_prompt())
             .unwrap_or(self.source.len());
@@ -2332,10 +2331,10 @@ impl TranscriptView {
             .iter()
             .rposition(Row::is_prompt)
             .map_or(0, |prompt| prompt + 1);
-        let internal = turn > 0 && self.source[turn - 1].role == "mono-system";
+        let internal = turn > 0 && self.source[turn - 1].role == "bot-system";
         // A direct reply keeps its opening sentence for the conversation.
         // Notification runs keep all commentary in activity and show only
-        // their final message. Every Mono message appears whole.
+        // their final message. Every Bot message appears whole.
         let start = self.source[..=at]
             .iter()
             .rposition(|r| r.first)
@@ -2353,20 +2352,20 @@ impl TranscriptView {
         // settled during that gap, even though it is still the source's tail.
         (self.streaming && at >= self.live_start && end == self.source.len())
             || (self.source.get(end).is_some_and(|row| row.role == "user")
-                && self.mono_next_run_continues(turn, end))
+                && self.bot_next_run_continues(turn, end))
             || self.source[at + 1..end].iter().any(|r| {
                 r.first
                     && (matches!(r.role.as_str(), "tool" | "reasoning")
                         || (internal && r.role == "assistant"))
             })
     }
-    /// monoSpawnedSessions: sessions a run's `sessions.start` calls accepted.
+    /// botSpawnedSessions: sessions a run's `sessions.start` calls accepted.
     fn run_launches(&self, turn: usize, end: usize) -> Vec<i64> {
         run_launches(&self.source, turn, end, |id| {
             self.launches.contains_key(&id)
         })
     }
-    /// The live state of the sessions this Mono launched, for their cards.
+    /// The live state of the sessions this Bot launched, for their cards.
     /// Entries for launch cards whose session is not tracked by a roster stay
     /// as last computed instead of dropping their live state.
     pub(crate) fn set_launches(
@@ -2456,7 +2455,7 @@ impl TranscriptView {
         ids
     }
     fn launch_row(&mut self, ix: usize, id: i64, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (top, bottom) = self.mono_card_spacing(ix);
+        let (top, bottom) = self.bot_card_spacing(ix);
         let view = self.launches.get(&id).cloned();
         div()
             .w_full()
@@ -2470,12 +2469,12 @@ impl TranscriptView {
                     .px(px(COLUMN_PAD))
                     .pt(px(top))
                     .pb(px(bottom))
-                    .child(crate::monos::cards::launch(id, view.as_ref(), cx)),
+                    .child(crate::bots::cards::launch(id, view.as_ref(), cx)),
             )
             .into_any_element()
     }
-    fn mono_card_spacing(&self, ix: usize) -> (f32, f32) {
-        let is_card = |row: &UiRow| matches!(row.body, Body::Launch(_) | Body::MonoCard(_));
+    fn bot_card_spacing(&self, ix: usize) -> (f32, f32) {
+        let is_card = |row: &UiRow| matches!(row.body, Body::Launch(_) | Body::BotCard(_));
         let top = if ix > 0 && is_card(&self.rows[ix - 1]) {
             0.
         } else {
@@ -2502,7 +2501,7 @@ impl TranscriptView {
             .get(ix + 1)
             .is_some_and(|next| !dates::opens_stretch(next.sent_at, message.sent_at));
         let thinking = ix + 1 == self.pending.len()
-            && !self.mono_pending_joins_live_turn()
+            && !self.bot_pending_joins_live_turn()
             && self
                 .pending
                 .first()
@@ -2529,8 +2528,8 @@ impl TranscriptView {
         let bubble_fill = self.bubble_fill();
         let bubble_ink = self.bubble_ink();
         div()
-            .id(SharedString::from(format!("mono-pending-{}", message.id)))
-            .debug_selector(|| "mono-pending-message".into())
+            .id(SharedString::from(format!("bot-pending-{}", message.id)))
+            .debug_selector(|| "bot-pending-message".into())
             .w_full()
             .flex()
             .flex_col()
@@ -2604,7 +2603,7 @@ impl TranscriptView {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!(
-                                            "mono-pending-error-{}",
+                                            "bot-pending-error-{}",
                                             message.id
                                         )))
                                         .role(Role::Alert)
@@ -2613,7 +2612,7 @@ impl TranscriptView {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!(
-                                            "mono-pending-retry-{retry}"
+                                            "bot-pending-retry-{retry}"
                                         )))
                                         .role(Role::Button)
                                         .rounded(px(4.))
@@ -2623,7 +2622,7 @@ impl TranscriptView {
                                         .hover(|s| s.bg(content(0.08)))
                                         .child("Retry")
                                         .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(MonoResponseAction::Queue {
+                                            cx.emit(BotResponseAction::Queue {
                                                 id: retry.clone(),
                                                 remove: false,
                                             })
@@ -2632,7 +2631,7 @@ impl TranscriptView {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!(
-                                            "mono-pending-discard-{discard}"
+                                            "bot-pending-discard-{discard}"
                                         )))
                                         .role(Role::Button)
                                         .rounded(px(4.))
@@ -2642,7 +2641,7 @@ impl TranscriptView {
                                         .hover(|s| s.bg(content(0.08)))
                                         .child("Discard")
                                         .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(MonoResponseAction::Queue {
+                                            cx.emit(BotResponseAction::Queue {
                                                 id: discard.clone(),
                                                 remove: true,
                                             })
@@ -2658,7 +2657,7 @@ impl TranscriptView {
                         .max_w(px(COLUMN))
                         .min_w_0()
                         .px(px(COLUMN_PAD))
-                        .child(self.mono_header(self.source.len(), Some("Thinking…".into()), cx)),
+                        .child(self.bot_header(self.source.len(), Some("Thinking…".into()), cx)),
                 )
             })
             .into_any_element()
@@ -2673,15 +2672,15 @@ impl TranscriptView {
         if let Some(next) =
             (at..self.source.len()).find(|&i| self.source[i].first && self.source[i].is_prompt())
             && self.source[next].role == "user"
-            && self.mono_next_run_continues(at, next)
+            && self.bot_next_run_continues(at, next)
         {
-            return !self.mono_opens_stretch(next);
+            return !self.bot_opens_stretch(next);
         }
         if let Some(message) = self
             .pending
             .iter()
-            .find(|message| Some(&message.id) != self.submitted_mono_message.as_ref())
-            && self.mono_pending_joins_live_turn()
+            .find(|message| Some(&message.id) != self.submitted_bot_message.as_ref())
+            && self.bot_pending_joins_live_turn()
             && self
                 .source
                 .iter()
@@ -2693,7 +2692,7 @@ impl TranscriptView {
         }
         while let Some(row) = self.source.get(at) {
             if row.is_prompt() {
-                return !self.mono_opens_stretch(at);
+                return !self.bot_opens_stretch(at);
             }
             let end = (at + 1..self.source.len())
                 .find(|&i| self.source[i].first)
@@ -2775,12 +2774,12 @@ impl TranscriptView {
     ) -> gpui::AnyElement {
         if !complete {
             // Reserve the action gap while the ticker works in the header.
-            let height = if self.mono {
+            let height = if self.bot {
                 if before_user { 24. } else { 28. }
             } else {
                 38.
             };
-            if self.mono {
+            if self.bot {
                 let height = if self.live_card == Some(turn) {
                     4.
                 } else {
@@ -2845,8 +2844,8 @@ impl TranscriptView {
                 .into_any_element();
         }
         let output = self.response_prose(turn);
-        if self.mono {
-            return self.mono_actions(turn, message_start, output, before_user, cx);
+        if self.bot {
+            return self.bot_actions(turn, message_start, output, before_user, cx);
         }
         let copied = self.copied_response.is_some_and(|(id, _)| id == turn);
         let saved = self.todo_feedback.get(&turn).is_some_and(|r| r.is_ok());
@@ -3145,9 +3144,9 @@ impl TranscriptView {
             history_failed: false,
             history_search: None,
             prepared_parsers: HashMap::new(),
-            mono: false,
-            mono_groups: Default::default(),
-            mono_look: None,
+            bot: false,
+            bot_groups: Default::default(),
+            bot_look: None,
             unread_from: None,
             hovered_turn: None,
             hovered_prompt: None,
@@ -3164,7 +3163,7 @@ impl TranscriptView {
             pending_jump: None,
             follow: Follow::default(),
             pending: Vec::new(),
-            submitted_mono_message: None,
+            submitted_bot_message: None,
             saved_draft: None,
             taken: Vec::new(),
             pending_entrances: HashMap::new(),
@@ -3273,8 +3272,8 @@ impl TranscriptView {
         p: &crate::settings::Preferences,
         cx: &mut Context<Self>,
     ) {
-        let chat = p.transcript_layout == "chat" || self.mono;
-        let anchor_prompts = p.anchor_prompts && !self.mono;
+        let chat = p.transcript_layout == "chat" || self.bot;
+        let anchor_prompts = p.anchor_prompts && !self.bot;
         let text_scale = p.chat_text_scale_factor();
         if self.chat_layout == chat
             && self.anchor_prompts == anchor_prompts
@@ -3358,16 +3357,16 @@ impl TranscriptView {
         if self.streaming == streaming {
             return;
         }
-        // What the user already reads while the Mono works, such as its
+        // What the user already reads while the Bot works, such as its
         // opening sentence, must not enter again when the run settles.
-        let shown: HashSet<usize> = if self.mono && !streaming {
+        let shown: HashSet<usize> = if self.bot && !streaming {
             let run = self
                 .source
                 .iter()
                 .rposition(|r| r.is_prompt())
                 .map_or(0, |i| i + 1);
             (run..self.source.len())
-                .filter(|&at| self.source[at].first && !self.mono_prose_hidden(at))
+                .filter(|&at| self.source[at].first && !self.bot_prose_hidden(at))
                 .collect()
         } else {
             HashSet::new()
@@ -3381,7 +3380,7 @@ impl TranscriptView {
             // that prompt, just as React pins on lastUserId rather than busy.
             // Otherwise the old spacer collapses for a frame before the new
             // prompt gets its own anchor and entrance.
-            if self.mono {
+            if self.bot {
                 self.show_jump = false;
                 self.list.set_follow_mode(FollowMode::Tail);
             }
@@ -3425,8 +3424,8 @@ impl TranscriptView {
                 info.completed_at = started_at.and_then(|at| at.checked_add(info.duration_ms));
             }
         }
-        if !streaming && self.mono && self.visible && !cx.reduce_motion() {
-            // The reply a Mono kept in its trail while it worked appears now.
+        if !streaming && self.bot && self.visible && !cx.reduce_motion() {
+            // The reply a Bot kept in its trail while it worked appears now.
             let now = Instant::now();
             let run = self
                 .source
@@ -3446,7 +3445,7 @@ impl TranscriptView {
         }
         // Starting a normal turn must not re-open the previous turn's work or
         // rebuild it as live while the new prompt is still in transit.
-        if (!streaming || self.mono) && !self.messages.is_empty() {
+        if (!streaming || self.bot) && !self.messages.is_empty() {
             let start = self
                 .source
                 .iter()
@@ -3563,12 +3562,12 @@ impl TranscriptView {
     ) {
         let mut submitted = native_code_core::transcript::Transcript::default();
         submitted.begin(if settings.internal_message {
-            "mono-system"
+            "bot-system"
         } else {
             "user"
         });
         submitted.rows[0].sent_at = settings
-            .mono_sent_at
+            .bot_sent_at
             .or_else(|| {
                 settings
                     .turn_model
@@ -3587,12 +3586,12 @@ impl TranscriptView {
             });
         }
         submitted.begin("assistant");
-        if !settings.internal_message && !self.mono && self.visible && !cx.reduce_motion() {
+        if !settings.internal_message && !self.bot && self.visible && !cx.reduce_motion() {
             self.burst = burst::Kind::from_prompt(prompt, settings)
                 .map(|kind| burst::Burst::new(self.source.len(), kind));
         }
-        if self.mono {
-            self.submitted_mono_message = settings.mono_message_id.clone();
+        if self.bot {
+            self.submitted_bot_message = settings.bot_message_id.clone();
         }
         self.patch_view(self.source.len(), submitted.rows, cx);
     }
@@ -3726,17 +3725,15 @@ impl TranscriptView {
             }
         }
         let placed = self.placed.len() != placed;
-        if known == 0 && self.mono && !self.streaming {
+        if known == 0 && self.bot && !self.streaming {
             self.history_start = history::page_start(&self.source, self.source.len());
         }
-        if self.mono {
+        if self.bot {
             let affected = self.source[..start.min(self.source.len())]
                 .iter()
                 .rposition(|row| row.first && row.is_prompt())
                 .unwrap_or(0);
-            self.mono_groups
-                .get_mut()
-                .retain(|&turn, _| turn < affected);
+            self.bot_groups.get_mut().retain(|&turn, _| turn < affected);
         }
         if self.streaming
             && let Some(id) = self.active_provider_turn_id.clone()
@@ -3797,7 +3794,7 @@ impl TranscriptView {
                     .is_some_and(|root| root < turn)
             });
         if self.streaming
-            && !self.mono
+            && !self.bot
             && let Some(prompt) = (known..self.source.len())
                 .rfind(|&ix| self.source[ix].first && self.source[ix].is_prompt())
         {
@@ -3824,7 +3821,7 @@ impl TranscriptView {
         }
         // Messages that arrive while the chat is open slide and fade in;
         // history that loads or replays does not.
-        if self.mono && self.streaming && self.visible && !cx.reduce_motion() {
+        if self.bot && self.streaming && self.visible && !cx.reduce_motion() {
             let now = Instant::now();
             for ix in start.max(known)..self.source.len() {
                 let row = &self.source[ix];
@@ -3921,7 +3918,7 @@ impl TranscriptView {
         // Advance incoming prose before choosing the displayed block. Its
         // first visible words and the previous block's replacement must be
         // committed together, including after an empty provider placeholder.
-        if !self.mono
+        if !self.bot
             && let Some(at) = (current_turn..current_end)
                 .rev()
                 .find(|&i| self.source[i].role == "assistant" && self.source[i].first)
@@ -3980,7 +3977,7 @@ impl TranscriptView {
             while message_ix > 0
                 && !matches!(
                     self.messages[message_ix - 1].role.as_str(),
-                    "user" | "mono-system"
+                    "user" | "bot-system"
                 )
             {
                 message_ix -= 1;
@@ -3992,7 +3989,7 @@ impl TranscriptView {
                 message.display_start.min(self.rows.len())
             })
         };
-        if !self.mono
+        if !self.bot
             && (self.source[current_turn..current_end].iter().any(|row| {
                 row.role == "tool"
                     && row.first
@@ -4016,11 +4013,11 @@ impl TranscriptView {
                 message_ix -= 1;
             }
         }
-        if self.mono {
+        if self.bot {
             // A run's prose hides behind later work, and a completion run
             // takes over the actions of the turn it continues, so rebuild from
             // the prompt that opens the whole group.
-            let group = self.mono_group_start(current_turn);
+            let group = self.bot_group_start(current_turn);
             let prompt = self.prompt_start(group);
             while message_ix > 0
                 && self
@@ -4067,7 +4064,7 @@ impl TranscriptView {
             .map(|m| (m.start, m))
             .collect();
         self.rows.truncate(display_start);
-        let activity = if self.mono {
+        let activity = if self.bot {
             phases::Phases::default()
         } else {
             phases::collect(&self.source, source_start, self.streaming)
@@ -4135,8 +4132,8 @@ impl TranscriptView {
                         && self.source[i].first
                         && self.answer_visible(i)
                 });
-                // A Mono's work stays in its activity panel, never folded inline.
-                has_work = !self.mono
+                // A Bot's work stays in its activity panel, never folded inline.
+                has_work = !self.bot
                     && final_answer.is_some_and(|answer| {
                         self.source[turn..answer].iter().any(|r| r.role == "tool")
                     });
@@ -4169,16 +4166,16 @@ impl TranscriptView {
                 && !stopped_notice
                 && !matches!(
                     role.as_str(),
-                    "mono-card"
+                    "bot-card"
                         | "remote-plan"
                         | "visual"
                         | native_code_core::artifacts::ROLE
-                        | "mono-document"
-                        | "mono-note"
-                        | "mono-launch"
+                        | "bot-document"
+                        | "bot-note"
+                        | "bot-launch"
                         | native_code_core::transcript::attachments::ROLE
                 )
-                && !(self.mono && text.trim().starts_with("<reaction>"))
+                && !(self.bot && text.trim().starts_with("<reaction>"))
                 && (at == 0
                     || self.source[..at]
                         .iter()
@@ -4190,9 +4187,9 @@ impl TranscriptView {
                         .is_some_and(Row::is_prompt)
                     // A run on a later day, such as a habit report, signs
                     // again under its own day.
-                    || (self.mono && dates::opens_later_day(&self.source, at)))
-                && !(self.mono
-                    && self.mono_group_start(turn) != turn
+                    || (self.bot && dates::opens_later_day(&self.source, at)))
+                && !(self.bot
+                    && self.bot_group_start(turn) != turn
                     && !(self.history_start > 0 && self.prompt_start(turn) == self.history_start))
             {
                 self.rows.push(UiRow {
@@ -4255,7 +4252,7 @@ impl TranscriptView {
                 });
             }
             let git_hidden = git_stand_in.as_ref().is_some_and(|card| card.live());
-            if !self.mono
+            if !self.bot
                 && !folded
                 && !git_hidden
                 && grouped
@@ -4296,8 +4293,7 @@ impl TranscriptView {
                     thought_phase: None,
                 });
             }
-            let reaction =
-                self.mono && role == "assistant" && text.trim().starts_with("<reaction>");
+            let reaction = self.bot && role == "assistant" && text.trim().starts_with("<reaction>");
             if git_hidden && !image_card_tool {
                 if role == "tool" {
                     self.seen_steps.insert(at);
@@ -4386,9 +4382,9 @@ impl TranscriptView {
                         });
                     }
                 }
-            } else if self.mono && progress::is_note(&self.source[at]) {
+            } else if self.bot && progress::is_note(&self.source[at]) {
                 // The group's notes share the row of its first one.
-                let group = self.mono_group_start(turn);
+                let group = self.bot_group_start(turn);
                 if self
                     .progress_notes(group)
                     .first()
@@ -4405,13 +4401,13 @@ impl TranscriptView {
                         thought_phase: None,
                     });
                 }
-            } else if matches!(role.as_str(), "mono-card" | "mono-note") {
+            } else if matches!(role.as_str(), "bot-card" | "bot-note") {
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
                     && value["dismissed"] != true
                 {
                     self.rows.push(UiRow {
                         key: (0, 0),
-                        body: Body::MonoCard(value),
+                        body: Body::BotCard(value),
                         message,
                         first: false,
                         last: false,
@@ -4423,14 +4419,12 @@ impl TranscriptView {
             } else if stopped_notice
                 || matches!(
                     role.as_str(),
-                    "mono-document"
-                        | "mono-launch"
-                        | native_code_core::transcript::attachments::ROLE
+                    "bot-document" | "bot-launch" | native_code_core::transcript::attachments::ROLE
                 )
             {
                 // Saved work references are rendered once under the settled reply.
             } else if reaction {
-                // MonoReactionBadge: the emoji sits on the message it answers.
+                // BotReactionBadge: the emoji sits on the message it answers.
                 if let Some(emoji) = text
                     .trim()
                     .strip_prefix("<reaction>")
@@ -4451,12 +4445,12 @@ impl TranscriptView {
                         }
                     }
                 }
-            } else if self.mono
+            } else if self.bot
                 && !image_card_tool
                 && (matches!(role.as_str(), "tool" | "reasoning")
-                    || (role == "assistant" && self.mono_prose_hidden(at)))
+                    || (role == "assistant" && self.bot_prose_hidden(at)))
             {
-                // groupMonoTurnItems: the header carries the process, and the
+                // groupBotTurnItems: the header carries the process, and the
                 // prose said while working stays in the activity trail.
                 if role == "tool" {
                     self.seen_steps.insert(at);
@@ -4576,7 +4570,7 @@ impl TranscriptView {
                 } else {
                     self.source[at..end]
                         .iter()
-                        .filter(|r| r.role != "mono-system")
+                        .filter(|r| r.role != "bot-system")
                         .map(|row| row.text.clone())
                         .collect()
                 };
@@ -4665,8 +4659,8 @@ impl TranscriptView {
                     && final_answer == Some(at)
                     && self.fold_work
                     && !(self.streaming && turn_end == self.source.len()),
-                turn: if self.mono {
-                    self.mono_group_start(turn)
+                turn: if self.bot {
+                    self.bot_group_start(turn)
                 } else {
                     turn
                 },
@@ -4675,15 +4669,15 @@ impl TranscriptView {
             });
             self.reaction_anchors.entry(at).or_default();
             let last_prompt = self.source.iter().rposition(|r| r.is_prompt());
-            if self.mono
+            if self.bot
                 && is_prompt
-                && self.mono_pending_joins_live_turn()
+                && self.bot_pending_joins_live_turn()
                 && last_prompt.is_some_and(|p| end > p)
             {
                 // The running turn keeps the user's messages together above its work.
                 self.push_pending(at);
             }
-            if self.mono && !is_prompt && end == turn_end {
+            if self.bot && !is_prompt && end == turn_end {
                 // Starting a provider precedes its hidden notification prompt.
                 // Cards from the completed run stay in place during that gap.
                 let settled = !(self.streaming
@@ -4692,7 +4686,7 @@ impl TranscriptView {
                 if settled {
                     let mut documents = Vec::new();
                     for row in &self.source[self.prompt_start(turn)..turn_end] {
-                        if row.role == "mono-document"
+                        if row.role == "bot-document"
                             && let Ok(value) = serde_json::from_str::<serde_json::Value>(&row.text)
                         {
                             if let Some(old) =
@@ -4709,7 +4703,7 @@ impl TranscriptView {
                     for (k, value) in documents.into_iter().enumerate() {
                         self.rows.push(UiRow {
                             key: (at, usize::MAX - 128 + k.min(60)),
-                            body: Body::MonoCard(value),
+                            body: Body::BotCard(value),
                             message,
                             first: false,
                             last: false,
@@ -4732,7 +4726,7 @@ impl TranscriptView {
                     }
                 }
             }
-            if !self.mono && !is_prompt && end == turn_end && !self.document {
+            if !self.bot && !is_prompt && end == turn_end && !self.document {
                 for (k, id) in self.run_launches(turn, turn_end).into_iter().enumerate() {
                     self.rows.push(UiRow {
                         key: (at, usize::MAX - 64 + k.min(60)),
@@ -4748,17 +4742,17 @@ impl TranscriptView {
             }
             // Progress notes trail their turn without ending it.
             let ends_turn = end == turn_end
-                || (self.mono && self.source[end..turn_end].iter().all(progress::is_note));
+                || (self.bot && self.source[end..turn_end].iter().all(progress::is_note));
             if !self.document
                 && !is_prompt
-                && self.source[at].role != "mono-card"
+                && self.source[at].role != "bot-card"
                 && self.source[at].role != native_code_core::transcript::attachments::ROLE
                 && !reaction
                 && ends_turn
-                && !(self.mono && self.mono_next_run_continues(turn, turn_end))
+                && !(self.bot && self.bot_next_run_continues(turn, turn_end))
             {
-                let action_turn = if self.mono {
-                    self.mono_group_start(turn)
+                let action_turn = if self.bot {
+                    self.bot_group_start(turn)
                 } else {
                     turn
                 };
@@ -4779,7 +4773,7 @@ impl TranscriptView {
                     work_tail: false,
                     thought_phase: None,
                 });
-                if self.mono && self.show_activity && self.activity_open.contains(&action_turn) {
+                if self.bot && self.show_activity && self.activity_open.contains(&action_turn) {
                     self.rows.push(UiRow {
                         // The turn's first non-prompt row is stable while the
                         // turn streams, so the panel keeps one list row and
@@ -4799,20 +4793,20 @@ impl TranscriptView {
         }
         self.push_live_step();
         self.prepared_parsers.clear();
-        if self.mono && !self.rows.iter().any(|r| matches!(r.body, Body::Pending(_))) {
+        if self.bot && !self.rows.iter().any(|r| matches!(r.body, Body::Pending(_))) {
             self.push_pending(self.source.len());
         }
-        if self.mono {
+        if self.bot {
             // An accepted steer stays beside the original user prompt, both
             // while streaming and after the provider's final answer is saved.
             let messages = &self.messages;
-            let pending_group = self.mono_pending_joins_live_turn().then(|| {
+            let pending_group = self.bot_pending_joins_live_turn().then(|| {
                 let latest = self
                     .source
                     .iter()
                     .rposition(Row::is_prompt)
                     .map_or(0, |at| at + 1);
-                self.mono_group_start(latest)
+                self.bot_group_start(latest)
             });
             let tail = self.source.len();
             self.rows[display_start..].sort_by_key(|row| {
@@ -4830,7 +4824,7 @@ impl TranscriptView {
                     row.key,
                 )
             });
-            mono_divider::insert(&mut self.rows, &self.messages, display_start);
+            bot_divider::insert(&mut self.rows, &self.messages, display_start);
         }
         self.push_saved_draft();
         let mut pinned_answers = HashMap::new();
@@ -4908,7 +4902,7 @@ impl TranscriptView {
         };
         self.phase_toggle = None;
         self.rows.extend(merged);
-        if self.mono {
+        if self.bot {
             let visible_panels: HashSet<usize> = self
                 .rows
                 .iter()
@@ -4970,7 +4964,7 @@ impl TranscriptView {
         }
         self.list
             .remeasure_items(self.footer_ix()..self.footer_ix() + 1);
-        if self.mono && display_start > 0 {
+        if self.bot && display_start > 0 {
             // A new message can stack the one before it, changing its spacing.
             self.list
                 .remeasure_items(display_start.saturating_sub(8)..display_start.min(common));
@@ -5015,7 +5009,7 @@ impl TranscriptView {
             .rows
             .iter()
             .filter_map(|row| match &row.body {
-                Body::MonoCard(value)
+                Body::BotCard(value)
                     if matches!(
                         value["type"].as_str(),
                         Some("delegation" | "delegation-reply")
@@ -5186,7 +5180,7 @@ impl TranscriptView {
             if matches!(
                 row.body,
                 Body::Actions { .. }
-                    | Body::MonoDivider
+                    | Body::BotDivider
                     | Body::Pending(_)
                     | Body::Launch(_)
                     | Body::SavedDraft
@@ -5870,7 +5864,7 @@ impl TranscriptView {
         let message = &self.messages[row.message];
         let message_role = message.role.clone();
         let user = message.role == "user";
-        let stacked = user && self.mono && self.stacks_on_next(message.start);
+        let stacked = user && self.bot && self.stacks_on_next(message.start);
         let message_turn = message.turn;
         let error = message.role == "error";
         let reasoning = message.role == "reasoning";
@@ -5885,11 +5879,11 @@ impl TranscriptView {
         let nested_phase = row.in_phase();
         let thought_header = matches!(row.body, Body::Reasoning);
         let attachments = message.attachments.clone();
-        // A Mono's chat shows sent images above the bubble, like photos in a
+        // A Bot's chat shows sent images above the bubble, like photos in a
         // messaging app; only other files stay inside it.
-        let (photos, bubble_files) = if user && first && (self.mono || self.chat_layout) {
+        let (photos, bubble_files) = if user && first && (self.bot || self.chat_layout) {
             // Photos leave the bubble as framed multimedia cards above it, in
-            // Mono chats and in the chat layout alike; only files stay inside.
+            // Bot chats and in the chat layout alike; only files stay inside.
             attachments::split_photos(&attachments)
         } else {
             (Vec::new(), attachments.to_vec())
@@ -5908,7 +5902,7 @@ impl TranscriptView {
             Body::Tool { .. } | Body::Phase { .. } | Body::Reasoning
         );
         // The assistant's prose reads as one rounded graphite bubble in the
-        // chat layout (Mono chats included): each contiguous run of markdown
+        // chat layout (Bot chats included): each contiguous run of markdown
         // rows in an assistant message shares a 18px-radius surface with 15px
         // prose on a 1.5 line height. Work rails, reasoning and errors keep
         // their own look.
@@ -5935,7 +5929,7 @@ impl TranscriptView {
             Body::Visual(document) => self.visual_row(message_start, document, cx),
             Body::Artifact(reference) => self.artifact_row(message_start, reference, cx),
             Body::Interjection(note) => self.notice_card(&note, message_start, cx),
-            Body::MonoCard(ref value) => {
+            Body::BotCard(ref value) => {
                 let chosen = self.reply_after(row.message);
                 let delegation = matches!(
                     value["type"].as_str(),
@@ -5949,13 +5943,13 @@ impl TranscriptView {
                 let expanded = value["id"]
                     .as_str()
                     .is_some_and(|id| self.expanded_delegations.contains(id));
-                crate::monos::cards::render(value, chosen.as_deref(), motion, expanded, cx)
+                crate::bots::cards::render(value, chosen.as_deref(), motion, expanded, cx)
             }
-            Body::MonoDivider => mono_divider::render(),
+            Body::BotDivider => bot_divider::render(),
             Body::Pending(_) | Body::Launch(_) | Body::SavedDraft => div().into_any_element(),
             Body::Actions { turn, complete } => {
                 // stacked user messages keep their existing spacing.
-                let before_user = self.mono
+                let before_user = self.bot
                     && ix > 0
                     && matches!(self.rows[ix - 1].body, Body::Markdown(_))
                     && self.messages[self.rows[ix - 1].message].role == "assistant"
@@ -5969,7 +5963,7 @@ impl TranscriptView {
             Body::Activity { turn } => self.activity_panel_row(turn, message_start, cx),
             Body::Progress { turn } => self.progress_row(turn, cx),
             Body::LiveStep { turn } => self.live_step_row(turn, cx),
-            Body::WorkLine { turn, .. } if self.mono => self.mono_turn_header(turn, cx),
+            Body::WorkLine { turn, .. } if self.bot => self.bot_turn_header(turn, cx),
             Body::WorkLine { turn, expandable } => {
                 let live = self.streaming
                     && message_start >= self.live_start
@@ -6363,9 +6357,9 @@ impl TranscriptView {
                     .into_any_element()
                 };
                 let prose = div()
-                    .when(self.mono, |d| {
+                    .when(self.bot, |d| {
                         let key = row.key;
-                        d.debug_selector(move || format!("mono-prose-{}-{}", key.0, key.1))
+                        d.debug_selector(move || format!("bot-prose-{}-{}", key.0, key.1))
                     })
                     .w_full()
                     .flex()
@@ -6412,13 +6406,13 @@ impl TranscriptView {
             }
             Body::Plain(text)
                 if user
-                    && self.mono
+                    && self.bot
                     && first
                     && last
                     && attachments.is_empty()
                     && is_emoji_only(&text) =>
             {
-                // In a Mono's chat a few emoji stand alone: no bubble or actions.
+                // In a Bot's chat a few emoji stand alone: no bubble or actions.
                 div()
                     .relative()
                     .text_size(px(60.))
@@ -6463,7 +6457,7 @@ impl TranscriptView {
                     .text_color(if error {
                         rgb(0xf87171).into()
                     } else if user {
-                        // The bubble is the Bot's identity surface in a Mono
+                        // The bubble is the Bot's identity surface in a Bot
                         // chat, or the theme accent otherwise.
                         bubble_ink
                     } else {
@@ -6625,7 +6619,7 @@ impl TranscriptView {
                             ),
                         )
                     })
-                    .when(user && self.mono && first, |d| {
+                    .when(user && self.bot && first, |d| {
                         d.children(self.reaction_badge(message_start))
                     })
                     .when(
@@ -6633,7 +6627,7 @@ impl TranscriptView {
                             && !stacked
                             && (self.hovered_prompt == Some(message_start)
                                 || self.hovered_prompt_actions == Some(message_start)
-                                || (self.mono && self.controls_keep_open(message_start))),
+                                || (self.bot && self.controls_keep_open(message_start))),
                         |d| d.child(self.prompt_actions(message_start, cx)),
                     );
                 match photo_body {
@@ -6736,13 +6730,13 @@ impl TranscriptView {
             || matches!(self.rows[ix].body, Body::Tool { group: None, .. });
         // Keep a phase header the same height whether its body is present or
         // leaving. The last tool carries the group's animated bottom padding.
-        let card = matches!(self.rows[ix].body, Body::MonoCard(_));
-        let (card_top, card_bottom) = if card && self.mono {
-            self.mono_card_spacing(ix)
+        let card = matches!(self.rows[ix].body, Body::BotCard(_));
+        let (card_top, card_bottom) = if card && self.bot {
+            self.bot_card_spacing(ix)
         } else if self
             .rows
             .get(ix + 1)
-            .is_some_and(|r| matches!(r.body, Body::MonoCard(_) | Body::Launch(_)))
+            .is_some_and(|r| matches!(r.body, Body::BotCard(_) | Body::Launch(_)))
         {
             (4., 8.)
         } else {
@@ -6786,7 +6780,7 @@ impl TranscriptView {
                 None
             })
             .children(if first {
-                self.mono_separator(message_start)
+                self.bot_separator(message_start)
             } else {
                 None
             })
@@ -6812,12 +6806,12 @@ impl TranscriptView {
                             .max_w(px(COLUMN))
                             .min_w_0()
                             .px(px(COLUMN_PAD))
-                            .pt(px(if card && self.mono {
+                            .pt(px(if card && self.bot {
                                 card_top
                             } else if first && !is_tool && !prose {
                                 if user {
                                     4.
-                                } else if receipt && !self.mono {
+                                } else if receipt && !self.bot {
                                     12.
                                 } else {
                                     0.
@@ -6827,10 +6821,10 @@ impl TranscriptView {
                             }))
                             .pb(px(if row.work {
                                 0.
-                            } else if self.mono && user {
+                            } else if self.bot && user {
                                 // `pt-1 pb-5`, or `pb-0` when the next message stacks on it.
                                 if last && !stacked { 20. } else { 0. }
-                            } else if self.mono && receipt {
+                            } else if self.bot && receipt {
                                 0.
                             } else {
                                 bottom
@@ -6840,7 +6834,7 @@ impl TranscriptView {
                             .when(user && self.chat_layout, |d| {
                                 d.pl(px(56.)).flex().justify_end()
                             })
-                            .when(user && self.mono, |d| d.pr(px(COLUMN_PAD)))
+                            .when(user && self.bot, |d| d.pr(px(COLUMN_PAD)))
                             .child(
                                 div()
                                     .relative()
@@ -6959,12 +6953,12 @@ impl TranscriptView {
         outer
             .when(motion.is_some(), |d| d.overflow_hidden())
             .when(
-                self.mono
+                self.bot
                     || user
                     || (!self.document && !self.inline_activity && message_role == "assistant"),
                 |d| {
                     d.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        this.mono_hover(user, message_start, message_turn, key, *hovered, cx)
+                        this.bot_hover(user, message_start, message_turn, key, *hovered, cx)
                     }))
                 },
             )
@@ -7051,7 +7045,7 @@ impl TranscriptView {
         value: &serde_json::Value,
         now: Instant,
         reduce_motion: bool,
-    ) -> crate::monos::cards::DelegationMotion {
+    ) -> crate::bots::cards::DelegationMotion {
         let id = value["id"].as_str().unwrap_or_default().to_owned();
         let status = format!(
             "{}:{}:{}",
@@ -7077,11 +7071,11 @@ impl TranscriptView {
         if reduce_motion {
             state.born = settled_at;
             state.status_born = None;
-            return crate::monos::cards::DelegationMotion::default();
+            return crate::bots::cards::DelegationMotion::default();
         }
         let entered = state.entered_at(now);
         let status_t = state.status_at(now);
-        crate::monos::cards::DelegationMotion {
+        crate::bots::cards::DelegationMotion {
             entered: crate::reveal::bezier(entered, 0.22, 1., 0.36, 1.),
             status: status_t.map(|t| crate::reveal::bezier(t, 0.2, 0.8, 0.2, 1.)),
             animating: state.animating_at(now),
@@ -7094,7 +7088,7 @@ impl TranscriptView {
             self.expanded_delegations.insert(id.to_string());
         }
         if let Some(ix) = self.rows.iter().position(|row| {
-            matches!(&row.body, Body::MonoCard(value)
+            matches!(&row.body, Body::BotCard(value)
                 if value["id"].as_str() == Some(id)
                     && matches!(value["type"].as_str(), Some("delegation" | "delegation-reply")))
         }) {
@@ -7431,7 +7425,7 @@ fn paint_edge_fade(bounds: Bounds<Pixels>, begin: bool, window: &mut Window) {
 }
 
 #[cfg(test)]
-mod mono_status_tests {
+mod bot_status_tests {
     use super::*;
 
     fn row(role: &str, text: &str) -> Row {
@@ -7448,11 +7442,11 @@ mod mono_status_tests {
         row("tool", &serde_json::to_string(&call).unwrap())
     }
     fn label(rows: Vec<Row>) -> String {
-        mono_work_label(&rows, 0)
+        bot_work_label(&rows, 0)
     }
 
     #[test]
-    fn status_says_what_the_mono_is_doing() {
+    fn status_says_what_the_bot_is_doing() {
         let prompt = row("user", "Review the open PRs");
         assert_eq!(
             label(vec![
@@ -8258,12 +8252,12 @@ mod scroll_tests {
     }
 
     #[gpui::test]
-    fn mono_turn_actions_stay_while_moving_between_its_rows_in_any_event_order(
+    fn bot_turn_actions_stay_while_moving_between_its_rows_in_any_event_order(
         cx: &mut TestAppContext,
     ) {
         let view = cx.new(|_| {
             let mut view = TranscriptView::new();
-            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            view.bot_mode("cat", 0xe86b5f, "BotCat");
             view
         });
         view.update(cx, |view, cx| {
@@ -8273,20 +8267,20 @@ mod scroll_tests {
                 cx,
             );
             // The next row reports its enter before the last one leaves.
-            view.mono_hover(false, 1, 1, (1, 16), true, cx);
-            view.mono_hover(false, 1, 1, (1, usize::MAX - 1), true, cx);
-            view.mono_hover(false, 1, 1, (1, 16), false, cx);
+            view.bot_hover(false, 1, 1, (1, 16), true, cx);
+            view.bot_hover(false, 1, 1, (1, usize::MAX - 1), true, cx);
+            view.bot_hover(false, 1, 1, (1, 16), false, cx);
             assert_eq!(view.hovered_turn.map(|(t, _)| t), Some(1));
-            view.mono_hover(false, 1, 1, (1, usize::MAX - 1), false, cx);
+            view.bot_hover(false, 1, 1, (1, usize::MAX - 1), false, cx);
             assert!(view.hovered_turn.is_none());
         });
     }
 
     #[gpui::test]
-    fn mono_messages_stack_past_a_reaction_and_queued_bubbles_hand_over(cx: &mut TestAppContext) {
+    fn bot_messages_stack_past_a_reaction_and_queued_bubbles_hand_over(cx: &mut TestAppContext) {
         let view = cx.new(|_| {
             let mut view = TranscriptView::new();
-            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            view.bot_mode("cat", 0xe86b5f, "BotCat");
             view
         });
         view.update(cx, |view, cx| {
@@ -8330,12 +8324,12 @@ mod scroll_tests {
     }
 
     #[gpui::test]
-    fn mono_turns_merge_follow_ups_hide_live_prose_and_queue_above_the_work(
+    fn bot_turns_merge_follow_ups_hide_live_prose_and_queue_above_the_work(
         cx: &mut TestAppContext,
     ) {
         let view = cx.new(|_| {
             let mut view = TranscriptView::new();
-            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            view.bot_mode("cat", 0xe86b5f, "BotCat");
             view
         });
         let start = serde_json::to_string(&ToolCall {
@@ -8356,7 +8350,7 @@ mod scroll_tests {
                     row("assistant", "I'll start a Luna session."),
                     row("tool", &start),
                     row("assistant", "Started session 776."),
-                    row("mono-system", "Session 776 finished"),
+                    row("bot-system", "Session 776 finished"),
                     row("assistant", "Luna replied."),
                 ],
                 cx,
@@ -8384,10 +8378,10 @@ mod scroll_tests {
                 "one set of actions, at the end of the group"
             );
             assert!(
-                !view.mono_prose_hidden(1),
+                !view.bot_prose_hidden(1),
                 "the opening sentence shows before the work"
             );
-            assert!(!view.mono_prose_hidden(3));
+            assert!(!view.bot_prose_hidden(3));
             assert!(
                 view.rows
                     .iter()
@@ -8404,13 +8398,13 @@ mod scroll_tests {
             view.patch(6, vec![row("user", "And another thing")], cx);
             view.patch(7, vec![row("assistant", "Working on it")], cx);
             assert!(
-                view.mono_prose_hidden(7),
-                "a Mono message appears whole, not while it streams"
+                view.bot_prose_hidden(7),
+                "a Bot message appears whole, not while it streams"
             );
             view.patch(8, vec![row("tool", &start)], cx);
             assert!(
-                !view.mono_prose_hidden(7),
-                "the finished opening sentence shows while the Mono works"
+                !view.bot_prose_hidden(7),
+                "the finished opening sentence shows while the Bot works"
             );
             view.set_pending(
                 vec![PendingMessage {
@@ -8434,7 +8428,7 @@ mod scroll_tests {
                 .unwrap();
             assert!(
                 pending > header,
-                "a message queued after the Mono spoke follows its words"
+                "a message queued after the Bot spoke follows its words"
             );
         });
     }
@@ -8445,28 +8439,28 @@ mod scroll_tests {
     ) {
         let view = cx.new(|_| {
             let mut view = TranscriptView::new();
-            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            view.bot_mode("cat", 0xe86b5f, "BotCat");
             view
         });
         view.update(cx, |view,cx| {
             view.patch(0,vec![
                 row("user","Write a report"),
-                row("mono-document",r#"{"id":"artifact:report","type":"document","documentId":"report","title":"Report","kind":"html"}"#),
-                row("mono-launch",r#"{"sessionId":7,"title":"Review","cwd":"/repo","harness":"codex"}"#),
+                row("bot-document",r#"{"id":"artifact:report","type":"document","documentId":"report","title":"Report","kind":"html"}"#),
+                row("bot-launch",r#"{"sessionId":7,"title":"Review","cwd":"/repo","harness":"codex"}"#),
                 row("assistant","Written and checked."),
             ],cx);
-            assert_eq!(view.rows.iter().filter(|r| matches!(r.body,Body::MonoCard(_))).count(),1);
+            assert_eq!(view.rows.iter().filter(|r| matches!(r.body,Body::BotCard(_))).count(),1);
             assert_eq!(view.rows.iter().filter(|r| matches!(r.body,Body::Launch(7))).count(),1);
             assert!(!view.rows.iter().any(|r| matches!(&r.body,Body::Plain(text) if text.contains("documentId") || text.contains("sessionId"))));
             assert!(!view.rows.iter().any(|r| r.work));
             let answer=view.rows.iter().position(|r| matches!(r.body,Body::Markdown(_))).unwrap();
-            let document=view.rows.iter().position(|r| matches!(r.body,Body::MonoCard(_))).unwrap();
+            let document=view.rows.iter().position(|r| matches!(r.body,Body::BotCard(_))).unwrap();
             assert!(document > answer);
         });
     }
 
     #[gpui::test]
-    fn mono_document_and_session_cards_are_one_line_like_react(cx: &mut TestAppContext) {
+    fn bot_document_and_session_cards_are_one_line_like_react(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let start = serde_json::to_string(&ToolCall {
             id: "t".into(),
@@ -8490,7 +8484,7 @@ mod scroll_tests {
                 |_, cx| {
                     cx.new(|cx| {
                         let mut view = TranscriptView::new();
-                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view.bot_mode("cat", 0xe86b5f, "BotCat");
                         view.patch(
                             0,
                             vec![
@@ -8498,7 +8492,7 @@ mod scroll_tests {
                                 row("tool", &start),
                                 row("assistant", "Started it."),
                                 row(
-                                    "mono-card",
+                                    "bot-card",
                                     r#"{"id":"c","type":"document","documentId":"d","title":"Test Document"}"#,
                                 ),
                             ],
@@ -8513,7 +8507,7 @@ mod scroll_tests {
                                     harness: "codex".into(),
                                     cwd: "/tmp/project".into(),
                                     model: "gpt-6".into(),
-                                    bot_name: Some("MonoCat".into()),
+                                    bot_name: Some("BotCat".into()),
                                     ..Default::default()
                                 },
                             )]),
@@ -8527,8 +8521,8 @@ mod scroll_tests {
         });
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let document = visual.debug_bounds("mono-artifact-card").unwrap();
-        let session = visual.debug_bounds("mono-launch-card-7").unwrap();
+        let document = visual.debug_bounds("bot-artifact-card").unwrap();
+        let session = visual.debug_bounds("bot-launch-card-7").unwrap();
         // ArtifactCard: min-h-[38px] and w-fit; the rich launched-session
         // card stacks header, title, metadata and status, at most 24rem wide.
         assert_eq!(document.size.height, px(38.));
@@ -8539,7 +8533,7 @@ mod scroll_tests {
 
     #[gpui::test]
     fn automation_card_renders_live_state_and_emits_real_controls(cx: &mut TestAppContext) {
-        use crate::monos::cards::CardAction;
+        use crate::bots::cards::CardAction;
         use std::cell::RefCell;
         use std::rc::Rc;
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -8555,14 +8549,14 @@ mod scroll_tests {
                 |_, cx| {
                     cx.new(|cx| {
                         let mut view = TranscriptView::new();
-                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view.bot_mode("cat", 0xe86b5f, "BotCat");
                         view.patch(
                             0,
                             vec![
                                 row("user", "Schedule the morning digest"),
                                 row("assistant", "Scheduled it for every day at 09:00."),
                                 row(
-                                    "mono-card",
+                                    "bot-card",
                                     r#"{"id":"automation-a1","type":"automation","automationId":"a1","title":"Morning digest","trigger":"Daily at 09:00","triggerKind":"time","enabled":true,"cwd":"/work/native-code","runtimeMode":"auto","nextRunAt":4102444800000,"lastRunAt":null,"lastRunStatus":null,"deleted":false,"undoable":false}"#,
                                 ),
                             ],
@@ -8586,22 +8580,22 @@ mod scroll_tests {
         visual.run_until_parked();
         visual.refresh().unwrap();
         let card = visual
-            .debug_bounds("mono-automation-card-a1")
+            .debug_bounds("bot-automation-card-a1")
             .expect("automation card renders");
         assert!(card.size.width <= px(460.));
-        assert!(visual.debug_bounds("mono-automation-title-a1").is_some());
-        assert!(visual.debug_bounds("mono-automation-state-a1").is_some());
-        assert!(visual.debug_bounds("mono-automation-runs-a1").is_some());
-        assert!(visual.debug_bounds("mono-automation-toggle-a1").is_some());
-        assert!(visual.debug_bounds("mono-automation-pause-a1").is_some());
-        assert!(visual.debug_bounds("mono-automation-edit-a1").is_some());
-        assert!(visual.debug_bounds("mono-automation-undo-a1").is_none());
+        assert!(visual.debug_bounds("bot-automation-title-a1").is_some());
+        assert!(visual.debug_bounds("bot-automation-state-a1").is_some());
+        assert!(visual.debug_bounds("bot-automation-runs-a1").is_some());
+        assert!(visual.debug_bounds("bot-automation-toggle-a1").is_some());
+        assert!(visual.debug_bounds("bot-automation-pause-a1").is_some());
+        assert!(visual.debug_bounds("bot-automation-edit-a1").is_some());
+        assert!(visual.debug_bounds("bot-automation-undo-a1").is_none());
 
         for (selector, action) in [
-            ("mono-automation-toggle-a1", "toggle"),
-            ("mono-automation-run-a1", "run"),
-            ("mono-automation-pause-a1", "pause"),
-            ("mono-automation-edit-a1", "edit"),
+            ("bot-automation-toggle-a1", "toggle"),
+            ("bot-automation-run-a1", "run"),
+            ("bot-automation-pause-a1", "pause"),
+            ("bot-automation-edit-a1", "edit"),
         ] {
             let bounds = visual.debug_bounds(selector).unwrap();
             visual.simulate_click(bounds.center(), Default::default());
@@ -8622,15 +8616,15 @@ mod scroll_tests {
                     2,
                     vec![
                         row(
-                            "mono-card",
+                            "bot-card",
                             r#"{"id":"automation-a2","type":"automation","automationId":"a2","title":"Nightly review","trigger":"Weekdays at 02:00","triggerKind":"time","enabled":false,"cwd":"/work/native-code","runtimeMode":"supervised","nextRunAt":4102444800000,"lastRunAt":4102444700000,"lastRunStatus":"failed","lastRunError":"Provider unavailable","deleted":false,"undoable":false}"#,
                         ),
                         row(
-                            "mono-card",
+                            "bot-card",
                             r#"{"id":"automation-a3","type":"automation","automationId":"a3","title":"Deleted review","trigger":"Daily at 09:00","enabled":true,"deleted":true,"undoable":true}"#,
                         ),
                         row(
-                            "mono-card",
+                            "bot-card",
                             r#"{"id":"automation-a4","type":"automation","automationId":"a4","title":"Gone review","trigger":"Daily at 09:00","enabled":true,"deleted":true,"undoable":false}"#,
                         ),
                     ],
@@ -8640,13 +8634,13 @@ mod scroll_tests {
             .unwrap();
         visual.run_until_parked();
         visual.refresh().unwrap();
-        assert!(visual.debug_bounds("mono-automation-resume-a2").is_some());
-        assert!(visual.debug_bounds("mono-automation-run-a2").is_some());
-        assert!(visual.debug_bounds("mono-automation-pause-a2").is_none());
-        assert!(visual.debug_bounds("mono-automation-undo-a3").is_some());
-        assert!(visual.debug_bounds("mono-automation-run-a3").is_none());
-        assert!(visual.debug_bounds("mono-automation-undo-a4").is_none());
-        let undo = visual.debug_bounds("mono-automation-undo-a3").unwrap();
+        assert!(visual.debug_bounds("bot-automation-resume-a2").is_some());
+        assert!(visual.debug_bounds("bot-automation-run-a2").is_some());
+        assert!(visual.debug_bounds("bot-automation-pause-a2").is_none());
+        assert!(visual.debug_bounds("bot-automation-undo-a3").is_some());
+        assert!(visual.debug_bounds("bot-automation-run-a3").is_none());
+        assert!(visual.debug_bounds("bot-automation-undo-a4").is_none());
+        let undo = visual.debug_bounds("bot-automation-undo-a3").unwrap();
         visual.simulate_click(undo.center(), Default::default());
         visual.run_until_parked();
         assert_eq!(actions.borrow().len(), emitted + 1);
@@ -8659,7 +8653,7 @@ mod scroll_tests {
     fn launch_card_tracks_live_states_dedupes_updates_and_opens_the_thread(
         cx: &mut TestAppContext,
     ) {
-        use crate::monos::cards::CardAction;
+        use crate::bots::cards::CardAction;
         use std::cell::Cell;
         use std::rc::Rc;
         cx.update(|cx| cx.set_reduce_motion(true));
@@ -8680,7 +8674,7 @@ mod scroll_tests {
             cwd: "/work/native-code".into(),
             model: "gpt-6".into(),
             started_at: Some(native_code_core::time::now_ms().saturating_sub(5_000)),
-            bot_name: Some("MonoCat".into()),
+            bot_name: Some("BotCat".into()),
             ..Default::default()
         };
         let initial = HashMap::from([(7, working.clone())]);
@@ -8696,14 +8690,14 @@ mod scroll_tests {
                 |_, cx| {
                     cx.new(|cx| {
                         let mut view = TranscriptView::new();
-                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view.bot_mode("cat", 0xe86b5f, "BotCat");
                         view.patch(
                             0,
                             vec![
                                 row("user", "Start a thread and keep me posted"),
                                 row("tool", &start),
                                 row(
-                                    "mono-launch",
+                                    "bot-launch",
                                     r#"{"sessionId":7,"title":"Review the release branch","cwd":"/work/native-code","harness":"codex"}"#,
                                 ),
                                 row("assistant", "Started it."),
@@ -8735,7 +8729,7 @@ mod scroll_tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         // One card even though both the tool receipt and the legacy
-        // `mono-launch` row name the same session.
+        // `bot-launch` row name the same session.
         window
             .read_with(visual, |view, _| {
                 assert_eq!(
@@ -8748,13 +8742,13 @@ mod scroll_tests {
                 assert!(view.launch_ticker);
             })
             .unwrap();
-        let card = visual.debug_bounds("mono-launch-card-7").unwrap();
+        let card = visual.debug_bounds("bot-launch-card-7").unwrap();
         assert!(card.size.height > px(60.));
-        assert!(visual.debug_bounds("mono-launch-title-7").is_some());
-        assert!(visual.debug_bounds("mono-launch-project-7").is_some());
-        assert!(visual.debug_bounds("mono-launch-model-7").is_some());
-        assert!(visual.debug_bounds("mono-launch-state-7-running").is_some());
-        assert!(visual.debug_bounds("mono-launch-elapsed-7").is_some());
+        assert!(visual.debug_bounds("bot-launch-title-7").is_some());
+        assert!(visual.debug_bounds("bot-launch-project-7").is_some());
+        assert!(visual.debug_bounds("bot-launch-model-7").is_some());
+        assert!(visual.debug_bounds("bot-launch-state-7-running").is_some());
+        assert!(visual.debug_bounds("bot-launch-elapsed-7").is_some());
         // Re-applying the identical views does not notify or rebuild the card.
         let before = notifications.get();
         window
@@ -8777,15 +8771,15 @@ mod scroll_tests {
         visual.run_until_parked();
         visual.refresh().unwrap();
         assert!(notifications.get() > before);
-        assert!(visual.debug_bounds("mono-launch-state-7-running").is_none());
+        assert!(visual.debug_bounds("bot-launch-state-7-running").is_none());
         assert!(
             visual
-                .debug_bounds("mono-launch-state-7-completed")
+                .debug_bounds("bot-launch-state-7-completed")
                 .is_some()
         );
-        assert!(visual.debug_bounds("mono-launch-elapsed-7").is_some());
+        assert!(visual.debug_bounds("bot-launch-elapsed-7").is_some());
         // Clicking the card asks the caller to open the launched thread.
-        let card = visual.debug_bounds("mono-launch-card-7").unwrap();
+        let card = visual.debug_bounds("bot-launch-card-7").unwrap();
         visual.simulate_click(card.center(), Default::default());
         visual.run_until_parked();
         assert_eq!(opened.get(), Some(7));
@@ -8804,14 +8798,14 @@ mod scroll_tests {
             .unwrap();
         visual.run_until_parked();
         visual.refresh().unwrap();
-        assert!(visual.debug_bounds("mono-launch-state-7-failed").is_some());
-        assert!(visual.debug_bounds("mono-launch-error-7").is_some());
-        assert!(visual.debug_bounds("mono-launch-elapsed-7").is_some());
+        assert!(visual.debug_bounds("bot-launch-state-7-failed").is_some());
+        assert!(visual.debug_bounds("bot-launch-error-7").is_some());
+        assert!(visual.debug_bounds("bot-launch-elapsed-7").is_some());
         // The card survives a transcript reload because its state is data,
         // not a running animation attached to the original message.
         let reloaded = cx.new(|_| {
             let mut view = TranscriptView::new();
-            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            view.bot_mode("cat", 0xe86b5f, "BotCat");
             view
         });
         reloaded.update(cx, |view, cx| {
@@ -8834,7 +8828,7 @@ mod scroll_tests {
                         model: "gpt-6".into(),
                         duration_ms: Some(1_800),
                         error: Some("Provider rejected the request".into()),
-                        bot_name: Some("MonoCat".into()),
+                        bot_name: Some("BotCat".into()),
                         ..Default::default()
                     },
                 )]),
@@ -8855,7 +8849,7 @@ mod scroll_tests {
     }
 
     #[gpui::test]
-    fn mono_chat_rests_on_the_composer_and_slides_sent_messages_in(cx: &mut TestAppContext) {
+    fn bot_chat_rests_on_the_composer_and_slides_sent_messages_in(cx: &mut TestAppContext) {
         let window = cx.update(|cx| {
             cx.open_window(
                 WindowOptions {
@@ -8868,7 +8862,7 @@ mod scroll_tests {
                 |_, cx| {
                     cx.new(|_| {
                         let mut view = TranscriptView::new();
-                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view.bot_mode("cat", 0xe86b5f, "BotCat");
                         view
                     })
                 },
@@ -8901,7 +8895,7 @@ mod scroll_tests {
                 assert!(view.entrances.is_empty(), "history must not slide in");
                 assert!(
                     bubble_top(w) > 400.,
-                    "a short Mono chat sits at the bottom, like justify-end"
+                    "a short Bot chat sits at the bottom, like justify-end"
                 );
             })
             .unwrap();
@@ -9344,7 +9338,7 @@ mod scroll_tests {
             "sentAt": sent_at,
         });
         Row {
-            role: "mono-card".into(),
+            role: "bot-card".into(),
             text: value.to_string(),
             first: true,
             sent_at: None,
@@ -9423,10 +9417,7 @@ mod scroll_tests {
             let mut other = card.clone();
             other["id"] = "card-b".into();
             let reduced_new = view.delegation_card_animation(&other, changed_at, true);
-            assert_eq!(
-                reduced_new,
-                crate::monos::cards::DelegationMotion::default()
-            );
+            assert_eq!(reduced_new, crate::bots::cards::DelegationMotion::default());
             assert!(!reduced_new.animating);
             assert!(view.delegation_motions["card-b"].status_born.is_none());
             let mut other_replied = other.clone();
@@ -9438,7 +9429,7 @@ mod scroll_tests {
             );
             assert_eq!(
                 reduced_changed,
-                crate::monos::cards::DelegationMotion::default()
+                crate::bots::cards::DelegationMotion::default()
             );
             assert!(!reduced_changed.animating);
             assert!(
@@ -9449,7 +9440,7 @@ mod scroll_tests {
             let reduced_existing = view.delegation_card_animation(&card, changed_at, true);
             assert_eq!(
                 reduced_existing,
-                crate::monos::cards::DelegationMotion::default()
+                crate::bots::cards::DelegationMotion::default()
             );
             assert!(!reduced_existing.animating);
         });
@@ -9470,7 +9461,7 @@ mod scroll_tests {
                 |_, cx| {
                     cx.new(|_| {
                         let mut view = TranscriptView::new();
-                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view.bot_mode("cat", 0xe86b5f, "BotCat");
                         view
                     })
                 },
@@ -9511,10 +9502,10 @@ mod scroll_tests {
         }
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         let c1 = visual
-            .debug_bounds("mono-delegation-card-c1")
+            .debug_bounds("bot-delegation-card-c1")
             .expect("first delegation card");
         let c2 = visual
-            .debug_bounds("mono-delegation-card-c2")
+            .debug_bounds("bot-delegation-card-c2")
             .expect("second delegation card");
         assert_eq!(
             c2.top() - c1.bottom(),
@@ -9523,7 +9514,7 @@ mod scroll_tests {
         );
         assert!(
             visual
-                .debug_bounds("mono-delegation-state-c2-replied")
+                .debug_bounds("bot-delegation-state-c2-replied")
                 .is_some(),
             "the reply card reports its Replied state"
         );
@@ -9550,23 +9541,23 @@ mod scroll_tests {
         // Long quoted text expands and re-clamps in place.
         let collapsed = c1;
         let toggle = visual
-            .debug_bounds("mono-delegation-toggle-c1")
+            .debug_bounds("bot-delegation-toggle-c1")
             .expect("a long delegation body offers Show more");
         visual.simulate_click(toggle.center(), Default::default());
         visual.run_until_parked();
         visual.refresh().unwrap();
-        let expanded = visual.debug_bounds("mono-delegation-card-c1").unwrap();
+        let expanded = visual.debug_bounds("bot-delegation-card-c1").unwrap();
         assert!(
             expanded.size.height > collapsed.size.height,
             "Show more reveals the full quoted message: {expanded:?} vs {collapsed:?}"
         );
         let toggle = visual
-            .debug_bounds("mono-delegation-toggle-c1")
+            .debug_bounds("bot-delegation-toggle-c1")
             .expect("expanded body offers Show less");
         visual.simulate_click(toggle.center(), Default::default());
         visual.run_until_parked();
         visual.refresh().unwrap();
-        let collapsed_again = visual.debug_bounds("mono-delegation-card-c1").unwrap();
+        let collapsed_again = visual.debug_bounds("bot-delegation-card-c1").unwrap();
         assert_eq!(collapsed_again.size.height, collapsed.size.height);
     }
 }

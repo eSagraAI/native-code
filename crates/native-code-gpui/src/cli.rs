@@ -15,7 +15,7 @@ pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Opti
     Some(match command {
         "visual-mcp" => mcp(native_code_core::visual_bridge::mcp_stdio),
         "interact-mcp" => mcp(native_code_core::interact::mcp_stdio),
-        "app-mcp" => mcp(native_code_core::mono::bridge::mcp_stdio),
+        "app-mcp" => mcp(native_code_core::bot::bridge::mcp_stdio),
         "mcp" => status(native_code_core::external_bridge::mcp_main(rest)),
         "run" | "wait" | "status" | "stop" | "export" | "automations" | "thread-notes"
         | "inbox" => native_code_core::headless_cli::cli_main(command, rest),
@@ -44,7 +44,7 @@ pub(crate) fn run_bridge(args: &[String], sandbox_root: fn() -> PathBuf) -> Opti
         "visual" => json_client(native_code_core::visual_bridge::client(rest)),
         "interact" => text_client(native_code_core::interact::client(rest)),
         "artifact" => json_client(native_code_core::visual_bridge::artifact_client(rest)),
-        "app" => json_client(native_code_core::mono::bridge::client(rest)),
+        "app" => json_client(native_code_core::bot::bridge::client(rest)),
         _ => return None,
     })
 }

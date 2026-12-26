@@ -230,11 +230,11 @@ pub fn monogram_for_remote(name: &str, slug: &str) -> String {
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect();
-    let mut mono = String::new();
+    let mut bot = String::new();
     if words.len() >= 2 {
         for word in words.iter().take(2) {
             if let Some(first) = word.chars().next() {
-                mono.extend(first.to_uppercase());
+                bot.extend(first.to_uppercase());
             }
         }
     } else {
@@ -244,13 +244,13 @@ pub fn monogram_for_remote(name: &str, slug: &str) -> String {
             .filter(|word| !word.is_empty())
             .unwrap_or_else(|| slug.replace('_', " "));
         for ch in source.chars().filter(|c| c.is_alphanumeric()).take(2) {
-            mono.extend(ch.to_uppercase());
+            bot.extend(ch.to_uppercase());
         }
     }
-    if mono.is_empty() {
+    if bot.is_empty() {
         "?".to_owned()
     } else {
-        mono
+        bot
     }
 }
 

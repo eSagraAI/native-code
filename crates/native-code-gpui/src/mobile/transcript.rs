@@ -5,7 +5,7 @@
 //!
 //! Known gaps against the React port, because native rows do not carry them:
 //! approvals are not persisted, so no "Waiting for approval on desktop" notice
-//! (the live header still says `waiting`); there are no Mono habits, operator
+//! (the live header still says `waiting`); there are no Bot habits, operator
 //! prompts or background-task labels; and assignment wrappers stay in user
 //! text, as the desktop shows them.
 use crate::transcript::{self as desk, attachments, dates, phases};
@@ -35,12 +35,12 @@ pub(crate) struct Source<'a> {
     pub busy: bool,
     /// "Waiting for approval" or "Waiting for answers", for the live header.
     pub waiting: Option<&'a str>,
-    /// The Mono's display name, for a Mono conversation (inline work).
-    pub mono: Option<&'a str>,
+    /// The Bot's display name, for a Bot conversation (inline work).
+    pub bot: Option<&'a str>,
     /// Approvals and questions the live chat waits on. Rows never record
     /// them, so they come from the conversation and end the latest turn.
     pub pending: &'a [Pending],
-    /// The sessions a Mono started, as the phone's cards show them, by
+    /// The sessions a Bot started, as the phone's cards show them, by
     /// session: where each runs and how it stands. Only these get cards.
     pub launches: &'a HashMap<i64, Value>,
 }
@@ -63,8 +63,8 @@ struct Run {
     end: usize,
 }
 
-/// A turn as the phone shows it: one run, or a Mono's run and the completion
-/// runs that continue it (groupMonoChatTurns).
+/// A turn as the phone shows it: one run, or a Bot's run and the completion
+/// runs that continue it (groupBotChatTurns).
 struct Turn {
     runs: Vec<Run>,
 }
@@ -132,9 +132,9 @@ fn runs(rows: &[Row]) -> Vec<Run> {
 fn turns(source: &Source) -> Vec<Turn> {
     let mut out: Vec<Turn> = Vec::new();
     for run in runs(source.rows) {
-        let continues = source.mono.is_some()
+        let continues = source.bot.is_some()
             && !out.is_empty()
-            && desk::mono_continues(source.rows, run.key).is_some();
+            && desk::bot_continues(source.rows, run.key).is_some();
         match out.last_mut() {
             Some(turn) if continues => turn.runs.push(run),
             _ => out.push(Turn { runs: vec![run] }),
@@ -165,8 +165,8 @@ pub(crate) fn build(source: &Source, range: std::ops::Range<usize>) -> Vec<Value
                 .and_then(|&run| info(source, run))
                 .is_some_and(|info| info.completed_at.is_some());
             let live = source.busy && index + 1 == turns.len() && !finished;
-            let mut turn = if let Some(name) = source.mono {
-                mono_turn(source, &turns[index], live, name)
+            let mut turn = if let Some(name) = source.bot {
+                bot_turn(source, &turns[index], live, name)
             } else {
                 agent_turn(source, &turns[index], live)
             };
@@ -213,7 +213,7 @@ fn put(map: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>)
     }
 }
 
-/// The user bubbles of a prompt block; `mono-system` prompts are the app's.
+/// The user bubbles of a prompt block; `bot-system` prompts are the app's.
 fn user_items(rows: &[Row], run: Run, out: &mut Vec<Value>, by_row: &mut HashMap<usize, usize>) {
     for (at, end) in messages_in(rows, run.prompt, run.key) {
         if rows[at].role != "user" {
@@ -247,9 +247,9 @@ fn compact(items: &mut [Value]) {
     }
 }
 
-/// A card the Mono put in its chat, as the phone shows it: suggested replies,
+/// A card the Bot put in its chat, as the phone shows it: suggested replies,
 /// checked once one is sent, or a document. Other cards stay on the desktop.
-fn mono_card(rows: &[Row], at: usize, end: usize) -> Option<Value> {
+fn bot_card(rows: &[Row], at: usize, end: usize) -> Option<Value> {
     let value: Value = serde_json::from_str(&joined(&rows[at..end])).ok()?;
     if value["dismissed"] == true {
         return None;
@@ -282,7 +282,7 @@ fn mono_card(rows: &[Row], at: usize, end: usize) -> Option<Value> {
         _ => None,
     }
 }
-/// ArtifactCard: a document the Mono wrote, opened in the phone's reader.
+/// ArtifactCard: a document the Bot wrote, opened in the phone's reader.
 fn document_item(value: &Value, id: &str) -> Option<Value> {
     Some(json!({
         "type": "document",
@@ -297,7 +297,7 @@ fn document_item(value: &Value, id: &str) -> Option<Value> {
 fn run_documents(rows: &[Row], run: Run) -> Vec<Value> {
     let mut documents: Vec<Value> = Vec::new();
     for row in &rows[run.prompt..run.end] {
-        if row.role == "mono-document"
+        if row.role == "bot-document"
             && let Ok(value) = serde_json::from_str::<Value>(&row.text)
         {
             match documents
@@ -569,7 +569,7 @@ fn agent_turn(source: &Source, turn: &Turn, live: bool) -> Value {
         let role = rows[at].role.as_str();
         if matches!(
             role,
-            "mono-card" | "mono-document" | "mono-note" | "mono-launch"
+            "bot-card" | "bot-document" | "bot-note" | "bot-launch"
         ) || role == ATTACHMENTS
             || activity.hidden.contains(&at)
         {
@@ -695,10 +695,10 @@ fn reaction(text: &str) -> Option<&str> {
         .filter(|emoji| emoji.chars().count() <= 16)
 }
 
-/// A Mono's turn, as its chat shows it: the user's messages, the Mono's
+/// A Bot's turn, as its chat shows it: the user's messages, the Bot's
 /// signature line, and the prose it settled on; its process stays in the
 /// signature's live status.
-fn mono_turn(source: &Source, turn: &Turn, live: bool, name: &str) -> Value {
+fn bot_turn(source: &Source, turn: &Turn, live: bool, name: &str) -> Value {
     let rows = source.rows;
     let mut items = Vec::new();
     let mut by_row = HashMap::new();
@@ -710,13 +710,13 @@ fn mono_turn(source: &Source, turn: &Turn, live: bool, name: &str) -> Value {
         user_items(rows, run, &mut items, &mut by_row);
         standalone &= items.len() == before;
         let run_live = live && run.end == rows.len();
-        let internal = run.key > run.prompt && rows[run.key - 1].role == "mono-system";
+        let internal = run.key > run.prompt && rows[run.key - 1].role == "bot-system";
         for (at, end) in messages_in(rows, run.key, run.end) {
             let role = rows[at].role.as_str();
             let text = joined(&rows[at..end]);
             if role == "assistant" {
                 if let Some(emoji) = reaction(&text) {
-                    // MonoReactionBadge: the emoji sits on the message it answers.
+                    // BotReactionBadge: the emoji sits on the message it answers.
                     let prompt = rows[..at]
                         .iter()
                         .rposition(Row::is_prompt)
@@ -730,7 +730,7 @@ fn mono_turn(source: &Source, turn: &Turn, live: bool, name: &str) -> Value {
                 if !readable(&rows[at..end]) {
                     continue;
                 }
-                // groupMonoTurnItems (mono_prose_hidden on the desktop): a
+                // groupBotTurnItems (bot_prose_hidden on the desktop): a
                 // direct reply keeps its opening sentence once it's whole;
                 // other prose said while working stays in the activity
                 // trail, as does all of it while the run is live.
@@ -758,8 +758,8 @@ fn mono_turn(source: &Source, turn: &Turn, live: bool, name: &str) -> Value {
                 }
                 copy.push(text.replace("\r\n", "\n").trim().to_owned());
                 items.push(Value::Object(item));
-            } else if matches!(role, "mono-card" | "mono-note") {
-                items.extend(mono_card(rows, at, end));
+            } else if matches!(role, "bot-card" | "bot-note") {
+                items.extend(bot_card(rows, at, end));
             } else if let Some(notice) = notice(rows, at, end) {
                 items.push(notice);
             }
@@ -809,7 +809,7 @@ fn mono_turn(source: &Source, turn: &Turn, live: bool, name: &str) -> Value {
             source
                 .waiting
                 .map(|waiting| format!("{waiting}…"))
-                .unwrap_or_else(|| desk::mono_work_label(rows, first.key))
+                .unwrap_or_else(|| desk::bot_work_label(rows, first.key))
         } else {
             name.to_owned()
         };
@@ -836,13 +836,13 @@ fn mono_turn(source: &Source, turn: &Turn, live: bool, name: &str) -> Value {
     compact(&mut items);
 
     // A user opens its stretch above its bubble; a run without one, above the
-    // Mono's header.
+    // Bot's header.
     let stamp = (first.prompt..first.key)
         .find(|&i| rows[i].first && rows[i].role == "user")
         .unwrap_or(first.prompt);
     let stamp_at = rows
         .get(stamp)
-        .filter(|_| dates::mono_opens_stretch(rows, stamp))
+        .filter(|_| dates::bot_opens_stretch(rows, stamp))
         .and_then(|row| row.sent_at);
     let mut out = object(json!({"id": turn.id(), "items": items}));
     put(&mut out, "stampAt", stamp_at);
@@ -938,7 +938,7 @@ mod tests {
             model_name: Some("Opus".into()),
             busy,
             waiting: None,
-            mono: None,
+            bot: None,
             pending: &[],
             launches: Box::leak(Box::default()),
         }
@@ -994,9 +994,9 @@ mod tests {
                 ..TurnInfo::default()
             },
         );
-        let mut mono = source(&rows, &infos, true);
-        mono.mono = Some("Ada");
-        let turn = &all(&mono)[0];
+        let mut bot = source(&rows, &infos, true);
+        bot.bot = Some("Ada");
+        let turn = &all(&bot)[0];
         assert_eq!(types(turn), ["user", "header", "text"]);
         assert_eq!(turn["items"][1]["live"], false);
     }
@@ -1195,11 +1195,11 @@ mod tests {
     }
 
     #[test]
-    fn mono_notifications_keep_only_the_final_message() {
+    fn bot_notifications_keep_only_the_final_message() {
         let rows = [
             row("user", "Review the heartbeat"),
             row("assistant", "Waiting for the review."),
-            row("mono-system", "The review session finished"),
+            row("bot-system", "The review session finished"),
             row("assistant", "I'll verify the findings."),
             row("assistant", "Verification is complete."),
             row("assistant", "The review found three bugs."),
@@ -1209,8 +1209,8 @@ mod tests {
             },
         ];
         let infos = HashMap::new();
-        let mut mono = source(&rows, &infos, true);
-        mono.mono = Some("Ada");
+        let mut bot = source(&rows, &infos, true);
+        bot.bot = Some("Ada");
         let text_items = |turn: &Value| {
             turn["items"]
                 .as_array()
@@ -1220,9 +1220,9 @@ mod tests {
                 .map(|item| item["text"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(text_items(&all(&mono)[0]), ["Waiting for the review."]);
-        mono.busy = false;
-        let turns = all(&mono);
+        assert_eq!(text_items(&all(&bot)[0]), ["Waiting for the review."]);
+        bot.busy = false;
+        let turns = all(&bot);
         assert_eq!(turns.len(), 1);
         assert_eq!(
             text_items(&turns[0]),
@@ -1238,7 +1238,7 @@ mod tests {
     }
 
     #[test]
-    fn mono_turns_sign_their_header_and_keep_their_opening_sentence() {
+    fn bot_turns_sign_their_header_and_keep_their_opening_sentence() {
         let rows = [
             sent("user", "Plan my day", 1_000),
             row("assistant", "Checking your calendar"),
@@ -1252,9 +1252,9 @@ mod tests {
             row("assistant", "<reaction>🙌</reaction>"),
         ];
         let infos = HashMap::new();
-        let mut mono = source(&rows, &infos, false);
-        mono.mono = Some("Ada");
-        let turns = all(&mono);
+        let mut bot = source(&rows, &infos, false);
+        bot.bot = Some("Ada");
+        let turns = all(&bot);
         assert_eq!(turns.len(), 2);
         assert_eq!(types(&turns[0]), ["user", "header", "text", "text"]);
         assert_eq!(turns[0]["items"][1]["label"], "Ada");
@@ -1271,14 +1271,14 @@ mod tests {
         assert!(turns[1].get("footer").is_none());
 
         let mut live = source(&rows[..3], &infos, true);
-        live.mono = Some("Ada");
+        live.bot = Some("Ada");
         let turn = &all(&live)[0];
         assert_eq!(types(turn), ["user", "text", "header"]);
         assert_eq!(turn["items"][2]["label"], "Reading file…");
     }
 
     #[test]
-    fn a_monos_opening_sentence_stays_above_the_work_that_follows_it() {
+    fn a_bots_opening_sentence_stays_above_the_work_that_follows_it() {
         let rows = [
             sent("user", "Any PRs?", 1_000),
             row("assistant", "I'll check the latest PRs."),
@@ -1290,21 +1290,21 @@ mod tests {
             row("assistant", "Started a background check."),
         ];
         let infos = HashMap::new();
-        let mut mono = source(&rows, &infos, false);
-        mono.mono = Some("Ada");
-        let turn = &all(&mono)[0];
+        let mut bot = source(&rows, &infos, false);
+        bot.bot = Some("Ada");
+        let turn = &all(&bot)[0];
         assert_eq!(types(turn), ["user", "header", "text", "text"]);
         assert_eq!(turn["items"][2]["text"], "I'll check the latest PRs.");
 
         // While it works: the opening shows, its status trails under it.
         let mut live = source(&rows[..3], &infos, true);
-        live.mono = Some("Ada");
+        live.bot = Some("Ada");
         let turn = &all(&live)[0];
         assert_eq!(types(turn), ["user", "text", "header"]);
     }
 
     #[test]
-    fn a_monos_launched_sessions_land_on_cards_under_its_reply() {
+    fn a_bots_launched_sessions_land_on_cards_under_its_reply() {
         let rows = [
             sent("user", "Fix the composer", 1_000),
             tool(
@@ -1325,45 +1325,45 @@ mod tests {
         let card = json!({"id": "s-7", "projectId": "%2Frepo", "project": "repo",
             "title": "Fix the composer", "harness": "codex", "state": "working"});
         let launches = HashMap::from([(7, card.clone())]);
-        let mut mono = source(&rows, &infos, false);
-        mono.mono = Some("Ada");
-        mono.launches = &launches;
-        let turn = &all(&mono)[0];
+        let mut bot = source(&rows, &infos, false);
+        bot.bot = Some("Ada");
+        bot.launches = &launches;
+        let turn = &all(&bot)[0];
         assert_eq!(types(turn), ["user", "header", "text", "sessions"]);
         assert_eq!(turn["items"][3]["sessions"], json!([card]));
 
         // Not while the run is still going, and never for an unknown session.
         let mut live = source(&rows, &infos, true);
-        live.mono = Some("Ada");
+        live.bot = Some("Ada");
         live.launches = &launches;
         assert!(!types(&all(&live)[0]).contains(&"sessions"));
-        mono.launches = Box::leak(Box::default());
-        assert!(!types(&all(&mono)[0]).contains(&"sessions"));
+        bot.launches = Box::leak(Box::default());
+        assert!(!types(&all(&bot)[0]).contains(&"sessions"));
     }
 
     #[test]
-    fn a_monos_choices_and_documents_come_as_cards() {
+    fn a_bots_choices_and_documents_come_as_cards() {
         let rows = [
             sent("user", "What next?", 1_000),
             row("assistant", "Pick one."),
             row(
-                "mono-card",
+                "bot-card",
                 r#"{"id":"c","type":"choices","options":["Review it","Wait"]}"#,
             ),
             row(
-                "mono-document",
+                "bot-document",
                 r#"{"id":"d1","type":"document","documentId":"doc","title":"Draft","kind":"document"}"#,
             ),
             row(
-                "mono-document",
+                "bot-document",
                 r#"{"id":"d2","type":"document","documentId":"doc","title":"Report","kind":"document"}"#,
             ),
             sent("user", "Review it", 2_000),
         ];
         let infos = HashMap::new();
-        let mut mono = source(&rows, &infos, false);
-        mono.mono = Some("Ada");
-        let turns = all(&mono);
+        let mut bot = source(&rows, &infos, false);
+        bot.bot = Some("Ada");
+        let turns = all(&bot);
         assert_eq!(
             types(&turns[0]),
             ["user", "header", "text", "choices", "document"]
@@ -1377,7 +1377,7 @@ mod tests {
 
         // Unanswered until a reply follows.
         let mut open = source(&rows[..5], &infos, false);
-        open.mono = Some("Ada");
+        open.bot = Some("Ada");
         assert!(all(&open)[0]["items"][3].get("chosen").is_none());
     }
 }

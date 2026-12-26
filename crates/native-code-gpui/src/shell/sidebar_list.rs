@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Row {
-    MonosHeading,
-    Monos,
+    BotsHeading,
+    Bots,
     Group(Entry),
     Session(i64),
     ClassicGroupMember {
@@ -105,7 +105,7 @@ impl SidebarList {
             );
         }
         self.rows = rows;
-        // Navigation and the Mono overview can change height independently.
+        // Navigation and the Bot overview can change height independently.
         self.state.remeasure_items(0..self.rows.len().min(2));
     }
 }
@@ -280,10 +280,10 @@ impl Shell {
     fn prepare_unified_sidebar_list(&mut self) {
         let searching = !self.query.is_empty();
         let mut rows = Vec::new();
-        if self.workspace.preferences.monos {
-            rows.push(Row::MonosHeading);
+        if self.workspace.preferences.bots {
+            rows.push(Row::BotsHeading);
             if !self.workspace.sidebar_bots_collapsed || searching {
-                rows.push(Row::Monos);
+                rows.push(Row::Bots);
             }
         }
         self.sidebar_list.update(self.sidebar_scope(), rows);
@@ -292,7 +292,7 @@ impl Shell {
     fn prepare_classic_sidebar_list(&mut self, entries: &[Entry]) {
         let groups = self.project_groups();
         // Original Sidebar.tsx: the list has p-1.5, gap-0.5 and pb-10.
-        // Its project navigation and Mono roster belong to the first rail.
+        // Its project navigation and Bot roster belong to the first rail.
         let mut rows = vec![Row::ClassicGap(6)];
         for (ix, entry) in entries.iter().enumerate() {
             if ix > 0 {
@@ -394,8 +394,8 @@ impl Shell {
         };
         self.sidebar_list.visible_rows.borrow_mut().push(ix);
         let content = match row {
-            Row::MonosHeading => return self.sidebar_monos_heading(cx),
-            Row::Monos => {
+            Row::BotsHeading => return self.sidebar_bots_heading(cx),
+            Row::Bots => {
                 // The unified sidebar lists every Bot, not only the active
                 // project's; the Shell renders the section heading above.
                 // The header's search field and Unread tab filter the roster
@@ -403,10 +403,10 @@ impl Shell {
                 let query = self.query.clone();
                 let unread_only = self.workspace.sidebar_unread_only;
                 return self
-                    .monos
+                    .bots
                     .clone()
-                    .map(|monos| {
-                        monos.update(cx, |monos, cx| monos.sidebar_rail(&query, unread_only, cx))
+                    .map(|bots| {
+                        bots.update(cx, |bots, cx| bots.sidebar_rail(&query, unread_only, cx))
                     })
                     .unwrap_or_else(|| div().into_any());
             }
@@ -552,9 +552,9 @@ impl Shell {
                 .icon("mail")
                 .toggle(self.workspace.sidebar_email_visible)
                 .into(),
-            MenuAction::new("sidebar-monos", "Bots")
+            MenuAction::new("sidebar-bots", "Bots")
                 .icon("bot")
-                .toggle(self.workspace.preferences.monos)
+                .toggle(self.workspace.preferences.bots)
                 .into(),
             MenuAction::new("sidebar-activity", "Activity")
                 .icon("response-activity")
@@ -588,13 +588,13 @@ impl Shell {
             "sidebar-automations" => &mut self.workspace.sidebar_automations_visible,
             "sidebar-inbox" => &mut self.workspace.sidebar_inbox_visible,
             "sidebar-email" => &mut self.workspace.sidebar_email_visible,
-            "sidebar-monos" => &mut self.workspace.preferences.monos,
+            "sidebar-bots" => &mut self.workspace.preferences.bots,
             "sidebar-activity" => &mut self.workspace.sidebar_activity_visible,
             "compact-session-cards" => &mut self.workspace.compact_session_cards,
             _ => return,
         };
         *value = !*value;
-        if action == "sidebar-monos" {
+        if action == "sidebar-bots" {
             self.apply_preferences(cx);
             self.sync_settings(cx);
         }
@@ -907,18 +907,17 @@ impl Shell {
     /// with the collapse toggle, count and New bot action. When expanded the
     /// pinned Bot's hero card follows it, centred above the roster. The
     /// roster itself is global; project assignment stays internal Bot data.
-    fn sidebar_monos_heading(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn sidebar_bots_heading(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let collapsed = self.workspace.sidebar_bots_collapsed;
         let count = self
-            .monos
+            .bots
             .as_ref()
-            .map(|monos| {
-                monos
-                    .read(cx)
+            .map(|bots| {
+                bots.read(cx)
                     .roster
-                    .monos
+                    .bots
                     .iter()
-                    .filter(|mono| !mono.archived)
+                    .filter(|bot| !bot.archived)
                     .count()
             })
             .unwrap_or(0);
@@ -964,16 +963,16 @@ impl Shell {
             })
             .when(count > 0, |d| {
                 d.child(
-                    icon_button("new-mono", "New bot", "plus")
-                        .debug_selector(|| "sidebar-mono-button".into())
-                        .group("sidebar-mono-add")
+                    icon_button("new-bot", "New bot", "plus")
+                        .debug_selector(|| "sidebar-bot-button".into())
+                        .group("sidebar-bot-add")
                         .size(px(22.))
                         .mr(px(-5.))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            if let Some(monos) = this.monos.clone() {
-                                monos.update(cx, |monos, cx| monos.create(window, cx));
+                            if let Some(bots) = this.bots.clone() {
+                                bots.update(cx, |bots, cx| bots.create(window, cx));
                             }
                         })),
                 )
@@ -988,10 +987,8 @@ impl Shell {
         } else {
             let query = self.query.trim().to_lowercase();
             let unread_only = self.workspace.sidebar_unread_only;
-            self.monos.clone().and_then(|monos| {
-                monos.update(cx, |monos, cx| {
-                    monos.pinned_hero_for(&query, unread_only, cx)
-                })
+            self.bots.clone().and_then(|bots| {
+                bots.update(cx, |bots, cx| bots.pinned_hero_for(&query, unread_only, cx))
             })
         };
         div().pb_px().child(header).children(hero).into_any()
@@ -1046,18 +1043,18 @@ mod tests {
         visual.run_until_parked();
         let before = window
             .read_with(visual, |shell, cx| {
-                shell.monos.as_ref().unwrap().read(cx).roster.monos.len()
+                shell.bots.as_ref().unwrap().read(cx).roster.bots.len()
             })
             .unwrap();
         let action = visual
-            .debug_bounds("new-mono")
+            .debug_bounds("new-bot")
             .expect("the no-bots empty state renders a CTA");
         visual.simulate_click(action.center(), Default::default());
         visual.run_until_parked();
         window
             .read_with(visual, |shell, cx| {
                 assert!(
-                    shell.monos.as_ref().unwrap().read(cx).roster.monos.len() > before,
+                    shell.bots.as_ref().unwrap().read(cx).roster.bots.len() > before,
                     "the CTA creates a Bot instead of being decorative"
                 );
             })
@@ -1079,7 +1076,7 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         let action = visual
-            .debug_bounds("monos-empty-clear")
+            .debug_bounds("bots-empty-clear")
             .expect("the no-results empty state renders a CTA");
         visual.simulate_click(action.center(), Default::default());
         visual.run_until_parked();
@@ -1092,12 +1089,12 @@ mod tests {
                         .sidebar_list
                         .rows
                         .iter()
-                        .any(|row| matches!(row, super::Row::Monos)),
+                        .any(|row| matches!(row, super::Row::Bots)),
                     "clearing the filter restores the Bots column"
                 );
             })
             .unwrap();
-        assert!(visual.debug_bounds("new-mono").is_some());
+        assert!(visual.debug_bounds("new-bot").is_some());
     }
 
     #[gpui::test]
@@ -1339,13 +1336,13 @@ mod tests {
             .debug_bounds("menu-action-sidebar-automations")
             .unwrap();
         let inbox = visual.debug_bounds("menu-action-sidebar-inbox").unwrap();
-        let monos = visual.debug_bounds("menu-action-sidebar-monos").unwrap();
+        let bots = visual.debug_bounds("menu-action-sidebar-bots").unwrap();
         let activity = visual.debug_bounds("menu-action-sidebar-activity").unwrap();
         let compact = visual
             .debug_bounds("menu-action-compact-session-cards")
             .unwrap();
         assert!(todos.bottom() <= automations.top() && automations.bottom() <= inbox.top());
-        assert!(inbox.bottom() <= monos.top() && monos.bottom() <= activity.top());
+        assert!(inbox.bottom() <= bots.top() && bots.bottom() <= activity.top());
         assert!(
             activity.bottom() < compact.top(),
             "a divider separates Compact view"
@@ -1355,7 +1352,7 @@ mod tests {
             ("menu-action-sidebar-todos", "icon-rail-todos"),
             ("menu-action-sidebar-automations", "icon-rail-automations"),
             ("menu-action-sidebar-inbox", "icon-rail-inbox"),
-            ("menu-action-sidebar-monos", "new-mono"),
+            ("menu-action-sidebar-bots", "new-bot"),
         ] {
             assert!(visual.debug_bounds(navigation).is_some());
             let row = visual.debug_bounds(action).unwrap();
@@ -1382,18 +1379,18 @@ mod tests {
                     "sidebar-todos",
                     "sidebar-automations",
                     "sidebar-inbox",
-                    "sidebar-monos",
+                    "sidebar-bots",
                 ] {
                     assert_eq!(menu.toggle_state(id), Some(false));
                 }
-                assert!(!cx.global::<crate::settings::Preferences>().monos);
+                assert!(!cx.global::<crate::settings::Preferences>().bots);
                 let saved = shell.latest_state.lock().unwrap().clone();
                 let restored = Workspace::restore(Some(&saved), &[], "/work/native-code");
                 assert!(!restored.sidebar_search_visible);
                 assert!(!restored.sidebar_todos_visible);
                 assert!(!restored.sidebar_automations_visible);
                 assert!(!restored.sidebar_inbox_visible);
-                assert!(!restored.preferences.monos);
+                assert!(!restored.preferences.bots);
             })
             .unwrap();
         for (action, navigation) in [
@@ -1401,7 +1398,7 @@ mod tests {
             ("menu-action-sidebar-todos", "icon-rail-todos"),
             ("menu-action-sidebar-automations", "icon-rail-automations"),
             ("menu-action-sidebar-inbox", "icon-rail-inbox"),
-            ("menu-action-sidebar-monos", "new-mono"),
+            ("menu-action-sidebar-bots", "new-bot"),
         ] {
             let row = visual.debug_bounds(action).unwrap();
             visual.simulate_click(row.center(), Default::default());
@@ -1412,30 +1409,28 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, w, cx| {
-                shell.open_settings(crate::settings::Section::Monos, w, cx)
+                shell.open_settings(crate::settings::Section::Bots, w, cx)
             })
             .unwrap();
         visual.run_until_parked();
-        let toggle = visual
-            .debug_bounds("settings-toggle-monos-enabled")
-            .unwrap();
+        let toggle = visual.debug_bounds("settings-toggle-bots-enabled").unwrap();
         visual.simulate_click(toggle.center(), Default::default());
         visual.run_until_parked();
         window
             .update(visual, |shell, w, cx| {
-                assert!(!shell.workspace.preferences.monos);
+                assert!(!shell.workspace.preferences.bots);
                 shell.close_settings(w, cx);
             })
             .unwrap();
         visual.run_until_parked();
-        assert!(visual.debug_bounds("new-mono").is_none());
+        assert!(visual.debug_bounds("new-bot").is_none());
         let options = visual.debug_bounds("sidebar-options").unwrap();
         visual.simulate_click(options.center(), Default::default());
         visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
                 let menu = shell.menu.as_ref().unwrap().menu.read(cx);
-                assert_eq!(menu.toggle_state("sidebar-monos"), Some(false));
+                assert_eq!(menu.toggle_state("sidebar-bots"), Some(false));
             })
             .unwrap();
     }
@@ -1538,7 +1533,7 @@ mod tests {
                 shell.query.push_str("unmatched-session-query");
                 shell.refresh_sidebar_structure(cx);
                 assert_eq!(shell.sidebar_list.structural_rebuilds, rebuilds + 3);
-                assert!(shell.sidebar_list.rows.contains(&super::Row::Monos));
+                assert!(shell.sidebar_list.rows.contains(&super::Row::Bots));
             })
             .unwrap();
     }

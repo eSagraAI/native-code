@@ -113,7 +113,7 @@ pub enum TurnEnd {
     Unknown,
     /// The receipt was closed without a stop: the turn ran to its end.
     Settled,
-    /// The user or the Mono stopped it. Native stops leave no row.
+    /// The user or the Bot stopped it. Native stops leave no row.
     Stopped,
     /// The receipt was opened but never closed: the app quit or restarted.
     Interrupted,
@@ -142,7 +142,7 @@ pub fn turn_end(
     }
 }
 /// The `sessions.read` input that returns `session`'s latest final message.
-/// `project` is the Mono project the session belongs to, when `sessions.read`
+/// `project` is the Bot project the session belongs to, when `sessions.read`
 /// can resolve it. Remote sessions (negative IDs) can't be read that way.
 pub fn read_call(session: i64, project: Option<&str>) -> Option<serde_json::Value> {
     let project = project?;
@@ -152,7 +152,7 @@ pub fn read_call(session: i64, project: Option<&str>) -> Option<serde_json::Valu
 }
 /// A delegated session's completion report: the last non-blank assistant
 /// message of its latest turn. Interim progress messages and earlier turns'
-/// reports, which the Mono has already received, are left out. Over budget,
+/// reports, which the Bot has already received, are left out. Over budget,
 /// the end is kept, and `read` (from [`read_call`]) says how to read the start.
 /// A turn that failed, was stopped or was interrupted is reported as
 /// unfinished, so a progress line isn't passed off as the answer.
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn final_prose_keeps_the_whole_last_message_without_opening_commentary() {
         let mut transcript = crate::transcript::Transcript::default();
-        transcript.begin("mono-system");
+        transcript.begin("bot-system");
         transcript.append("Run the scheduled check");
         assert_eq!(final_prose(&transcript.rows), "");
         transcript.begin("assistant");
@@ -438,7 +438,7 @@ mod tests {
         let report = format!("**Results**\r\n\r\n{}", "A useful finding.\n".repeat(200));
         transcript.begin("assistant");
         transcript.append(&report);
-        transcript.begin("mono-document");
+        transcript.begin("bot-document");
         transcript.append("{}");
         assert_eq!(
             final_prose(&transcript.rows),
@@ -448,7 +448,7 @@ mod tests {
         transcript.begin("assistant");
         transcript.append("`NOTHING_TO_REPORT`");
         assert!(
-            crate::mono::habits::report(&final_prose(&transcript.rows)).is_none(),
+            crate::bot::habits::report(&final_prose(&transcript.rows)).is_none(),
             "a quiet final message must not post the opening commentary"
         );
         transcript.begin("assistant");

@@ -2099,13 +2099,13 @@ mod tests {
     #[gpui::test]
     fn sidebar_header_controls_share_the_trailing_alignment(cx: &mut TestAppContext) {
         let (window, _, _) = setup(cx);
-        // The Bots heading's plus appears once the roster has a Mono. The
+        // The Bots heading's plus appears once the roster has a Bot. The
         // empty state uses a full-width creation row instead.
         window
             .update(cx, |shell, _, cx| {
-                if let Some(monos) = &shell.monos {
-                    monos.update(cx, |monos, cx| {
-                        monos.roster.monos.push(native_code_core::mono::Mono {
+                if let Some(bots) = &shell.bots {
+                    bots.update(cx, |bots, cx| {
+                        bots.roster.bots.push(native_code_core::bot::Bot {
                             projects: vec![shell.workspace.project.clone()],
                             ..Default::default()
                         });
@@ -2127,10 +2127,10 @@ mod tests {
         assert!(search.right() <= filter.left());
         assert!(filter.right() <= new.left());
         // The Bots heading action shares the options button's trailing axis.
-        let mono = visual.debug_bounds("sidebar-mono-button").unwrap();
+        let bot = visual.debug_bounds("sidebar-bot-button").unwrap();
         assert!(
-            (options.center().x - mono.center().x).abs() <= px(1.),
-            "sidebar options {options:?} align with the Bots heading action {mono:?}"
+            (options.center().x - bot.center().x).abs() <= px(1.),
+            "sidebar options {options:?} align with the Bots heading action {bot:?}"
         );
     }
 

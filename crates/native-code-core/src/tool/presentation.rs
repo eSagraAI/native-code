@@ -502,7 +502,7 @@ pub fn image_activity(step: ImageStep, state: ToolState) -> (&'static str, &'sta
     }
 }
 
-/// A Mono's app tool however a provider names it: `mcp__native_code_app__app`,
+/// A Bot's app tool however a provider names it: `mcp__native_code_app__app`,
 /// `native_code_app.app` or `native_code_app:app`.
 pub fn app_tool(name: &str) -> bool {
     name.rsplit_once("__")
@@ -511,7 +511,7 @@ pub fn app_tool(name: &str) -> bool {
         .is_some_and(|(server, tool)| server.contains("native_code_app") && tool == "app")
 }
 
-/// The action of a Mono's app CLI call in a shell command:
+/// The action of a Bot's app CLI call in a shell command:
 /// `'/Applications/Native Code.app/…/native-code' app memory.add --json …`.
 pub fn app_cli_action(command: &str) -> Option<&str> {
     let words: Vec<&str> = command.split_whitespace().collect();
@@ -996,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn mono_app_calls_read_as_what_they_do() {
+    fn bot_app_calls_read_as_what_they_do() {
         assert!(app_tool("mcp__native_code_app__app"));
         assert!(app_tool("native_code_app.app"));
         assert!(!app_tool("mcp__other__app"));

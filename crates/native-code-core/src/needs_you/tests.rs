@@ -12,7 +12,7 @@ fn origin(session: i64) -> Origin {
 
 fn bot_origin(session: i64) -> Origin {
     Origin {
-        bot: Some(Bot {
+        bot: Some(BotRef {
             id: "bot-1".into(),
             name: "Ada".into(),
         }),
@@ -163,18 +163,18 @@ fn only_choices_below_the_users_last_reply_are_pending() {
         |id: &str| json!({"id": id, "type": "choices", "options": ["Yes", "No"]}).to_string();
     let rows = vec![
         row("assistant", "Old question"),
-        row("mono-card", &choices("old")),
+        row("bot-card", &choices("old")),
         row("user", "Yes"),
         row("assistant", "Deploy now?"),
-        row("mono-card", &choices("open")),
+        row("bot-card", &choices("open")),
         row("user", "[Heartbeat] check"),
         row(
-            "mono-card",
+            "bot-card",
             &json!({"id": "gone", "type": "choices", "options": ["x"], "dismissed": true})
                 .to_string(),
         ),
         row(
-            "mono-card",
+            "bot-card",
             &json!({"id": "pr", "type": "pr", "number": 1}).to_string(),
         ),
     ];

@@ -126,8 +126,8 @@ pub struct Automation {
     #[serde(default = "default_on_limit")]
     pub on_limit: String,
     /// Bot that created or owns this automation, used to resolve its fallback.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mono_id: Option<String>,
+    #[serde(default, alias = "monoId", skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
     pub enabled: bool,
     pub next_run_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -174,8 +174,8 @@ pub struct AutomationUpsert {
     pub missed_run_grace_minutes: i64,
     #[serde(default = "default_on_limit")]
     pub on_limit: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mono_id: Option<String>,
+    #[serde(default, alias = "monoId", skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub next_run_at: i64,
@@ -1169,9 +1169,9 @@ impl Service {
             triggers,
             missed_run_grace_minutes: automation.missed_run_grace_minutes,
             on_limit: automation.on_limit.clone(),
-            mono_id: automation
-                .mono_id
-                .or_else(|| previous.as_ref().and_then(|value| value.mono_id.clone())),
+            bot_id: automation
+                .bot_id
+                .or_else(|| previous.as_ref().and_then(|value| value.bot_id.clone())),
             enabled: automation.enabled,
             next_run_at: automation.next_run_at,
             last_run_at: previous.as_ref().and_then(|value| value.last_run_at),
@@ -2001,7 +2001,7 @@ impl AutomationUpsert {
             triggers: Some(Vec::new()),
             missed_run_grace_minutes: 720,
             on_limit: DEFAULT_ON_LIMIT.into(),
-            mono_id: None,
+            bot_id: None,
             enabled: true,
             next_run_at: now_millis().saturating_add(365 * 86_400_000),
         }
@@ -2029,7 +2029,7 @@ impl AutomationUpsert {
             triggers: Some(automation.triggers()),
             missed_run_grace_minutes: automation.missed_run_grace_minutes,
             on_limit: automation.on_limit.clone(),
-            mono_id: automation.mono_id.clone(),
+            bot_id: automation.bot_id.clone(),
             enabled: automation.enabled,
             next_run_at: automation.next_run_at,
         }

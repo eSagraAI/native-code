@@ -15,7 +15,7 @@ datos.
   `crates/native-code-gpui/src/cli.rs`.
 - **Lado app**: `crates/native-code-gpui/src/shell/external_commands.rs`
   (hilos, eventos y Automations) y
-  `crates/native-code-gpui/src/monos/external.rs` (Bots, incluido `busy` en
+  `crates/native-code-gpui/src/bots/external.rs` (Bots, incluido `busy` en
   `bots.list`).
 - **Requisito**: la app debe estar abierta. Si no lo está, el comando sale con
   código **4** y un mensaje que explica qué hacer.

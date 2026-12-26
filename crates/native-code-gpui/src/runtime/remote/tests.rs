@@ -14,7 +14,7 @@ impl Directory {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "native-code-remote-runtime-{}",
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)

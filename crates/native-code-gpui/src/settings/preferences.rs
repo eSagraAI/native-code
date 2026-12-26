@@ -165,10 +165,13 @@ pub(crate) struct Preferences {
     /// The model for session titles, branch names, commit messages and pull
     /// requests; `None` lets each use its own harness's quick model.
     pub background_model: Option<ModelChoice>,
-    // Monos
-    pub monos: bool,
-    pub rail_monos_pinned: bool,
-    pub mono_menu_bar_icon: bool,
+    // Bots
+    #[serde(alias = "monos")]
+    pub bots: bool,
+    #[serde(alias = "rail_monos_pinned")]
+    pub rail_bots_pinned: bool,
+    #[serde(alias = "mono_menu_bar_icon")]
+    pub bot_menu_bar_icon: bool,
     // Top dock
     /// The floating dock above the workspace that follows active threads and
     /// Bots.
@@ -310,9 +313,9 @@ impl Default for Preferences {
             new_thread_bot: None,
             provider_efforts: HashMap::new(),
             background_model: None,
-            monos: true,
-            rail_monos_pinned: false,
-            mono_menu_bar_icon: true,
+            bots: true,
+            rail_bots_pinned: false,
+            bot_menu_bar_icon: true,
             top_dock: true,
             top_dock_autohide: true,
             top_dock_collapsed: false,

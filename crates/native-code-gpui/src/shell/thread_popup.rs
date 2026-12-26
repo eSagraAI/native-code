@@ -359,9 +359,9 @@ impl Shell {
         self.session_summaries.contains_key(&id)
             && !self.deleting.contains(&id)
             && !self
-                .monos
+                .bots
                 .as_ref()
-                .is_some_and(|m| m.read(cx).is_mono_session(id))
+                .is_some_and(|m| m.read(cx).is_bot_session(id))
     }
 
     /// Whether the workspace should stand in for this session because a
@@ -611,8 +611,8 @@ mod tests {
                 // A Bot's own chat session is not a thread popup target.
                 let session = shell.sessions[&first].read(cx).summary.id;
                 shell
-                    .mono_manager()
-                    .update(cx, |monos, _| monos.roster.hidden_sessions.push(session));
+                    .bot_manager()
+                    .update(cx, |bots, _| bots.roster.hidden_sessions.push(session));
                 assert!(!shell.thread_popup_allowed(first, cx));
                 assert!(!shell.open_thread_popup(first, false, cx));
             })

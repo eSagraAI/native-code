@@ -25,7 +25,7 @@ conversaciones.
 - La guía cubre arquitectura, comparativas/trade-offs, pasos, datos, planes,
   decisiones, estado de tareas, diagramas, tablas y formularios interactivos;
   las respuestas triviales pueden seguir en prosa.
-- Las instrucciones de cada Bot (`mono::instructions`) repiten el uso por
+- Las instrucciones de cada Bot (`bot::instructions`) repiten el uso por
   defecto de GenUI, `ask_user`, el plan de sesión y el Vault para secretos.
 - Las tarjetas del chat y el visor de Artifacts dibujan el **mismo**
   `VisualView` nativo (sin HTML/webview) y el mismo SDK QuickJS; un artifact de

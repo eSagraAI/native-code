@@ -59,7 +59,7 @@ impl Conversation {
             && !self.busy
             && !self.stopping
             && !self.editing_last_turn.pending()
-            && self.settings.mono.is_none()
+            && self.settings.bot.is_none()
             && !self.settings.worktree_removed
             && Kind::parse(&self.summary.provider).is_some_and(provider::supports_rewind)
             && !self.account_switching

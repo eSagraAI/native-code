@@ -14,7 +14,7 @@ apps conectadas (`trigger_kind: "app_event"`, Composio Triggers v3.1).
 | `crates/native-code-core/src/connectors/{composio,service,trigger_cache,types}.rs` | Cliente Composio Triggers v3.1 (`triggers_types`, `trigger_instances/{slug}/upsert`, `manage/{id}`, `internal/trigger/logs`), caché `trigger-cache.json` (TTL 24 h) y resolución de cuenta conectada. |
 | `crates/native-code-gpui/src/shell/automation_runs.rs` | Tick de 30 s: reconcilia suscripciones, hace polling, reclama runs, lanza la automatización y entrega tarjetas `app_event` al chat del Bot. |
 | `crates/native-code-gpui/src/automations/{editor,trigger_menu}.rs` | Editor: selector de app/tipo de evento/cuenta, config JSON, filtro, badge de suscripción, «Test», «Retry» y últimas entregas. |
-| `crates/native-code-core/src/mono/automations.rs`, `crates/native-code-gpui/src/monos/{mod,cards,host}.rs` | Bots pueden declarar `{kind:"app_event", ...}` en `automations.create/update`; las tarjetas `app_event` aparecen en su chat. |
+| `crates/native-code-core/src/bot/automations.rs`, `crates/native-code-gpui/src/bots/{mod,cards,host}.rs` | Bots pueden declarar `{kind:"app_event", ...}` en `automations.create/update`; las tarjetas `app_event` aparecen en su chat. |
 
 Datos en disco (misma SQLite de sesiones que las automatizaciones):
 
@@ -71,7 +71,7 @@ Validación (`automations.rs`):
 - `filter`: opcional, ≤ 400 caracteres sin controles.
 - `notifyBot`: booleano (por defecto `true` en triggers creados; en JSON legacy
   ausente equivale a `false`). Solo aplica si la automatización pertenece a un
-  Bot (`monoId`).
+  Bot (`botId`; el campo legacy `monoId` se migra al abrir).
 - El `trigger_kind`/`trigger_event` de nivel superior sigue sincronizándose con
   el trigger primario (`sync_triggers`); `trigger_kind: "app_event"` exige
   `triggers` con la configuración.
@@ -172,9 +172,9 @@ requiere un webhook HTTPS público y configurar la suscripción del proyecto.
 
 ### Notificación al hilo del Bot
 
-- Si el trigger tiene `notifyBot: true` y la automatización tiene `monoId`, el
-  Shell publica una tarjeta `app_event` en el chat del Bot (`Monos::
-  deliver_app_event_card`, render `monos/cards.rs`) con app, slug, preview
+- Si el trigger tiene `notifyBot: true` y la automatización tiene `botId`, el
+  Shell publica una tarjeta `app_event` en el chat del Bot (`Bots::
+  deliver_app_event_card`, render `bots/cards.rs`) con app, slug, preview
   redactada, delivery id, tiempo y marca **Untrusted data**.
 - La tarjeta es informativa: no inicia un turno extra del Bot; la ejecución de
   la automatización ocurre por el pipeline normal (`launch_automation`), con el

@@ -14,7 +14,7 @@ fn chat(cx: &mut TestAppContext) -> gpui::WindowHandle<TranscriptView> {
     chat_mode(cx, true)
 }
 
-fn chat_mode(cx: &mut TestAppContext, mono: bool) -> gpui::WindowHandle<TranscriptView> {
+fn chat_mode(cx: &mut TestAppContext, bot: bool) -> gpui::WindowHandle<TranscriptView> {
     cx.update(|cx| {
         cx.open_window(
             WindowOptions {
@@ -27,8 +27,8 @@ fn chat_mode(cx: &mut TestAppContext, mono: bool) -> gpui::WindowHandle<Transcri
             move |_, cx| {
                 cx.new(|_| {
                     let mut view = TranscriptView::new();
-                    if mono {
-                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                    if bot {
+                        view.bot_mode("cat", 0xe86b5f, "BotCat");
                     }
                     view
                 })
@@ -105,12 +105,12 @@ fn ordinary_send_keeps_the_previous_anchor_until_its_prompt_arrives(cx: &mut Tes
 }
 
 #[gpui::test]
-fn mono_new_turn_keeps_its_pending_message_below_the_previous_answer(cx: &mut TestAppContext) {
+fn bot_new_turn_keeps_its_pending_message_below_the_previous_answer(cx: &mut TestAppContext) {
     for reduced in [false, true] {
         cx.update(|cx| cx.set_reduce_motion(reduced));
         let view = cx.new(|_| {
             let mut view = TranscriptView::new();
-            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            view.bot_mode("cat", 0xe86b5f, "BotCat");
             view
         });
         view.update(cx, |view, cx| {
@@ -145,7 +145,7 @@ fn mono_new_turn_keeps_its_pending_message_below_the_previous_answer(cx: &mut Te
             view.submit_prompt(
                 "Next prompt",
                 &native_code_core::agent::Settings {
-                    mono_message_id: Some("next".into()),
+                    bot_message_id: Some("next".into()),
                     ..Default::default()
                 },
                 cx,
@@ -160,7 +160,7 @@ fn mono_new_turn_keeps_its_pending_message_below_the_previous_answer(cx: &mut Te
             view.set_pending(Vec::new(), cx);
             assert_eq!(view.rows.iter().map(|r| r.key).collect::<Vec<_>>(), keys,
                 "storage acceptance must not move or duplicate the prompt");
-            assert_eq!(view.mono_activity(), Some((3, "Thinking…".into())));
+            assert_eq!(view.bot_activity(), Some((3, "Thinking…".into())));
             assert_eq!(view.entrances.get(&2).copied(), entrance);
 
             view.set_pending(vec![PendingMessage {
@@ -176,7 +176,7 @@ fn mono_new_turn_keeps_its_pending_message_below_the_previous_answer(cx: &mut Te
 }
 
 #[gpui::test]
-fn mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery(
+fn bot_pending_messages_show_thinking_and_keep_the_same_height_on_delivery(
     cx: &mut TestAppContext,
 ) {
     for reduced in [false, true] {
@@ -214,11 +214,11 @@ fn mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery(
             render(window, cx);
             let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
             assert!(
-                visual.debug_bounds("mono-turn-ticker").is_some(),
+                visual.debug_bounds("bot-turn-ticker").is_some(),
                 "a new message shows Thinking before the outbox is saved"
             );
             let span = |visual: &mut gpui::VisualTestContext| {
-                let bottom = visual.debug_bounds("mono-turn-ticker").unwrap().bottom();
+                let bottom = visual.debug_bounds("bot-turn-ticker").unwrap().bottom();
                 let top = window
                     .update(visual, |_, window, _| {
                         let scale = window.scale_factor();
@@ -244,7 +244,7 @@ fn mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery(
                     view.submit_prompt(
                         "Next prompt",
                         &native_code_core::agent::Settings {
-                            mono_message_id: Some("next".into()),
+                            bot_message_id: Some("next".into()),
                             ..Default::default()
                         },
                         cx,
@@ -252,7 +252,7 @@ fn mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery(
                 })
                 .unwrap();
             render(window, visual);
-            assert!(visual.debug_bounds("mono-turn-ticker").is_some());
+            assert!(visual.debug_bounds("bot-turn-ticker").is_some());
             let after = span(visual);
             assert!(
                 (before - after).abs() < 0.25,
@@ -263,7 +263,7 @@ fn mono_pending_messages_show_thinking_and_keep_the_same_height_on_delivery(
 }
 
 #[gpui::test]
-fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
+fn bot_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
     cx: &mut TestAppContext,
 ) {
     for reduced in [false, true] {
@@ -275,7 +275,7 @@ fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
                 view.streaming(true, cx);
                 view.patch(
                     0,
-                    // The Mono is still thinking: nothing said yet.
+                    // The Bot is still thinking: nothing said yet.
                     vec![row("user", "what"), row("assistant", "")],
                     cx,
                 );
@@ -347,12 +347,12 @@ fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
                 .enumerate()
                 .filter(|(_, row)| matches!(row.body, Body::WorkLine { .. }))
                 .collect();
-            assert_eq!(headers.len(), 1, "one Mono reply for the whole burst");
+            assert_eq!(headers.len(), 1, "one Bot reply for the whole burst");
             assert!(
                 users[1].0 < headers[0].0,
-                "both user messages stay before the Mono reply"
+                "both user messages stay before the Bot reply"
             );
-            assert_eq!(view.mono_group_start(3), 1);
+            assert_eq!(view.bot_group_start(3), 1);
             let (response, _) = view.response_rows(1);
             assert!(
                 response
@@ -397,7 +397,7 @@ fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
         assert_alignment(cx);
         let restored = cx.new(|cx| {
             let mut view = TranscriptView::new();
-            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+            view.bot_mode("cat", 0xe86b5f, "BotCat");
             view.turns = serde_json::from_str(&receipts).unwrap();
             view.restore_history(rows, cx);
             view
@@ -411,7 +411,7 @@ fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
                 cx,
             );
             assert_eq!(
-                view.mono_group_start(5),
+                view.bot_group_start(5),
                 5,
                 "a message after the final answer starts its own turn"
             );
@@ -420,16 +420,16 @@ fn mono_steered_bubbles_align_and_stay_together_after_the_answer_and_reload(
 }
 
 #[gpui::test]
-fn a_steer_after_the_mono_spoke_reads_in_order_as_a_new_turn(cx: &mut TestAppContext) {
+fn a_steer_after_the_bot_spoke_reads_in_order_as_a_new_turn(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let view = cx.new(|_| {
         let mut view = TranscriptView::new();
-        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+        view.bot_mode("cat", 0xe86b5f, "BotCat");
         view
     });
     view.update(cx, |view, cx| {
         // Provider-side the steer joins the running turn; on screen it follows
-        // the Mono's opening sentence, and the rest of the reply comes after it.
+        // the Bot's opening sentence, and the rest of the reply comes after it.
         view.turns.insert(
             3,
             native_code_core::agent::TurnInfo {
@@ -447,7 +447,7 @@ fn a_steer_after_the_mono_spoke_reads_in_order_as_a_new_turn(cx: &mut TestAppCon
             ],
             cx,
         );
-        assert_eq!(view.mono_group_start(3), 3);
+        assert_eq!(view.bot_group_start(3), 3);
         let at = |key: usize, user: bool| {
             view.rows
                 .iter()
@@ -470,18 +470,18 @@ fn a_steer_after_the_mono_spoke_reads_in_order_as_a_new_turn(cx: &mut TestAppCon
                 .filter(|r| matches!(r.body, Body::WorkLine { .. }))
                 .count(),
             2,
-            "the Mono's words after the steer open a new turn"
+            "the Bot's words after the steer open a new turn"
         );
         assert!(!view.stacks_on_next(0));
     });
 }
 
 #[gpui::test]
-fn mono_follow_ups_stay_above_thinking_until_the_final_answer(cx: &mut TestAppContext) {
+fn bot_follow_ups_stay_above_thinking_until_the_final_answer(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let view = cx.new(|_| {
         let mut view = TranscriptView::new();
-        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+        view.bot_mode("cat", 0xe86b5f, "BotCat");
         view
     });
     view.update(cx, |view, cx| {
@@ -514,11 +514,11 @@ fn mono_follow_ups_stay_above_thinking_until_the_final_answer(cx: &mut TestAppCo
                 .position(|r| matches!(r.body, Body::WorkLine { turn: 1, .. }))
                 .unwrap();
             if spoke {
-                // Once the Mono has said something, the chat reads in order.
+                // Once the Bot has said something, the chat reads in order.
                 assert!(!view.stacks_on_next(0));
                 assert!(
                     pending > thinking,
-                    "a message sent after the Mono spoke follows its words"
+                    "a message sent after the Bot spoke follows its words"
                 );
             } else {
                 assert!(
@@ -788,12 +788,12 @@ fn input_chat(cx: &mut TestAppContext, text: &str) -> gpui::WindowHandle<SubmitC
                 cx.new(|cx| {
                     let input = cx.new(crate::input::Input::new);
                     input.update(cx, |input, cx| {
-                        input.mono_composer("MonoCat", cx);
+                        input.bot_composer("BotCat", cx);
                         input.set_text(text.to_owned(), cx);
                     });
                     let transcript = cx.new(|cx| {
                         let mut view = TranscriptView::new();
-                        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        view.bot_mode("cat", 0xe86b5f, "BotCat");
                         view.patch(
                             0,
                             vec![row("user", "Earlier"), row("assistant", "Done")],
@@ -984,7 +984,7 @@ fn multiline_sends_keep_sliding_when_the_composer_shrinks_and_delivery_is_immedi
                     .painted_quads()
                     .into_iter()
                     .find(|quad| {
-                        // The user bubble wears the Mono's accent (still tinted
+                        // The user bubble wears the Bot's accent (still tinted
                         // while its entrance fades); the assistant card is grey.
                         quad.background
                             .as_solid()
@@ -1022,7 +1022,7 @@ fn delivery_does_not_restart_settled_bubbles_or_override_reduced_motion(cx: &mut
         for remove_first in [false, true] {
             let view = cx.new(|_| {
                 let mut view = TranscriptView::new();
-                view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                view.bot_mode("cat", 0xe86b5f, "BotCat");
                 view
             });
             view.update(cx, |view, cx| {
@@ -1107,7 +1107,7 @@ fn sending_the_next_message_keeps_the_previous_reply_settled(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn mono_name_badge_stays_visible_after_the_live_ticker_finishes(cx: &mut TestAppContext) {
+fn bot_name_badge_stays_visible_after_the_live_ticker_finishes(cx: &mut TestAppContext) {
     let window = chat(cx);
     window
         .update(cx, |view, _, cx| {
@@ -1119,7 +1119,7 @@ fn mono_name_badge_stays_visible_after_the_live_ticker_finishes(cx: &mut TestApp
     render(window, cx);
     assert!(
         gpui::VisualTestContext::from_window(window.into(), cx)
-            .debug_bounds("mono-signature-pill")
+            .debug_bounds("bot-signature-pill")
             .is_some()
     );
     window
@@ -1135,18 +1135,18 @@ fn mono_name_badge_stays_visible_after_the_live_ticker_finishes(cx: &mut TestApp
     render(window, cx);
     assert!(
         gpui::VisualTestContext::from_window(window.into(), cx)
-            .debug_bounds("mono-signature-pill")
+            .debug_bounds("bot-signature-pill")
             .is_some()
     );
     assert!(
         gpui::VisualTestContext::from_window(window.into(), cx)
-            .debug_bounds("mono-turn-ticker")
+            .debug_bounds("bot-turn-ticker")
             .is_none()
     );
 }
 
 #[gpui::test]
-fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext) {
+fn bot_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext) {
     let window = chat(cx);
     window
         .update(cx, |view, _, cx| {
@@ -1168,7 +1168,7 @@ fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext)
     {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         assert!(
-            visual.debug_bounds("mono-turn-ticker").is_none(),
+            visual.debug_bounds("bot-turn-ticker").is_none(),
             "the completed turn shows no status while the new prompt is being delivered"
         );
     }
@@ -1186,7 +1186,7 @@ fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext)
     {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         assert!(
-            visual.debug_bounds("mono-turn-ticker").is_some(),
+            visual.debug_bounds("bot-turn-ticker").is_some(),
             "Thinking appears as soon as the live prompt arrives"
         );
     }
@@ -1200,22 +1200,22 @@ fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext)
         window
             .update(cx, |view, _, cx| {
                 view.patch(3, vec![row(role, text)], cx);
-                assert_eq!(view.mono_activity(), Some((3, label.into())));
+                assert_eq!(view.bot_activity(), Some((3, label.into())));
             })
             .unwrap();
         render(window, cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         // Once a tool runs, the live step card carries the status instead.
         assert_eq!(
-            visual.debug_bounds("mono-turn-ticker").is_some(),
+            visual.debug_bounds("bot-turn-ticker").is_some(),
             role != "tool"
         );
         assert_eq!(
-            visual.debug_bounds("mono-live-step-3").is_some(),
+            visual.debug_bounds("bot-live-step-3").is_some(),
             role == "tool"
         );
-        assert!(visual.debug_bounds("mono-signature-pill").is_some());
-        assert!(visual.debug_bounds("mono-status").is_none());
+        assert!(visual.debug_bounds("bot-signature-pill").is_some());
+        assert!(visual.debug_bounds("bot-status").is_none());
     }
     // The live step card closes the turn, under the opening reply.
     for (name, input, label) in [
@@ -1226,7 +1226,7 @@ fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext)
         ),
         ("Read", r#"{"file_path":"notes.md"}"#, "Reading file…"),
         ("Write", r#"{"file_path":"notes.md"}"#, "Editing file…"),
-        ("Grep", r#"{"pattern":"Mono"}"#, "Exploring project…"),
+        ("Grep", r#"{"pattern":"Bot"}"#, "Exploring project…"),
     ] {
         window
             .update(cx, |view, _, cx| {
@@ -1245,25 +1245,25 @@ fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext)
                     cx,
                 );
                 view.entrances.clear();
-                assert_eq!(view.mono_activity(), Some((3, label.into())));
+                assert_eq!(view.bot_activity(), Some((3, label.into())));
             })
             .unwrap();
         render(window, cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-        let card = visual.debug_bounds("mono-live-step-3").unwrap();
-        let opening = visual.debug_bounds("mono-prose-3-16").unwrap();
+        let card = visual.debug_bounds("bot-live-step-3").unwrap();
+        let opening = visual.debug_bounds("bot-prose-3-16").unwrap();
         assert!(
             card.top() >= opening.bottom(),
             "the current step sits below the reply"
         );
-        assert!(visual.debug_bounds("mono-turn-ticker").is_none());
+        assert!(visual.debug_bounds("bot-turn-ticker").is_none());
     }
     window
         .update(cx, |view, _, cx| {
             view.patch(5, vec![row("assistant", "Done.")], cx);
-            assert_eq!(view.mono_activity(), Some((3, "Typing…".into())));
+            assert_eq!(view.bot_activity(), Some((3, "Typing…".into())));
             view.streaming(false, cx);
-            assert_eq!(view.mono_activity(), None);
+            assert_eq!(view.bot_activity(), None);
             assert!(
                 view.rows
                     .iter()
@@ -1274,24 +1274,24 @@ fn mono_badge_ticker_tracks_work_at_the_top_of_the_turn(cx: &mut TestAppContext)
     render(window, cx);
     assert!(
         gpui::VisualTestContext::from_window(window.into(), cx)
-            .debug_bounds("mono-status")
+            .debug_bounds("bot-status")
             .is_none()
     );
     assert!(
         gpui::VisualTestContext::from_window(window.into(), cx)
-            .debug_bounds("mono-turn-ticker")
+            .debug_bounds("bot-turn-ticker")
             .is_none()
     );
 }
 
 #[gpui::test]
-fn mono_reply_dividers_separate_messages_and_let_cards_do_the_job(cx: &mut TestAppContext) {
-    for mono in [false, true] {
+fn bot_reply_dividers_separate_messages_and_let_cards_do_the_job(cx: &mut TestAppContext) {
+    for bot in [false, true] {
         for card in [None, Some("document"), Some("session"), Some("choices")] {
             let view = cx.new(|_| {
                 let mut view = TranscriptView::new();
-                if mono {
-                    view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                if bot {
+                    view.bot_mode("cat", 0xe86b5f, "BotCat");
                 }
                 view
             });
@@ -1306,17 +1306,17 @@ fn mono_reply_dividers_separate_messages_and_let_cards_do_the_job(cx: &mut TestA
                 if let Some(card) = card {
                     source.push(match card {
                         "document" => {
-                            row("mono-document", r#"{"documentId":"doc","title":"Report"}"#)
+                            row("bot-document", r#"{"documentId":"doc","title":"Report"}"#)
                         }
-                        "session" => row("mono-launch", r#"{"sessionId":7}"#),
+                        "session" => row("bot-launch", r#"{"sessionId":7}"#),
                         _ => row(
-                            "mono-card",
+                            "bot-card",
                             r#"{"type":"choices","title":"Next steps","options":[]}"#,
                         ),
                     });
                 }
                 source.extend([
-                    row("mono-system", "The session finished"),
+                    row("bot-system", "The session finished"),
                     row("assistant", "The follow-up reply.\n\nIts second paragraph."),
                 ]);
                 for _ in 0..2 {
@@ -1324,12 +1324,12 @@ fn mono_reply_dividers_separate_messages_and_let_cards_do_the_job(cx: &mut TestA
                     let dividers = view
                         .rows
                         .iter()
-                        .filter(|row| matches!(row.body, Body::MonoDivider))
+                        .filter(|row| matches!(row.body, Body::BotDivider))
                         .count();
                     assert_eq!(
                         dividers,
-                        usize::from(mono && card.is_none()),
-                        "Mono={mono}, ending={card:?}"
+                        usize::from(bot && card.is_none()),
+                        "Bot={bot}, ending={card:?}"
                     );
                 }
             });
@@ -1338,19 +1338,19 @@ fn mono_reply_dividers_separate_messages_and_let_cards_do_the_job(cx: &mut TestA
 }
 
 #[gpui::test]
-fn mono_reply_divider_waits_for_the_reply_and_disappears_when_a_card_arrives(
+fn bot_reply_divider_waits_for_the_reply_and_disappears_when_a_card_arrives(
     cx: &mut TestAppContext,
 ) {
     let view = cx.new(|_| {
         let mut view = TranscriptView::new();
-        view.mono_mode("cat", 0xe86b5f, "MonoCat");
+        view.bot_mode("cat", 0xe86b5f, "BotCat");
         view
     });
     view.update(cx, |view, cx| {
         let count = |view: &TranscriptView| {
             view.rows
                 .iter()
-                .filter(|row| matches!(row.body, Body::MonoDivider))
+                .filter(|row| matches!(row.body, Body::BotDivider))
                 .count()
         };
         view.patch(
@@ -1365,7 +1365,7 @@ fn mono_reply_divider_waits_for_the_reply_and_disappears_when_a_card_arrives(
         view.patch(
             2,
             vec![
-                row("mono-system", "Session finished"),
+                row("bot-system", "Session finished"),
                 row("assistant", "The result is ready."),
             ],
             cx,
@@ -1380,8 +1380,8 @@ fn mono_reply_divider_waits_for_the_reply_and_disappears_when_a_card_arrives(
         view.patch(
             2,
             vec![
-                row("mono-document", r#"{"documentId":"doc","title":"Report"}"#),
-                row("mono-system", "Session finished"),
+                row("bot-document", r#"{"documentId":"doc","title":"Report"}"#),
+                row("bot-system", "Session finished"),
                 row("assistant", "The result is ready."),
             ],
             cx,
@@ -1408,7 +1408,7 @@ fn mono_reply_divider_waits_for_the_reply_and_disappears_when_a_card_arrives(
 }
 
 #[gpui::test]
-fn mono_reply_divider_paints_a_short_dithered_zigzag(cx: &mut TestAppContext) {
+fn bot_reply_divider_paints_a_short_dithered_zigzag(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat(cx);
     window
@@ -1427,9 +1427,9 @@ fn mono_reply_divider_paints_a_short_dithered_zigzag(cx: &mut TestAppContext) {
         .unwrap();
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    let divider = visual.debug_bounds("mono-response-divider").unwrap();
-    let opening = visual.debug_bounds("mono-prose-1-17").unwrap();
-    let reply = visual.debug_bounds("mono-prose-3-16").unwrap();
+    let divider = visual.debug_bounds("bot-response-divider").unwrap();
+    let opening = visual.debug_bounds("bot-prose-1-17").unwrap();
+    let reply = visual.debug_bounds("bot-prose-3-16").unwrap();
     assert!(divider.top() >= opening.bottom());
     assert!(divider.bottom() <= reply.top());
     window
@@ -1470,7 +1470,7 @@ fn mono_reply_divider_paints_a_short_dithered_zigzag(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn mono_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut TestAppContext) {
+fn bot_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut TestAppContext) {
     let visible = |view: &TranscriptView, at: usize| {
         view.rows
             .iter()
@@ -1480,7 +1480,7 @@ fn mono_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut
         for tools in [false, true] {
             let view = cx.new(|_| {
                 let mut view = TranscriptView::new();
-                view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                view.bot_mode("cat", 0xe86b5f, "BotCat");
                 view
             });
             let (source, opening, progress, answer, report) = view.update(cx, |view, cx| {
@@ -1499,7 +1499,7 @@ fn mono_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut
                 view.patch(
                     prompt,
                     vec![
-                        row("mono-system", "The review session finished"),
+                        row("bot-system", "The review session finished"),
                         row(
                             "assistant",
                             "I'll verify the findings before summarizing them.",
@@ -1516,7 +1516,7 @@ fn mono_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut
                 if tools {
                     view.patch(view.source.len(), vec![row("tool", "{}")], cx);
                 }
-                assert!(view.mono_prose_hidden(opening));
+                assert!(view.bot_prose_hidden(opening));
                 assert!(!visible(view, opening));
                 assert!(!visible(view, progress));
                 if history {
@@ -1543,7 +1543,7 @@ fn mono_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut
                 assert!(!visible(view, opening));
                 assert!(!visible(view, progress));
                 assert!(visible(view, answer));
-                let activity = view.response_rows(view.mono_group_start(opening)).0;
+                let activity = view.response_rows(view.bot_group_start(opening)).0;
                 assert!(
                     activity
                         .iter()
@@ -1554,7 +1554,7 @@ fn mono_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut
                 view.patch(
                     report - 1,
                     vec![
-                        row("mono-system", "[Scheduled Bot report]"),
+                        row("bot-system", "[Scheduled Bot report]"),
                         row("assistant", "The daily check is complete."),
                     ],
                     cx,
@@ -1569,7 +1569,7 @@ fn mono_notifications_show_only_the_final_message_live_and_after_reload(cx: &mut
 
             let reloaded = cx.new(|_| {
                 let mut view = TranscriptView::new();
-                view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                view.bot_mode("cat", 0xe86b5f, "BotCat");
                 view
             });
             reloaded.update(cx, |view, cx| {
@@ -1607,7 +1607,7 @@ fn a_notification_continuing_a_turn_does_not_move_the_chat(cx: &mut TestAppConte
                         harness: "codex".into(),
                         cwd: "/repo".into(),
                         model: "gpt-6".into(),
-                        bot_name: Some("MonoCat".into()),
+                        bot_name: Some("BotCat".into()),
                         ..Default::default()
                     },
                 )]),
@@ -1626,7 +1626,7 @@ fn a_notification_continuing_a_turn_does_not_move_the_chat(cx: &mut TestAppConte
         .unwrap();
     render(window, cx);
     let before = gpui::VisualTestContext::from_window(window.into(), cx)
-        .debug_bounds("mono-launch-card-776")
+        .debug_bounds("bot-launch-card-776")
         .expect("a native launch receipt renders its session card");
     window
         .update(cx, |view, _, cx| {
@@ -1636,21 +1636,21 @@ fn a_notification_continuing_a_turn_does_not_move_the_chat(cx: &mut TestAppConte
         .unwrap();
     render(window, cx);
     let waiting = gpui::VisualTestContext::from_window(window.into(), cx)
-        .debug_bounds("mono-launch-card-776")
+        .debug_bounds("bot-launch-card-776")
         .expect("the card stays visible before the notification prompt is stored");
     assert!((waiting.top() - before.top()).abs() < px(0.25));
     window
         .update(cx, |view, _, cx| {
             view.patch(
                 3,
-                vec![row("mono-system", "Luna replied"), row("assistant", "")],
+                vec![row("bot-system", "Luna replied"), row("assistant", "")],
                 cx,
             );
         })
         .unwrap();
     render(window, cx);
     let notified = gpui::VisualTestContext::from_window(window.into(), cx)
-        .debug_bounds("mono-launch-card-776")
+        .debug_bounds("bot-launch-card-776")
         .expect("the session card remains above the notification's reply");
     assert!((notified.top() - before.top()).abs() < px(0.25));
     window.update(cx, |view, _, _| {
@@ -1702,9 +1702,9 @@ fn a_notification_continuing_a_turn_does_not_move_the_chat(cx: &mut TestAppConte
     cx.update(|cx| cx.set_reduce_motion(true));
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
-    let card = visual.debug_bounds("mono-launch-card-776").unwrap();
-    let opening = visual.debug_bounds("mono-prose-2-16").unwrap();
-    let answer = visual.debug_bounds("mono-prose-6-16").unwrap();
+    let card = visual.debug_bounds("bot-launch-card-776").unwrap();
+    let opening = visual.debug_bounds("bot-prose-2-16").unwrap();
+    let answer = visual.debug_bounds("bot-prose-6-16").unwrap();
     let above = card.top() - opening.bottom();
     let below = answer.top() - card.bottom();
     assert_eq!(above, px(26.));
@@ -1744,7 +1744,7 @@ fn queued_messages_contribute_their_height_once(cx: &mut TestAppContext) {
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     let height = f32::from(
         visual
-            .debug_bounds("mono-pending-message")
+            .debug_bounds("bot-pending-message")
             .unwrap()
             .size
             .height,
@@ -1899,7 +1899,7 @@ fn a_document_and_final_reply_preserve_position_then_glide_up_without_reversing(
             view.patch(
                 2,
                 vec![row(
-                    "mono-card",
+                    "bot-card",
                     r#"{"id":"doc","type":"document","documentId":"d","title":"The document"}"#,
                 )],
                 cx,
@@ -2726,7 +2726,7 @@ fn empty_and_unrevealed_replacements_do_not_reopen_previous_work(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_mono_opening_sentence_already_shown_does_not_enter_again_when_the_run_ends(
+fn a_bot_opening_sentence_already_shown_does_not_enter_again_when_the_run_ends(
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| cx.set_reduce_motion(false));
@@ -2745,7 +2745,7 @@ fn a_mono_opening_sentence_already_shown_does_not_enter_again_when_the_run_ends(
                 cx,
             );
             assert!(
-                !view.mono_prose_hidden(1),
+                !view.bot_prose_hidden(1),
                 "the opening sentence is on screen"
             );
             view.patch(3, vec![row("assistant", "Started it.")], cx);
@@ -2965,7 +2965,7 @@ fn connector_tool_row(id: &str, slug: &str, state: ToolState, output: &str) -> R
 }
 
 #[gpui::test]
-fn mono_activity_opens_inline_updates_live_and_toggles_per_turn(cx: &mut TestAppContext) {
+fn bot_activity_opens_inline_updates_live_and_toggles_per_turn(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat(cx);
     window
@@ -2988,26 +2988,26 @@ fn mono_activity_opens_inline_updates_live_and_toggles_per_turn(cx: &mut TestApp
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     let card = visual
-        .debug_bounds("mono-live-step-1")
+        .debug_bounds("bot-live-step-1")
         .expect("live step card");
     assert!(
-        visual.debug_bounds("mono-live-step-static").is_some()
-            && visual.debug_bounds("mono-live-step-spinner").is_none(),
+        visual.debug_bounds("bot-live-step-static").is_some()
+            && visual.debug_bounds("bot-live-step-spinner").is_none(),
         "reduced motion keeps the card still"
     );
-    assert!(visual.debug_bounds("mono-turn-ticker").is_none());
+    assert!(visual.debug_bounds("bot-turn-ticker").is_none());
     visual.simulate_click(card.center(), Default::default());
     visual.run_until_parked();
     assert!(
-        visual.debug_bounds("mono-activity-panel-1").is_some(),
+        visual.debug_bounds("bot-activity-panel-1").is_some(),
         "clicking the card opens the inline panel in that turn"
     );
     assert!(
-        visual.debug_bounds("mono-live-step-1").is_none(),
+        visual.debug_bounds("bot-live-step-1").is_none(),
         "the panel takes the card's place"
     );
-    assert!(visual.debug_bounds("mono-activity-count-1").is_some());
-    let body = visual.debug_bounds("mono-activity-body-1").unwrap();
+    assert!(visual.debug_bounds("bot-activity-count-1").is_some());
+    let body = visual.debug_bounds("bot-activity-body-1").unwrap();
     assert!(body.size.height <= px(280.), "activity body is bounded");
     assert!(
         visual.debug_bounds("connector-card-0").is_some(),
@@ -3041,7 +3041,7 @@ fn mono_activity_opens_inline_updates_live_and_toggles_per_turn(cx: &mut TestApp
         .unwrap();
     render(window, cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    assert!(visual.debug_bounds("bot-activity-panel-1").is_some());
     let child_rows = window
         .update(cx, |view, _, cx| {
             view.activity_panels
@@ -3068,10 +3068,10 @@ fn mono_activity_opens_inline_updates_live_and_toggles_per_turn(cx: &mut TestApp
             );
         })
         .unwrap();
-    let header = visual.debug_bounds("mono-activity-header-1").unwrap();
+    let header = visual.debug_bounds("bot-activity-header-1").unwrap();
     visual.simulate_click(header.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-activity-panel-1").is_none());
+    assert!(visual.debug_bounds("bot-activity-panel-1").is_none());
     window
         .update(cx, |view, _, _| assert!(!view.activity_open.contains(&1)))
         .unwrap();
@@ -3146,11 +3146,11 @@ fn bot_activity_setting_hides_inline_activity_but_keeps_the_ticker(cx: &mut Test
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     let ticker = visual
-        .debug_bounds("mono-turn-ticker")
+        .debug_bounds("bot-turn-ticker")
         .expect("ticker still shows work");
     visual.simulate_click(ticker.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-activity-panel-1").is_none());
+    assert!(visual.debug_bounds("bot-activity-panel-1").is_none());
     window
         .update(cx, |view, _, cx| {
             assert!(!view.show_activity);
@@ -3170,10 +3170,10 @@ fn bot_activity_setting_hides_inline_activity_but_keeps_the_ticker(cx: &mut Test
         })
         .unwrap();
     render(window, cx);
-    let card = visual.debug_bounds("mono-live-step-1").unwrap();
+    let card = visual.debug_bounds("bot-live-step-1").unwrap();
     visual.simulate_click(card.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    assert!(visual.debug_bounds("bot-activity-panel-1").is_some());
 }
 
 #[gpui::test]
@@ -3244,7 +3244,7 @@ fn connector_tools_render_as_cards_with_state_duration_and_bounded_detail(cx: &m
 }
 
 #[gpui::test]
-fn mono_activity_panel_shows_each_step_state_and_bounds_long_trails(cx: &mut TestAppContext) {
+fn bot_activity_panel_shows_each_step_state_and_bounds_long_trails(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat(cx);
     let step = |id: &str, state: ToolState| {
@@ -3287,14 +3287,14 @@ fn mono_activity_panel_shows_each_step_state_and_bounds_long_trails(cx: &mut Tes
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    assert!(visual.debug_bounds("bot-activity-panel-1").is_some());
     assert!(visual.debug_bounds("tool-running-0").is_some());
     assert!(visual.debug_bounds("tool-completed-1").is_some());
     assert!(visual.debug_bounds("tool-failed-2").is_some());
     assert!(visual.debug_bounds("tool-cancelled-3").is_some());
     assert!(
         visual
-            .debug_bounds("mono-activity-body-1")
+            .debug_bounds("bot-activity-body-1")
             .unwrap()
             .size
             .height
@@ -3313,13 +3313,13 @@ fn mono_activity_panel_shows_each_step_state_and_bounds_long_trails(cx: &mut Tes
     render(window, cx);
     visual.run_until_parked();
     let body = visual
-        .debug_bounds("mono-activity-body-6")
+        .debug_bounds("bot-activity-body-6")
         .expect("second panel");
     assert_eq!(body.size.height, px(280.));
 }
 
 #[gpui::test]
-fn mono_response_show_activity_action_opens_the_inline_panel(cx: &mut TestAppContext) {
+fn bot_response_show_activity_action_opens_the_inline_panel(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat(cx);
     let step = row(
@@ -3356,18 +3356,18 @@ fn mono_response_show_activity_action_opens_the_inline_panel(cx: &mut TestAppCon
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     let button = visual
-        .debug_bounds("mono-response-activity-1")
+        .debug_bounds("bot-response-activity-1")
         .expect("Show activity action in the response actions");
     visual.simulate_click(button.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    assert!(visual.debug_bounds("bot-activity-panel-1").is_some());
     window
         .update(cx, |view, _, _| assert!(view.activity_open.contains(&1)))
         .unwrap();
 }
 
 #[gpui::test]
-fn mono_hidden_comment_keeps_one_hover_revealed_decoration_pair(cx: &mut TestAppContext) {
+fn bot_hidden_comment_keeps_one_hover_revealed_decoration_pair(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat(cx);
     window
@@ -3377,14 +3377,14 @@ fn mono_hidden_comment_keeps_one_hover_revealed_decoration_pair(cx: &mut TestApp
             view.patch(
                 0,
                 vec![
-                    row("mono-system", "[Scheduled Bot report]"),
+                    row("bot-system", "[Scheduled Bot report]"),
                     row("assistant", "Checking the report."),
                     row("assistant", "**Final answer**"),
                 ],
                 cx,
             );
             assert!(
-                view.mono_prose_hidden(1),
+                view.bot_prose_hidden(1),
                 "the opening commentary stays in the activity trail"
             );
             let hidden = view
@@ -3441,7 +3441,7 @@ fn mono_hidden_comment_keeps_one_hover_revealed_decoration_pair(cx: &mut TestApp
             .filter(|selector| visual.debug_bounds(selector).is_some())
             .count()
     };
-    assert!(visual.debug_bounds("mono-turn-meta-1").is_some());
+    assert!(visual.debug_bounds("bot-turn-meta-1").is_some());
     assert!(
         visual.debug_bounds("message-row-1").is_some(),
         "the hidden comment still renders its WorkLine header"
@@ -3484,7 +3484,7 @@ fn mono_hidden_comment_keeps_one_hover_revealed_decoration_pair(cx: &mut TestApp
         .debug_bounds("message-pin-toggle-2")
         .expect("final reply's pin toggle");
     let copy = visual
-        .debug_bounds("response-action-mono-copy-response-1")
+        .debug_bounds("response-action-bot-copy-response-1")
         .expect("the turn's copy action");
     for (name, control) in [("reaction", add), ("pin", pin)] {
         assert!(
@@ -3545,7 +3545,7 @@ fn mono_hidden_comment_keeps_one_hover_revealed_decoration_pair(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn mono_meta_line_reports_steps_memory_and_duration_and_opens_activity(cx: &mut TestAppContext) {
+fn bot_meta_line_reports_steps_memory_and_duration_and_opens_activity(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat(cx);
     let memory_tool = |id: &str, action: &str| {
@@ -3570,7 +3570,7 @@ fn mono_meta_line_reports_steps_memory_and_duration_and_opens_activity(cx: &mut 
                 ],
                 cx,
             );
-            let meta = view.mono_turn_meta(1, false);
+            let meta = view.bot_turn_meta(1, false);
             assert_eq!(meta.steps, 2);
             assert_eq!(meta.memory_saved, 1);
             assert_eq!(meta.memory_forgotten, 1);
@@ -3580,25 +3580,25 @@ fn mono_meta_line_reports_steps_memory_and_duration_and_opens_activity(cx: &mut 
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     let meta = visual
-        .debug_bounds("mono-turn-meta-1")
+        .debug_bounds("bot-turn-meta-1")
         .expect("the turn paints its meta line");
-    assert!(visual.debug_bounds("mono-turn-steps-1").is_some());
-    assert!(visual.debug_bounds("mono-turn-memory-1").is_some());
+    assert!(visual.debug_bounds("bot-turn-steps-1").is_some());
+    assert!(visual.debug_bounds("bot-turn-memory-1").is_some());
     let duration = visual
-        .debug_bounds("mono-turn-duration-1")
+        .debug_bounds("bot-turn-duration-1")
         .expect("the settled turn shows its total duration");
     assert!(duration.size.width < meta.size.width);
     // Clicking the meta line expands the shared inline activity panel.
     visual.simulate_click(meta.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-activity-panel-1").is_some());
+    assert!(visual.debug_bounds("bot-activity-panel-1").is_some());
     window
         .update(cx, |view, _, _| assert!(view.activity_open.contains(&1)))
         .unwrap();
 }
 
 #[gpui::test]
-fn mono_unread_separator_marks_the_first_unseen_reply(cx: &mut TestAppContext) {
+fn bot_unread_separator_marks_the_first_unseen_reply(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat(cx);
     window
@@ -3621,7 +3621,7 @@ fn mono_unread_separator_marks_the_first_unseen_reply(cx: &mut TestAppContext) {
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     let separator = visual
-        .debug_bounds("mono-unread-separator")
+        .debug_bounds("bot-unread-separator")
         .expect("the first unseen reply carries the NEW divider");
     assert!(separator.size.width > px(100.));
     // Reading the chat clears the divider.
@@ -3630,11 +3630,11 @@ fn mono_unread_separator_marks_the_first_unseen_reply(cx: &mut TestAppContext) {
         .unwrap();
     visual.run_until_parked();
     visual.refresh().unwrap();
-    assert!(visual.debug_bounds("mono-unread-separator").is_none());
+    assert!(visual.debug_bounds("bot-unread-separator").is_none());
 }
 
 #[gpui::test]
-fn mono_user_bubble_uses_identity_color_and_regular_chats_keep_theme_accent(
+fn bot_user_bubble_uses_identity_color_and_regular_chats_keep_theme_accent(
     cx: &mut TestAppContext,
 ) {
     cx.update(|cx| cx.set_reduce_motion(true));
@@ -3651,19 +3651,19 @@ fn mono_user_bubble_uses_identity_color_and_regular_chats_keep_theme_accent(
                 })
                 .unwrap()
         };
-    let mono_fill = crate::theme::identity_bubble_fill(0xe86b5f);
-    let mono_window = chat_mode(cx, true);
-    mono_window
+    let bot_fill = crate::theme::identity_bubble_fill(0xe86b5f);
+    let bot_window = chat_mode(cx, true);
+    bot_window
         .update(cx, |view, _, cx| {
             view.smooth_reveal = false;
             view.visible = true;
             view.patch(0, vec![row("user", "Colour this bubble")], cx);
         })
         .unwrap();
-    render(mono_window, cx);
+    render(bot_window, cx);
     assert!(
-        bubble_with(mono_window, cx, mono_fill),
-        "the Mono user bubble paints with the Bot identity fill"
+        bubble_with(bot_window, cx, bot_fill),
+        "the Bot user bubble paints with the Bot identity fill"
     );
 
     let classic_fill = crate::theme::user_bubble_fill();
@@ -3680,12 +3680,12 @@ fn mono_user_bubble_uses_identity_color_and_regular_chats_keep_theme_accent(
         bubble_with(classic_window, cx, classic_fill),
         "a regular chat keeps the theme accent bubble"
     );
-    assert_ne!(mono_fill, classic_fill);
+    assert_ne!(bot_fill, classic_fill);
 }
 
 fn progress_note(text: &str) -> Row {
     row(
-        "mono-card",
+        "bot-card",
         &serde_json::json!({"id": format!("note-{text}"), "type": "progress", "text": text})
             .to_string(),
     )
@@ -3734,17 +3734,17 @@ fn bot_progress_notes_show_while_working_and_fold_once_settled(cx: &mut TestAppC
         render(window, cx);
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let first = visual.debug_bounds("mono-progress-note-1-0").unwrap();
-        let second = visual.debug_bounds("mono-progress-note-1-1").unwrap();
-        let card = visual.debug_bounds("mono-live-step-1").unwrap();
+        let first = visual.debug_bounds("bot-progress-note-1-0").unwrap();
+        let second = visual.debug_bounds("bot-progress-note-1-1").unwrap();
+        let card = visual.debug_bounds("bot-live-step-1").unwrap();
         assert!(first.bottom() <= second.top() && second.bottom() <= card.top());
-        assert!(visual.debug_bounds("mono-progress-toggle-1").is_none());
+        assert!(visual.debug_bounds("bot-progress-toggle-1").is_none());
         assert_eq!(
-            visual.debug_bounds("mono-live-step-spinner").is_some(),
+            visual.debug_bounds("bot-live-step-spinner").is_some(),
             !reduced
         );
         assert_eq!(
-            visual.debug_bounds("mono-live-step-static").is_some(),
+            visual.debug_bounds("bot-live-step-static").is_some(),
             reduced
         );
 
@@ -3765,25 +3765,25 @@ fn bot_progress_notes_show_while_working_and_fold_once_settled(cx: &mut TestAppC
                     !view
                         .rows
                         .iter()
-                        .any(|row| matches!(row.body, Body::MonoCard(_) | Body::LiveStep { .. }))
+                        .any(|row| matches!(row.body, Body::BotCard(_) | Body::LiveStep { .. }))
                 );
             })
             .unwrap();
         render(window, visual);
         visual.run_until_parked();
-        let toggle = visual.debug_bounds("mono-progress-toggle-1").unwrap();
-        assert!(visual.debug_bounds("mono-progress-note-1-0").is_none());
-        assert!(visual.debug_bounds("mono-live-step-1").is_none());
-        assert!(visual.debug_bounds("mono-prose-4-16").unwrap().top() >= toggle.bottom());
+        let toggle = visual.debug_bounds("bot-progress-toggle-1").unwrap();
+        assert!(visual.debug_bounds("bot-progress-note-1-0").is_none());
+        assert!(visual.debug_bounds("bot-live-step-1").is_none());
+        assert!(visual.debug_bounds("bot-prose-4-16").unwrap().top() >= toggle.bottom());
 
         visual.simulate_click(toggle.center(), Default::default());
         visual.run_until_parked();
-        assert!(visual.debug_bounds("mono-progress-note-1-1").is_some());
+        assert!(visual.debug_bounds("bot-progress-note-1-1").is_some());
         // The clicked control holds focus: the keyboard toggles it once.
         press(visual, "enter");
-        assert!(visual.debug_bounds("mono-progress-note-1-1").is_none());
+        assert!(visual.debug_bounds("bot-progress-note-1-1").is_none());
         press(visual, "space");
-        assert!(visual.debug_bounds("mono-progress-note-1-1").is_some());
+        assert!(visual.debug_bounds("bot-progress-note-1-1").is_some());
     }
 }
 
@@ -3821,9 +3821,9 @@ fn a_single_bot_note_stays_a_bubble_and_keeps_the_reply_actions(cx: &mut TestApp
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-progress-note-1-0").is_some());
-    assert!(visual.debug_bounds("mono-progress-toggle-1").is_none());
-    assert!(visual.debug_bounds("mono-turn-meta-1").is_some());
+    assert!(visual.debug_bounds("bot-progress-note-1-0").is_some());
+    assert!(visual.debug_bounds("bot-progress-toggle-1").is_none());
+    assert!(visual.debug_bounds("bot-turn-meta-1").is_some());
 }
 
 #[gpui::test]
@@ -3853,22 +3853,22 @@ fn the_live_step_card_follows_the_running_tool_and_opens_from_the_keyboard(
             assert!(view.live_card.is_none(), "thinking has no step to show");
             view.patch(1, vec![tool("Read", r#"{"file_path":"notes.md"}"#)], cx);
             assert_eq!(view.live_card, Some(1));
-            assert_eq!(view.mono_activity(), Some((1, "Reading file…".into())));
+            assert_eq!(view.bot_activity(), Some((1, "Reading file…".into())));
             view.patch(1, vec![tool("Write", r#"{"file_path":"notes.md"}"#)], cx);
-            assert_eq!(view.mono_activity(), Some((1, "Editing file…".into())));
+            assert_eq!(view.bot_activity(), Some((1, "Editing file…".into())));
         })
         .unwrap();
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    let card = visual.debug_bounds("mono-live-step-1").unwrap();
-    assert!(visual.debug_bounds("mono-live-step-label").is_some());
+    let card = visual.debug_bounds("bot-live-step-1").unwrap();
+    assert!(visual.debug_bounds("bot-live-step-label").is_some());
     visual.simulate_click(card.center(), Default::default());
     visual.run_until_parked();
-    let header = visual.debug_bounds("mono-activity-header-1").unwrap();
+    let header = visual.debug_bounds("bot-activity-header-1").unwrap();
     visual.simulate_click(header.center(), Default::default());
     visual.run_until_parked();
-    assert!(visual.debug_bounds("mono-live-step-1").is_some());
+    assert!(visual.debug_bounds("bot-live-step-1").is_some());
     window
         .update(visual, |view, _, cx| {
             view.streaming(false, cx);
