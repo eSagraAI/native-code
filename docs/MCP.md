@@ -66,7 +66,7 @@ En cada turno (hilos normales y chats/subsessions de Bots pasan por
 - los servidores propios preexistentes de la CLI, deduplicados por nombre con
   precedencia determinista **Native Code primero**: si choca con un servidor
   del registro/bridge se omite el de la CLI y la colisión se muestra en
-  Settings → MCP («Discovered in CLIs») y en `mcp.list`.
+  Settings → MCP («From your CLIs») y en `mcp.list`.
 
 `TurnControl` viaja en `Settings.control` con `#[serde(skip)]` (nunca se
 persiste ni entra en transcripts). Los valores resueltos se pasan al proceso
@@ -94,15 +94,14 @@ recibiendo `--strict-mcp-config --mcp-config {"mcpServers":{}}` en `text_only`.
 
 Rediseñado en el tema monocromo y sin listas pesadas:
 
-- **Registry**: toggle global `MCP tools` y una fila compacta por servidor con
-  nombre, descripción, transporte (`stdio`/`http`), origen `Native Code`,
-  estado Enabled/Disabled, referencias al Vault, salud cacheada o last test
-  (`OK · N tools · latencia` / error), y acciones **Test**, **Enable/Disable**,
-  **Edit**, **Remove**.
+- **MCP tools** (toggle global) y **Servers**: una fila por servidor con nombre,
+  qué ejecuta, salud del último test (`OK · N tools · latencia` / error, con
+  clic para repetirlo) e interruptor. **Edit…** y **Remove** están en su menú
+  **⋯**.
 - **Formulario de alta/edición** (`Add server`): nombre, descripción,
   transporte (stdio/http), comando/args/env/cwd o URL/headers, toggle Enabled y
   ayuda con ejemplos Docker (`searxng`, `crawl4ai`) y `host.docker.internal`.
-- **Discovered in CLIs**: sección compacta con los servidores descubiertos en
+- **From your CLIs**: sección compacta con los servidores descubiertos en
   configs de CLIs, su origen y botones **Import** / **Import all**; los que
   chocan con el registro se marcan como colisión. Nada de overrides por Bot ni
   por hilo.

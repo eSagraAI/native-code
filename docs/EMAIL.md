@@ -183,8 +183,8 @@ las demás).
   `#`/`Delete` papelera, `s` destacar, `u` marcar leído/no leído, `Escape`
   cerrar compose/menús o salir de la vista.
 - Estados vacíos, cargando y de error visibles en cada panel.
-- Settings → Email: tarjetas por cuenta (estado, último error, no leídos,
-  Probar/Editar/Eliminar con confirmación), formulario de alta/edición con
+- Settings → Email: una fila por cuenta (estado, último error, no leídos)
+  con *Test connection*, *Edit…* y *Remove…* (con confirmación) en su menú **⋯**, formulario de alta/edición con
   autodetección de servidores, selects de TLS y «Probar conexión», y gestión de
   reglas con formulario.
 - Toda llamada al core (red IMAP/SMTP, SQLite) se ejecuta en el

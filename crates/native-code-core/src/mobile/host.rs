@@ -310,6 +310,13 @@ impl MobileHost {
         }
     }
 
+    /// Whether a phone could pair right now, without listing the network.
+    pub fn ready(&self) -> bool {
+        self.inner
+            .lock()
+            .is_ok_and(|inner| inner.config.enabled && inner.endpoint.is_some())
+    }
+
     /// Whether the app should keep its catalog published.
     pub fn enabled(&self) -> bool {
         self.inner.lock().is_ok_and(|inner| inner.config.enabled)

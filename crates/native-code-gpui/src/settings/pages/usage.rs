@@ -1,12 +1,15 @@
 //! Settings → Usage: spending budgets evaluated from the local usage ledger.
 //! Edits the global cap and optional per-Bot overrides, shows progress and
 //! remaining USD, and offers a manual resume for the current period.
-use super::super::widgets::{note, primary_button, secondary_button};
+use super::super::widgets::{
+    Tone, empty, field, loading, note, notice, primary_button, secondary_button, status_badge,
+    titled,
+};
 use super::super::{BotSetting, Section, SettingsEvent, SettingsView};
 use crate::budget_ui::{progress_bar, status_summary, warning_banner};
 use crate::input::Input;
 use crate::theme::*;
-use gpui::{AnyElement, App, Context, FontWeight, Role, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Role, SharedString, div, prelude::*, px};
 use native_code_core::usage_ledger::{
     BudgetConfig, BudgetOverview, BudgetPeriod, BudgetRule, BudgetStatus, BudgetTarget,
 };
@@ -185,18 +188,9 @@ impl SettingsView {
     ) -> AnyElement {
         let input = self.usage_input(key, label, placeholder, cx);
         let selector = format!("settings-{key}");
-        div()
+        field(input)
             .debug_selector(move || selector.clone())
-            .w(px(168.))
-            .h(px(30.))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.12))
-            .bg(content(0.03))
-            .px(px(8.))
-            .child(input)
+            .w(px(120.))
             .into_any_element()
     }
 
@@ -214,9 +208,8 @@ impl SettingsView {
             .flex()
             .items_center()
             .gap(px(2.))
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.1))
+            .rounded_lg()
+            .bg(content(0.06))
             .p(px(2.))
             .text_size(px(12.))
             .line_height(px(16.))
@@ -235,9 +228,9 @@ impl SettingsView {
                     .aria_selected(is_selected)
                     .px(px(10.))
                     .py_1()
-                    .rounded(px(5.))
+                    .rounded(px(6.))
                     .tab_index(0)
-                    .focus(crate::primitives::focus_ring)
+                    .focus_visible(crate::primitives::focus_ring)
                     .cursor_pointer()
                     .map(|d| {
                         if is_selected {
@@ -389,33 +382,29 @@ impl SettingsView {
         banner_selector: &str,
     ) -> AnyElement {
         let mut block = div()
-            .px(px(16.))
-            .py(px(12.))
+            .px_4()
+            .py(px(14.))
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
                     .items_baseline()
                     .justify_between()
                     .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.9))
-                            .child(status.target.scope_label(status.period)),
-                    )
+                    .text_size(px(13.))
+                    .line_height(px(19.))
+                    .child(format!("{} so far", status.period.label()))
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(11.5))
+                            .text_size(px(12.))
                             .text_color(content(0.55))
                             .child(status_summary(status)),
                     ),
             )
-            .child(progress_bar(bar_selector, status, 7.));
+            .child(progress_bar(bar_selector, status, 6.));
         if status.warning || status.paused {
             block = block.child(warning_banner(banner_selector, status));
         }
@@ -426,7 +415,7 @@ impl SettingsView {
                     .line_height(px(16.))
                     .text_color(content(0.45))
                     .child(format!(
-                        "{} turn(s) had no known price and are excluded from spend.",
+                        "{} turns without a known price are not counted.",
                         status.unpriced_turns
                     )),
             );
@@ -447,12 +436,11 @@ impl SettingsView {
         let save_id = format!("{id_prefix}-save");
         let remove_id = format!("{id_prefix}-remove");
         let resume_id = format!("{id_prefix}-resume");
-        let save = primary_button(SharedString::from(save_id.clone()), "Save budget", false)
+        let save = primary_button(SharedString::from(save_id.clone()), "Save", false)
             .debug_selector({
                 let selector = format!("settings-{save_id}");
                 move || selector.clone()
             })
-            .h(px(28.))
             .on_click({
                 let target = target.clone();
                 let period = self
@@ -468,7 +456,6 @@ impl SettingsView {
                 let selector = format!("settings-{remove_id}");
                 move || selector.clone()
             })
-            .h(px(28.))
             .on_click({
                 let target = target.clone();
                 cx.listener(move |this, _, _, cx| this.usage_remove_bot(target.clone(), cx))
@@ -479,7 +466,7 @@ impl SettingsView {
             row = row.child(
                 secondary_button(
                     SharedString::from(resume_id.clone()),
-                    "Resume for this period",
+                    "Resume this period",
                     false,
                     false,
                 )
@@ -487,7 +474,6 @@ impl SettingsView {
                     let selector = format!("settings-{resume_id}");
                     move || selector.clone()
                 })
-                .h(px(28.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.usage_resume(resume_target.clone(), cx);
                 })),
@@ -514,31 +500,24 @@ impl SettingsView {
         };
         let period = self.usage_period_picker(&scope, rule.period, cx, period_change);
         let pinned = target.clone();
-        let period_row = self.row(
-            None,
-            false,
-            "Period",
-            Some("Local calendar period. Weekly starts Monday; monthly starts on the 1st.".into()),
-            vec![period],
-        );
+        let period_row = self.row(None, false, "Period", None, vec![period]);
         let amount_row = self.row(
             None,
             false,
-            "Amount (USD)",
-            Some("Estimated local list-price spend from the usage ledger.".into()),
+            titled(
+                "Limit (USD)",
+                "Spend is estimated from list prices. Turns with no known price are not counted.",
+            ),
+            None,
             vec![amount],
         );
-        let warning_row = self.row(
-            None,
-            false,
-            "Warning threshold",
-            Some("Percentage of the cap that triggers the one-time warning.".into()),
-            vec![warning],
-        );
+        let warning_row = self.row(None, false, "Warn at (%)", None, vec![warning]);
         let actions = self.usage_actions(&pinned, status.is_some_and(|status| status.paused), cx);
         let action_row = div()
-            .px(px(16.))
+            .px_4()
             .py(px(12.))
+            .border_t_1()
+            .border_color(content(0.05))
             .flex()
             .justify_end()
             .child(actions)
@@ -565,6 +544,7 @@ impl SettingsView {
     fn usage_bot_card(
         &mut self,
         bot: BotSetting,
+        first: bool,
         global: Option<&BudgetStatus>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -575,127 +555,71 @@ impl SettingsView {
             .bot_effective
             .get(&bot.id)
             .and_then(|view| view.override_status.clone());
-        let mut card = div()
-            .debug_selector({
-                let selector = format!("settings-usage-bot-{}", bot.id);
-                move || selector.clone()
-            })
-            .px(px(16.))
-            .py(px(14.))
-            .border_t_1()
-            .border_color(content(0.06))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
+        let status_label = override_status.as_ref().map(|status| {
+            if status.paused {
+                status_badge("Paused", status_fail(), false)
+            } else if status.warning {
+                status_badge("Near limit", status_warn(), false)
+            } else {
+                status_badge("Active", status_ok(), false)
+            }
+        });
+        let selector = format!("settings-usage-bot-{}", bot.id);
+        let block = div().debug_selector(move || selector.clone());
+        let Some(status) = override_status else {
+            let add_id = format!("usage-bot-add-{}", bot.id);
+            let selector = format!("settings-{add_id}");
+            let (id, name) = (bot.id.clone(), bot.name.clone());
+            let add = secondary_button(SharedString::from(add_id), "Set limit", false, false)
+                .debug_selector(move || selector.clone())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.usage_add_bot(id.clone(), name.clone(), cx);
+                }))
+                .into_any_element();
+            return block
+                .child(self.row(None, first, bot.name.clone(), None, vec![add]))
+                .into_any_element();
+        };
+        let bar = format!("usage-bot-bar-{}", bot.id);
+        let banner = format!("usage-bot-banner-{}", bot.id);
+        let block = block
+            .child(self.row(
+                None,
+                first,
+                bot.name.clone(),
+                None,
+                status_label.into_iter().collect(),
+            ))
+            .child(self.usage_status_block(&status, &bar, &banner))
+            .when_some(
+                global.filter(|global| global.paused && !status.paused),
+                |d, _| {
+                    d.child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(content(0.92))
-                            .child(bot.name.clone()),
+                            .debug_selector(|| "usage-bot-global-paused".into())
+                            .child(note(
+                                "The global budget is paused too. Resume it above to unblock every Bot.",
+                            )),
                     )
-                    .when_some(override_status.as_ref(), |d, status| {
-                        d.child(crate::settings::widgets::status_badge(
-                            if status.paused {
-                                "Paused"
-                            } else if status.warning {
-                                "Warning"
-                            } else {
-                                "Active"
-                            },
-                            content(0.72),
-                            true,
-                        ))
-                    }),
+                },
             );
-        match override_status {
-            Some(status) => {
-                let bar = format!("usage-bot-bar-{}", bot.id);
-                let banner = format!("usage-bot-banner-{}", bot.id);
-                card = card
-                    .child(self.usage_status_block(&status, &bar, &banner))
-                    .when_some(global.filter(|global| global.paused && !status.paused), |d, global| {
-                        d.child(
-                            div()
-                                .debug_selector(|| "usage-bot-global-paused".into())
-                                .text_size(px(11.))
-                                .line_height(px(16.))
-                                .text_color(content(0.62))
-                                .child(format!(
-                                    "The global budget is also paused ({}); resume it above to unblock every Bot.",
-                                    status_summary(global)
-                                )),
-                        )
-                    });
-                let Some(rule) = self.usage_current_rule(&target) else {
-                    return card.into_any_element();
-                };
-                let children = self.usage_form_children(target.clone(), &rule, Some(&status), cx);
-                card = card.children(children);
-            }
-            None => {
-                let description = match global {
-                    Some(global) if global.paused => format!(
-                        "No Bot override · global budget paused ({})",
-                        status_summary(global)
-                    ),
-                    Some(global) => format!(
-                        "No Bot override · global budget applies ({})",
-                        status_summary(global)
-                    ),
-                    None => "No Bot override · no global budget applies.".to_owned(),
-                };
-                let add_id = format!("usage-bot-add-{}", bot.id);
-                let target_add = target.clone();
-                card = card
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .line_height(px(17.))
-                            .text_color(content(0.5))
-                            .child(description),
-                    )
-                    .child(
-                        secondary_button(
-                            SharedString::from(add_id.clone()),
-                            "Add Bot budget",
-                            false,
-                            false,
-                        )
-                        .debug_selector({
-                            let selector = format!("settings-{add_id}");
-                            move || selector.clone()
-                        })
-                        .h(px(28.))
-                        .on_click({
-                            let id = target_add.bot_id().unwrap_or_default().to_owned();
-                            let name = bot.name.clone();
-                            cx.listener(move |this, _, _, cx| {
-                                this.usage_add_bot(id.clone(), name.clone(), cx);
-                            })
-                        }),
-                    );
-            }
-        }
-        card.into_any_element()
+        let Some(rule) = self.usage_current_rule(&target) else {
+            return block.into_any_element();
+        };
+        let children = self.usage_form_children(target.clone(), &rule, Some(&status), cx);
+        block.children(children).into_any_element()
     }
 
     pub(super) fn usage_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut page = Vec::new();
         if let Some(error) = self.usage.error.clone() {
-            page.push(note(error));
+            page.push(notice("usage-error", Tone::Bad, error, None));
         }
-        if let Some(notice) = self.usage.notice.clone() {
-            page.push(note(notice));
+        if let Some(text) = self.usage.notice.clone() {
+            page.push(notice("usage-notice", Tone::Good, text, None));
         }
         if !self.usage.loaded {
-            page.push(note("Loading budgets…"));
+            page.push(self.lead(vec![loading("Loading budgets…")]));
             return page;
         }
         let config: BudgetConfig = self.usage.overview.config.clone();
@@ -717,52 +641,22 @@ impl SettingsView {
                     cx,
                 );
                 global_children.extend(children);
-                // The global action row uses the static ids the tests expect.
-                // (usage_form_children already emitted the Save/Remove controls.)
             }
             None => {
+                let add = secondary_button("usage-global-add", "Set limit", false, false)
+                    .debug_selector(|| "settings-usage-global-add".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.usage_add_global(cx)))
+                    .into_any_element();
                 global_children.push(
                     div()
-                        .px(px(16.))
-                        .py(px(14.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .debug_selector(|| "usage-global-empty".into())
-                                        .text_size(px(12.))
-                                        .text_color(content(0.82))
-                                        .child("No global budget set."),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .line_height(px(16.))
-                                        .text_color(content(0.45))
-                                        .child(
-                                            "New turns are not capped globally. Per-Bot overrides still apply.",
-                                        ),
-                                ),
-                        )
-                        .child(
-                            secondary_button(
-                                "usage-global-add",
-                                "Set global budget",
-                                false,
-                                false,
-                            )
-                            .debug_selector(|| "settings-usage-global-add".into())
-                            .h(px(28.))
-                            .on_click(cx.listener(|this, _, _, cx| this.usage_add_global(cx))),
-                        )
+                        .debug_selector(|| "usage-global-empty".into())
+                        .child(self.row(
+                            None,
+                            true,
+                            "No limit",
+                            Some("Turns run without a spending cap.".into()),
+                            vec![add],
+                        ))
                         .into_any_element(),
                 );
             }
@@ -770,11 +664,11 @@ impl SettingsView {
         page.push(self.group(
             Some("usage-global"),
             true,
-            "Global budget",
-            Some(
-                "Caps every local turn across models and Bots. Cost comes from the local usage ledger; turns without token data or known price are excluded from USD spend."
-                    .into(),
+            titled(
+                "Everything",
+                "Covers every turn, across models and Bots. Over the limit, new turns and scheduled Bot runs pause until you raise it or resume.",
             ),
+            None,
             None,
             global_children,
         ));
@@ -789,44 +683,28 @@ impl SettingsView {
         let mut bot_children = Vec::new();
         if bots.is_empty() {
             bot_children.push(
-                div()
-                    .debug_selector(|| "usage-bots-empty".into())
-                    .px(px(16.))
-                    .py(px(14.))
-                    .text_size(px(11.5))
-                    .line_height(px(17.))
-                    .text_color(content(0.45))
-                    .child("No active Bots yet. Create a Bot to give it its own budget.")
-                    .into_any_element(),
+                empty(
+                    "bot",
+                    "No Bots yet",
+                    Some("Each Bot can have its own limit.".into()),
+                    None,
+                )
+                .debug_selector(|| "usage-bots-empty".into())
+                .into_any_element(),
             );
         } else {
-            for bot in bots {
-                bot_children.push(self.usage_bot_card(bot, global_status.as_ref(), cx));
+            for (ix, bot) in bots.into_iter().enumerate() {
+                bot_children.push(self.usage_bot_card(bot, ix == 0, global_status.as_ref(), cx));
             }
         }
         page.push(self.group(
             Some("usage-bots"),
             false,
-            "Bot budgets",
-            Some(
-                "Optional per-Bot overrides. The global cap still applies on top of each Bot budget."
-                    .into(),
-            ),
+            titled("Bots", "A Bot's own limit applies on top of the one above."),
+            None,
             None,
             bot_children,
         ));
-        page.push(
-            div()
-                .px(px(2.))
-                .pt(px(10.))
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(content(0.4))
-                .child(
-                    "Budgets pause new turns/messages and scheduled Bot runs while over the cap. Raise the limit or resume manually for the current period from this page or the Bot profile.",
-                )
-                .into_any_element(),
-        );
         page
     }
 }

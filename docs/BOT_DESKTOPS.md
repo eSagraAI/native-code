@@ -141,7 +141,7 @@ Además de `computer_*`, un turno con escritorio recibe:
 
 En X11 el driver hace en segundo plano los clics sobre elementos y la escritura
 en campos. Las teclas, los atajos, el desplazamiento y el puntero necesitan
-primer plano **dentro del escritorio del Bot**. **Full input** (Settings → Bot
+primer plano **dentro del escritorio del Bot**. **Full keyboard and mouse** (Settings → Bot
 desktops) lo permite. Está desactivado por defecto porque se pidió no habilitar
 `foreground` sin consentimiento; nunca afecta a la pantalla del usuario.
 

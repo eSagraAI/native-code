@@ -58,6 +58,25 @@ CPU del proceso consumidos solo durante la ventana medida), las líneas del
 frame log, los hitos de arranque de `data/logs/native-code.log` y las medias.
 `-KeepTemp` conserva el directorio temporal.
 
+### Settings: `settings-run.ps1`
+
+Abre la app con datos y carpeta de usuario desechables, 400 hilos y 120 skills,
+y mata solo el proceso que inició. Necesita PowerShell 7 (`pwsh`).
+
+```powershell
+# Coste por frame de abrir, navegar, hover, scroll, buscar, arrastrar y redimensionar
+pwsh scripts/perf/settings-run.ps1 -Binary <native-code.exe> -Out settings.tsv
+# Una captura por página
+pwsh scripts/perf/settings-run.ps1 -Binary <native-code.exe> -Mode tour -Out shots -Look open,narrow
+```
+
+- `perf` escribe una línea por fase (frames, media y máximo de `Window::draw`,
+  renders de Shell y Settings) y los totales de CPU y memoria. Para comparar dos
+  binarios, ejecútalos seguidos y en la misma sesión.
+- `tour` admite `-Pages general,mcp` y `-Look` con `open` (todo desplegado),
+  `narrow`, `wide` y `light`. Las páginas que consultan el equipo (red, Docker,
+  CLIs) muestran sus datos reales: revisa las capturas antes de compartirlas.
+
 Una línea del registro de frames tiene este aspecto:
 
 ```text

@@ -2,20 +2,16 @@
 //! integrated browser enablement and diagnostics.
 //!
 //! Computer Use is a single global On/Off switch; it has no per-thread or
-//! per-Bot overrides. Layout, from top to bottom: a status summary card
-//! (health badge, master toggle, engine action and feedback), the essential
-//! controls, and two disclosure sections — engine diagnostics and
-//! requirements — that stay collapsed until opened.
+//! per-Bot overrides. The engine only takes a row of its own while it needs
+//! installing or updating; the rest waits in "Engine and diagnostics".
 use crate::{
     settings::{
         Section, SettingsEvent, SettingsView,
-        widgets::{note, secondary_button, secondary_button_with_leading, status_badge},
+        widgets::{Choice, Tone, note, notice, secondary_button, status_badge, titled},
     },
     theme::*,
 };
-use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, Hsla, SharedString, Task, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClipboardItem, Context, Hsla, SharedString, Task, prelude::*};
 use native_code_core::computer::{ComputerConfig, ComputerStatus, EngineInfo, RuntimeInfo};
 use std::time::Duration;
 
@@ -42,19 +38,6 @@ fn status_tint(status: &str) -> Hsla {
 
 /// A full-width line inside a card, separated by a hairline: busy/loading
 /// hints and action feedback, tinted with the semantic status colors.
-fn feedback_line(message: &str, color: Hsla) -> AnyElement {
-    div()
-        .px_4()
-        .py(px(12.))
-        .border_t_1()
-        .border_color(content(0.05))
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .text_color(color)
-        .child(message.to_owned())
-        .into_any_element()
-}
-
 fn short_path(path: &str, max: usize) -> String {
     let chars: Vec<char> = path.chars().collect();
     if chars.len() <= max {
@@ -314,18 +297,7 @@ impl SettingsView {
                                 .unwrap_or_else(|| "Cua Driver failed to start.".into());
                             this.computer.notice = Some((error, true));
                         } else {
-                            this.computer.notice = Some((
-                                format!(
-                                    "Runtime running (pid {}). Background-only mode: {}.",
-                                    status
-                                        .runtime
-                                        .pid
-                                        .map(|pid| pid.to_string())
-                                        .unwrap_or_else(|| "?".into()),
-                                    if status.background_only { "on" } else { "off" }
-                                ),
-                                false,
-                            ));
+                            this.computer.notice = Some(("Computer Use is running.".into(), false));
                         }
                         this.computer.status = Some(status);
                     }
@@ -383,10 +355,7 @@ impl SettingsView {
             .map(|status| status.install_command.clone())
             .unwrap_or_else(|| native_code_core::computer::INSTALL_COMMAND.to_owned());
         cx.write_to_clipboard(ClipboardItem::new_string(command));
-        self.computer.notice = Some((
-            "Official install command copied to the clipboard.".into(),
-            false,
-        ));
+        self.computer.notice = Some(("Install command copied.".into(), false));
         cx.notify();
     }
 
@@ -398,25 +367,14 @@ impl SettingsView {
             .map(|s| s.platform_supported)
             .unwrap_or(cfg!(target_os = "windows"));
         let busy = self.computer.busy.clone();
-        let notice = self.computer.notice.clone();
+        let feedback = self.computer.notice.clone();
         let loading = self.computer.loading;
         let engine = status.as_ref().map(|s| &s.engine);
         let engine_found = engine.is_some_and(|engine| engine.found);
         let engine_supported = engine.is_some_and(|engine| engine.supported);
         let engine_needs_update = engine.is_some_and(|engine| engine.needs_update);
-        let managed = engine.is_some_and(|engine| engine.managed);
-        let engine_label = match (engine_found, engine_supported, engine_needs_update) {
-            (false, _, _) => format!(
-                "Install Cua Driver {}",
-                native_code_core::computer::PINNED_VERSION
-            ),
-            (true, false, _) => format!("Update to {}", native_code_core::computer::PINNED_VERSION),
-            (true, true, true) => {
-                format!("Update to {}", native_code_core::computer::PINNED_VERSION)
-            }
-            (true, true, false) if managed => "Repair install".into(),
-            _ => format!("Reinstall {}", native_code_core::computer::PINNED_VERSION),
-        };
+        let pinned = native_code_core::computer::PINNED_VERSION;
+        let current = engine_found && engine_supported && !engine_needs_update;
 
         // One badge and one line answer "is Computer Use active and sane?".
         let (summary_label, summary_tint): (&'static str, Hsla) = if !p.computer_use_enabled {
@@ -441,477 +399,337 @@ impl SettingsView {
             ("Unavailable", content(0.5))
         };
         let status_line: SharedString = match &status {
-            Some(s) => {
-                let engine_part = match (&s.engine.version, s.engine.found) {
-                    (Some(version), true) => format!("Cua Driver {version}"),
-                    (_, true) => "Cua Driver installed (version unknown)".to_owned(),
-                    (_, false) => format!("Cua Driver not installed · target {}", s.pinned_version),
-                };
-                let runtime_part = match (
-                    s.runtime.pid,
-                    s.runtime.last_error.as_ref(),
-                    s.runtime.state.as_str(),
-                ) {
-                    (_, Some(error), "error") => error.clone(),
-                    (Some(pid), _, _) => format!("runtime running · pid {pid}"),
-                    (None, _, "running") => "runtime running".to_owned(),
-                    (None, _, "starting") => "runtime starting…".to_owned(),
-                    (None, _, "stopped") => {
-                        "ready · runtime starts on the first Computer Use call".to_owned()
-                    }
-                    _ => "runtime stopped".to_owned(),
-                };
-                format!("{engine_part} · {runtime_part}").into()
-            }
-            None => "Engine status appears here once the desktop shell initializes.".into(),
-        };
-        let engine_detail: SharedString = match &status {
-            Some(s) => match (&s.engine.path, &s.engine.version) {
-                (Some(path), Some(version)) => format!(
-                    "{version} · {} · {}",
-                    s.engine.source.as_deref().unwrap_or("unknown source"),
-                    short_path(path, 72)
-                )
+            Some(s) if s.runtime.state == "error" => s
+                .runtime
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "The engine failed to start.".into())
                 .into(),
-                (Some(path), None) => {
-                    format!("Found at {} (version unavailable)", short_path(path, 72)).into()
-                }
-                _ => s
-                    .engine
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| {
-                        format!(
-                            "Not installed · pinned release {} downloads on demand",
-                            s.pinned_version
-                        )
-                    })
-                    .into(),
-            },
-            None => "Unavailable until the desktop shell initializes.".into(),
+            _ => "Let agents see and use the apps on this PC.".into(),
         };
 
         let mut page: Vec<AnyElement> = Vec::new();
-
-        // --- Status card: master toggle, health badge, engine action --------
-        let mut status_rows = vec![
-            self.row(
-                Some("computer-use-enabled"),
-                true,
-                "Enable Computer Use",
-                Some(status_line),
-                vec![
-                    status_badge(summary_label, summary_tint, true),
-                    self.toggle(
-                        "computer-use-enabled",
-                        "Enable Computer Use",
-                        p.computer_use_enabled,
-                        !supported,
-                        cx,
-                        |this, on, cx| {
-                            this.update(cx, |p| p.computer_use_enabled = on);
-                            this.sync_computer_runtime(cx, true);
-                        },
-                    ),
-                ],
-            ),
-            self.row(
-                None,
-                false,
-                "Cua Driver engine",
-                Some(engine_detail),
-                vec![
-                    secondary_button(
-                        "computer-install",
-                        engine_label.clone(),
-                        false,
-                        busy.is_some() || !supported,
-                    )
-                    .debug_selector(|| "settings-computer-install".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.install_computer_driver(cx)))
-                    .into_any_element(),
-                ],
-            ),
-        ];
-        // Feedback lives in the summary card so it stays visible even while
-        // the diagnostics disclosure is collapsed.
         if let Some(message) = &busy {
-            status_rows.push(feedback_line(message, content(0.55)));
-        } else if loading {
-            status_rows.push(feedback_line(
-                "Refreshing engine status and diagnostics…",
-                content(0.45),
+            page.push(notice("computer-busy", Tone::Info, message.clone(), None));
+        } else if let Some((message, is_error)) = &feedback {
+            page.push(notice(
+                "computer-notice",
+                if *is_error { Tone::Bad } else { Tone::Good },
+                message.clone(),
+                None,
             ));
         }
-        if let Some((message, is_error)) = &notice {
-            status_rows.push(feedback_line(
-                message,
-                if *is_error {
-                    status_fail()
-                } else {
-                    status_ok()
-                },
-            ));
-        }
-        page.push(self.group(None, true, "Status", None, None, status_rows));
 
-        // --- Essential controls ----------------------------------------------
-        let control_rows = vec![
-            self.row(
-                Some("computer-permission-mode"),
+        let toggle = self.toggle(
+            "computer-use-enabled",
+            "Computer Use",
+            p.computer_use_enabled,
+            !supported,
+            cx,
+            |this, on, cx| {
+                this.update(cx, |p| p.computer_use_enabled = on);
+                this.sync_computer_runtime(cx, true);
+            },
+        );
+        let mut controls = Vec::new();
+        // The switch already says "off".
+        if p.computer_use_enabled {
+            controls.push(status_badge(summary_label, summary_tint, false));
+        }
+        controls.push(toggle);
+        let mut rows = vec![self.row(
+            Some("computer-use-enabled"),
+            true,
+            "Computer Use",
+            Some(status_line),
+            controls,
+        )];
+        // Only an engine that needs something from the user asks for a row.
+        if !current && status.is_some() {
+            let action = if engine_found { "Update" } else { "Install" };
+            let disabled = busy.is_some() || !supported;
+            rows.push(
+                self.row(
+                    None,
+                    false,
+                    titled(
+                        "Engine",
+                        "Cua Driver, open source (MIT). The download is verified before it is installed.",
+                    ),
+                    Some(
+                        match engine.and_then(|engine| engine.version.clone()) {
+                            Some(version) => format!("Version {version} · {pinned} is available."),
+                            None => format!("Cua Driver {pinned} is needed to control apps."),
+                        }
+                        .into(),
+                    ),
+                    vec![
+                        secondary_button("computer-install", action, false, disabled)
+                            .debug_selector(|| "settings-computer-install".into())
+                            .when(!disabled, |d| {
+                                d.on_click(cx.listener(|this, _, _, cx| {
+                                    this.install_computer_driver(cx)
+                                }))
+                            })
+                            .into_any_element(),
+                    ],
+                ),
+            );
+        }
+        let permission = self.segmented(
+            "computer-permission-mode",
+            "Apps agents can use",
+            &p.computer_permission_mode,
+            &[("standard", "Standard"), ("bounded", "Limited")],
+            cx,
+            |this, value, cx| {
+                this.update(cx, |p| p.computer_permission_mode = value.into());
+                this.sync_computer_runtime(cx, true);
+            },
+        );
+        let allowed = status
+            .as_ref()
+            .filter(|status| !status.bounded_apps.is_empty())
+            .map(|status| status.bounded_apps.join(", "))
+            .unwrap_or_else(|| "Notepad and Character Map".into());
+        rows.push(self.row(
+            Some("computer-permission-mode"),
+            false,
+            titled(
+                "Apps agents can use",
+                format!("Standard: any app, with Windows itself and signed-in profiles protected. Limited: only {allowed}."),
+            ),
+            None,
+            vec![permission],
+        ));
+        let background = self.toggle(
+            "computer-background-only",
+            "Stay in the background",
+            p.computer_background_only,
+            false,
+            cx,
+            |this, on, cx| {
+                this.update(cx, |p| p.computer_background_only = on);
+                this.sync_computer_runtime(cx, true);
+            },
+        );
+        rows.push(self.row(
+            Some("computer-background-only"),
+            false,
+            titled(
+                "Stay in the background",
+                "Some browser-based and Store apps ignore background input. With this off, agents may bring them to the front.",
+            ),
+            Some("Agents never take your mouse or focus.".into()),
+            vec![background],
+        ));
+        let preview = self.toggle(
+            "computer-preview",
+            "Live preview",
+            p.computer_use_preview,
+            false,
+            cx,
+            |this, on, cx| {
+                this.update(cx, |p| p.computer_use_preview = on);
+                this.sync_computer_runtime(cx, false);
+            },
+        );
+        rows.push(self.row(
+            Some("computer-preview"),
+            false,
+            "Live preview",
+            Some("A small window shows what the agent sees.".into()),
+            vec![preview],
+        ));
+        page.push(self.lead(rows));
+
+        let marketplace = secondary_button("open-marketplace", "Browse apps", false, false)
+            .debug_selector(|| "settings-open-marketplace".into())
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::OpenMarketplace)))
+            .into_any_element();
+        let connectors = self.toggle(
+            "connectors-tools",
+            "Connected apps",
+            p.connectors_enabled,
+            false,
+            cx,
+            |this, on, cx| this.update(cx, |p| p.connectors_enabled = on),
+        );
+        let rows = vec![
+            self.toggle_row(
+                "browser-enabled",
                 true,
-                "Permission mode",
-                Some("Standard protects the OS and logged-in profiles; Bounded allows Notepad and Character Map only.".into()),
-                vec![self.segmented(
-                    "computer-permission-mode",
-                    "Permission mode",
-                    &p.computer_permission_mode,
-                    &[("standard", "Standard"), ("bounded", "Bounded")],
-                    cx,
-                    |this, value, cx| {
-                        this.update(cx, |p| p.computer_permission_mode = value.into());
-                        this.sync_computer_runtime(cx, true);
-                    },
-                )],
-            ),
-            self.row(
-                Some("computer-background-only"),
-                false,
-                "Background only",
-                Some("No focus steal or real mouse; foreground fallback when off.".into()),
-                vec![self.toggle(
-                    "computer-background-only",
-                    "Background only",
-                    p.computer_background_only,
-                    false,
-                    cx,
-                    |this, on, cx| {
-                        this.update(cx, |p| p.computer_background_only = on);
-                        this.sync_computer_runtime(cx, true);
-                    },
-                )],
-            ),
-            self.row(
-                Some("computer-preview"),
-                false,
-                "Live preview",
-                Some("Floating capture while a turn runs.".into()),
-                vec![self.toggle(
-                    "computer-preview",
-                    "Live preview",
-                    p.computer_use_preview,
-                    false,
-                    cx,
-                    |this, on, cx| {
-                        this.update(cx, |p| p.computer_use_preview = on);
-                        this.sync_computer_runtime(cx, false);
-                    },
-                )],
+                "Built-in browser",
+                Some("Agents can open and use web pages."),
+                p.browser_enabled,
+                cx,
+                |p, on| p.browser_enabled = on,
             ),
             self.row(
                 Some("connectors-enabled"),
                 false,
-                "Connector tools",
-                Some("Connected apps for agents. Apps and the Composio key live in Marketplace.".into()),
-                vec![
-                    secondary_button_with_leading(
-                        "open-marketplace",
-                        "Open Marketplace",
-                        icon("marketplace", 13.).text_color(content(0.6)),
-                        false,
-                        false,
-                    )
-                    .debug_selector(|| "settings-open-marketplace".into())
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsEvent::OpenMarketplace)
-                        }))
-                        .into_any_element(),
-                    self.toggle(
-                        "connectors-tools",
-                        "Connector tools",
-                        p.connectors_enabled,
-                        false,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.connectors_enabled = on),
-                    ),
-                ],
-            ),
-            self.row(
-                Some("browser-enabled"),
-                false,
-                "Integrated browser",
-                Some("Browser panel and browser_* tools.".into()),
-                vec![self.toggle(
-                    "browser-enabled",
-                    "Integrated browser",
-                    p.browser_enabled,
-                    false,
-                    cx,
-                    |this, on, cx| {
-                        this.update(cx, |p| p.browser_enabled = on);
-                        cx.notify();
-                    },
-                )],
+                "Connected apps",
+                Some("Agents can use the apps you connect in Marketplace.".into()),
+                vec![marketplace, connectors],
             ),
         ];
-        page.push(self.group(None, false, "Controls", None, None, control_rows));
+        page.push(self.group(None, false, "Other tools", None, None, rows));
 
-        // --- Engine and diagnostics (disclosure, closed by default) ----------
-        let mut engine_rows: Vec<AnyElement> = Vec::new();
+        // Engine and diagnostics: closed until someone needs them.
+        let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(status) = &status {
-            let (runtime_text, runtime_tint) = runtime_badge(&status.runtime);
-            let runtime_desc = match (
+            let restart_disabled = busy.is_some() || !p.computer_use_enabled || !engine_supported;
+            let preview_disabled = busy.is_some() || !engine_supported;
+            let more = self.more_menu(
+                "settings-computer-more",
+                "Engine actions",
+                false,
+                vec![
+                    Choice::new(
+                        "computer-refresh",
+                        "Run diagnostics",
+                        "refresh",
+                        |this, _, cx| this.refresh_computer(cx),
+                    )
+                    .disabled(busy.is_some()),
+                    Choice::new(
+                        "computer-restart",
+                        "Restart engine",
+                        "undo",
+                        |this, _, cx| this.restart_computer_driver(cx),
+                    )
+                    .disabled(restart_disabled),
+                    Choice::new(
+                        "settings-computer-test-preview",
+                        "Test live preview",
+                        "eye",
+                        |this, _, cx| this.test_computer_preview(cx),
+                    )
+                    .disabled(preview_disabled),
+                    Choice::new(
+                        "computer-reinstall",
+                        if status.engine.managed {
+                            "Repair install"
+                        } else {
+                            "Reinstall"
+                        },
+                        "browser-download",
+                        |this, _, cx| this.install_computer_driver(cx),
+                    )
+                    .disabled(busy.is_some() || !supported),
+                    Choice::new(
+                        "computer-copy-install",
+                        "Copy install command",
+                        "copy",
+                        |this, _, cx| this.copy_install_command(cx),
+                    ),
+                    Choice::new("computer-docs", "Open docs", "external-link", |_, _, cx| {
+                        cx.open_url(native_code_core::computer::DOCS_URL)
+                    }),
+                ],
+                cx,
+            );
+            let (engine_label, engine_tint) = engine_badge(&status.engine);
+            let engine_detail = match (&status.engine.path, &status.engine.version) {
+                (Some(path), version) => format!(
+                    "{} · {}",
+                    version.as_deref().unwrap_or("unknown version"),
+                    short_path(path, 72)
+                ),
+                _ => status
+                    .engine
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Not installed.".into()),
+            };
+            rows.push(self.row(
+                Some("computer-engine"),
+                true,
+                "Cua Driver",
+                Some(engine_detail.into()),
+                vec![status_badge(engine_label, engine_tint, false), more],
+            ));
+            let (runtime_label, runtime_tint) = runtime_badge(&status.runtime);
+            let runtime_detail = match (
                 status.runtime.pid,
                 &status.runtime.last_error,
                 status.runtime.state.as_str(),
             ) {
-                (_, Some(error), "error") => error.clone(),
-                (Some(pid), _, _) => format!(
-                    "Private `cua-driver mcp --direct` process (pid {pid}) · {} mode · background-only {}",
-                    status.permission_mode,
-                    if status.background_only { "on" } else { "off" }
-                ),
-                (None, _, "stopped") => {
-                    "Enabled and ready; starts on the next Computer Use tool call.".into()
-                }
-                (None, _, "running") => "Running.".into(),
-                _ => {
-                    "Disabled. Turn on Enable Computer Use above to let agents drive desktop apps."
-                        .into()
-                }
+                (_, Some(error), "error") => Some(error.clone()),
+                (Some(pid), _, _) => Some(format!("Process {pid}")),
+                (None, _, "stopped") => Some("Starts when an agent needs it.".into()),
+                _ => None,
             };
-            engine_rows.push(self.row(
+            rows.push(self.row(
                 None,
-                true,
-                "Private runtime",
-                Some(runtime_desc.into()),
-                vec![status_badge(runtime_text, runtime_tint, true)],
+                false,
+                "Runtime",
+                runtime_detail.map(Into::into),
+                vec![status_badge(runtime_label, runtime_tint, false)],
             ));
-            if let Some(daemon) = &status.daemon {
-                let (daemon_label, daemon_tint) = if daemon.running {
-                    ("Detected (unused)", status_warn())
-                } else {
-                    ("Not running", status_ok())
-                };
-                engine_rows.push(self.row(
+            if let Some(daemon) = status.daemon.as_ref().filter(|daemon| daemon.running) {
+                rows.push(self.row(
                     None,
                     false,
-                    "Machine daemon",
+                    "System service",
                     Some(daemon.summary.clone().into()),
-                    vec![status_badge(daemon_label, daemon_tint, true)],
+                    vec![status_badge("Not used", status_warn(), false)],
                 ));
             }
-            engine_rows.push(self.row(
-                None,
-                false,
-                "Version target",
-                Some(
-                    format!(
-                        "Pinned {} ({}) · minimum {} · MIT license. Downloads are SHA-256 verified before installation.",
-                        status.pinned_version,
-                        native_code_core::computer::RELEASE_TAG,
-                        status.min_version
-                    )
-                    .into(),
-                ),
-                vec![],
-            ));
             if let Some(doctor) = &status.doctor {
                 if doctor.probes.is_empty() {
-                    let doctor_msg = doctor
+                    let message = doctor
                         .error
                         .clone()
-                        .unwrap_or_else(|| "No diagnostic probes reported.".into());
-                    engine_rows.push(self.row(
+                        .unwrap_or_else(|| "Diagnostics returned nothing.".into());
+                    rows.push(self.row(None, false, "Diagnostics", Some(message.into()), vec![]));
+                }
+                for probe in &doctor.probes {
+                    let mut detail = probe.message.clone();
+                    if let Some(more) = probe.detail.as_ref().filter(|more| !more.is_empty()) {
+                        detail.push_str(&format!(" · {}", short_path(more, 120)));
+                    }
+                    rows.push(self.row(
                         None,
                         false,
-                        "Doctor",
-                        Some(doctor_msg.into()),
-                        vec![],
-                    ));
-                } else {
-                    for probe in &doctor.probes {
-                        let mut desc = probe.message.clone();
-                        if let Some(detail) = &probe.detail
-                            && !detail.is_empty()
-                        {
-                            desc.push_str(&format!(" · {}", short_path(detail, 120)));
-                        }
-                        engine_rows.push(self.row(
-                            None,
+                        probe.label.clone(),
+                        Some(detail.into()),
+                        vec![status_badge(
+                            probe.status.clone(),
+                            status_tint(&probe.status),
                             false,
-                            probe.label.clone(),
-                            Some(desc.into()),
-                            vec![status_badge(
-                                probe.status.clone(),
-                                status_tint(&probe.status),
-                                true,
-                            )],
-                        ));
-                    }
+                        )],
+                    ));
                 }
-            } else if status.engine.found {
-                let doctor_hint = if loading {
-                    "Running diagnostics…".to_owned()
-                } else {
-                    "Probe desktop, UI Automation and windows.".to_owned()
-                };
-                engine_rows.push(self.row(None, false, "Doctor", Some(doctor_hint.into()), vec![]));
+            } else if loading {
+                rows.push(note("Running diagnostics…"));
             }
-            let allowlist = if status.bounded_apps.is_empty() {
-                "Only Notepad and Character Map.".to_owned()
-            } else {
-                format!("{} · others refused.", status.bounded_apps.join(", "))
-            };
-            engine_rows.push(self.row(
-                None,
-                false,
-                "Bounded allowlist",
-                Some(allowlist.into()),
-                vec![],
-            ));
         } else {
-            engine_rows.push(note("Status loads with the desktop shell."));
+            rows.push(note(if loading {
+                "Checking the engine…"
+            } else {
+                "The engine is unavailable right now."
+            }));
         }
-        // Actions, grouped: runtime operations first, reference utilities after.
-        let restart_disabled = busy.is_some() || !p.computer_use_enabled || !engine_supported;
-        let preview_disabled = busy.is_some() || !engine_supported;
-        engine_rows.push(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .px_4()
-                .py(px(12.))
-                .border_t_1()
-                .border_color(content(0.05))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .children(vec![
-                            secondary_button(
-                                "computer-refresh",
-                                "Refresh diagnostics",
-                                false,
-                                busy.is_some(),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_computer(cx)))
-                            .into_any_element(),
-                            secondary_button(
-                                "computer-restart",
-                                "Restart engine",
-                                false,
-                                restart_disabled,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.restart_computer_driver(cx)),
-                            )
-                            .into_any_element(),
-                            secondary_button(
-                                "computer-test-preview",
-                                "Test live preview (8 s)",
-                                false,
-                                preview_disabled,
-                            )
-                            .debug_selector(|| "settings-computer-test-preview".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.test_computer_preview(cx)))
-                            .into_any_element(),
-                        ]),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .children(vec![
-                            secondary_button(
-                                "computer-copy-install",
-                                "Copy install command",
-                                false,
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_install_command(cx)))
-                            .into_any_element(),
-                            secondary_button("computer-docs", "Open Cua Driver docs", false, false)
-                                .on_click(|_, _, cx| {
-                                    cx.open_url(native_code_core::computer::DOCS_URL)
-                                })
-                                .into_any_element(),
-                        ]),
-                )
-                .into_any_element(),
-        );
-        let diagnostics_summary = status.as_ref().map(|s| {
-            let (label, tint) = engine_badge(&s.engine);
-            status_badge(label, tint, false)
-        });
-        let subheading = |text: &'static str| {
-            div()
-                .px_4()
-                .pt_3()
-                .pb_1()
-                .text_size(px(10.5))
-                .line_height(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(content(0.38))
-                .child(text)
-                .into_any_element()
-        };
-        let mut advanced_rows = vec![subheading("Engine and diagnostics")];
-        advanced_rows.extend(engine_rows);
-        advanced_rows.push(subheading("Requirements, limits and provenance"));
-        advanced_rows.extend([
-            self.row(
-                None,
-                true,
-                "Requirements",
-                Some("Windows 10/11 x64 with an attached desktop and UI Automation. Private `cua-driver mcp --direct` runtime; no admin rights or daemon.".into()),
-                vec![],
-            ),
-            self.row(
-                None,
-                false,
-                "Background vs. a copy",
-                Some("Observes the real desktop. Background delivery targets one window via UI Automation; no VM clone.".into()),
-                vec![],
-            ),
-            self.row(
-                None,
-                false,
-                "Known limits",
-                Some("Some Chromium/Electron and UWP controls reject background input. Foreground retry only when Background only is off.".into()),
-                vec![],
-            ),
-            self.row(
-                None,
-                false,
-                "Preview and privacy",
-                Some("PiP streams downscaled captures only while visible during a turn. Screenshots stay under `computer/screenshots/` (80-file bound).".into()),
-                vec![],
-            ),
-            self.row(
-                None,
-                false,
-                "Provenance and license",
-                Some(
-                    format!(
-                        "Cua Driver {} · MIT (Cua AI, Inc.) · SHA-256 verified.",
-                        native_code_core::computer::PINNED_VERSION
-                    )
-                    .into(),
-                ),
-                vec![],
-            ),
-        ]);
+        rows.push(self.row(
+            Some("computer-requirements"),
+            false,
+            "Requirements",
+            Some("Windows 10 or 11 (x64) with a signed-in desktop. No admin rights.".into()),
+            vec![],
+        ));
+        rows.push(self.row(
+            None,
+            false,
+            "Privacy",
+            Some("Screenshots stay on this computer; only the last 80 are kept.".into()),
+            vec![],
+        ));
         page.push(self.disclosure(
             "computer-advanced",
-            "Advanced",
-            diagnostics_summary,
-            advanced_rows,
+            "Engine and diagnostics",
+            None,
+            rows,
             cx,
         ));
         page

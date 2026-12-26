@@ -485,7 +485,7 @@ mod tests {
 
     fn roster_with(bots: Vec<Bot>) -> Roster {
         let mut roster = Roster {
-            bots: bots,
+            bots,
             ..Default::default()
         };
         roster.normalize();

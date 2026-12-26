@@ -53,6 +53,7 @@ mod session_loading;
 mod session_preview;
 mod session_shortcuts;
 mod settings;
+pub(crate) mod settings_perf;
 mod shortcuts;
 mod sidebar_list;
 mod sidebar_peek;
@@ -807,6 +808,11 @@ pub(crate) struct Shell {
     app_view_events: Vec<Subscription>,
     automation_state: automation_runs::State,
     settings: Option<Entity<crate::settings::SettingsView>>,
+    /// Whether something Settings shows about the workspace may have changed
+    /// since `sync_settings` last read it. Drawing alone never does.
+    settings_stale: bool,
+    /// Where the store lives, read once: it never moves while the app runs.
+    settings_data_dir: std::cell::OnceCell<std::path::PathBuf>,
     settings_events: Option<Subscription>,
     settings_overlay_watch: Option<Subscription>,
     /// The control focused before Settings opened, restored when it closes.
@@ -1367,6 +1373,8 @@ impl Shell {
             app_view_events: Vec::new(),
             automation_state: Default::default(),
             settings: None,
+            settings_stale: false,
+            settings_data_dir: Default::default(),
             settings_events: None,
             settings_overlay_watch: None,
             settings_restore: None,
@@ -1505,6 +1513,8 @@ impl Shell {
         })
         .detach();
         this.observe_accounts(cx);
+        let own_changes = cx.observe_self(|this, _| this.settings_stale = true);
+        this.observations.push(own_changes);
         this.load_todo_count(cx);
         this.load_artifact_count(cx);
         this.observe_picker_preferences(cx);
@@ -1589,6 +1599,7 @@ impl Shell {
         let mut bot_session = bots.read(cx).routed_session();
         this.observations
             .push(cx.observe(&bots, move |this, bots, cx| {
+                this.settings_stale = true;
                 let session = bots.read(cx).routed_session();
                 if session != bot_session {
                     bot_session = session;
@@ -1811,6 +1822,7 @@ impl Shell {
         ));
         self.observations
             .push(cx.observe(&view, move |this, _, cx| {
+                this.settings_stale = true;
                 if this
                     .session_preview
                     .as_ref()
@@ -7855,12 +7867,16 @@ impl Shell {
     }
     fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(settings) = self.settings.clone() {
-            let section = settings.read(cx).section;
+            let (section, scroll) = {
+                let view = settings.read(cx);
+                (view.section, view.nav_scroll.clone())
+            };
             let search = settings.update(cx, |v, cx| v.search_field(true, cx));
             let select = cx.weak_entity();
             let back = select.clone();
             return crate::settings::nav(
                 section,
+                &scroll,
                 search,
                 move |section, _, cx| {
                     let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
@@ -9413,7 +9429,11 @@ impl Render for Shell {
             self.window_glass = Some(glass);
             window.set_background_appearance(crate::theme::window_backdrop(glass));
         }
-        self.sync_settings(cx);
+        // Every hover, keystroke and scroll in Settings draws the shell too;
+        // only a change elsewhere is worth reading the workspace again.
+        if self.settings_stale {
+            self.sync_settings(cx);
+        }
         self.sidebar_fraction = match &self.sidebar_slide {
             Some(slide) => {
                 let (fraction, done) = slide.at(std::time::Instant::now());
@@ -9466,6 +9486,10 @@ impl Render for Shell {
                 .push(cx.observe_window_activation(window, |this, window, cx| {
                     this.window_active = window.is_window_active();
                     this.refresh_notification_permission();
+                    // Its cached view checks the system's permission again.
+                    if let Some(settings) = &this.settings {
+                        settings.update(cx, |_, cx| cx.notify());
+                    }
                     cx.notify();
                 }));
             self.start_native_notifications(cx);

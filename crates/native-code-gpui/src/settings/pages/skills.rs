@@ -1,14 +1,21 @@
 use crate::{
     settings::{
         SettingsView,
+        data::Skill,
         management::Target,
-        widgets::{icon_action, note, page_header, secondary_button, status_badge},
+        widgets::{
+            self, Choice, Tone, confirm, empty, field, form, form_actions, icon_action, labelled,
+            loading, note, notice, primary_button, search_box, secondary_button, status_badge,
+        },
     },
     theme::*,
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, Focusable, Role, SharedString, Task, div, prelude::*, px,
 };
+/// The height of one skill in its list.
+const ROW: f32 = 58.;
+
 use native_code_core::skills::library::{self, InstallAction, InstallReport, InstalledSkill};
 
 #[derive(Default)]
@@ -295,12 +302,9 @@ impl SettingsView {
             rows.push(
                 div()
                     .debug_selector(|| "skill-import-candidate".into())
-                    .mt_2()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.08))
-                    .bg(content(0.03))
-                    .p_3()
+                    .border_t_1()
+                    .border_color(content(0.05))
+                    .pt_3()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -318,18 +322,7 @@ impl SettingsView {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(format!("{} v{}", def.name, def.version)),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(action_tint.opacity(0.35))
-                                    .px(px(7.))
-                                    .py(px(1.))
-                                    .text_size(px(10.))
-                                    .text_color(action_tint)
-                                    .child(action_text),
-                            ),
+                            .child(status_badge(action_text, action_tint, false)),
                     )
                     .when(!def.description.is_empty(), |d| {
                         d.child(
@@ -350,11 +343,10 @@ impl SettingsView {
                     })
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(11.))
                             .text_color(content(0.38))
                             .child(format!(
-                                "{} · {} resource{} · never auto-executed",
-                                def.entry,
+                                "{} resource{} · nothing runs on install",
                                 def.resources.len(),
                                 if def.resources.len() == 1 { "" } else { "s" }
                             )),
@@ -409,15 +401,15 @@ impl SettingsView {
             .debug_selector(|| "skill-import-preview".into())
             .role(Role::Region)
             .aria_label("Skill install preview")
-            .mb_4()
-            .rounded_lg()
+            .mb(px(30.))
+            .rounded_xl()
             .border_1()
-            .border_color(accent_color().opacity(0.35))
+            .border_color(content(0.14))
             .bg(content(0.04))
-            .p_3()
+            .p_4()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
                 div()
                     .flex()
@@ -434,7 +426,7 @@ impl SettingsView {
                                 div()
                                     .text_size(px(12.5))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Preview before install"),
+                                    .child("Install this?"),
                             )
                             .child(
                                 div()
@@ -450,7 +442,7 @@ impl SettingsView {
                             .on_click(cx.listener(|this, _, _, cx| this.dismiss_skill_preview(cx))),
                     )
                     .child(
-                        crate::settings::widgets::primary_button(
+                        primary_button(
                             "confirm-skill-install",
                             if busy { "Installing…" } else { action_label },
                             busy || !has_changes,
@@ -473,388 +465,278 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// Install, refresh and New skill, beside the page's name.
+    pub(super) fn skills_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let adding = self.adding_skill();
+        let busy = self.management.as_ref().is_some_and(|e| e.busy);
+        let installing = self.skill_library.busy.is_some() || self.skill_library.preview_loading;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                icon_action(
+                    "refresh-skills",
+                    "Refresh skills",
+                    "refresh-cw",
+                    28.,
+                    14.,
+                    0.55,
+                    self.discovery_loading,
+                )
+                .tooltip(widgets::tooltip("Refresh"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.discovery_loading {
+                        this.refresh(cx);
+                    }
+                })),
+            )
+            .child(self.menu_button(
+                "settings-install-skill",
+                "Install",
+                installing,
+                vec![
+                    Choice::new(
+                        "settings-install-skill-file",
+                        "From a file…",
+                        "file",
+                        |this, _, cx| this.choose_skill_source(false, cx),
+                    ),
+                    Choice::new(
+                        "settings-install-skill-folder",
+                        "From a folder…",
+                        "folder-01",
+                        |this, _, cx| this.choose_skill_source(true, cx),
+                    ),
+                ],
+                cx,
+            ))
+            .child(
+                if adding {
+                    secondary_button("add-skill", "Close", false, busy)
+                        .aria_label("Close skill form")
+                } else {
+                    primary_button("add-skill", "New skill", busy)
+                }
+                .debug_selector(|| "settings-add-skill".into())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.adding_skill() {
+                        this.close_management(window, cx);
+                    } else {
+                        this.open_management(Target::Skill, window, cx);
+                    }
+                })),
+            )
+            .into_any_element()
+    }
+
+    fn adding_skill(&self) -> bool {
+        self.management
+            .as_ref()
+            .is_some_and(|e| matches!(e.target, Target::Skill))
+    }
+
+    /// The skills installed into Native Code itself, and what an install in
+    /// progress has to say. Nothing at all while there are none.
     fn library_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let root = self.skill_library_root();
-        let mut section =
-            div()
-                .debug_selector(|| "skills-library".into())
-                .flex()
-                .flex_col()
-                .gap_2()
-                .pb_5()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(content(0.55))
-                                        .child("Installed library"),
-                                )
-                                .child(div().text_size(px(11.)).text_color(content(0.38)).child(
-                                    if self.skill_library.loading {
-                                        "loading…".into()
-                                    } else {
-                                        format!(
-                                            "{} installed · stored in app data",
-                                            self.skill_library.items.len()
-                                        )
-                                    },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    secondary_button(
-                                        "install-skill-file",
-                                        "Install file…",
-                                        false,
-                                        self.skill_library.busy.is_some()
-                                            || self.skill_library.preview_loading,
-                                    )
-                                    .debug_selector(|| "settings-install-skill-file".into())
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| this.choose_skill_source(false, cx),
-                                    )),
-                                )
-                                .child(
-                                    secondary_button(
-                                        "install-skill-folder",
-                                        "Install folder…",
-                                        false,
-                                        self.skill_library.busy.is_some()
-                                            || self.skill_library.preview_loading,
-                                    )
-                                    .debug_selector(|| "settings-install-skill-folder".into())
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| this.choose_skill_source(true, cx),
-                                    )),
-                                ),
-                        ),
-                );
-        if let Some((notice, ok)) = &self.skill_library.notice {
-            let color = if *ok { status_ok() } else { status_fail() };
-            section = section.child(
-                div()
-                    .id("skill-library-notice")
-                    .debug_selector(|| "skill-library-notice".into())
-                    .role(Role::Status)
-                    .text_size(px(11.5))
-                    .text_color(color)
-                    .child(notice.clone()),
-            );
+        let mut section = div()
+            .debug_selector(|| "skills-library".into())
+            .flex()
+            .flex_col();
+        if let Some((text, ok)) = &self.skill_library.notice {
+            section = section.child(notice(
+                "skill-library-notice",
+                if *ok { Tone::Good } else { Tone::Bad },
+                text.clone(),
+                None,
+            ));
         }
         if self.skill_library.preview_loading {
-            section = section.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(content(0.45))
-                    .child("Reading skill source…"),
-            );
+            section = section.child(notice(
+                "skill-import-loading",
+                Tone::Info,
+                "Reading the skill…",
+                None,
+            ));
         }
         if let Some(error) = &self.skill_library.preview_error {
-            section = section.child(
-                div()
-                    .id("skill-import-error")
-                    .debug_selector(|| "skill-import-error".into())
-                    .role(Role::Alert)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(11.5))
-                    .text_color(status_fail())
-                    .child(div().min_w_0().flex_1().child(error.clone()))
-                    .child(
-                        secondary_button("dismiss-skill-import-error", "Dismiss", false, false)
-                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_skill_preview(cx))),
-                    ),
-            );
+            let dismiss = secondary_button("dismiss-skill-import-error", "Dismiss", false, false)
+                .on_click(cx.listener(|this, _, _, cx| this.dismiss_skill_preview(cx)))
+                .into_any_element();
+            section = section.child(notice(
+                "skill-import-error",
+                Tone::Bad,
+                error.clone(),
+                Some(dismiss),
+            ));
         }
         section = section.child(self.library_preview_card(cx));
-        let Some(root) = root else {
-            section = section.child(note(
-                "Installed skills need an app data folder; file skills below still work.",
-            ));
+        let Some(root) = self.skill_library_root() else {
             return section.into_any_element();
         };
         if let Some(busy) = &self.skill_library.busy {
-            section = section.child(
-                div()
-                    .debug_selector(|| "skill-library-busy".into())
-                    .text_size(px(11.5))
-                    .text_color(content(0.5))
-                    .child(busy.clone()),
-            );
-        }
-        if self.skill_library.loading && !self.skill_library.loaded {
-            section = section.child(
-                div()
-                    .debug_selector(|| "skill-library-loading".into())
-                    .text_size(px(12.))
-                    .text_color(content(0.45))
-                    .child("Loading installed skills…"),
-            );
-            return section.into_any_element();
+            section = section.child(notice("skill-library-busy", Tone::Info, busy.clone(), None));
         }
         if let Some(error) = &self.skill_library.error {
-            section = section.child(
-                div()
-                    .id("skill-library-error")
-                    .debug_selector(|| "skill-library-error".into())
-                    .role(Role::Alert)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(11.5))
-                    .text_color(status_fail())
-                    .child(div().min_w_0().flex_1().child(error.clone()))
-                    .child(
-                        secondary_button("retry-skill-library", "Retry", false, false)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_library(cx))),
-                    ),
-            );
-            return section.into_any_element();
+            let retry = secondary_button("retry-skill-library", "Retry", false, false)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_library(cx)))
+                .into_any_element();
+            return section
+                .child(notice(
+                    "skill-library-error",
+                    Tone::Bad,
+                    error.clone(),
+                    Some(retry),
+                ))
+                .into_any_element();
         }
         if self.skill_library.items.is_empty() {
-            section = section.child(
-                div()
-                    .debug_selector(|| "skill-library-empty".into())
-                    .text_size(px(12.))
-                    .line_height(px(17.))
-                    .text_color(content(0.45))
-                    .child(
-                        "No installed skills yet. Import a SKILL.md, a skill folder or a bundle JSON; preview it before installing. Installed skills live in Native Code's data and can be invoked as /name.",
-                    ),
-            );
             return section.into_any_element();
         }
-        let busy = self.skill_library.busy.is_some();
-        let mut rows = Vec::new();
         let items = self.skill_library.items.clone();
-        let count = items.len();
-        for (ix, installed) in items.into_iter().enumerate() {
-            let def = installed.definition;
-            let (path, display) = library_md_path(&root, &def.name);
-            let enabled = !self.prefs.disabled_skill_paths.contains(&display);
-            let preview_path = path.clone();
-            let name = def.name.clone();
-            let uninstall_name = def.name.clone();
-            let confirming = self.skill_library.confirm_uninstall.as_deref() == Some(&def.name);
-            let meta = [
-                def.author.clone().map(|a| format!("by {a}")),
-                def.source.clone().map(|s| format!("source {s}")),
-                (!def.tags.is_empty()).then(|| def.tags.join(", ")),
-                (!def.resources.is_empty()).then(|| {
-                    format!(
-                        "{} resource{}",
-                        def.resources.len(),
-                        if def.resources.len() == 1 { "" } else { "s" }
-                    )
-                }),
-            ]
+        let rows = items
             .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ");
-            let toggle_path = display.clone();
-            let mut row = div()
-                .id(SharedString::from(format!("settings-installed-skill-{ix}")))
-                .debug_selector(move || format!("settings-installed-skill-{ix}"))
-                .when(ix + 1 < count, |d| {
-                    d.border_b_1().border_color(content(0.05))
-                })
-                .when(!enabled, |d| d.opacity(0.6))
-                .px_3()
-                .py_2()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("installed-skill-preview")
-                                .role(Role::Button)
-                                .aria_label(format!("Preview {}", def.name))
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(12.5))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .cursor_pointer()
-                                .hover(|s| s.text_color(content(1.)))
-                                .child(def.name.clone()),
-                        )
-                        .child(status_badge(
-                            format!("v{}", def.version),
-                            accent_color(),
-                            false,
-                        ))
-                        .child(if enabled {
-                            status_badge("Enabled", status_ok(), false)
-                        } else {
-                            status_badge("Hidden", content(0.5), false)
-                        })
-                        .child(self.toggle(
-                            "include-installed-skill",
-                            format!(
-                                "Include installed skill {} in Native Code catalog",
-                                def.name
-                            ),
-                            enabled,
-                            busy,
-                            cx,
-                            move |this, on, cx| {
-                                let display = toggle_path.clone();
-                                this.update(cx, |p| {
-                                    p.disabled_skill_paths.retain(|p| p != &display);
-                                    if !on {
-                                        p.disabled_skill_paths.push(display.clone());
-                                    }
-                                });
-                            },
-                        )),
-                )
-                .when(!def.description.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(content(0.6))
-                            .child(def.description.clone()),
-                    )
-                })
-                .when(!meta.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(content(0.4))
-                            .child(meta),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(10.5))
-                                .text_color(content(0.32))
-                                .child(display),
-                        )
-                        .child(
-                            icon_action(
-                                "installed-skill-preview",
-                                format!("Preview skill {}", def.name),
-                                "eye",
-                                20.,
-                                12.,
-                                0.4,
-                                false,
-                            )
-                            .debug_selector(|| "installed-skill-preview-action".into())
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.preview_skill(preview_path.clone(), cx);
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .child(
-                            secondary_button("update-installed-skill", "Update…", false, busy)
-                                .aria_label(format!("Update {} from a file", def.name))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.skill_library.notice = None;
-                                    this.choose_skill_source(false, cx);
-                                })),
-                        )
-                        .when(confirming, |d| {
-                            d.child(
-                                secondary_button("cancel-uninstall-skill", "Keep", false, busy)
-                                    .aria_label("Keep skill")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.skill_library.confirm_uninstall = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                secondary_button(
-                                    "confirm-uninstall-skill",
-                                    "Confirm uninstall",
-                                    true,
-                                    busy,
-                                )
-                                .aria_label(format!("Confirm uninstall {}", def.name))
-                                .debug_selector(|| "skill-uninstall-confirm".into())
-                                .on_click(cx.listener({
-                                    let name = uninstall_name.clone();
-                                    move |this, _, _, cx| {
-                                        this.uninstall_library_skill(name.clone(), cx)
-                                    }
-                                })),
-                            )
-                        })
-                        .when(!confirming, |d| {
-                            d.child(
-                                secondary_button("uninstall-skill", "Uninstall", true, busy)
-                                    .aria_label(format!("Uninstall {}", def.name))
-                                    .debug_selector(|| "skill-uninstall".into())
-                                    .on_click(cx.listener({
-                                        let name = uninstall_name.clone();
-                                        move |this, _, _, cx| {
-                                            this.skill_library.confirm_uninstall =
-                                                Some(name.clone());
-                                            this.skill_library.notice = None;
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                        }),
-                );
-            if confirming {
-                row = row.child(
-                    div()
-                        .id("skill-uninstall-warning")
-                        .debug_selector(|| "skill-uninstall-warning".into())
-                        .role(Role::Alert)
-                        .text_size(px(11.))
-                        .text_color(content(0.5))
-                        .child(format!(
-                            "Remove {name} and its files from Native Code's data? Bots that reference it keep only the disabled name."
-                        )),
-                );
-            }
-            rows.push(row.into_any_element());
-        }
+            .enumerate()
+            .map(|(ix, installed)| self.installed_skill(ix, installed, &root, cx))
+            .collect();
         section
             .child(
                 div()
-                    .overflow_hidden()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .children(rows),
+                    .pb(px(30.))
+                    .child(self.group(None, true, "Installed", None, None, rows)),
             )
+            .into_any_element()
+    }
+
+    fn installed_skill(
+        &self,
+        ix: usize,
+        installed: InstalledSkill,
+        root: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let busy = self.skill_library.busy.is_some();
+        let def = installed.definition;
+        let (path, display) = library_md_path(root, &def.name);
+        let enabled = !self.prefs.disabled_skill_paths.contains(&display);
+        let name = def.name.clone();
+        let confirming = self.skill_library.confirm_uninstall.as_deref() == Some(&def.name);
+        let facts = [
+            Some(format!("v{}", def.version)),
+            def.author.clone().map(|a| format!("by {a}")),
+            def.source.clone().map(|s| format!("from {s}")),
+            (!def.tags.is_empty()).then(|| def.tags.join(", ")),
+            (!def.resources.is_empty()).then(|| {
+                format!(
+                    "{} resource{}",
+                    def.resources.len(),
+                    if def.resources.len() == 1 { "" } else { "s" }
+                )
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let toggle = self.toggle(
+            "include-installed-skill",
+            format!("Offer {name} to agents"),
+            enabled,
+            busy,
+            cx,
+            move |this, on, cx| {
+                let display = display.clone();
+                this.update(cx, |p| {
+                    p.disabled_skill_paths.retain(|p| p != &display);
+                    if !on {
+                        p.disabled_skill_paths.push(display.clone());
+                    }
+                });
+            },
+        );
+        let (preview, uninstall) = (path.clone(), name.clone());
+        let menu = self.more_menu(
+            SharedString::from(format!("settings-installed-skill-more-{ix}")),
+            format!("More for {name}"),
+            busy,
+            vec![
+                Choice::new(
+                    "installed-skill-preview",
+                    "Preview",
+                    "eye",
+                    move |this, _, cx| this.preview_skill(preview.clone(), cx),
+                ),
+                Choice::new(
+                    "update-installed-skill",
+                    "Update from a file…",
+                    "refresh-cw",
+                    |this, _, cx| {
+                        this.skill_library.notice = None;
+                        this.choose_skill_source(false, cx);
+                    },
+                ),
+                Choice::new(
+                    "skill-uninstall",
+                    "Uninstall…",
+                    "trash",
+                    move |this, _, cx| {
+                        this.skill_library.confirm_uninstall = Some(uninstall.clone());
+                        this.skill_library.notice = None;
+                        cx.notify();
+                    },
+                )
+                .danger(),
+            ],
+            cx,
+        );
+        let label = div()
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .child(div().flex_shrink_0().child(name.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_color(content(0.4))
+                    .child(facts),
+            );
+        div()
+            .id(SharedString::from(format!("settings-installed-skill-{ix}")))
+            .debug_selector(move || format!("settings-installed-skill-{ix}"))
+            .child(self.row(
+                None,
+                ix == 0,
+                label,
+                (!def.description.is_empty()).then(|| def.description.clone().into()),
+                vec![toggle, menu],
+            ))
+            .when(confirming, |d| {
+                d.child(
+                    confirm(
+                        format!("Uninstall {name}? Its files are removed from Native Code."),
+                        vec![
+                            secondary_button("cancel-uninstall-skill", "Keep", false, busy)
+                                .aria_label("Keep skill")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.skill_library.confirm_uninstall = None;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                            secondary_button("confirm-uninstall-skill", "Uninstall", true, busy)
+                                .aria_label(format!("Confirm uninstall {name}"))
+                                .debug_selector(|| "skill-uninstall-confirm".into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.uninstall_library_skill(name.clone(), cx)
+                                }))
+                                .into_any_element(),
+                        ],
+                    )
+                    .debug_selector(|| "skill-uninstall-warning".into()),
+                )
+            })
             .into_any_element()
     }
 
@@ -870,134 +752,84 @@ impl SettingsView {
         );
         let project = !self.selected_project.is_empty() && self.selected_project != "~";
         name.update(cx, |i, _| i.set_read_only(busy));
-        div()
-            .px(px(10.))
-            .py_2()
-            .child(
-                div()
-                    .mb_2()
-                    .text_size(px(11.))
-                    .line_height(px(16.))
-                    .text_color(content(0.5))
-                    .child("Create an editable SKILL.md."),
+        let problem = error.or_else(|| {
+            (!raw.trim().is_empty() && !valid)
+                .then(|| "Use lowercase letters, numbers, and hyphens.".to_owned())
+        });
+        let place = if project {
+            div()
+                .flex()
+                .child(self.segmented(
+                    "skill-scope",
+                    "Where the skill lives",
+                    &scope,
+                    &[("project", "This project"), ("user", "All projects")],
+                    cx,
+                    move |this, value, cx| {
+                        if let Some(e) = &mut this.management
+                            && !e.busy
+                        {
+                            e.scope = value.into();
+                        }
+                        cx.notify();
+                    },
+                ))
+                .into_any_element()
+        } else {
+            div()
+                .text_size(px(12.5))
+                .text_color(content(0.6))
+                .child("All projects")
+                .into_any_element()
+        };
+        let where_to = if scope == "project" {
+            ".agents/skills"
+        } else {
+            "~/.agents/skills"
+        };
+        let ready = !busy && valid;
+        form(vec![
+            labelled("Name", field(name)).into_any_element(),
+            labelled(
+                widgets::titled("Available in", format!("Creates SKILL.md in {where_to}.")),
+                place,
             )
-            .child(
-                div()
-                    .mb_2()
-                    .px_2()
-                    .py(px(6.))
-                    .rounded_md()
-                    .bg(content(0.1))
-                    .child(name),
-            )
-            .child(
-                div().mb_2().flex().gap_1().children(
-                    [
-                        ("project", "Project", ".agents/skills"),
-                        ("user", "Personal", "~/.agents/skills"),
-                    ]
-                    .into_iter()
-                    .map(|(value, label, hint)| {
-                        let disabled = busy || (value == "project" && !project);
-                        div()
-                            .id(value)
-                            .role(Role::Button)
-                            .aria_label(label)
-                            .flex_1()
-                            .min_w_0()
-                            .rounded_md()
-                            .px_2()
-                            .py(px(6.))
-                            .bg(content(if scope == value { 0.16 } else { 0.1 }))
-                            .when(disabled, |d| d.opacity(0.4))
-                            .text_color(content(if scope == value { 1. } else { 0.7 }))
-                            .child(div().text_size(px(12.)).line_height(px(16.)).child(label))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(10.))
-                                    .line_height(px(14.))
-                                    .text_color(content(0.4))
-                                    .child(hint),
+            .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(12.))
+                        .text_color(status_warn())
+                        .children(problem),
+                )
+                .child(form_actions(vec![
+                    secondary_button("cancel-skill", "Cancel", false, busy)
+                        .when(!busy, |d| {
+                            d.on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.close_management(window, cx)
+                                }),
                             )
-                            .when(!disabled, |d| {
-                                d.cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(e) = &mut this.management {
-                                            e.scope = value.into();
-                                        }
-                                        cx.notify();
-                                    }))
-                            })
-                    }),
-                ),
-            )
-            .when_some(error, |d, error| {
-                d.child(
-                    div()
-                        .mb_2()
-                        .text_size(px(12.))
-                        .text_color(content(0.7))
-                        .child(error),
-                )
-            })
-            .when(!raw.trim().is_empty() && !valid, |d| {
-                d.child(
-                    div()
-                        .mb_2()
-                        .text_size(px(12.))
-                        .text_color(content(0.5))
-                        .child("Use lowercase letters, numbers, and hyphens."),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("cancel-skill")
-                            .role(Role::Button)
-                            .aria_label("Cancel")
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(content(0.5))
-                            .when(busy, |d| d.opacity(0.4))
-                            .when(!busy, |d| {
-                                d.cursor_pointer()
-                                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_management(window, cx)
-                                    }))
-                            }),
+                        })
+                        .into_any_element(),
+                    primary_button(
+                        "create-skill",
+                        if busy { "Creating…" } else { "Create" },
+                        !ready,
                     )
-                    .child(
-                        div()
-                            .id("create-skill")
-                            .role(Role::Button)
-                            .aria_label("Create skill")
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(content(0.2))
-                            .text_size(px(12.))
-                            .line_height(px(16.))
-                            .text_color(content(1.))
-                            .when(busy || !valid, |d| d.opacity(0.4))
-                            .when(!busy && valid, |d| {
-                                d.cursor_pointer().on_click(
-                                    cx.listener(|this, _, _, cx| this.submit_management(cx)),
-                                )
-                            })
-                            .child(if busy { "Creating…" } else { "Create" }),
-                    ),
-            )
-            .into_any_element()
+                    .aria_label("Create skill")
+                    .when(ready, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| this.submit_management(cx)))
+                    })
+                    .into_any_element(),
+                ]))
+                .into_any_element(),
+        ])
     }
     fn preview_skill(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         self.skill_preview = Some(path.clone());
@@ -1028,362 +860,94 @@ impl SettingsView {
     }
     pub(super) fn skills_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let query = self.skill_query.trim().to_lowercase();
+        let title = self.page_title(cx);
         let library_section = self.library_section(cx);
-        let skills = self
+        // Indices, not copies: a project can bring hundreds of skills and the
+        // list builds only the few on screen.
+        let shown: Vec<usize> = self
             .discovery
             .skills
             .iter()
-            .filter(|s| s.provider != "library")
-            .filter(|s| {
-                format!(
-                    "{} {} {} {}",
-                    s.name,
-                    s.description,
-                    s.path.display(),
-                    s.provider
-                )
-                .to_lowercase()
-                .contains(&query)
+            .enumerate()
+            .filter(|(_, s)| s.provider != "library")
+            .filter(|(_, s)| {
+                query.is_empty()
+                    || format!(
+                        "{} {} {} {}",
+                        s.name,
+                        s.description,
+                        s.path.display(),
+                        s.provider
+                    )
+                    .to_lowercase()
+                    .contains(&query)
             })
-            .cloned()
-            .collect::<Vec<_>>();
-        let adding = self
-            .management
-            .as_ref()
-            .is_some_and(|e| matches!(e.target, Target::Skill));
-        let busy = self.management.as_ref().is_some_and(|e| e.busy);
-        let preview_open = self
-            .skill_preview
-            .as_ref()
-            .is_some_and(|p| self.discovery.skills.iter().any(|s| &s.path == p));
+            .map(|(ix, _)| ix)
+            .collect();
         let split = self
             .skill_surface
             .get()
             .is_some_and(|b| b.size.width >= px(768.));
+        let narrow = self.narrow();
         let mut list = div()
             .mx_auto()
             .w_full()
-            .max_w(px(1024.))
-            .pt_6()
-            .pb_10()
-            .map(|d| if preview_open { d.px_4() } else { d.px_8() })
-            .child(page_header(
-                "Skills",
-                "Installed, project, personal and harness skills.",
-            ))
-            .child(library_section)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .pb_3()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(content(0.4))
-                                    .flex_shrink_0()
-                                    .child(if self.discovery_loading {
-                                        "…".into()
-                                    } else {
-                                        format!(
-                                            "{} {}",
-                                            skills.len(),
-                                            if skills.len() == 1 { "skill" } else { "skills" }
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .h(px(28.))
-                                    .max_w(px(208.))
-                                    .min_w_0()
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(content(0.1))
-                                    .px_2()
-                                    .child(icon("search-01", 14.))
-                                    .child(
-                                        div().min_w_0().flex_1().child(self.skill_filter.clone()),
-                                    ),
-                            )
-                            .child(
-                                icon_action(
-                                    "refresh-skills",
-                                    "Refresh skills",
-                                    "refresh-cw",
-                                    24.,
-                                    14.,
-                                    0.45,
-                                    self.discovery_loading,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if !this.discovery_loading {
-                                            this.refresh(cx);
-                                        }
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        secondary_button(
-                            "add-skill",
-                            if adding { "Close" } else { "Add skill" },
-                            false,
-                            busy,
-                        )
-                        .aria_label(if adding {
-                            "Close skill form"
-                        } else {
-                            "Add skill"
-                        })
-                        .debug_selector(|| "settings-add-skill".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this
-                                .management
-                                .as_ref()
-                                .is_some_and(|e| matches!(e.target, Target::Skill))
-                            {
-                                this.close_management(window, cx);
-                            } else {
-                                this.open_management(Target::Skill, window, cx);
-                            }
-                        })),
-                    ),
-            );
-        if adding {
+            .max_w(px(widgets::COLUMN))
+            .map(|d| {
+                if narrow {
+                    d.px_4().pt_5().pb(px(40.))
+                } else {
+                    d.px_7().pt(px(36.)).pb(px(72.))
+                }
+            })
+            .child(title);
+        if self.adding_skill() {
             list = list.child(
-                div()
+                widgets::card()
                     .debug_selector(|| "settings-skill-form".into())
-                    .mb_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.03))
+                    .mb(px(30.))
                     .child(self.skill_create_form(cx)),
             );
         }
-        if self.discovery_loading {
-            list = list.child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .text_color(content(0.45))
-                    .child("Loading skills…"),
-            );
-        } else {
-            let mut rows = Vec::new();
-            if skills.is_empty() {
-                rows.push(
-                    div()
-                        .px_3()
-                        .py_3()
-                        .text_size(px(12.))
-                        .text_color(content(0.45))
-                        .child(if self.discovery.skills.is_empty() {
-                            "No skills yet."
-                        } else {
-                            "No matching skills"
-                        })
-                        .into_any_element(),
-                );
-            }
-            let count = skills.len();
-            for (ix, skill) in skills.into_iter().enumerate() {
-                let path = skill.path.clone();
-                let skill_path = path.display().to_string();
-                let enabled = !self.prefs.disabled_skill_paths.contains(&skill_path);
-                let preview = path.clone();
-                let copy = path.clone();
-                let reveal = path.clone();
-                let name = skill.name.clone();
-                rows.push(
-                    div()
-                        .id(SharedString::from(format!("settings-skill-{ix}")))
-                        .when(!enabled, |d| d.opacity(0.5))
-                        .when(self.skill_preview.as_ref() == Some(&path), |d| {
-                            d.bg(content(0.05))
-                        })
-                        .when(ix + 1 < count, |d| {
-                            d.border_b_1().border_color(content(0.05))
-                        })
-                        .px_3()
-                        .py_2()
-                        .line_height(px(16.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .id("preview-name")
-                                        .role(Role::Button)
-                                        .aria_label(format!("Preview {}", skill.name))
-                                        .min_w_0()
-                                        .flex_1()
-                                        .truncate()
-                                        .text_size(px(12.))
-                                        .cursor_pointer()
-                                        .child(skill.name.clone())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.preview_skill(preview.clone(), cx);
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(content(0.1))
-                                        .px(px(6.))
-                                        .py(px(2.))
-                                        .text_size(px(10.))
-                                        .text_color(content(0.6))
-                                        .child(if skill.scope == "user" {
-                                            "PERSONAL"
-                                        } else if skill.scope == "builtin" {
-                                            "NATIVE CODE"
-                                        } else {
-                                            "PROJECT"
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(80.))
-                                        .flex_shrink_0()
-                                        .truncate()
-                                        .text_right()
-                                        .text_size(px(11.))
-                                        .text_color(content(0.4))
-                                        .child(skill.provider),
-                                )
-                                .child(self.toggle(
-                                    "include-skill",
-                                    format!("Include {} in Native Code catalog", skill.name),
-                                    enabled,
-                                    false,
-                                    cx,
-                                    move |this, on, cx| {
-                                        this.update(cx, |p| {
-                                            p.disabled_skill_paths.retain(|p| p != &skill_path);
-                                            if !on {
-                                                p.disabled_skill_paths.push(skill_path.clone());
-                                            }
-                                        })
-                                    },
-                                )),
-                        )
-                        .when(!skill.description.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .mt(px(2.))
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(content(0.55))
-                                    .child(skill.description),
-                            )
-                        })
-                        .child(
-                            div()
-                                .mt(px(2.))
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .truncate()
-                                        .text_size(px(11.))
-                                        .text_color(content(0.35))
-                                        .child(path.display().to_string()),
-                                )
-                                .child(
-                                    icon_action(
-                                        "skill-preview",
-                                        format!("Preview skill {name}"),
-                                        "eye",
-                                        20.,
-                                        12.,
-                                        0.4,
-                                        false,
-                                    )
-                                    .debug_selector(|| "skill-preview-action".into())
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.preview_skill(path.clone(), cx);
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    icon_action(
-                                        "skill-copy",
-                                        format!("Copy path of {name}"),
-                                        "copy",
-                                        20.,
-                                        12.,
-                                        0.4,
-                                        false,
-                                    )
-                                    .debug_selector(|| "skill-copy-action".into())
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy.display().to_string(),
-                                            ))
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    icon_action(
-                                        "skill-reveal",
-                                        format!("Reveal {name} in file explorer"),
-                                        "folder-open",
-                                        20.,
-                                        12.,
-                                        0.4,
-                                        false,
-                                    )
-                                    .debug_selector(|| "skill-reveal-action".into())
-                                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
-                                ),
-                        )
-                        .into_any_element(),
-                );
-            }
-            list = list.child(
-                div()
-                    .overflow_hidden()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .children(rows),
-            );
-        }
-        list = list.child(
-            div()
-                .pt_3()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(content(0.38))
-                .child("Hidden skills stay on disk but leave the picker."),
+        let heading = widgets::group_title(
+            widgets::titled(
+                if self.skill_library.items.is_empty() {
+                    "Your skills"
+                } else {
+                    "From your folders"
+                },
+                "Switched off, a skill stays on disk but agents no longer see it.",
+            ),
+            None,
+            Some(
+                search_box(self.skill_filter.clone())
+                    .w(px(200.))
+                    .into_any_element(),
+            ),
         );
+        let rows = if self.discovery_loading {
+            loading("Loading skills…")
+        } else if shown.is_empty() {
+            if query.is_empty() {
+                empty(
+                    "sparkles",
+                    "No skills yet",
+                    Some("Create one or install one from a file.".into()),
+                    None,
+                )
+                .into_any_element()
+            } else {
+                note("No matching skills")
+            }
+        } else {
+            self.windowed_rows("skills", shown.len(), ROW, cx, |ix, cx| {
+                self.skill_row(ix, &self.discovery.skills[shown[ix]], cx)
+            })
+        };
+        list = list
+            .child(library_section)
+            .child(heading)
+            .child(widgets::card().child(rows));
         let surface = self.skill_surface.clone();
         let view = cx.weak_entity();
         let mut layout = div()
@@ -1549,6 +1113,121 @@ impl SettingsView {
             );
         }
         vec![layout.into_any_element()]
+    }
+    fn skill_row(&self, ix: usize, skill: &Skill, cx: &mut Context<Self>) -> AnyElement {
+        let path = skill.path.clone();
+        let key = path.display().to_string();
+        let enabled = !self.prefs.disabled_skill_paths.contains(&key);
+        let open = self.skill_preview.as_ref() == Some(&path);
+        let name = SharedString::from(skill.name.clone());
+        let from = match skill.scope.as_str() {
+            "user" => "Personal",
+            "builtin" => "Native Code",
+            _ => "Project",
+        };
+        let toggle = self.toggle(
+            "include-skill",
+            format!("Offer {name} to agents"),
+            enabled,
+            false,
+            cx,
+            {
+                let key = key.clone();
+                move |this, on, cx| {
+                    this.update(cx, |p| {
+                        p.disabled_skill_paths.retain(|p| p != &key);
+                        if !on {
+                            p.disabled_skill_paths.push(key.clone());
+                        }
+                    })
+                }
+            },
+        );
+        let (preview, reveal) = (path.clone(), path);
+        let menu = self.more_menu(
+            SharedString::from(format!("settings-skill-more-{ix}")),
+            format!("More for {name}"),
+            false,
+            vec![
+                Choice::new("skill-copy-action", "Copy path", "copy", move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(key.clone()))
+                }),
+                Choice::new(
+                    "skill-reveal-action",
+                    "Show in folder",
+                    "folder-open",
+                    move |_, _, cx| cx.reveal_path(&reveal),
+                ),
+            ],
+            cx,
+        );
+        div()
+            .id(SharedString::from(format!("settings-skill-{ix}")))
+            .size_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .pr_4()
+            .when(open, |d| d.bg(content(0.05)))
+            .child(
+                div()
+                    .id("preview-name")
+                    .debug_selector(move || format!("settings-skill-preview-{ix}"))
+                    .role(Role::Button)
+                    .aria_label(format!("Preview {name}"))
+                    .min_w_0()
+                    .flex_1()
+                    .h_full()
+                    .pl_4()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .tab_index(0)
+                    .focus_visible(crate::primitives::focus_ring)
+                    .cursor_pointer()
+                    .when(!enabled, |d| d.opacity(0.5))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .line_height(px(19.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.5))
+                                    .text_color(content(0.4))
+                                    .child(format!("{from} · {}", skill.provider)),
+                            ),
+                    )
+                    .when(!skill.description.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .line_height(px(17.))
+                                .text_color(content(0.45))
+                                .child(skill.description.clone()),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.preview_skill(preview.clone(), cx)),
+                    ),
+            )
+            .child(toggle)
+            .child(menu)
+            .into_any_element()
     }
     fn skill_mode_toggle(&self, source: bool, cx: &mut Context<Self>) -> AnyElement {
         div()

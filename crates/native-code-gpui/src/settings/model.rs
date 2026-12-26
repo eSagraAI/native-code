@@ -32,33 +32,30 @@ pub(crate) enum Section {
     Worktrees,
 }
 
-pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
+/// The nav, top to bottom. The first group needs no name.
+pub(crate) const GROUPS: [(&str, &[Section]); 5] = [
     (
-        "App",
-        &[
-            Section::General,
-            Section::Connections,
-            Section::Appearance,
-            Section::Usage,
-            Section::Keybindings,
-            Section::Vault,
-            Section::Diagnostics,
-            Section::Backup,
-        ],
+        "",
+        &[Section::General, Section::Appearance, Section::Keybindings],
     ),
     (
         "Agents",
         &[
+            Section::Providers,
             Section::Chat,
             Section::Instructions,
-            Section::ComputerUse,
-            Section::Desktops,
-            Section::Providers,
-            Section::Images,
-            Section::Sandbox,
-            Section::Mcp,
             Section::Skills,
+            Section::Mcp,
+            Section::Images,
+        ],
+    ),
+    (
+        "Bots",
+        &[
             Section::Bots,
+            Section::Desktops,
+            Section::ComputerUse,
+            Section::Sandbox,
         ],
     ),
     (
@@ -67,37 +64,54 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Inbox,
             Section::Email,
             Section::Webhooks,
-            Section::Archive,
             Section::Worktrees,
+            Section::Archive,
+        ],
+    ),
+    (
+        "System",
+        &[
+            Section::Connections,
+            Section::Usage,
+            Section::Vault,
+            Section::Backup,
+            Section::Diagnostics,
         ],
     ),
 ];
+/// The navigation group a page sits in.
+pub(crate) fn group_of(section: Section) -> usize {
+    GROUPS
+        .iter()
+        .position(|(_, sections)| sections.contains(&section))
+        .unwrap_or(0)
+}
 
 impl Section {
     pub(crate) const ALL: [Section; 23] = [
         Section::General,
-        Section::Connections,
         Section::Appearance,
-        Section::Usage,
         Section::Keybindings,
-        Section::Vault,
-        Section::Diagnostics,
-        Section::Backup,
+        Section::Providers,
         Section::Chat,
         Section::Instructions,
-        Section::ComputerUse,
-        Section::Desktops,
-        Section::Providers,
-        Section::Images,
-        Section::Sandbox,
-        Section::Mcp,
         Section::Skills,
+        Section::Mcp,
+        Section::Images,
         Section::Bots,
+        Section::Desktops,
+        Section::ComputerUse,
+        Section::Sandbox,
         Section::Inbox,
         Section::Email,
         Section::Webhooks,
-        Section::Archive,
         Section::Worktrees,
+        Section::Archive,
+        Section::Connections,
+        Section::Usage,
+        Section::Vault,
+        Section::Backup,
+        Section::Diagnostics,
     ];
     pub(crate) fn id(self) -> &'static str {
         match self {
@@ -153,7 +167,26 @@ impl Section {
             Section::Worktrees => "Worktrees",
         }
     }
-    pub(crate) fn description(self) -> &'static str {
+    /// The one line under a page's title, for the pages whose name alone
+    /// does not say what they hold.
+    pub(crate) fn caption(self) -> Option<&'static str> {
+        match self {
+            Section::Instructions => Some("Added to every agent, on every turn."),
+            Section::Skills => Some("Reusable instructions agents can load."),
+            Section::Mcp => Some("Tool servers your agents can use."),
+            Section::Desktops => Some("Where Bots work."),
+            Section::Sandbox => Some("Cloud machines agents can run code on."),
+            Section::Webhooks => Some("Private URLs that wake Bots and automations."),
+            Section::Worktrees => Some("Extra working copies of a project."),
+            Section::Connections => Some("Other machines and phones."),
+            Section::Usage => Some("Budgets that warn you or pause work."),
+            Section::Vault => Some("Secrets, encrypted on this PC."),
+            Section::Backup => Some("Encrypted copies of your app data."),
+            _ => None,
+        }
+    }
+    /// What the page holds, for search.
+    fn description(self) -> &'static str {
         match self {
             Section::General => "App, workspace and updates.",
             Section::Connections => "Remote machines and phones.",

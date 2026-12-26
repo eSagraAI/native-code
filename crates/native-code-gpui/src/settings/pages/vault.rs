@@ -9,14 +9,14 @@
 //! All vault work runs on the background executor; the page keeps only entry
 //! metadata (never values) plus the inputs the user is typing. Secret inputs
 //! are masked and wiped when the form closes or the page is left.
-use super::super::widgets::{note, primary_button, secondary_button, status_badge};
+use super::super::widgets::{
+    Tone, card, confirm, empty, field, form, form_actions, icon_action, labelled, loading, mark,
+    note, notice, primary_button, search_box, secondary_button, status_badge, titled,
+};
 use super::super::{Section, SettingsView};
 use crate::input::Input;
 use crate::theme::*;
-use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, Role, SharedString, Task, Window, div,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Context, Entity, Role, SharedString, Task, Window, div, prelude::*, px};
 use native_code_core::vault::{
     EntryInput, EntryKind, EntryView, KeyMode, Scope, VaultService, VaultStatusView,
 };
@@ -97,16 +97,12 @@ fn vault_tags(text: &str) -> Vec<String> {
 /// The cached inputs of the page: key -> (label, placeholder, secret).
 fn vault_field_spec(key: &str) -> (&'static str, &'static str, bool) {
     match key {
-        "vault-search" => ("Search entries", "Search by name, notes or tag", false),
-        "vault-add-name" => ("Name", "e.g. OpenAI production", false),
-        "vault-add-value" => ("Value", "Paste the secret value", true),
-        "vault-add-notes" => ("Notes", "Optional notes", false),
+        "vault-search" => ("Search entries", "Search", false),
+        "vault-add-name" => ("Name", "OpenAI production", false),
+        "vault-add-value" => ("Value", "Paste the secret", true),
+        "vault-add-notes" => ("Notes", "Optional", false),
         "vault-add-tags" => ("Tags", "tag1, tag2", false),
-        "vault-migrate-passphrase" => (
-            "Current master passphrase",
-            "Only used once to migrate to DPAPI",
-            true,
-        ),
+        "vault-migrate-passphrase" => ("Current master passphrase", "Old passphrase", true),
         _ => ("Value", "Value", false),
     }
 }
@@ -213,21 +209,12 @@ impl SettingsView {
         }
     }
 
-    fn vault_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> Div {
+    fn vault_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let input = self.vault_input(key, cx);
         let selector = format!("settings-{key}");
-        div()
+        field(input)
             .debug_selector(move || selector.clone())
-            .w(px(280.))
-            .h(px(32.))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.12))
-            .bg(content(0.03))
-            .px(px(8.))
-            .child(input)
+            .into_any_element()
     }
 
     fn vault_value(&self, key: &str, cx: &Context<Self>) -> String {
@@ -365,10 +352,7 @@ impl SettingsView {
         }
         let passphrase = self.vault_value("vault-migrate-passphrase", cx);
         if passphrase.is_empty() {
-            self.vault.notice = Some((
-                "Enter the legacy master passphrase once to migrate the vault to DPAPI.".into(),
-                true,
-            ));
+            self.vault.notice = Some(("Enter the old passphrase.".into(), true));
             cx.notify();
             return;
         }
@@ -379,7 +363,7 @@ impl SettingsView {
         };
         self.vault.generation += 1;
         let generation = self.vault.generation;
-        self.vault.busy = Some("Migrating the vault to Windows DPAPI…".into());
+        self.vault.busy = Some("Updating the vault…".into());
         self.vault.notice = None;
         cx.notify();
         let work = cx
@@ -395,11 +379,8 @@ impl SettingsView {
                 this.vault_clear_field("vault-migrate-passphrase", cx);
                 match outcome {
                     Ok(()) => {
-                        this.vault.notice = Some((
-                            "Vault migrated to Windows DPAPI protection. Entries were preserved."
-                                .into(),
-                            false,
-                        ));
+                        this.vault.notice =
+                            Some(("Vault updated. Your entries are all there.".into(), false));
                         this.refresh_vault(cx);
                     }
                     Err(error) => this.vault.notice = Some((error, true)),
@@ -411,284 +392,157 @@ impl SettingsView {
 
     fn vault_add_form(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let busy = self.vault.busy.is_some();
-        let mut children: Vec<AnyElement> = Vec::new();
-        children.push(
-            div()
-                .px_4()
-                .py_3()
-                .border_t_1()
-                .border_color(content(0.06))
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(content(0.5))
-                                .child("Name"),
-                        )
-                        .child(self.vault_field("vault-add-name", cx)),
+        let kinds = div()
+            .id("vault-add-kind")
+            .role(Role::RadioGroup)
+            .aria_label("Entry kind")
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .children(EntryKind::ALL.into_iter().map(|kind| {
+                let selected = self.vault.add_kind == kind;
+                secondary_button(
+                    SharedString::from(format!("vault-kind-{}", kind.id())),
+                    kind.label(),
+                    false,
+                    false,
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(content(0.5))
-                                .child("Kind"),
-                        )
-                        .child(
-                            div()
-                                .id("vault-add-kind")
-                                .role(Role::RadioGroup)
-                                .aria_label("Entry kind")
-                                .flex()
-                                .flex_wrap()
-                                .gap_1()
-                                .children(EntryKind::ALL.into_iter().map(|kind| {
-                                    let selected = self.vault.add_kind == kind;
-                                    let label = kind.label();
-                                    div()
-                                        .id(SharedString::from(format!("vault-kind-{}", kind.id())))
-                                        .debug_selector(move || format!("vault-kind-{}", kind.id()))
-                                        .role(Role::RadioButton)
-                                        .aria_label(label)
-                                        .aria_selected(selected)
-                                        .tab_index(0)
-                                        .focus(crate::primitives::focus_ring)
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(content(if selected { 0.32 } else { 0.1 }))
-                                        .bg(content(if selected { 0.1 } else { 0.02 }))
-                                        .px(px(9.))
-                                        .py(px(5.))
-                                        .text_size(px(12.))
-                                        .text_color(content(if selected { 1. } else { 0.62 }))
-                                        .hover(|s| s.bg(content(0.08)))
-                                        .child(label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.vault.add_kind = kind;
-                                            cx.notify();
-                                        }))
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(content(0.5))
-                                .child("Value"),
-                        )
-                        .child(self.vault_field("vault-add-value", cx))
-                        .child(div().text_size(px(11.)).text_color(content(0.4)).child(
-                            "Encrypted before it reaches disk. The value is never shown again.",
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(content(0.5))
-                                .child("Notes (optional)"),
-                        )
-                        .child(self.vault_field("vault-add-notes", cx)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(content(0.5))
-                                .child("Tags (optional)"),
-                        )
-                        .child(self.vault_field("vault-add-tags", cx)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            secondary_button("vault-add-cancel", "Cancel", false, busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.vault_toggle_add(cx))),
-                        )
-                        .child(
-                            primary_button("vault-add-save", "Save to vault", busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.vault_add_entry(cx))),
-                        ),
-                )
-                .into_any_element(),
-        );
-        children
+                .debug_selector(move || format!("vault-kind-{}", kind.id()))
+                .role(Role::RadioButton)
+                .aria_selected(selected)
+                .when(selected, |d| d.bg(content(0.16)).text_color(content(1.)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.vault.add_kind = kind;
+                    cx.notify();
+                }))
+            }));
+        vec![
+            labelled("Name", self.vault_field("vault-add-name", cx)).into_any_element(),
+            labelled("Kind", kinds).into_any_element(),
+            labelled(
+                titled(
+                    "Value",
+                    "Encrypted before it is saved, and never shown again.",
+                ),
+                self.vault_field("vault-add-value", cx),
+            )
+            .into_any_element(),
+            labelled("Notes", self.vault_field("vault-add-notes", cx)).into_any_element(),
+            labelled("Tags", self.vault_field("vault-add-tags", cx)).into_any_element(),
+            form_actions(vec![
+                secondary_button("vault-add-cancel", "Cancel", false, busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.vault_toggle_add(cx)))
+                    .into_any_element(),
+                primary_button("vault-add-save", "Save", busy)
+                    .aria_label("Save to vault")
+                    .on_click(cx.listener(|this, _, _, cx| this.vault_add_entry(cx)))
+                    .into_any_element(),
+            ]),
+        ]
     }
 
     fn vault_entry_row(
-        &mut self,
+        &self,
+        ix: usize,
         entry: &EntryView,
         busy: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let id = entry.id.clone();
-        let name = entry.name.clone();
+        let (id, name) = (entry.id.clone(), entry.name.clone());
         let confirming = self.vault.confirm_delete.as_deref() == Some(entry.id.as_str());
-        let meta = if entry.notes.trim().is_empty() {
-            format!("{} · {} chars", entry.kind.label(), entry.length)
-        } else {
-            format!(
-                "{} · {} · {} chars",
-                entry.kind.label(),
-                entry.notes.trim(),
-                entry.length
-            )
-        };
-        let row = div()
-            .id(SharedString::from(format!("vault-row-{}", entry.id)))
-            .debug_selector({
-                let id = entry.id.clone();
-                move || format!("settings-vault-row-{id}")
-            })
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_4()
-            .py_2p5()
-            .border_t_1()
-            .border_color(content(0.05))
-            .child(
-                div()
-                    .size(px(28.))
-                    .flex_shrink_0()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.04))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(kind_icon(entry.kind), 14.).text_color(content(0.65))),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(1.))
-                            .truncate()
-                            .child(entry.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(content(0.45))
-                            .truncate()
-                            .child(meta),
-                    ),
-            );
-        if confirming {
-            row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(content(0.62))
-                            .child("Delete this entry?"),
-                    )
-                    .child(
-                        secondary_button(
-                            SharedString::from(format!("vault-cancel-delete-{}", entry.id)),
-                            "Cancel",
-                            false,
-                            busy,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.vault.confirm_delete = None;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        crate::settings::widgets::secondary_button(
-                            SharedString::from(format!("vault-confirm-delete-{}", entry.id)),
-                            "Delete",
-                            true,
-                            busy,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.vault_delete_entry(id.clone(), name.clone(), cx);
-                        })),
-                    ),
-            )
-        } else {
-            row.child(
-                div()
-                    .id(SharedString::from(format!("vault-delete-{}", entry.id)))
-                    .debug_selector({
-                        let id = entry.id.clone();
-                        move || format!("vault-delete-{id}")
-                    })
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("Delete {}", entry.name)))
-                    .tab_index(0)
-                    .focus(crate::primitives::focus_ring)
-                    .size(px(28.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .text_color(content(0.45))
-                    .when(!busy, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(content(0.08)).text_color(status_fail()))
-                            .on_click(cx.listener({
-                                let id = entry.id.clone();
-                                move |this, _, _, cx| {
-                                    this.vault.confirm_delete = Some(id.clone());
-                                    this.vault.add_open = false;
-                                    cx.notify();
-                                }
-                            }))
-                    })
-                    .child(icon("trash", 14.)),
-            )
+        let mut facts = vec![entry.kind.label().to_owned()];
+        if !entry.notes.trim().is_empty() {
+            facts.push(entry.notes.trim().to_owned());
         }
-        .into_any_element()
+        if !entry.tags.is_empty() {
+            facts.push(entry.tags.join(", "));
+        }
+        let delete = {
+            let (id, selector) = (id.clone(), format!("vault-delete-{id}"));
+            icon_action(
+                SharedString::from(selector.clone()),
+                format!("Delete {name}"),
+                "trash",
+                28.,
+                14.,
+                0.5,
+                busy,
+            )
+            .debug_selector(move || selector.clone())
+            .when(!busy, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.vault.confirm_delete = Some(id.clone());
+                    this.vault.add_open = false;
+                    cx.notify();
+                }))
+            })
+            .into_any_element()
+        };
+        let selector = format!("settings-vault-row-{id}");
+        div()
+            .id(SharedString::from(format!("vault-row-{id}")))
+            .debug_selector(move || selector.clone())
+            .child(
+                self.row_with(
+                    None,
+                    ix == 0,
+                    Some(
+                        mark(icon(kind_icon(entry.kind), 15.).text_color(content(0.65)))
+                            .into_any_element(),
+                    ),
+                    name.clone(),
+                    Some(facts.join(" · ").into()),
+                    vec![delete],
+                ),
+            )
+            .when(confirming, |d| {
+                let cancel = secondary_button(
+                    SharedString::from(format!("vault-cancel-delete-{id}")),
+                    "Cancel",
+                    false,
+                    busy,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.vault.confirm_delete = None;
+                    cx.notify();
+                }))
+                .into_any_element();
+                let question = format!("Delete {name}? Whatever uses it stops working.");
+                let accept = secondary_button(
+                    SharedString::from(format!("vault-confirm-delete-{id}")),
+                    "Delete",
+                    true,
+                    busy,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.vault_delete_entry(id.clone(), name.clone(), cx);
+                }))
+                .into_any_element();
+                d.child(confirm(question, vec![cancel, accept]))
+            })
+            .into_any_element()
     }
 
-    fn vault_entries_group(
-        &mut self,
-        _status: &VaultStatusView,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Add entry, beside the page's name.
+    pub(super) fn vault_action(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let status = self.vault.status.as_ref()?;
+        if status.locked || !status.initialized || status.migration_required {
+            return None;
+        }
+        let busy = self.vault.busy.is_some();
+        let button = if self.vault.add_open {
+            secondary_button("vault-add-toggle", "Close", false, busy)
+        } else {
+            primary_button("vault-add-toggle", "Add entry", busy)
+        };
+        Some(
+            button
+                .on_click(cx.listener(|this, _, _, cx| this.vault_toggle_add(cx)))
+                .into_any_element(),
+        )
+    }
+
+    fn vault_entries_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.vault.busy.is_some();
         let query = self.vault.query.trim().to_lowercase();
         let entries: Vec<EntryView> = self
@@ -707,148 +561,97 @@ impl SettingsView {
             .cloned()
             .collect();
         let total = self.vault.entries.len();
-        let mut children: Vec<AnyElement> = Vec::new();
-        children.push(
-            div()
-                .px_4()
-                .py_3()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.vault_field("vault-search", cx)),
-                )
-                .child(
-                    primary_button(
-                        "vault-add-toggle",
-                        if self.vault.add_open {
-                            "Close"
-                        } else {
-                            "Add entry"
-                        },
-                        busy,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.vault_toggle_add(cx))),
-                )
-                .into_any_element(),
-        );
-        if self.vault.add_open {
-            children.extend(self.vault_add_form(cx));
-        }
-        if entries.is_empty() {
-            children.push(
-                div()
-                    .px_4()
-                    .py_5()
-                    .border_t_1()
-                    .border_color(content(0.06))
-                    .text_size(px(12.))
-                    .text_color(content(0.45))
-                    .child(if total == 0 {
-                        "No secrets yet. Add an API key, password or token; agents can also request one in chat."
-                    } else {
-                        "No entries match this search."
-                    })
-                    .into_any_element(),
-            );
-        } else {
-            children.extend(
-                entries
-                    .iter()
-                    .map(|entry| self.vault_entry_row(entry, busy, cx)),
-            );
-        }
-        self.group(
-            Some("vault-entries"),
-            false,
-            "Entries",
-            Some(SharedString::from(format!(
-                "{total} saved secret{}. Values stay masked and encrypted; agents never see them.",
-                if total == 1 { "" } else { "s" }
-            ))),
-            None,
-            children,
-        )
-    }
-
-    fn vault_status_group(
-        &mut self,
-        status: &VaultStatusView,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let protected = match status.key_mode {
-            Some(KeyMode::Dpapi) => status_badge("Ready · DPAPI", status_ok(), true),
-            Some(KeyMode::Passphrase) => status_badge("Legacy passphrase", status_warn(), true),
-            None => status_badge("Unavailable", status_fail(), true),
-        };
-        let detail = format!(
-            "Unlocked automatically when Native Code opens. AES-256-GCM at rest · {} entr{} · {}",
-            status.entries,
-            if status.entries == 1 { "y" } else { "ies" },
-            status.file
-        );
-        self.group(
-            None,
-            false,
-            "Vault",
-            Some(SharedString::from(detail)),
-            Some(protected),
+        let rows = if total == 0 {
             vec![
-                self.row(
-                    None,
-                    true,
-                    "Offer vault tools to agents",
+                empty(
+                    "square-lock",
+                    "No secrets yet",
                     Some(
-                        "Agents can request secrets inline in chat; values never reach the model."
+                        "Add an API key, password or token. Agents can also ask for one in chat."
                             .into(),
                     ),
-                    vec![self.toggle(
-                        "vault-tools",
-                        "Vault tools",
-                        self.prefs.vault_enabled,
-                        false,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.vault_enabled = on),
-                    )],
-                ),
-            ],
+                    None,
+                )
+                .into_any_element(),
+            ]
+        } else if entries.is_empty() {
+            vec![note("No matching secrets")]
+        } else {
+            entries
+                .iter()
+                .enumerate()
+                .map(|(ix, entry)| self.vault_entry_row(ix, entry, busy, cx))
+                .collect()
+        };
+        let search = (total > 0).then(|| {
+            let input = self.vault_input("vault-search", cx);
+            search_box(input).w(px(200.)).into_any_element()
+        });
+        self.group(
+            Some("vault-entries"),
+            true,
+            titled(
+                "Secrets",
+                "Values stay encrypted. Agents use them without ever seeing them.",
+            ),
+            None,
+            search,
+            rows,
         )
     }
 
-    fn vault_migration_group(
-        &mut self,
-        _status: &VaultStatusView,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn vault_tools(&self, status: &VaultStatusView, cx: &mut Context<Self>) -> AnyElement {
+        let tools = self.toggle_row(
+            "vault-tools",
+            true,
+            "Let agents ask for secrets",
+            Some("You approve each request in the chat."),
+            self.prefs.vault_enabled,
+            cx,
+            |p, on| p.vault_enabled = on,
+        );
+        let protection = self.row(
+            None,
+            false,
+            titled(
+                "Protection",
+                format!(
+                    "AES-256-GCM, unlocked with your Windows account. {}",
+                    status.file
+                ),
+            ),
+            None,
+            vec![match status.key_mode {
+                Some(KeyMode::Dpapi) => status_badge("Ready", status_ok(), false),
+                Some(KeyMode::Passphrase) => status_badge("Old passphrase", status_warn(), false),
+                None => status_badge("Unavailable", status_fail(), false),
+            }],
+        );
+        self.group(None, false, "Agents", None, None, vec![tools, protection])
+    }
+
+    fn vault_migration_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.vault.busy.is_some();
-        let passphrase = self
-            .vault_field("vault-migrate-passphrase", cx)
-            .into_any_element();
+        let passphrase = self.vault_field("vault-migrate-passphrase", cx);
         self.group(
             None,
             true,
-            "Migrate legacy vault",
-            Some(SharedString::from(
-                "This vault uses an older master passphrase. Enter it once to re-wrap the same encryption key with Windows DPAPI. Entries stay intact, and an encrypted backup is kept; the passphrase is never stored or sent to an agent.",
-            )),
-            Some(status_badge("Migration needed", status_warn(), true)),
+            titled(
+                "Update your vault",
+                "Your entries stay as they are and an encrypted copy is kept. The passphrase is never saved.",
+            ),
+            Some("Enter the old passphrase once; Windows protects the vault from then on.".into()),
+            None,
             vec![self.row(
                 None,
                 true,
-                "Master passphrase",
-                Some("Used only for this one-time migration.".into()),
+                "Passphrase",
+                None,
                 vec![
-                    passphrase,
-                    primary_button(
-                        "vault-migrate-submit",
-                        "Migrate to DPAPI",
-                        busy,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.vault_migrate(cx)))
-                    .into_any_element(),
+                    div().w(px(240.)).child(passphrase).into_any_element(),
+                    primary_button("vault-migrate-submit", "Update", busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.vault_migrate(cx)))
+                        .into_any_element(),
                 ],
             )],
         )
@@ -861,104 +664,50 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let mut page: Vec<AnyElement> = Vec::new();
         if let Some((message, error)) = self.vault.notice.clone() {
-            page.push(
-                div()
-                    .mb_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if error {
-                        status_fail().opacity(0.4)
-                    } else {
-                        status_ok().opacity(0.35)
-                    })
-                    .bg(if error {
-                        status_fail().opacity(0.08)
-                    } else {
-                        status_ok().opacity(0.08)
-                    })
-                    .px_3()
-                    .py_2()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(if error { status_fail() } else { content(0.85) })
-                    .child(message)
-                    .into_any_element(),
-            );
+            page.push(notice(
+                "vault-notice",
+                if error { Tone::Bad } else { Tone::Good },
+                message,
+                None,
+            ));
         }
         if let Some(busy) = self.vault.busy.clone() {
-            page.push(
-                div()
-                    .mb_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .child(icon("loader", 13.))
-                    .child(busy)
-                    .into_any_element(),
-            );
-        } else if self.vault.loading {
-            page.push(
-                div()
-                    .mb_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .child(icon("loader", 13.))
-                    .child("Reading the vault…")
-                    .into_any_element(),
-            );
+            page.push(notice("vault-busy", Tone::Info, busy, None));
         }
         if service().is_none() {
-            page.push(self.group(
-                None,
-                true,
-                "Vault",
-                None,
-                None,
-                vec![note("The vault service is unavailable on this machine.")],
-            ));
+            page.push(self.lead(vec![note("The vault is not available on this PC.")]));
             return page;
         }
         let Some(status) = self.vault.status.clone() else {
-            page.push(note("Reading the vault status…"));
+            page.push(self.lead(vec![loading("Opening the vault…")]));
             return page;
         };
         if status.migration_required {
-            page.push(self.vault_migration_group(&status, cx));
-            page.push(self.vault_status_group(&status, cx));
+            page.push(self.vault_migration_group(cx));
+            page.push(self.vault_tools(&status, cx));
         } else if status.locked || !status.initialized {
             let message = status.notice.clone().unwrap_or_else(|| {
                 if status.locked {
-                    "The vault could not be unlocked with Windows DPAPI for this user.".into()
+                    "Windows could not unlock the vault for this account.".into()
                 } else {
-                    "Vault protection uses Windows DPAPI and is available on Windows.".into()
+                    "The vault needs Windows.".into()
                 }
             });
-            page.push(self.group(
+            page.push(self.lead(vec![self.row(
                 None,
                 true,
                 "Vault",
-                None,
-                Some(status_badge("Unavailable", status_fail(), true)),
-                vec![note(message)],
-            ));
+                Some(message.into()),
+                vec![status_badge("Unavailable", status_fail(), false)],
+            )]));
         } else {
-            page.push(self.vault_status_group(&status, cx));
-            page.push(self.vault_entries_group(&status, cx));
+            if self.vault.add_open {
+                let fields = self.vault_add_form(cx);
+                page.push(card().mb(px(30.)).child(form(fields)).into_any_element());
+            }
+            page.push(self.vault_entries_group(cx));
+            page.push(self.vault_tools(&status, cx));
         }
-        page.push(
-            div()
-                .pt_5()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(content(0.38))
-                .child("Secret values never reach the model, logs, prompts or transcripts.")
-                .into_any_element(),
-        );
         page
     }
 }

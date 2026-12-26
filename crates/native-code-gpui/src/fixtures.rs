@@ -3,6 +3,29 @@ use native_code_core::{
     tool::{ToolCall, ToolState},
     transcript::Transcript,
 };
+/// The conversations of someone who has used the app for months: several
+/// projects, hundreds of threads and some archived ones. The Settings profile
+/// (`NATIVE_CODE_PERF_SETTINGS`) measures against it, once per data folder.
+pub(crate) fn busy_workspace(db: &native_code_core::store::Store, cwd: &str) {
+    let _ = db.save_setting(crate::onboarding::STORE_KEY, "1");
+    if db.sessions().is_ok_and(|sessions| sessions.len() >= 400) {
+        return;
+    }
+    for ix in 0..400 {
+        let project = match ix % 12 {
+            0 => cwd.to_owned(),
+            project => format!("{cwd}-{project}"),
+        };
+        let provider = if ix % 3 == 0 { "claude" } else { "codex" };
+        let Ok(session) = db.create(provider, &project) else {
+            return;
+        };
+        let _ = db.title(session.id, &format!("Thread {ix} about the release"));
+        if ix % 10 == 0 {
+            let _ = db.set_archived(session.id, true);
+        }
+    }
+}
 pub(crate) fn chat() -> Transcript {
     let mut t = Transcript::default();
     t.begin("user");

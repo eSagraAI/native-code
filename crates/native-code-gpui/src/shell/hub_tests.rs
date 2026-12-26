@@ -212,7 +212,11 @@ fn settings_computer_use_page_renders_and_toggles_persist(cx: &mut TestAppContex
             .debug_bounds("settings-toggle-browser-enabled")
             .is_some()
     );
-    assert!(visual.debug_bounds("settings-computer-install").is_some());
+    assert!(
+        visual
+            .debug_bounds("settings-disclosure-computer-advanced")
+            .is_some()
+    );
     // Background-only is on by default and can be toggled while persisting.
     let before = window
         .update(visual, |shell, _, _| {

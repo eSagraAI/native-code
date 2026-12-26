@@ -4,14 +4,17 @@ use crate::{
     input::{self, Input},
     settings::{
         Section, SettingsEvent, SettingsView,
-        widgets::{icon_action, note, red, secondary_button, secondary_button_with_leading},
+        widgets::{
+            Choice, Tone, confirm, empty, field as input_box, mark, note, notice, secondary_button,
+            status_badge, titled,
+        },
     },
     theme::*,
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, ClipboardItem, Context, Div, Entity, FontWeight,
-    HighlightStyle, MouseButton, Role, SharedString, Stateful, StyledText, Subscription, Task,
-    Window, canvas, div, prelude::*, px, relative, rgb,
+    HighlightStyle, MouseButton, Role, Stateful, StyledText, Subscription, Task, Window, canvas,
+    div, prelude::*, px, relative, rgb,
 };
 use native_code_core::mobile::Status;
 use std::{
@@ -20,8 +23,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Tailwind's amber-500 and emerald-500.
-const AMBER: u32 = 0xf59e0b;
+/// Tailwind's emerald-500.
 const EMERALD: u32 = 0x10b981;
 /// The public TestFlight invite for the iPhone beta.
 const TESTFLIGHT_URL: &str = "https://testflight.apple.com/join/xdwX38bB";
@@ -58,8 +60,6 @@ pub(in crate::settings) struct MobileState {
     removing: Option<String>,
     copied: bool,
     copied_reset: Option<Task<()>>,
-    /// "Connect away from home" is open.
-    away: bool,
     remote: Option<Entity<Input>>,
     qr: Option<(String, Arc<Qr>)>,
     poll: Option<Task<()>>,
@@ -272,12 +272,7 @@ impl SettingsView {
         }
         let initial = status.remote_address.clone();
         let field = cx.new(|cx| {
-            let mut input = Input::field(
-                "Remote address",
-                "Public hostname or VPN IP, optionally :port",
-                content(0.35),
-                cx,
-            );
+            let mut input = Input::field("Remote address", "Hostname or IP", content(0.35), cx);
             input.set_font_size(12.);
             input.set_text(initial, cx);
             input
@@ -321,157 +316,86 @@ impl SettingsView {
     pub(super) fn mobile_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let status = self.ctx.mobile.clone();
         let showing = self.ctx.mobile_invite.is_some();
-        let busy = self.mobile.pairing.is_some();
-        let mut page = vec![self.mobile_header(status.is_some() && !busy && !showing, cx)];
-        let Some(status) = status else {
-            page.push(
-                div()
-                    .mt_5()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.03))
-                    .child(note(
-                        "Mobile access isn’t available on this desktop right now.",
-                    ))
-                    .into_any_element(),
-            );
-            return page;
-        };
-        if !status.devices.is_empty() {
-            page.push(self.mobile_access(&status, cx));
+        let can_pair = status.is_some() && self.mobile.pairing.is_none() && !showing;
+        let mut page = Vec::new();
+        let mut rows = Vec::new();
+        match &status {
+            None => rows.push(note("Phone access isn’t available right now.")),
+            Some(status) => {
+                if let Some(error) = &status.error {
+                    page.push(self.mobile_notice(Tone::Bad, error.clone()));
+                } else if let Some(text) = self.mobile.notice.clone() {
+                    page.push(self.mobile_notice(Tone::Good, text));
+                }
+                if status.devices.is_empty() {
+                    rows.push(
+                        empty(
+                            "smart-phone",
+                            "No phones yet",
+                            Some(
+                                "Follow your threads from your phone, straight to this computer."
+                                    .into(),
+                            ),
+                            None,
+                        )
+                        .into_any_element(),
+                    );
+                } else {
+                    rows.push(self.mobile_access(status, cx));
+                    rows.extend(self.mobile_devices(status, showing, cx));
+                }
+                let away = self.mobile_away(status, cx);
+                rows.push(self.disclosure_rows("mobile-away", "Connect away from home", away, cx));
+            }
         }
-        page.push(self.mobile_devices(&status, showing, cx));
-        if let Some(error) = &status.error {
-            page.push(
-                div()
-                    .mt_5()
-                    .rounded_lg()
-                    .bg(red(0.05))
-                    .p_3()
-                    .text_size(px(12.))
-                    .line_height(px(19.5))
-                    .text_color(red(1.))
-                    .child(error.clone())
-                    .into_any_element(),
-            );
-        }
-        if let Some(notice) = &self.mobile.notice {
-            page.push(
-                div()
-                    .mt_5()
-                    .text_size(px(13.))
-                    .text_color(rgb(EMERALD))
-                    .child(notice.clone())
-                    .into_any_element(),
-            );
-        }
-        page.extend(self.mobile_away(&status, cx));
-        page
-    }
-
-    fn mobile_header(&self, can_pair: bool, cx: &mut Context<Self>) -> AnyElement {
-        let paragraph = |text: &'static str| {
-            div()
-                .mt_1()
-                .text_size(px(12.))
-                .line_height(px(19.5))
-                .text_color(content(0.45))
-                .child(text)
-        };
-        // Below Your machines, set off as MobileSettings.tsx was.
-        div()
-            .relative()
-            .mt_8()
-            .pt_6()
-            .border_t_1()
-            .border_color(content(0.1))
-            .child(self.reveal_probe("mobile-access"))
+        let action = div()
             .flex()
-            .items_end()
-            .justify_between()
-            .gap_4()
+            .items_center()
+            .gap_2()
             .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Your phones"),
-                            )
-                            .child(
-                                div()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(content(0.1))
-                                    .bg(content(0.05))
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .text_size(px(10.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(content(0.6))
-                                    .child("Invite-only beta"),
-                            ),
-                    )
-                    .child(paragraph(
-                        "Check projects and conversations from your phone. It connects straight to this desktop.",
-                    ))
-                    .child(
-                        paragraph("iPhone beta on TestFlight.")
-                            .flex()
-                            .flex_wrap()
-                            .gap_x_1()
-                            .child(
-                                div()
-                                    .id("mobile-testflight")
-                                    .debug_selector(|| "mobile-testflight".into())
-                                    .role(Role::Link)
-                                    .aria_label("Get the iPhone app on TestFlight")
-                                    .text_color(content(0.7))
-                                    .underline()
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(content(1.)))
-                                    .child("Get the iPhone app")
-                                    .on_click(|_, _, cx| cx.open_url(TESTFLIGHT_URL)),
-                            ),
-                    ),
+                secondary_button("mobile-testflight", "Get the iPhone app", false, false)
+                    .debug_selector(|| "mobile-testflight".into())
+                    .bg(gpui::transparent_black())
+                    .on_click(|_, _, cx| cx.open_url(TESTFLIGHT_URL)),
             )
             .child(
-                secondary_button_with_leading(
-                    "pair-phone",
-                    "Pair phone",
-                    icon("plus", 16.),
-                    false,
-                    !can_pair,
-                )
+                secondary_button("pair-phone", "Pair phone", false, !can_pair)
+                    .debug_selector(|| "pair-phone".into())
                     .when(can_pair, |d| {
                         d.on_click(cx.listener(|this, _, _, cx| this.pair_phone(cx)))
                     }),
             )
+            .into_any_element();
+        page.push(self.group(
+            Some("mobile-access"),
+            false,
+            titled(
+                "Phones",
+                "The iPhone app is an invite-only beta on TestFlight.",
+            ),
+            None,
+            Some(action),
+            rows,
+        ));
+        page
+    }
+
+    fn mobile_notice(&self, tone: Tone, text: String) -> AnyElement {
+        div()
+            .mt(px(30.))
+            .mb(px(-20.))
+            .child(notice("mobile-notice", tone, text, None))
             .into_any_element()
     }
 
     /// Whether paired phones can reach this desktop, and the switch for it.
     fn mobile_access(&self, status: &Status, cx: &mut Context<Self>) -> AnyElement {
         let stuck = status.enabled && !status.listening;
-        let description: SharedString = if status.listening {
-            "Your phones can reach this desktop.".into()
-        } else {
-            "Your phones can’t connect because this desktop isn’t accepting connections right now."
-                .into()
-        };
         let (open_router, remote) = (status.open_router, status.remote_address.clone());
         let mut controls = Vec::new();
         if stuck {
             let remote = remote.clone();
+            controls.push(status_badge("Not reachable", status_warn(), false));
             controls.push(
                 secondary_button("mobile-reconnect", "Reconnect", false, false)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -488,318 +412,157 @@ impl SettingsView {
             cx,
             move |this, on, cx| this.configure_mobile(on, open_router, remote.clone(), cx),
         ));
-        div()
-            .mt_5()
-            .overflow_hidden()
-            .rounded_xl()
-            .border_1()
-            .border_color(if stuck {
-                let mut amber: gpui::Hsla = rgb(AMBER).into();
-                amber.a = 0.3;
-                amber
-            } else {
-                content(0.1)
-            })
-            .bg(content(0.03))
-            .child(self.row(
-                None,
-                true,
-                "Accept connections",
-                Some(description),
-                controls,
-            ))
-            .into_any_element()
+        self.row(None, true, "Accept connections", None, controls)
     }
 
-    fn mobile_devices(&self, status: &Status, showing: bool, cx: &mut Context<Self>) -> AnyElement {
-        if status.devices.is_empty() {
-            return div()
-                .mt_5()
-                .rounded_xl()
-                .border_1()
-                .border_color(content(0.15))
-                .px_5()
-                .py_8()
-                .text_center()
-                .text_size(px(13.))
-                .text_color(content(0.45))
-                .child("Pair a phone to get started.")
-                .into_any_element();
-        }
+    fn mobile_devices(
+        &self,
+        status: &Status,
+        showing: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let last = status.devices.len() == 1;
         let (open_router, remote) = (status.open_router, status.remote_address.clone());
-        div()
-            .mt_5()
-            .overflow_hidden()
-            .rounded_xl()
-            .border_1()
-            .border_color(content(0.1))
-            .flex()
-            .flex_col()
-            .children(status.devices.iter().enumerate().map(|(ix, device)| {
+        status
+            .devices
+            .iter()
+            .map(|device| {
                 let id = device.id.clone();
                 let name = device.name.clone();
                 let confirming = self.mobile.removing.as_deref() == Some(id.as_str());
+                let removed = id.clone();
+                let more = self.more_menu(
+                    format!("settings-phone-more-{id}"),
+                    format!("More for {name}"),
+                    false,
+                    vec![
+                        Choice::new(
+                            format!("mobile-remove-{id}"),
+                            "Remove phone",
+                            "trash",
+                            move |this, _, _| this.mobile.removing = Some(removed.clone()),
+                        )
+                        .danger(),
+                    ],
+                    cx,
+                );
+                let row = self.row_with(
+                    None,
+                    false,
+                    Some(
+                        mark(icon("smart-phone", 17.).text_color(content(0.65)))
+                            .into_any_element(),
+                    ),
+                    name.clone(),
+                    Some("Paired".into()),
+                    vec![more],
+                );
+                let remote = remote.clone();
                 div()
-                    .when(ix > 0, |d| d.border_t_1().border_color(content(0.1)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .px_4()
-                            .py_4()
-                            .child(icon("smart-phone", 20.).text_color(content(0.45)))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt_1()
-                                            .text_size(px(12.))
-                                            .text_color(content(0.5))
-                                            .child("Paired"),
-                                    ),
-                            )
-                            .child(
-                                icon_action(
-                                    SharedString::from(format!("mobile-remove-{id}")),
-                                    format!("Remove {name}"),
-                                    "trash",
-                                    32.,
-                                    16.,
-                                    0.4,
-                                    false,
-                                )
-                                .on_click({
-                                    let id = id.clone();
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.mobile.removing = Some(id.clone());
-                                        cx.notify();
-                                    })
-                                }),
-                            ),
-                    )
+                    .child(row)
                     .when(confirming, |d| {
-                        let remote = remote.clone();
                         d.child(
-                            div()
-                                .id(SharedString::from(format!("mobile-confirm-{id}")))
-                                .role(Role::Group)
-                                .aria_label(format!("Confirm removing {name}"))
-                                .flex()
-                                .flex_col()
-                                .gap_3()
-                                .border_t_1()
-                                .border_color(content(0.1))
-                                .bg(content(0.03))
-                                .px_4()
-                                .py_4()
-                                .text_size(px(12.))
-                                .line_height(px(19.5))
-                                .text_color(content(0.6))
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(content(1.))
-                                        .child(format!("Remove {name}?")),
-                                )
-                                .child(
-                                    "It disconnects right away and can’t reach this desktop again until you pair it with a new code.",
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_2()
-                                        .child(
-                                            secondary_button(
-                                                "mobile-confirm-remove",
-                                                "Remove phone",
-                                                true,
-                                                false,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.emit(SettingsEvent::MobileRevoke(id.clone()));
-                                                if last && !showing {
-                                                    cx.emit(SettingsEvent::MobileConfigure {
-                                                        enabled: false,
-                                                        open_router,
-                                                        remote_address: remote.clone(),
-                                                    });
-                                                }
-                                                this.mobile.removing = None;
-                                                this.mobile.notice =
-                                                    Some(format!("{name} was removed."));
-                                                cx.notify();
-                                            })),
-                                        )
-                                        .child(
-                                            secondary_button(
-                                                "mobile-cancel-remove",
-                                                "Cancel",
-                                                false,
-                                                false,
-                                            )
-                                            .border_0()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.mobile.removing = None;
-                                                cx.notify();
-                                            })),
-                                        ),
-                                ),
+                            confirm(
+                                format!("Remove {name}? It disconnects now and needs a new code to come back."),
+                                vec![
+                                    secondary_button("mobile-cancel-remove", "Cancel", false, false)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.mobile.removing = None;
+                                            cx.notify();
+                                        }))
+                                        .into_any_element(),
+                                    secondary_button("mobile-confirm-remove", "Remove", true, false)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.emit(SettingsEvent::MobileRevoke(id.clone()));
+                                            if last && !showing {
+                                                cx.emit(SettingsEvent::MobileConfigure {
+                                                    enabled: false,
+                                                    open_router,
+                                                    remote_address: remote.clone(),
+                                                });
+                                            }
+                                            this.mobile.removing = None;
+                                            this.mobile.notice =
+                                                Some(format!("{name} was removed."));
+                                            cx.notify();
+                                        }))
+                                        .into_any_element(),
+                                ],
+                            ),
                         )
                     })
-            }))
-            .into_any_element()
+                    .into_any_element()
+            })
+            .collect()
     }
 
-    /// MobileSettings.tsx's "Connect away from home" details.
+    /// What reaching this desktop from another network takes.
     fn mobile_away(&mut self, status: &Status, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let open = self.mobile.away;
-        let mut page = vec![
-            div()
-                .id("mobile-away")
-                .relative()
-                .child(self.reveal_probe("mobile-remote"))
-                .role(Role::Button)
-                .aria_label("Connect away from home")
-                .aria_expanded(open)
-                .mt_8()
-                .text_size(px(12.))
-                .text_color(content(0.45))
-                .cursor_pointer()
-                .child(if open {
-                    "▾ Connect away from home"
-                } else {
-                    "▸ Connect away from home"
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.mobile.away = !this.mobile.away;
-                    cx.notify();
-                }))
-                .into_any_element(),
-        ];
-        if !open {
-            return page;
+        if !self.disclosure_open("mobile-away") {
+            return Vec::new();
         }
         let field = self.remote_field(status, cx);
         let unsaved = field.read(cx).content.trim() != status.remote_address;
         let (enabled, remote) = (status.enabled, status.remote_address.clone());
-        let paragraph = |text: SharedString| {
-            div()
-                .text_size(px(12.))
-                .line_height(px(19.5))
-                .text_color(content(0.45))
-                .child(text)
-        };
         let addresses = status
             .addresses
             .iter()
             .map(|a| format!("{}:{}", a.host, a.port))
             .collect::<Vec<_>>()
             .join(", ");
-        page.push(
-            div()
-                .mt_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(paragraph(
-                    "Same Wi-Fi needs no setup. Elsewhere, set a public address or VPN address."
-                        .into(),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(13.))
-                        .text_color(content(0.7))
-                        .child(self.toggle(
-                            "mobile-open-router",
-                            "Open the router port automatically",
-                            status.open_router,
-                            false,
-                            cx,
-                            move |this, on, cx| {
-                                this.configure_mobile(enabled, on, remote.clone(), cx)
-                            },
-                        ))
-                        .child("Open router port (UPnP)"),
-                )
-                .when(!status.router_status.is_empty(), |d| {
-                    d.child(paragraph(status.router_status.clone().into()))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .text_size(px(12.))
-                        .text_color(content(0.65))
-                        .child("Remote address")
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .h(px(32.))
-                                        .min_w_0()
-                                        .flex_1()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(content(0.1))
-                                        .px_2()
-                                        .flex()
-                                        .items_center()
-                                        .child(field),
-                                )
-                                .child(
-                                    secondary_button("mobile-save-remote", "Save", false, !unsaved)
-                                        .when(unsaved, |d| {
-                                            d.on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_remote_address(cx)
-                                            }))
-                                        }),
-                                ),
-                        ),
-                )
-                .child(paragraph(
-                    "Auto mapping needs a public IP. Otherwise forward UDP 38416 or use a VPN."
-                        .into(),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .text_size(px(12.))
-                        .line_height(px(19.5))
-                        .text_color(content(0.45))
-                        .child(format!("This desktop: {}", status.name))
-                        .when_some(status.fingerprint.as_deref(), |d, fingerprint| {
-                            d.child(format!("Fingerprint: {}", short_fingerprint(fingerprint)))
-                        })
-                        .child(if addresses.is_empty() {
-                            "Not reachable on any network yet.".to_owned()
-                        } else {
-                            format!("Reachable at {addresses}")
-                        }),
-                )
-                .into_any_element(),
+        let save = secondary_button("mobile-save-remote", "Save", false, !unsaved)
+            .when(unsaved, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.save_remote_address(cx)))
+            })
+            .into_any_element();
+        let router = self.toggle(
+            "mobile-open-router",
+            "Open the router port automatically",
+            status.open_router,
+            false,
+            cx,
+            move |this, on, cx| this.configure_mobile(enabled, on, remote.clone(), cx),
         );
-        page
+        let mut identity = status.name.clone();
+        if let Some(fingerprint) = status.fingerprint.as_deref() {
+            identity.push_str(&format!(" · {}", short_fingerprint(fingerprint)));
+        }
+        vec![
+            self.row(
+                Some("mobile-remote"),
+                true,
+                titled(
+                    "Remote address",
+                    "On the same Wi-Fi nothing is needed. Elsewhere, use your public or VPN address.",
+                ),
+                None,
+                vec![input_box(field).w(px(220.)).into_any_element(), save],
+            ),
+            self.row(
+                None,
+                false,
+                titled(
+                    "Open the router port",
+                    "Uses UPnP and needs a public IP. Otherwise forward UDP 38416 or use a VPN.",
+                ),
+                (status.enabled && !status.router_status.is_empty()).then(|| status.router_status.clone().into()),
+                vec![router],
+            ),
+            self.row(
+                None,
+                false,
+                "This computer",
+                Some(
+                    if addresses.is_empty() {
+                        format!("{identity} · not on any network yet")
+                    } else {
+                        format!("{identity} · {addresses}")
+                    }
+                    .into(),
+                ),
+                Vec::new(),
+            ),
+        ]
     }
 
     /// PairPhoneDialog.tsx, presented by Shell alongside the other window

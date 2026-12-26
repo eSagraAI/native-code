@@ -1,131 +1,36 @@
 use crate::{
     settings::{
-        SettingsEvent, SettingsView,
-        widgets::{note, secondary_button},
+        ArchivedSession, SettingsEvent, SettingsView,
+        widgets::{Choice, empty, secondary_button},
     },
     theme::*,
 };
 use gpui::{AnyElement, Context, Role, SharedString, div, prelude::*, px};
+
+/// The height of one archived conversation in its list.
+const ROW: f32 = 46.;
+
 impl SettingsView {
     pub(super) fn archive_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut rows = vec![self.row(
-            Some("show-archived"),
+        let show = self.toggle_row(
+            "show-archived",
             true,
             "Show archived in the sidebar",
             None,
-            vec![self.toggle(
-                "show-archived",
-                "Show archived in the sidebar",
-                self.prefs.show_archived,
-                false,
-                cx,
-                |this, on, cx| this.update(cx, |p| p.show_archived = on),
-            )],
-        )];
-        if self.ctx.cwd.is_empty() {
-            rows.push(note("Open a project to see its archived conversations."));
-        } else if self.ctx.archived.is_empty() {
-            rows.push(note("No archived conversations in this project."));
-        }
-        for session in &self.ctx.archived {
-            let id = session.id;
-            let date = chrono::DateTime::from_timestamp_millis(
-                session.updated_at.min(i64::MAX as u64) as i64,
-            )
-            .filter(|_| session.updated_at > 0)
-            .map(|d| d.format("%b %-d").to_string())
-            .unwrap_or_default();
-            rows.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .border_t_1()
-                    .border_color(content(0.05))
-                    .px_4()
-                    .py(px(10.))
-                    .child(provider_icon(&session.provider, 14.))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("archived-session-{id}")))
-                            .role(Role::Button)
-                            .aria_label(session.title.clone())
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_size(px(13.))
-                            .cursor_pointer()
-                            .child(session.title.clone())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SettingsEvent::OpenSession(id))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(content(0.35))
-                            .child(date),
-                    )
-                    .child(
-                        secondary_button(
-                            SharedString::from(format!("unarchive-{id}")),
-                            "Unarchive",
-                            false,
-                            false,
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsEvent::Archive(id, false))
-                        })),
-                    )
-                    .child(
-                        secondary_button(
-                            SharedString::from(format!("delete-{id}")),
-                            "Delete",
-                            true,
-                            false,
-                        )
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Delete(id))),
-                        ),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let title = if self.ctx.cwd.is_empty() {
-            "Archived conversations".into()
-        } else {
-            format!("Archived in {}", self.ctx.project_label)
-        };
-        let mut projects: Vec<AnyElement> = self
-            .ctx
-            .archived_projects
-            .iter()
-            .enumerate()
-            .map(|(ix, (path, label))| {
-                let (unarchive, delete) = (path.clone(), path.clone());
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .when(ix > 0, |d| d.border_t_1().border_color(content(0.05)))
-                    .px_4()
-                    .py(px(10.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().text_size(px(13.)).child(label.clone()))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.35))
-                                    .child(path.clone()),
-                            ),
-                    )
-                    .child(
+            self.prefs.show_archived,
+            cx,
+            |p, on| p.show_archived = on,
+        );
+        let mut page = vec![self.lead(vec![show])];
+        if !self.ctx.archived_projects.is_empty() {
+            let projects = self
+                .ctx
+                .archived_projects
+                .iter()
+                .enumerate()
+                .map(|(ix, (path, label))| {
+                    let (unarchive, delete) = (path.clone(), path.clone());
+                    let controls = vec![
                         secondary_button(
                             SharedString::from(format!("unarchive-project-{ix}")),
                             "Unarchive",
@@ -134,35 +39,129 @@ impl SettingsView {
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(SettingsEvent::UnarchiveProject(unarchive.clone()))
-                        })),
-                    )
-                    .child(
-                        secondary_button(
-                            SharedString::from(format!("delete-project-{ix}")),
-                            "Delete",
-                            true,
+                        }))
+                        .into_any_element(),
+                        self.more_menu(
+                            SharedString::from(format!("archived-project-more-{ix}")),
+                            format!("More for {label}"),
                             false,
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsEvent::DeleteProject(delete.clone()))
-                        })),
+                            vec![
+                                Choice::new(
+                                    "delete-project",
+                                    "Delete…",
+                                    "trash",
+                                    move |_, _, cx| {
+                                        cx.emit(SettingsEvent::DeleteProject(delete.clone()))
+                                    },
+                                )
+                                .danger(),
+                            ],
+                            cx,
+                        ),
+                    ];
+                    self.row(
+                        None,
+                        ix == 0,
+                        label.clone(),
+                        Some(path.clone().into()),
+                        controls,
                     )
-                    .into_any_element()
-            })
-            .collect();
-        if projects.is_empty() {
-            projects.push(note("No archived projects."));
+                })
+                .collect();
+            page.push(self.group(None, false, "Projects", None, None, projects));
         }
-        vec![
-            self.group(
-                None,
-                true,
-                "Archived projects",
-                Some("Hidden from the sidebar; chats are kept.".into()),
-                None,
-                projects,
-            ),
-            self.group(None, false, SharedString::from(title), None, None, rows),
-        ]
+        let sessions = if self.ctx.cwd.is_empty() {
+            empty("archive", "Open a project to see its archive", None, None).into_any_element()
+        } else if self.ctx.archived.is_empty() {
+            empty("archive", "Nothing archived here", None, None).into_any_element()
+        } else {
+            let archived = self.ctx.archived.clone();
+            self.windowed_rows("archived-sessions", archived.len(), ROW, cx, |ix, cx| {
+                self.archived_session(&archived[ix], cx)
+            })
+        };
+        let title = if self.ctx.cwd.is_empty() {
+            "Conversations".into()
+        } else {
+            format!("Conversations in {}", self.ctx.project_label)
+        };
+        page.push(self.group(
+            None,
+            false,
+            SharedString::from(title),
+            None,
+            None,
+            vec![sessions],
+        ));
+        page
+    }
+
+    fn archived_session(&self, session: &ArchivedSession, cx: &mut Context<Self>) -> AnyElement {
+        let id = session.id;
+        let date =
+            chrono::DateTime::from_timestamp_millis(session.updated_at.min(i64::MAX as u64) as i64)
+                .filter(|_| session.updated_at > 0)
+                .map(|d| d.format("%b %-d").to_string())
+                .unwrap_or_default();
+        div()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .child(provider_icon(&session.provider, 14.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("archived-session-{id}")))
+                    .role(Role::Button)
+                    .aria_label(session.title.clone())
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .tab_index(0)
+                    .focus_visible(crate::primitives::focus_ring)
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(content(1.)))
+                    .text_color(content(0.9))
+                    .child(session.title.clone())
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::OpenSession(id))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.))
+                    .text_color(content(0.4))
+                    .child(date),
+            )
+            .child(
+                secondary_button(
+                    SharedString::from(format!("unarchive-{id}")),
+                    "Unarchive",
+                    false,
+                    false,
+                )
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Archive(id, false))),
+                ),
+            )
+            .child(self.more_menu(
+                SharedString::from(format!("archived-session-more-{id}")),
+                format!("More for {}", session.title),
+                false,
+                vec![
+                    Choice::new("delete-session", "Delete…", "trash", move |_, _, cx| {
+                        cx.emit(SettingsEvent::Delete(id))
+                    })
+                    .danger(),
+                ],
+                cx,
+            ))
+            .into_any_element()
     }
 }

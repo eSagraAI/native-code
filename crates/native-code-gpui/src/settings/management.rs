@@ -1,5 +1,5 @@
 //! React Settings forms and their asynchronous actions.
-use super::widgets::{note, secondary_button, secondary_icon_button};
+use super::widgets::{field, labelled, secondary_button, secondary_icon_button};
 use super::*;
 use native_code_core::provider::Kind;
 
@@ -273,14 +273,10 @@ impl SettingsView {
                     ..Default::default()
                 }
                 .label();
-                rows.push(note(format!("Its soul goes back to the default and its name to {default}. Changes to its soul can't be recovered.")));
-                rows.push(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(content(0.5))
-                        .child("Its conversation, projects, memory and habits will be kept.")
-                        .into_any_element(),
-                );
+                rows.push(note(format!(
+                    "Its soul and name go back to the default ({default}). This can't be undone."
+                )));
+                rows.push(note("Its conversation, projects, memory and habits stay."));
             }
             Target::Cli(kind) => {
                 let overridden = self.prefs.binary_paths.contains_key(kind.id());
@@ -316,8 +312,10 @@ impl SettingsView {
                         .into_any_element(),
                 );
                 if editing {
-                    rows.push(form_field("CLI path", name, 32.));
-                    rows.push(note("Enter the absolute path to the CLI executable. Changes apply after restarting Native Code."));
+                    rows.push(form_field("CLI path", name));
+                    rows.push(note(
+                        "The full path to the executable. Applies after a restart.",
+                    ));
                 } else {
                     rows.push(
                         div()
@@ -383,7 +381,7 @@ impl SettingsView {
                 }
             }
             Target::Skill => {
-                rows.push(form_field("Skill name", name, 32.));
+                rows.push(form_field("Skill name", name));
                 rows.push(self.segmented(
                     "skill-scope",
                     "Skill scope",
@@ -398,11 +396,14 @@ impl SettingsView {
                     },
                 ));
                 rows.push(note(
-                    "Creates a starter SKILL.md in .agents/skills. Edit it in your file editor.",
+                    "Starts with a SKILL.md in .agents/skills that you can edit.",
                 ));
             }
             Target::Worktree => {
-                rows.push(note(format!("An independent working copy of {}. Existing uncommitted changes stay in their current working copy.",self.selected_project)));
+                rows.push(note(format!(
+                    "A separate working copy of {}. Uncommitted changes stay where they are.",
+                    self.selected_project
+                )));
                 rows.push(self.select(
                     "worktree-type",
                     "Branch type",
@@ -450,7 +451,7 @@ impl SettingsView {
                         ),
                     );
                 } else {
-                    rows.push(form_field("New branch name", name, 36.));
+                    rows.push(form_field("New branch name", name));
                     let mut options = vec![("HEAD".into(), "Current commit".into(), None)];
                     options.extend(self.discovery.worktrees.branches.iter().map(|b| {
                         let label = b
@@ -490,7 +491,7 @@ impl SettingsView {
                     })
                     .count();
                 rows.push(note(
-                    "This permanently deletes the working copy and everything inside it.",
+                    "Deletes the working copy and everything inside it for good.",
                 ));
                 let mut consequences = div()
                     .rounded_lg()
@@ -780,27 +781,15 @@ impl SettingsView {
         Some(crate::modal::window_overlay(window, overlay).into_any_element())
     }
 }
-fn form_field(label: &str, input: Entity<Input>, height: f32) -> AnyElement {
+fn form_field(label: &'static str, input: Entity<Input>) -> AnyElement {
+    labelled(label, field(input)).into_any_element()
+}
+/// A quiet line in a dialog.
+fn note(text: impl Into<SharedString>) -> AnyElement {
     div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .text_color(content(0.65))
-        .child(label.to_owned())
-        .child(
-            div()
-                .h(px(height))
-                .px(px(10.))
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(content(0.1))
-                .bg(content(0.04))
-                .when(label == "JSON configuration", |d| {
-                    d.font_family(crate::fonts::mono())
-                })
-                .child(input),
-        )
+        .text_size(px(12.5))
+        .line_height(px(18.))
+        .text_color(content(0.55))
+        .child(text.into())
         .into_any_element()
 }

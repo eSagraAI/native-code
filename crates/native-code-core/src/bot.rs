@@ -520,7 +520,7 @@ impl Roster {
             }
         }
         if let Some(data_dir) = store.data_dir() {
-            roster.migrate_paths(&data_dir);
+            roster.migrate_paths(data_dir);
         }
         roster.normalize();
         Ok(roster)
