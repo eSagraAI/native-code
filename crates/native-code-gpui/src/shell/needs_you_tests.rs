@@ -125,6 +125,34 @@ fn the_keyboard_opens_the_inbox_and_denies(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_bot_sees_its_own_requests_but_not_another_bots(cx: &mut TestAppContext) {
+    bind(cx);
+    let (window, session, _) = window(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            let _received = seed(shell, session, vec![approval("needs-you-bot-1")], cx);
+            let id = format!("provider:{session}:needs-you-bot-1");
+            let mut item = shell.needs_you.board.get(&id).unwrap().clone();
+            item.origin.project = "a project no Bot works on".into();
+            let bots = shell.bots.clone().unwrap();
+            bots.update(cx, |bots, _| {
+                for habit in [9_001, 9_002] {
+                    let bot = bots.roster.create(Vec::new()).id.clone();
+                    bots.roster.get_mut(&bot).unwrap().habit_sessions = vec![habit];
+                }
+                let owner = bots.roster.owner_of_session(9_001).unwrap();
+                item.origin.bot = Some(native_code_core::needs_you::BotRef {
+                    id: owner.id.clone(),
+                    name: owner.name.clone(),
+                });
+                assert_eq!(bots.needs_you_visible_to(9_001, &item), Some(true));
+                assert_eq!(bots.needs_you_visible_to(9_002, &item), Some(false));
+            });
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn agents_may_only_deny_until_the_user_lets_them_answer(cx: &mut TestAppContext) {
     bind(cx);
     let (window, session, other) = window(cx);
