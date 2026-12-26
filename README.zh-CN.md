@@ -5,6 +5,14 @@
   </picture>
 </p>
 
+<div align="center">
+  <a href="https://cdn.jsdelivr.net/gh/eSagraAI/native-code@main/assets/video/native-code-launch.mp4">
+    <img src="assets/video/native-code-launch-poster.jpg" alt="Native Code 发布影片（43 秒）" width="800">
+  </a>
+  <br>
+  <a href="https://cdn.jsdelivr.net/gh/eSagraAI/native-code@main/assets/video/native-code-launch.mp4"><strong>▶ 观看发布影片（43 秒）</strong></a>
+</div>
+
 [Español](README.md) · [English](README.en.md) · [Português (Brasil)](README.pt-BR.md) · **简体中文**
 
 # Native Code

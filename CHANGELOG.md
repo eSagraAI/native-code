@@ -7,6 +7,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Vídeo de presentación en los READMEs**: póster y acceso al launch film (43 s, 16:9, 1080p60) en los cuatro idiomas. El MP4 optimizado (<10 MB) y el póster viven en `assets/video/` y se sirven por jsDelivr.
+
 ### Corregido
 
 - **Settings → Usage**: la tarjeta de presupuesto global vacía ya no se estira a lo alto de la ventana. GPUI reutilizaba en sondas sin restricción una medición de texto envuelta a ancho 0 (pasada min-content); ahora una sonda sin ancho no reutiliza layouts envueltos.
