@@ -880,6 +880,41 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
+    fn settings_context_is_rebuilt_only_when_the_shell_changes(cx: &mut TestAppContext) {
+        cx.update(super::super::bind_keys);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, _) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(visual, |shell, window, cx| {
+                shell.open_settings(Section::General, window, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let view = window
+            .update(visual, |shell, _, _| shell.settings.clone().unwrap())
+            .unwrap();
+        // A mark no real context carries: it lives until the next rebuild.
+        view.update(visual, |view, _| {
+            view.ctx.sessions = vec![(-1, "mark".into(), false)]
+        });
+        // Pointing at rows and repainting the page is not a change.
+        for selector in ["settings-toggle-sounds", "settings-nav-appearance"] {
+            let bounds = visual.debug_bounds(selector).unwrap();
+            visual.simulate_mouse_move(bounds.center(), None, Default::default());
+            view.update(visual, |_, cx| cx.notify());
+            visual.run_until_parked();
+        }
+        view.read_with(visual, |view, _| assert_eq!(view.ctx.sessions[0].0, -1));
+        // The Shell changing is.
+        window.update(visual, |_, _, cx| cx.notify()).unwrap();
+        visual.run_until_parked();
+        view.read_with(visual, |view, _| {
+            assert!(view.ctx.sessions.iter().all(|session| session.0 != -1))
+        });
+    }
+
+    #[gpui::test]
     fn settings_replace_native_rail_and_tabs_and_return_to_the_same_session(
         cx: &mut TestAppContext,
     ) {
@@ -901,7 +936,7 @@ mod tests {
         assert!(
             (page.left()
                 - card.left()
-                - (card.size.width - px(8.) - px(1024.)).max(px(0.)) / 2.
+                - (card.size.width - px(8.) - px(760.)).max(px(0.)) / 2.
                 - px(29.))
             .abs()
                 < px(1.),
@@ -911,28 +946,28 @@ mod tests {
         assert!(visual.debug_bounds("sidebar-content").is_none());
         for (section, selector) in Section::ALL.into_iter().zip([
             "settings-nav-general",
-            "settings-nav-connections",
             "settings-nav-appearance",
-            "settings-nav-usage",
             "settings-nav-keybindings",
-            "settings-nav-vault",
-            "settings-nav-diagnostics",
-            "settings-nav-backup",
+            "settings-nav-providers",
             "settings-nav-chat",
             "settings-nav-instructions",
-            "settings-nav-computer-use",
-            "settings-nav-bot-desktops",
-            "settings-nav-providers",
-            "settings-nav-images",
-            "settings-nav-sandbox",
-            "settings-nav-mcp",
             "settings-nav-skills",
+            "settings-nav-mcp",
+            "settings-nav-images",
             "settings-nav-bots",
+            "settings-nav-bot-desktops",
+            "settings-nav-computer-use",
+            "settings-nav-sandbox",
             "settings-nav-inbox",
             "settings-nav-email",
             "settings-nav-webhooks",
-            "settings-nav-archive",
             "settings-nav-worktrees",
+            "settings-nav-archive",
+            "settings-nav-connections",
+            "settings-nav-usage",
+            "settings-nav-vault",
+            "settings-nav-backup",
+            "settings-nav-diagnostics",
         ]) {
             let bounds = visual.debug_bounds(selector).unwrap();
             visual.simulate_click(bounds.center(), Default::default());

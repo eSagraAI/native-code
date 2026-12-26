@@ -260,7 +260,7 @@ pub(crate) struct SettingsView {
     pub(crate) section: Section,
     prefs: Preferences,
     notification_state: notification_preferences::State,
-    ctx: SettingsContext,
+    pub(crate) ctx: SettingsContext,
     focus: FocusHandle,
     scroll: ScrollHandle,
     /// The row or group search just landed on, flashing for 1.8s.
@@ -644,6 +644,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A menu is always the topmost thing on a page.
+        if self.row_menu.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
         if self.dismiss_notification_transient(window, cx) {
             return true;
         }
@@ -657,11 +663,6 @@ impl SettingsView {
             return true;
         }
         if self.dismiss_backup_transient(cx) {
-            return true;
-        }
-        if self.row_menu.take().is_some() {
-            window.focus(&self.focus, cx);
-            cx.notify();
             return true;
         }
         if self.dismiss_mcp_transient(window, cx) {

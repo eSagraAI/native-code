@@ -114,6 +114,16 @@ fn click_selector(visual: &mut VisualTestContext, selector: &'static str) {
     visual.run_until_parked();
 }
 
+/// Closes whatever is open over the page, the way Escape does.
+fn dismiss(window: gpui::WindowHandle<SettingsView>, visual: &mut VisualTestContext) {
+    window
+        .update(visual, |view, window, cx| {
+            assert!(view.dismiss_transient(window, cx));
+        })
+        .unwrap();
+    visual.run_until_parked();
+}
+
 #[gpui::test]
 fn workspace_style_is_only_offered_under_the_new_layout(cx: &mut TestAppContext) {
     let window = window(Section::Appearance, cx);
@@ -309,6 +319,54 @@ fn webhooks_page_lists_registry_masks_secrets_and_creates_from_the_dialog(cx: &m
 }
 
 #[gpui::test]
+fn long_skill_lists_only_build_the_rows_in_view(cx: &mut TestAppContext) {
+    let window = window(Section::Skills, cx);
+    window
+        .update(cx, |view, _, cx| {
+            view.discovery.skills = (0..500)
+                .map(|ix| data::Skill {
+                    name: format!("skill-{ix:03}"),
+                    description: "Does one thing".into(),
+                    path: format!("/project/.agents/skills/skill-{ix:03}/SKILL.md").into(),
+                    scope: "project".into(),
+                    provider: "agents".into(),
+                })
+                .collect();
+            cx.notify();
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let painted = |visual: &mut VisualTestContext| {
+        (0..500)
+            .filter(|ix| {
+                let selector: &'static str =
+                    Box::leak(format!("settings-skill-preview-{ix}").into_boxed_str());
+                visual.debug_bounds(selector).is_some()
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = painted(visual);
+    assert_eq!(first.first(), Some(&0));
+    assert!(first.len() < 60, "{} rows were built", first.len());
+    // The rows left out still take their room, so the end is reachable.
+    window
+        .update(visual, |view, _, cx| {
+            view.scroll.scroll_to_bottom();
+            cx.notify();
+        })
+        .unwrap();
+    for _ in 0..3 {
+        visual.update(|window, cx| window.simulate_next_frame(cx));
+        window.update(visual, |_, _, cx| cx.notify()).unwrap();
+        visual.run_until_parked();
+    }
+    let last = painted(visual);
+    assert_eq!(last.last(), Some(&499));
+    assert!(last.len() < 60, "{} rows were built", last.len());
+}
+
+#[gpui::test]
 fn skills_document_has_its_own_full_height_pane_and_compact_actions(cx: &mut TestAppContext) {
     let window = window(Section::Skills, cx);
     window
@@ -340,16 +398,14 @@ fn skills_document_has_its_own_full_height_pane_and_compact_actions(cx: &mut Tes
     assert!(body.bottom() <= right.bottom());
     assert!(body.size.height > px(600.));
     assert!(visual.debug_bounds("transcript").is_none());
-    for id in [
-        "skill-preview-action",
-        "skill-copy-action",
-        "skill-reveal-action",
-    ] {
-        assert_eq!(
-            visual.debug_bounds(id).unwrap().size,
-            size(px(20.), px(20.))
-        );
+    assert!(visual.debug_bounds("settings-skill-preview-0").is_some());
+    // Copying the path and showing the folder wait in the row's menu.
+    assert!(visual.debug_bounds("skill-copy-action").is_none());
+    click_selector(visual, "settings-skill-more-0");
+    for id in ["skill-copy-action", "skill-reveal-action"] {
+        assert!(visual.debug_bounds(id).is_some(), "{id}");
     }
+    dismiss(window, visual);
     let source = visual
         .debug_bounds("settings-skill-document-source")
         .unwrap();
@@ -405,23 +461,22 @@ fn bot_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppCo
     let switch = visual
         .debug_bounds("settings-toggle-bot-sidebar-show")
         .unwrap();
-    let reset = visual.debug_bounds("settings-bot-reset").unwrap();
-    assert_eq!(mascot.size, size(px(16.), px(16.)));
+    let more = visual.debug_bounds("settings-bot-more-layout-bot").unwrap();
     assert_eq!(switch.size, size(px(36.), px(20.)));
     let name = visual.debug_bounds("settings-bot-name").unwrap();
     assert!(mascot.right() < name.left());
-    assert!(mascot.left() < px(200.));
-    assert!(switch.left() > px(800.));
-    assert!(switch.right() <= reset.left());
-    assert!(reset.right() <= px(1200.));
-    assert!((mascot.top() - switch.top()).abs() < px(4.));
+    assert!(mascot.left() < px(300.));
+    assert!(switch.left() > px(700.));
+    assert!(switch.right() <= more.left());
+    assert!(more.right() <= px(1200.));
+    assert!((mascot.center().y - switch.center().y).abs() < px(4.));
     assert!(
         visual
             .debug_bounds("settings-toggle-bot-sidebar-folders")
             .is_none()
     );
-    visual.simulate_click(reset.center(), Default::default());
-    visual.run_until_parked();
+    click_selector(visual, "settings-bot-more-layout-bot");
+    click_selector(visual, "settings-bot-reset");
     assert!(visual.debug_bounds("settings-management-dialog").is_some());
     window
         .update(visual, |view, window, cx| {
@@ -439,7 +494,7 @@ fn bot_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn sandbox_page_lists_every_provider_with_its_connection_form(cx: &mut TestAppContext) {
+fn sandbox_page_opens_a_provider_form_only_when_asked(cx: &mut TestAppContext) {
     let window = window(Section::Sandbox, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
@@ -454,13 +509,20 @@ fn sandbox_page_lists_every_provider_with_its_connection_form(cx: &mut TestAppCo
             .debug_bounds("settings-toggle-sandbox-tools")
             .is_some()
     );
+    assert!(
+        visual
+            .debug_bounds("settings-sandbox-instabox-key")
+            .is_none()
+    );
+    click_selector(visual, "settings-sandbox-open-instabox");
     for selector in [
         "settings-sandbox-instabox-key",
         "settings-sandbox-instabox-base",
+        "settings-sandbox-connect-instabox",
     ] {
         assert!(
             visual.debug_bounds(selector).is_some(),
-            "{selector} should be rendered for a provider that is not connected"
+            "{selector} should be rendered while its provider is open"
         );
     }
     // Instabox has no separate per-sandbox host field.
@@ -505,8 +567,14 @@ fn bot_desktops_page_shows_docker_limits_and_confirms_a_removal(cx: &mut TestApp
     ] {
         assert!(visual.debug_bounds(selector).is_some(), "{selector}");
     }
-    // The first click only asks; nothing is deleted yet.
+    // Choosing it only asks; nothing is deleted yet.
+    click_selector(visual, "settings-desktop-more-0");
     click_selector(visual, "settings-desktop-remove-0");
+    assert!(
+        visual
+            .debug_bounds("settings-desktop-remove-confirm-0")
+            .is_some()
+    );
     window
         .update(visual, |view, _, _| {
             assert_eq!(
@@ -568,7 +636,9 @@ fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppC
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
+    click_selector(visual, "settings-bot-more-active-bot");
     assert!(visual.debug_bounds("settings-bot-archive").is_some());
+    dismiss(window, visual);
     assert!(
         visual.debug_bounds("settings-bot-restore").is_none(),
         "archived bots wait inside the Advanced disclosure"
@@ -818,12 +888,14 @@ fn skills_library_shows_installed_metadata_install_preview_and_cancel(cx: &mut T
     visual.run_until_parked();
     assert!(visual.debug_bounds("skills-library").is_some());
     assert!(visual.debug_bounds("settings-installed-skill-0").is_some());
+    click_selector(visual, "settings-install-skill");
     assert!(visual.debug_bounds("settings-install-skill-file").is_some());
     assert!(
         visual
             .debug_bounds("settings-install-skill-folder")
             .is_some()
     );
+    dismiss(window, visual);
     let preview = visual.debug_bounds("skill-import-preview").unwrap();
     assert!(preview.size.height > px(100.));
     assert!(
@@ -834,7 +906,6 @@ fn skills_library_shows_installed_metadata_install_preview_and_cancel(cx: &mut T
             .width
             > px(100.)
     );
-    assert!(visual.debug_bounds("skill-uninstall").is_some());
     let cancel = visual.debug_bounds("skill-import-cancel").unwrap();
     visual.simulate_click(cancel.center(), Default::default());
     visual.run_until_parked();
@@ -845,9 +916,8 @@ fn skills_library_shows_installed_metadata_install_preview_and_cancel(cx: &mut T
         .unwrap();
     assert!(visual.debug_bounds("skill-import-preview").is_none());
     // The installed skill's uninstall asks for inline confirmation first.
-    let uninstall = visual.debug_bounds("skill-uninstall").unwrap();
-    visual.simulate_click(uninstall.center(), Default::default());
-    visual.run_until_parked();
+    click_selector(visual, "settings-installed-skill-more-0");
+    click_selector(visual, "skill-uninstall");
     window
         .update(visual, |view, _, _| {
             assert_eq!(
@@ -929,8 +999,6 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
     assert!(visual.debug_bounds("settings-mcp-refresh").is_some());
     assert!(visual.debug_bounds("settings-mcp-server-searxng").is_some());
     assert!(visual.debug_bounds("settings-mcp-health-searxng").is_some());
-    assert!(visual.debug_bounds("settings-mcp-test-searxng").is_some());
-    assert!(visual.debug_bounds("settings-mcp-edit-searxng").is_some());
     assert!(
         visual
             .debug_bounds("settings-mcp-toggle-server-searxng")
@@ -938,11 +1006,7 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
     );
     assert!(visual.debug_bounds("settings-mcp-menu-searxng").is_some());
     assert!(visual.debug_bounds("settings-add-mcp").is_some());
-    for selector in [
-        "settings-button-label-Add server",
-        "settings-button-label-Test",
-        "settings-button-label-Edit",
-    ] {
+    for selector in ["settings-button-label-Add server"] {
         assert!(
             visual.debug_bounds(selector).is_some(),
             "{selector} should be painted inside its MCP button"
@@ -970,12 +1034,18 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
             .debug_bounds("settings-mcp-discovered-docs")
             .is_some()
     );
-    // The ellipsis menu owns Remove and keeps its debug selector.
+    // The ellipsis menu owns every action of a server.
     click_selector(visual, "settings-mcp-menu-searxng");
-    assert!(visual.debug_bounds("settings-mcp-remove-searxng").is_some());
+    for selector in [
+        "settings-mcp-test-searxng",
+        "settings-mcp-edit-searxng",
+        "settings-mcp-remove-searxng",
+    ] {
+        assert!(visual.debug_bounds(selector).is_some(), "{selector}");
+    }
     window
         .update(visual, |view, window, cx| {
-            assert!(view.dismiss_mcp_transient(window, cx));
+            assert!(view.dismiss_transient(window, cx));
         })
         .unwrap();
     visual.run_until_parked();
@@ -983,6 +1053,7 @@ fn mcp_page_shows_registry_health_form_and_compact_cli_discovery(cx: &mut TestAp
     // The registry list is compact: no per-thread or per-Bot capability rows.
     assert!(visual.debug_bounds("capability-threads").is_none());
     // Opening the form renders the stdio fields and the Docker help note.
+    click_selector(visual, "settings-mcp-menu-searxng");
     click_selector(visual, "settings-mcp-edit-searxng");
     for selector in [
         "settings-mcp-form-name",
@@ -1068,6 +1139,12 @@ fn agent_instructions_page_has_global_field_toggle_and_project_preview(cx: &mut 
             .debug_bounds("settings-toggle-project-instructions")
             .is_some()
     );
+    assert!(
+        visual
+            .debug_bounds("settings-instructions-preview")
+            .is_none()
+    );
+    click_selector(visual, "settings-disclosure-instructions-preview");
     assert!(
         visual
             .debug_bounds("settings-instructions-preview")
@@ -1270,16 +1347,8 @@ fn backup_page_creates_previews_stages_and_clears_passphrases(cx: &mut TestAppCo
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     assert!(visual.debug_bounds("settings-page-header").is_some());
-    assert!(
-        visual
-            .debug_bounds("settings-group-backup-create")
-            .is_some()
-    );
-    assert!(
-        visual
-            .debug_bounds("settings-group-backup-restore")
-            .is_some()
-    );
+    assert!(visual.debug_bounds("settings-row-backup-create").is_some());
+    assert!(visual.debug_bounds("settings-row-backup-restore").is_some());
     assert!(visual.debug_bounds("settings-group-backup-scope").is_some());
     assert!(visual.debug_bounds("backup-create-open").is_some());
     assert!(visual.debug_bounds("backup-restore-choose").is_some());

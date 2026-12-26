@@ -303,14 +303,13 @@ impl SettingsView {
             .on_click(cx.listener(|this, _, _, cx| this.images_save(cx)))
             .into_any_element();
 
-        page.push(
-            self.group(
-                Some("images-provider"),
-                false,
-                "Provider",
-                None,
-                None,
-                vec![
+        page.push(self.group(
+            Some("images-provider"),
+            false,
+            "Provider",
+            None,
+            None,
+            vec![
                     self.row(
                         Some("images-provider-select"),
                         true,
@@ -354,8 +353,7 @@ impl SettingsView {
                         .child(save)
                         .into_any_element(),
                 ],
-            ),
-        );
+        ));
 
         let max_turn = self.select(
             "images-max-turn",
