@@ -4,7 +4,10 @@ use crate::{
     desktop_view::{self, container_tone, docker_state},
     settings::{
         Section, SettingsView,
-        widgets::{note, primary_button, secondary_button, status_badge},
+        widgets::{
+            Choice as MenuChoice, confirm, empty, icon_action, note, primary_button,
+            secondary_button, status_badge, titled,
+        },
     },
     theme::*,
 };
@@ -50,7 +53,7 @@ impl SettingsView {
 
     pub(super) fn desktops_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
-        let mut page = vec![self.desktops_engine(cx)];
+        let mut page = Vec::new();
 
         let places = Workplace::DEFAULTS
             .into_iter()
@@ -65,80 +68,76 @@ impl SettingsView {
         let place = Workplace::from_id(&p.bot_workplace)
             .unwrap_or_default()
             .as_default();
-        page.push(self.group(
-            None,
-            false,
+        let place_select = self.select(
+            "bot-workplace",
             "Where Bots work",
+            place.id(),
+            places,
+            Some(192.),
+            cx,
+            |this, value, cx| this.update(cx, |p| p.bot_workplace = value),
+        );
+        let on = p.bot_desktops_enabled;
+        let mut rows = vec![
+            self.row(
+                Some("bot-workplace"),
+                true,
+                titled(
+                    "Where Bots work",
+                    "Each Bot can choose its own place. This PC is never the default: you allow it Bot by Bot.",
+                ),
+                Some(desktops::describe(place, "A Bot", false).into()),
+                vec![place_select],
+            ),
+            self.toggle_row(
+                "bot-desktops-enabled",
+                false,
+                "Bot desktops",
+                Some("Linux desktops in Docker, apart from your screen."),
+                on,
+                cx,
+                |p, on| p.bot_desktops_enabled = on,
+            ),
+        ];
+        let full_input = self.toggle(
+            "bot-desktop-full-input",
+            "Full input inside Bot desktops",
+            p.bot_desktop_full_input,
+            !on,
+            cx,
+            |this, on, cx| this.update(cx, |p| p.bot_desktop_full_input = on),
+        );
+        rows.push(self.row(
+            Some("bot-desktop-full-input"),
+            false,
+            titled(
+                "Full keyboard and mouse",
+                "Shortcuts, scrolling and free pointer moves inside a Bot desktop. Without it, Bots click and type by element name. Never your own screen.",
+            ),
             None,
-            None,
-            vec![
-                self.row(
-                    Some("bot-workplace"),
-                    true,
-                    "Default for every Bot",
-                    Some(
-                        "Each Bot can choose its own place in its settings. This PC is not a default: you allow it Bot by Bot."
-                            .into(),
-                    ),
-                    vec![self.select(
-                        "bot-workplace",
-                        "Default for every Bot",
-                        place.id(),
-                        places,
-                        Some(192.),
-                        cx,
-                        |this, value, cx| this.update(cx, |p| p.bot_workplace = value),
-                    )],
-                ),
-                note(desktops::describe(place, "A Bot", false)),
-                self.row(
-                    Some("bot-desktops-enabled"),
-                    false,
-                    "Bot desktops",
-                    Some("Let Bots use Linux desktops in Docker, apart from your screen.".into()),
-                    vec![self.toggle(
-                        "bot-desktops-enabled",
-                        "Bot desktops",
-                        p.bot_desktops_enabled,
-                        false,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.bot_desktops_enabled = on),
-                    )],
-                ),
-                self.row(
-                    Some("bot-desktop-full-input"),
-                    false,
-                    "Full input inside Bot desktops",
-                    Some(
-                        "Allow keys, shortcuts, scrolling and raw pointer input there. Without it Bots click and type through element names only. It never touches your own screen."
-                            .into(),
-                    ),
-                    vec![self.toggle(
-                        "bot-desktop-full-input",
-                        "Full input inside Bot desktops",
-                        p.bot_desktop_full_input,
-                        !p.bot_desktops_enabled,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.bot_desktop_full_input = on),
-                    )],
-                ),
-                self.row(
-                    Some("bot-desktop-reset"),
-                    false,
-                    "Clear the shared desktop between Bots",
-                    Some("Close one Bot's apps before another takes the screen.".into()),
-                    vec![self.toggle(
-                        "bot-desktop-reset",
-                        "Clear the shared desktop between Bots",
-                        p.bot_desktop_reset,
-                        !p.bot_desktops_enabled,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.bot_desktop_reset = on),
-                    )],
-                ),
-            ],
+            vec![full_input],
         ));
+        let reset = self.toggle(
+            "bot-desktop-reset",
+            "Clear the shared desktop between Bots",
+            p.bot_desktop_reset,
+            !on,
+            cx,
+            |this, on, cx| this.update(cx, |p| p.bot_desktop_reset = on),
+        );
+        rows.push(self.row(
+            Some("bot-desktop-reset"),
+            false,
+            titled(
+                "Clear the shared desktop between Bots",
+                "Closes one Bot's apps before another takes the screen.",
+            ),
+            None,
+            vec![reset],
+        ));
+        page.push(self.lead(rows));
         page.push(self.desktops_list(cx));
+        page.push(self.desktops_engine(cx));
         page.push(self.desktops_limits(cx));
         page.push(self.desktops_activity(cx));
         page
@@ -152,7 +151,7 @@ impl SettingsView {
         let ready = engine.state == EngineState::Ready;
         let engine_line: SharedString = match engine.problem() {
             Some(problem) => problem.into(),
-            None if ready => format!("Version {} · {}", engine.version, engine.platform).into(),
+            None if ready => format!("Version {}", engine.version).into(),
             None => "Looking for Docker…".into(),
         };
         let (engine_label, engine_tone) = if ready {
@@ -166,8 +165,16 @@ impl SettingsView {
             "Docker",
             Some(engine_line),
             vec![
-                status_badge(engine_label, engine_tone, ready),
-                secondary_button("desktops-check", "Check again", false, false)
+                status_badge(engine_label, engine_tone, false),
+                icon_action(
+                    "desktops-check",
+                    "Check Docker again",
+                    "refresh",
+                    28.,
+                    14.,
+                    0.55,
+                    false,
+                )
                     .debug_selector(|| "settings-desktops-check".into())
                     .on_click(cx.listener(|_, _, _, cx| {
                         desktop_view::get(cx).read(cx).refresh();
@@ -184,16 +191,8 @@ impl SettingsView {
                 format!("{step} · {}", detail.chars().take(90).collect::<String>()).into()
             }
             (BuildState::Failed(error), _) => error.clone().into(),
-            (_, Some(image)) => format!(
-                "On this computer · {:.1} GB · driver {}",
-                image.size_mb as f64 / 1000.,
-                native_code_core::computer::PINNED_VERSION
-            )
-            .into(),
-            (_, None) => {
-                "A Linux desktop with a browser, built once on this computer from a pinned public image. About 2 GB to download."
-                    .into()
-            }
+            (_, Some(image)) => format!("Ready · {:.1} GB", image.size_mb as f64 / 1000.).into(),
+            (_, None) => "A Linux desktop with a browser. About 2 GB, downloaded once.".into(),
         };
         let controls = if building {
             vec![
@@ -235,7 +234,7 @@ impl SettingsView {
         if let Some(error) = overview.error.as_deref().or(view.error("old-images")) {
             rows.push(note(error.to_owned()));
         }
-        self.group(None, true, "Docker", None, None, rows)
+        self.group(None, false, "Engine", None, None, rows)
     }
 
     fn desktops_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -246,9 +245,15 @@ impl SettingsView {
             rows.push(self.desktop_row(index, desktop, cx));
         }
         if rows.is_empty() {
-            rows.push(note(
-                "No desktops yet. A Bot gets one the first time a task needs it, or when you start it from the Bot's settings.",
-            ));
+            rows.push(
+                empty(
+                    "desktop",
+                    "No desktops yet",
+                    Some("A Bot gets one the first time a task needs it.".into()),
+                    None,
+                )
+                .into_any_element(),
+            );
         }
         self.group(Some("desktop-list"), false, "Desktops", None, None, rows)
     }
@@ -295,9 +300,10 @@ impl SettingsView {
         if let Some(error) = error {
             detail.push(error);
         }
-        let confirm = self.desktops.confirm.as_deref() == Some(&desktop.name);
+        let confirming = self.desktops.confirm.as_deref() == Some(&desktop.name);
         let disabled = busy.is_some();
         let up = desktop.state.is_up();
+        let name = desktop.name.clone();
         let mut controls = vec![status_badge(
             busy.unwrap_or(desktop.state.label()),
             if busy.is_some() {
@@ -305,30 +311,30 @@ impl SettingsView {
             } else {
                 container_tone(desktop.state)
             },
-            up,
+            false,
         )];
         if up {
+            let blocked = disabled || !desktop.can_view;
             controls.push(
-                secondary_button(
-                    ("desktop-open", index),
-                    "Open",
-                    false,
-                    disabled || !desktop.can_view,
-                )
-                .on_click(cx.listener({
-                    let name = desktop.name.clone();
-                    move |_, _, _, cx| desktop_view::open(name.clone(), cx)
-                }))
-                .into_any_element(),
+                secondary_button(("desktop-open", index), "Open", false, blocked)
+                    .when(!blocked, |d| {
+                        d.on_click(cx.listener({
+                            let name = name.clone();
+                            move |_, _, _, cx| desktop_view::open(name.clone(), cx)
+                        }))
+                    })
+                    .into_any_element(),
             );
             controls.push(
                 secondary_button(("desktop-stop", index), "Stop", false, disabled)
-                    .on_click(cx.listener({
-                        let name = desktop.name.clone();
-                        move |_, _, _, cx| {
-                            desktop_view::get(cx).update(cx, |d, cx| d.stop(name.clone(), cx));
-                        }
-                    }))
+                    .when(!disabled, |d| {
+                        d.on_click(cx.listener({
+                            let name = name.clone();
+                            move |_, _, _, cx| {
+                                desktop_view::get(cx).update(cx, |d, cx| d.stop(name.clone(), cx));
+                            }
+                        }))
+                    })
                     .into_any_element(),
             );
         } else {
@@ -339,55 +345,68 @@ impl SettingsView {
             };
             controls.push(
                 secondary_button(("desktop-start", index), "Start", false, disabled)
-                    .on_click(cx.listener({
-                        let bot = desktop.bot.clone();
-                        move |_, _, _, cx| {
-                            desktop_view::get(cx)
-                                .update(cx, |d, cx| d.start(target, bot.clone(), cx));
-                        }
-                    }))
+                    .when(!disabled, |d| {
+                        d.on_click(cx.listener({
+                            let bot = desktop.bot.clone();
+                            move |_, _, _, cx| {
+                                desktop_view::get(cx)
+                                    .update(cx, |d, cx| d.start(target, bot.clone(), cx));
+                            }
+                        }))
+                    })
                     .into_any_element(),
             );
-            controls.push(
-                secondary_button(
-                    ("desktop-remove", index),
-                    if confirm {
-                        "Delete its data?"
-                    } else {
-                        "Remove"
-                    },
-                    true,
-                    disabled,
-                )
-                .debug_selector(move || format!("settings-desktop-remove-{index}"))
-                .on_click(cx.listener({
-                    let name = desktop.name.clone();
-                    move |this, _, _, cx| {
-                        if this.desktops.confirm.as_deref() == Some(&name) {
-                            this.desktops.confirm = None;
-                            desktop_view::get(cx).update(cx, |d, cx| d.remove(name.clone(), cx));
-                        } else {
-                            this.desktops.confirm = Some(name.clone());
-                        }
-                        cx.notify();
-                    }
-                }))
-                .into_any_element(),
-            );
+            let removed = name.clone();
+            controls.push(self.more_menu(
+                format!("settings-desktop-more-{index}"),
+                format!("More for {title}"),
+                disabled,
+                vec![
+                    MenuChoice::new(
+                        format!("settings-desktop-remove-{index}"),
+                        "Delete desktop",
+                        "trash",
+                        move |this, _, _| this.desktops.confirm = Some(removed.clone()),
+                    )
+                    .danger(),
+                ],
+                cx,
+            ));
         }
-        let mut row = vec![self.row(
+        let row = self.row(
             None,
             index == 0,
             title,
             Some(detail.join(" · ").into()),
             controls,
-        )];
-        if confirm {
-            row.push(note(
-                "Deletes the desktop, its browser profile and sign-ins. The Bot's work folder on this computer is kept.",
-            ));
-        }
-        div().children(row).into_any_element()
+        );
+        div()
+            .child(row)
+            .when(confirming, |d| {
+                d.child(confirm(
+                    "Delete this desktop, with its browser profile and sign-ins? The Bot's work folder is kept.",
+                    vec![
+                        secondary_button(("desktop-keep", index), "Cancel", false, false)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.desktops.confirm = None;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        secondary_button(("desktop-remove", index), "Delete", true, disabled)
+                            .debug_selector(move || {
+                                format!("settings-desktop-remove-confirm-{index}")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.desktops.confirm = None;
+                                desktop_view::get(cx)
+                                    .update(cx, |d, cx| d.remove(name.clone(), cx));
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    ],
+                ))
+            })
+            .into_any_element()
     }
 
     fn desktops_limits(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -396,8 +415,8 @@ impl SettingsView {
             self.row(
                 Some("bot-desktop-memory"),
                 true,
-                "Memory for each desktop",
-                Some("A browser with a few pages needs about 1 GB.".into()),
+                "Memory",
+                None,
                 vec![self.select(
                     "bot-desktop-memory",
                     "Memory for each desktop",
@@ -425,7 +444,7 @@ impl SettingsView {
             self.row(
                 Some("bot-desktop-cpus"),
                 false,
-                "Processors for each desktop",
+                "Processors",
                 None,
                 vec![self.select(
                     "bot-desktop-cpus",
@@ -449,7 +468,7 @@ impl SettingsView {
                 Some("bot-desktop-idle"),
                 false,
                 "Stop when unused",
-                Some("Files and sign-ins stay; the next task starts it again in seconds.".into()),
+                None,
                 vec![self.select(
                     "bot-desktop-idle",
                     "Stop when unused",
@@ -477,8 +496,11 @@ impl SettingsView {
             self.row(
                 Some("bot-desktop-private"),
                 false,
-                "Private desktops at once",
-                Some("Beyond this, Bots on Automatic use the shared desktop.".into()),
+                titled(
+                    "Private desktops at once",
+                    "Beyond this, Bots on Automatic use the shared desktop.",
+                ),
+                None,
                 vec![self.select(
                     "bot-desktop-private",
                     "Private desktops at once",
@@ -497,9 +519,18 @@ impl SettingsView {
                     },
                 )],
             ),
-            note("New limits apply the next time a desktop starts."),
         ];
-        self.group(None, false, "Limits", None, None, rows)
+        self.group(
+            None,
+            false,
+            titled(
+                "Limits per desktop",
+                "They apply the next time a desktop starts.",
+            ),
+            None,
+            None,
+            rows,
+        )
     }
 
     /// What Bots did on their desktops and on this PC.
@@ -514,7 +545,7 @@ impl SettingsView {
         let now = native_code_core::time::now_ms();
         let rows = if entries.is_empty() {
             vec![note(
-                "Nothing yet. Every desktop action of a Bot is listed here, without the text it typed.",
+                "Nothing yet. Bot actions appear here, without the text they typed.",
             )]
         } else {
             entries

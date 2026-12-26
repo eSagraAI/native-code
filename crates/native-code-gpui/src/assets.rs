@@ -225,6 +225,24 @@ impl AssetSource for Assets {
 }
 fn icon_body(path: &str) -> Option<&'static str> {
     Some(match path {
+        "key" => {
+            "<circle cx='7.5' cy='15.5' r='5.5'/><path d='m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3'/>"
+        }
+        "link" => {
+            "<path d='M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71'/>"
+        }
+        "ticket" => {
+            "<path d='M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2ZM13 5v2m0 10v2m0-8v2'/>"
+        }
+        "bell" => {
+            "<path d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0'/>"
+        }
+        "help" => {
+            "<circle cx='12' cy='12' r='9'/><path d='M9.5 9.4a2.6 2.6 0 1 1 3.8 2.3c-.8.4-1.3 1-1.3 1.8v.2m0 3h.01'/>"
+        }
+        "file-text" => {
+            "<path d='M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 12h6M9 16h4'/>"
+        }
         "circle-alert" => "<circle cx='12' cy='12' r='9'/><path d='M12 7v6m0 4h.01'/>",
         "refresh" => {
             "<path d='M20 7v5h-5M4 17v-5h5'/><path d='M6 6a8 8 0 0 1 13 2l1 4M4 12l1 4a8 8 0 0 0 13 2'/>"

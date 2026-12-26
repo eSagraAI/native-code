@@ -1,7 +1,7 @@
 //! Exact project identity and timestamp semantics of notificationPreferences.ts.
 use super::{
     Preferences, SettingsView,
-    widgets::{secondary_button, secondary_button_with_leading, secondary_icon_button},
+    widgets::{empty, secondary_button, secondary_icon_button, switch},
 };
 use crate::{
     input,
@@ -22,10 +22,10 @@ use std::{
 };
 
 pub(crate) const CATEGORIES: [(&str, &str); 5] = [
-    ("pullRequests", "Pull requests / Merge requests"),
-    ("issues", "Issues and Linear tasks"),
+    ("pullRequests", "Pull and merge requests"),
+    ("issues", "Issues"),
     ("agentFinished", "Agent finished"),
-    ("agentInput", "Agent approvals and questions"),
+    ("agentInput", "Approvals and questions"),
     ("reminders", "Reminders"),
 ];
 fn path_key(path: &str) -> String {
@@ -351,32 +351,19 @@ impl SettingsView {
         }
         match self.notification_state.permission {
             Permission::Denied => vec![
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.45))
-                    .child("Permission needed")
-                    .child(
-                        secondary_button(
-                            "notifications-system-settings",
-                            "Open System Settings",
-                            false,
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let _ = platform::open_settings();
-                            this.probe_notification_permission(false, cx);
-                        })),
-                    )
+                secondary_button("notifications-system-settings", "Allow…", false, false)
+                    .aria_label("Permission needed. Open System Settings")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = platform::open_settings();
+                        this.probe_notification_permission(false, cx);
+                    }))
                     .into_any_element(),
             ],
             Permission::Unsupported => vec![
                 div()
                     .text_size(px(12.))
                     .text_color(content(0.45))
-                    .child("Not available on this platform")
+                    .child("Not available")
                     .into_any_element(),
             ],
             _ => Vec::new(),
@@ -545,14 +532,14 @@ impl SettingsView {
         let status = if muted.is_empty() {
             String::new()
         } else if ids.len() > 1 {
-            format!("{} of {} projects muted", muted.len(), ids.len())
+            format!("{} of {} muted", muted.len(), ids.len())
         } else {
             match self.prefs.project_notifications[&ids[0]]["mutedUntil"].as_u64() {
                 Some(at) => chrono::DateTime::from_timestamp_millis(at as i64)
                     .map(|at| {
                         format!(
                             "Muted until {}",
-                            at.with_timezone(&Local).format("%b %-d, %Y, %-H:%M")
+                            at.with_timezone(&Local).format("%b %-d, %-H:%M")
                         )
                     })
                     .unwrap_or_default(),
@@ -579,24 +566,21 @@ impl SettingsView {
             })
             .when(!muted.is_empty(), |d| {
                 d.child(
-                    secondary_button(
-                        format!("resume-{key}"),
-                        "Resume notifications",
-                        false,
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update(cx, |p| {
-                            p.mute_projects(&resume_ids, None, native_code_core::time::now_ms())
-                        })
-                    })),
+                    secondary_button(format!("resume-{key}"), "Resume", false, false)
+                        .aria_label("Resume notifications")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update(cx, |p| {
+                                p.mute_projects(&resume_ids, None, native_code_core::time::now_ms())
+                            })
+                        })),
                 )
             })
             .child(
-                secondary_button_with_leading(
+                secondary_icon_button(
                     format!("mute-{key}"),
-                    if muted.is_empty() { "Mute" } else { "Muted" },
-                    icon("bell-off", 14.),
+                    "Mute",
+                    if muted.is_empty() { "bell" } else { "bell-off" },
+                    15.,
                     false,
                     ids.is_empty(),
                 )
@@ -607,7 +591,6 @@ impl SettingsView {
                 })
                 .relative()
                 .child(anchor.probe())
-                .child(icon("chevron-down", 12.))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_notification_mute(ids.clone(), trigger.clone(), window, cx)
                 })),
@@ -637,14 +620,12 @@ impl SettingsView {
                     .justify_between()
                     .gap_3()
                     .px_4()
-                    .py(px(14.))
-                    .border_b_1()
-                    .border_color(content(0.05))
+                    .py(px(10.))
                     .child(
                         secondary_button(
                             "notification-select-all",
                             if selected.is_empty() {
-                                "Select all projects".into()
+                                "Select all".into()
                             } else {
                                 format!("{} selected", selected.len())
                             },
@@ -694,16 +675,13 @@ impl SettingsView {
                 })
                 .count();
             let status = if muted {
-                "All notifications paused".into()
+                "Muted".into()
             } else if enabled_count == categories.len() {
-                "All categories enabled".into()
+                "All on".into()
             } else {
-                format!("{enabled_count} of {} enabled", categories.len())
+                format!("{enabled_count} of {} on", categories.len())
             };
             let mut category_rows = Vec::new();
-            if muted {
-                category_rows.push(div().id("project-notification-accessible-2").role(Role::Status).py_3().text_size(px(12.)).text_color(content(0.45)).child("Your category choices apply when notifications resume. You can edit them while muted.").into_any_element());
-            }
             for (cat, label) in categories {
                 let category = (*cat).to_owned();
                 let project_id = id.clone();
@@ -716,42 +694,21 @@ impl SettingsView {
                         .items_center()
                         .justify_between()
                         .gap_3()
-                        .py_3()
-                        .text_size(px(12.))
-                        .text_color(content(0.7))
+                        .py(px(9.))
+                        .text_size(px(12.5))
+                        .text_color(content(0.8))
                         .child(*label)
                         .child(
-                            div()
-                                .id(gpui::SharedString::from(format!(
+                            switch(
+                                gpui::SharedString::from(format!(
                                     "notification-category-{id}-{cat}"
-                                )))
-                                .role(Role::Switch)
-                                .aria_label(format!("{label} for {}", project.name))
-                                .aria_toggled(if enabled {
-                                    gpui::Toggled::True
-                                } else {
-                                    gpui::Toggled::False
-                                })
-                                .cursor_pointer()
-                                .w(px(36.))
-                                .h(px(20.))
-                                .relative()
-                                .rounded_full()
-                                .bg(if enabled {
-                                    accent_color()
-                                } else {
-                                    content(0.2)
-                                })
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .top(px(2.))
-                                        .left(px(if enabled { 18. } else { 2. }))
-                                        .size(px(16.))
-                                        .rounded_full()
-                                        .bg(gpui::rgb(0xffffff)),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                )),
+                                format!("{label} for {}", project.name),
+                                enabled,
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     this.update(cx, |p| {
                                         p.set_category(
                                             &project_id,
@@ -760,7 +717,8 @@ impl SettingsView {
                                             native_code_core::time::now_ms(),
                                         )
                                     })
-                                })),
+                                },
+                            )),
                         )
                         .into_any_element(),
                 );
@@ -768,8 +726,9 @@ impl SettingsView {
             rows.push(
                 div()
                     .id(("notification-project", ix))
-                    .border_b_1()
-                    .border_color(content(0.05))
+                    .when(ix > 0 || selecting, |d| {
+                        d.border_t_1().border_color(content(0.05))
+                    })
                     .child(
                         div()
                             .flex()
@@ -777,7 +736,7 @@ impl SettingsView {
                             .flex_wrap()
                             .gap_3()
                             .px_4()
-                            .py(px(14.))
+                            .py(px(10.))
                             .when(selecting, |d| {
                                 d.child(
                                     secondary_button(
@@ -814,13 +773,18 @@ impl SettingsView {
                                         "Notification categories for {} ({})",
                                         project.name, project.detail
                                     ))
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
+                                    .tab_index(0)
+                                    .focus_visible(crate::primitives::focus_ring)
                                     .cursor_pointer()
                                     .flex_1()
                                     .min_w(px(180.))
                                     .flex()
                                     .items_center()
                                     .gap_3()
-                                    .child(icon("folder", 16.))
+                                    .child(icon("folder", 16.).text_color(content(0.55)))
                                     .child(
                                         div()
                                             .flex_1()
@@ -834,27 +798,23 @@ impl SettingsView {
                                             )
                                             .child(
                                                 div()
-                                                    .mt_1()
+                                                    .mt(px(1.))
                                                     .text_size(px(12.))
                                                     .text_color(content(0.45))
-                                                    .child(format!(
-                                                        "{}{status}",
-                                                        if project.kind == "local" {
-                                                            "Local project · "
-                                                        } else {
-                                                            ""
-                                                        }
-                                                    )),
+                                                    .child(status),
                                             ),
                                     )
-                                    .child(icon(
-                                        if expanded {
-                                            "chevron-down"
-                                        } else {
-                                            "chevron-right"
-                                        },
-                                        14.,
-                                    ))
+                                    .child(
+                                        icon(
+                                            if expanded {
+                                                "chevron-down"
+                                            } else {
+                                                "chevron-right"
+                                            },
+                                            14.,
+                                        )
+                                        .text_color(content(0.42)),
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.notification_state.expanded = if expanded {
                                             None
@@ -871,7 +831,9 @@ impl SettingsView {
                             div()
                                 .border_t_1()
                                 .border_color(content(0.05))
-                                .px_4()
+                                .pl(px(44.))
+                                .pr_4()
+                                .py_1()
                                 .children(category_rows),
                         )
                     })
@@ -879,11 +841,40 @@ impl SettingsView {
             );
         }
         if projects.is_empty() {
-            rows.push(div().id("project-notification-accessible-3").role(Role::Status).px_4().py(px(14.)).text_size(px(12.)).text_color(content(0.45)).child("Open a project or connect an Inbox provider to configure its notifications.").into_any_element());
+            rows.push(
+                empty(
+                    "bell",
+                    "No projects yet",
+                    Some("Open a project or connect a service.".into()),
+                    None,
+                )
+                .into_any_element(),
+            );
         }
-        self.group(Some("project-notifications"),true,"Project notifications",Some("Choose sounds, banners and sidebar indicators by category. Mute pauses them without changing your choices. Unread items stay marked in Inbox.".into()),
-            Some(secondary_button("notification-select-projects",if selecting {"Done"} else {"Select projects"},false,projects.is_empty())
-                .on_click(cx.listener(|this,_,_,cx| {this.notification_state.selecting = !this.notification_state.selecting;this.notification_state.selected.clear();cx.notify();})).into_any_element()),rows)
+        let select = secondary_button(
+            "notification-select-projects",
+            if selecting { "Done" } else { "Select" },
+            false,
+            projects.is_empty(),
+        )
+        .aria_label("Select projects")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.notification_state.selecting = !this.notification_state.selecting;
+            this.notification_state.selected.clear();
+            cx.notify();
+        }))
+        .into_any_element();
+        self.group(
+            Some("project-notifications"),
+            false,
+            super::widgets::titled(
+                "Notifications by project",
+                "Muting pauses sounds, banners and sidebar marks; unread items stay in the Inbox and your choices are kept.",
+            ),
+            None,
+            (projects.len() > 1 || selecting).then_some(select),
+            rows,
+        )
     }
     pub(super) fn notification_overlay(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut overlays = Vec::new();

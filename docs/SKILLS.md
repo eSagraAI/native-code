@@ -140,14 +140,13 @@ ejecución automática nueva.
 
 ## UI
 
-- **Settings → Skills**: sección *Installed library* con nombre, versión,
-  descripción, autor/fuente, etiquetas, número de recursos, estado
-  Enabled/Hidden, toggle global, Preview (visor Markdown), *Install file…* /
-  *Install folder…* (selectores nativos con preview), Update… (abre el
-  selector nativo y muestra el preview), Uninstall con confirmación en línea,
-  estados de carga/vacío/error y aviso de resultado. Debajo sigue la lista de
-  skills de archivo descubiertas, excluyendo las de la biblioteca para no
-  duplicarlas.
+- **Settings → Skills**: grupo *Installed* con nombre, descripción, versión e
+  interruptor por skill; *Preview* (visor Markdown), *Update from a file…* y
+  *Uninstall…* (con confirmación en línea) están en el menú **⋯** de cada fila,
+  y el menú **Install** ofrece *From a file…* / *From a folder…* (selectores
+  nativos con preview). Debajo, *From your folders* lista las skills de archivo
+  descubiertas, excluyendo las de la biblioteca para no duplicarlas; las listas
+  largas solo construyen las filas visibles.
 - **Perfil del Bot**: sección Skills con switches por skill instalada y acceso
   a *Manage skills…*.
 - **Ajustes del Bot → Skills**: página completa con versión, descripción,

@@ -130,10 +130,13 @@ impl Bots {
     /// whatever waits in the projects assigned to it. `None` when no Bot owns
     /// the calling session.
     pub(crate) fn needs_you_visible_to(&self, caller: i64, item: &Item) -> Option<bool> {
-        let bot = self.roster.owner_of_session(caller)?;
+        let caller = self.roster.owner_of_session(caller)?;
         Some(
-            item.origin.bot.as_ref().is_some_and(|bot| bot.id == bot.id)
-                || bot.works_on(&self.root, &item.origin.project),
+            item.origin
+                .bot
+                .as_ref()
+                .is_some_and(|bot| bot.id == caller.id)
+                || caller.works_on(&self.root, &item.origin.project),
         )
     }
 }

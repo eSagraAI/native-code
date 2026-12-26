@@ -260,14 +260,18 @@ pub(crate) struct SettingsView {
     pub(crate) section: Section,
     prefs: Preferences,
     notification_state: notification_preferences::State,
-    ctx: SettingsContext,
+    pub(crate) ctx: SettingsContext,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The sidebar's page list, which keeps the open page's group in view.
+    pub(crate) nav_scroll: ScrollHandle,
     /// The row or group search just landed on, flashing for 1.8s.
     revealed: Option<String>,
     pending_scroll: bool,
     _reveal: Option<Task<()>>,
     targets: RefCell<HashMap<&'static str, AnchorSlot>>,
+    /// Where each windowed list starts in its page.
+    list_tops: RefCell<HashMap<&'static str, std::rc::Rc<std::cell::Cell<Option<f32>>>>>,
     slider_tracks: RefCell<HashMap<SliderKind, AnchorSlot>>,
     slider_drag: Option<SliderKind>,
     select_open: Option<&'static str>,
@@ -278,6 +282,11 @@ pub(crate) struct SettingsView {
     select_query: String,
     select_scroll: ScrollHandle,
     select_anchors: RefCell<HashMap<&'static str, AnchorSlot>>,
+    /// The project's instruction files, read once: its path and their text.
+    instructions_preview: Option<(String, Option<SharedString>)>,
+    latest_log: Option<Option<std::path::PathBuf>>,
+    /// The open "more" menu of a row.
+    row_menu: Option<widgets::RowMenu>,
     search: Entity<Input>,
     search_query: String,
     search_active: usize,
@@ -435,10 +444,12 @@ impl SettingsView {
             ctx,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            nav_scroll: nav_scroll(section),
             revealed: None,
             pending_scroll: false,
             _reveal: None,
             targets: Default::default(),
+            list_tops: Default::default(),
             slider_tracks: Default::default(),
             slider_drag: None,
             select_open: None,
@@ -448,6 +459,9 @@ impl SettingsView {
             select_query: String::new(),
             select_scroll: ScrollHandle::new(),
             select_anchors: Default::default(),
+            instructions_preview: None,
+            latest_log: None,
+            row_menu: None,
             search,
             search_query: String::new(),
             search_active: 0,
@@ -595,8 +609,8 @@ impl SettingsView {
             self.leave_backup(cx);
             self.leave_webhooks(cx);
             self.leave_engines(cx);
-            self.mcp.clear_menu();
             self.section = section;
+            self.nav_scroll.scroll_to_item(model::group_of(section));
             self.watch_mobile(cx);
             self.watch_connections(cx);
             self.watch_computer(cx);
@@ -618,6 +632,9 @@ impl SettingsView {
                 self.check_runtime_updates(false, cx);
             }
             self.select_open = None;
+            self.row_menu = None;
+            self.instructions_preview = None;
+            self.latest_log = None;
             self.recording = None;
             self.diagnostics_copied = false;
             self.diagnostics_feedback = None;
@@ -631,6 +648,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // A menu is always the topmost thing on a page.
+        if self.row_menu.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
         if self.dismiss_notification_transient(window, cx) {
             return true;
         }
@@ -833,6 +856,25 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// The newest log file, looked up once per visit rather than per frame.
+    fn latest_log(&mut self) -> Option<std::path::PathBuf> {
+        self.latest_log
+            .get_or_insert_with(crate::app_log::latest_log_path)
+            .clone()
+    }
+
+    /// Whether the page is a slim column, as beside a wide sidebar.
+    fn narrow(&self) -> bool {
+        let width = self.scroll.bounds().size.width;
+        width > px(0.) && width < px(560.)
+    }
+
+    /// The page's name, its caption and its main action.
+    fn page_title(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let action = self.page_action(cx);
+        widgets::page_header(self.section.label(), self.section.caption(), action)
+    }
+
     /// Moves the highlighted search result; false while no results show.
     fn step_search(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
         if self.search_query.trim().is_empty() {
@@ -841,6 +883,54 @@ impl SettingsView {
         let count = model::search(&self.search_query, cx.compositor_name()).len();
         let last = count.saturating_sub(1);
         self.search_active = self.search_active.saturating_add_signed(delta).min(last);
+        cx.notify();
+        true
+    }
+
+    /// Types in the search for the Settings profile.
+    pub(crate) fn type_search(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+        self.search_query = text.to_owned();
+        self.search_active = 0;
+        cx.notify();
+    }
+
+    /// Drags the tint for the Settings profile, as the Appearance slider does.
+    pub(crate) fn nudge_tint(&mut self, value: u32, cx: &mut Context<Self>) {
+        self.update(cx, |p| SliderKind::Saturation.set(p, value));
+    }
+
+    /// Opens or closes every disclosure, for the Settings tour.
+    pub(crate) fn open_disclosures(&mut self, open: bool, cx: &mut Context<Self>) {
+        for id in [
+            "general-advanced",
+            "appearance-advanced",
+            "chat-advanced",
+            "providers-advanced",
+            "more-agents",
+            "instructions-preview",
+            "mcp-discovered",
+            "bots-advanced",
+            "desktops-activity",
+            "computer-advanced",
+            "backup-scope",
+            "mobile-away",
+        ] {
+            self.disclosures.insert(id, open);
+        }
+        cx.notify();
+    }
+
+    /// Scrolls the page by `by` for the Settings tour; false at its end.
+    pub(crate) fn scroll_page(&mut self, by: f32, cx: &mut Context<Self>) -> bool {
+        let offset = self.scroll.offset();
+        let end = -self.scroll.max_offset().y;
+        if offset.y <= end + px(1.) {
+            return false;
+        }
+        let y = (offset.y - px(by)).max(end);
+        self.scroll.set_offset(gpui::point(offset.x, y));
         cx.notify();
         true
     }
@@ -901,7 +991,7 @@ impl SettingsView {
                                 .role(Role::Button)
                                 .aria_label("Clear settings search")
                                 .tab_index(0)
-                                .focus(crate::primitives::focus_ring)
+                                .focus_visible(crate::primitives::focus_ring)
                                 .size_4()
                                 .flex_shrink_0()
                                 .flex()
@@ -1006,7 +1096,7 @@ impl SettingsView {
                                     .aria_label(label)
                                     .aria_selected(ix == active)
                                     .tab_index(0)
-                                    .focus(crate::primitives::focus_ring)
+                                    .focus_visible(crate::primitives::focus_ring)
                                     .flex()
                                     .items_center()
                                     .gap_2()
@@ -1049,10 +1139,17 @@ impl SettingsView {
     }
 }
 
+fn nav_scroll(section: Section) -> ScrollHandle {
+    let scroll = ScrollHandle::new();
+    scroll.scroll_to_item(model::group_of(section));
+    scroll
+}
+
 /// SettingsNav: the rail body while Settings is open. The search heads it,
 /// the pages scroll beneath, and Back to app sits at the bottom.
 pub(crate) fn nav(
     section: Section,
+    scroll: &ScrollHandle,
     search: AnyElement,
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
     back: impl Fn(&mut Window, &mut App) + 'static,
@@ -1067,18 +1164,25 @@ pub(crate) fn nav(
             .w_full()
             .flex()
             .items_center()
-            .gap_2()
-            .rounded_md()
-            .px_2()
+            .gap(px(9.))
+            .rounded_lg()
+            // Room for the focus ring, so gaining it moves nothing.
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .px(px(7.))
             .py(px(5.))
             .tab_index(0)
-            .focus(crate::primitives::focus_ring)
+            .focus_visible(crate::primitives::focus_ring)
             .cursor_pointer()
             .map(|d| {
                 if active {
-                    d.bg(content(0.09)).text_color(content(1.))
+                    // The same hover either way: a row that stops tracking it
+                    // while selected would stay lit after the next click.
+                    d.bg(content(0.09))
+                        .text_color(content(1.))
+                        .hover(|s| s.bg(content(0.09)).text_color(content(1.)))
                 } else {
-                    d.text_color(content(0.48))
+                    d.text_color(content(0.65))
                         .hover(|s| s.bg(content(0.05)).text_color(content(1.)))
                 }
             })
@@ -1087,8 +1191,7 @@ pub(crate) fn nav(
                     .path(path)
                     .size(px(16.))
                     .flex_shrink_0()
-                    .opacity(0.7)
-                    .text_color(if active { content(1.) } else { content(0.5) }),
+                    .text_color(content(if active { 0.9 } else { 0.5 })),
             )
             .child(
                 div()
@@ -1125,27 +1228,31 @@ pub(crate) fn nav(
                 .min_h_0()
                 .flex_1()
                 .overflow_y_scroll()
+                .track_scroll(scroll)
                 .flex()
                 .flex_col()
-                .gap_4()
+                .gap(px(18.))
                 .px_2()
-                .pt_2()
+                .pt_1()
                 .pb_3()
                 .children(model::GROUPS.iter().map(|(group, sections)| {
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .gap_px()
-                        .child(
-                            div()
-                                .px_2()
-                                .pb_1()
-                                .text_size(px(10.5))
-                                .line_height(px(14.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(content(0.32))
-                                .child(*group),
-                        )
+                        .when(!group.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .px_2()
+                                    .pb(px(5.))
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(content(0.4))
+                                    .child(*group),
+                            )
+                        })
                         .children(sections.iter().map(|&item| {
                             let select = select.clone();
                             row(
@@ -1176,7 +1283,7 @@ pub(crate) fn nav(
                         .role(Role::Button)
                         .aria_label("Back to app")
                         .tab_index(0)
-                        .focus(crate::primitives::focus_ring)
+                        .focus_visible(crate::primitives::focus_ring)
                         .flex()
                         .items_center()
                         // The nav rows' inset, icon column and gap, so the
@@ -1232,13 +1339,9 @@ impl Render for SettingsView {
         self.connections_window_state(window, cx);
         self.mcp_window_state(window, cx);
         let page = self.page(window, cx);
-        let narrow = self
-            .scroll
-            .bounds()
-            .size
-            .width
-            .as_f32()
-            .finite_and(|w| w > 0. && w < 560.);
+        // Skills sets its own title, inside the half that scrolls.
+        let header = (self.section != Section::Skills).then(|| self.page_title(cx));
+        let narrow = self.narrow();
         div()
             .id("settings-view")
             .debug_selector(|| "settings-view".into())
@@ -1283,24 +1386,15 @@ impl Render for SettingsView {
                             div()
                                 .mx_auto()
                                 .w_full()
-                                .max_w(px(1024.))
+                                .max_w(px(widgets::COLUMN))
                                 .map(|d| {
                                     if narrow {
-                                        d.px_4().pt_4().pb(px(40.))
+                                        d.px_4().pt_5().pb(px(40.))
                                     } else {
-                                        d.px_7().pt_6().pb(px(56.))
+                                        d.px_7().pt(px(36.)).pb(px(72.))
                                     }
                                 })
-                                .map(|d| {
-                                    if self.section == Section::Mcp {
-                                        d
-                                    } else {
-                                        d.child(widgets::page_header(
-                                            self.section.label(),
-                                            self.section.description(),
-                                        ))
-                                    }
-                                })
+                                .children(header)
                                 .children(page),
                         )
                         .into_any_element(),
@@ -1310,15 +1404,6 @@ impl Render for SettingsView {
             .children(self.notification_overlay(cx))
             .children(self.webhooks_overlay(window, cx))
             .children(self.backup_overlay(window, cx))
-            .children(self.mcp_overlay(cx))
-    }
-}
-
-trait FiniteAnd {
-    fn finite_and(self, f: impl FnOnce(f32) -> bool) -> bool;
-}
-impl FiniteAnd for f32 {
-    fn finite_and(self, f: impl FnOnce(f32) -> bool) -> bool {
-        self.is_finite() && f(self)
+            .children(self.row_menu_overlay(cx))
     }
 }

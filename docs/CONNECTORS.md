@@ -35,7 +35,7 @@ cuando la app admite ambos.
 | `crates/native-code-core/src/connectors/` | Motor: `catalog.rs` (catálogo curado de apps, `RemoteApp` normalizado, categorías mapeadas, slug de Composio y soporte directo), `catalog_cache.rs` (caché versionada `catalog-cache.json` con TTL 24 h), `types.rs` (vistas `AppView`/`AccountView`, preferencias, acciones, `DirectServer`), `direct.rs` (detección local testeable), `http.rs` (transporte `ureq` acotado + trait mockeable), `composio.rs` (cliente REST v3.1 aislado, catálogo paginado y `alias` en Connect Link), `service.rs` (`ConnectorsService` global, Vault, catálogo combinado, snapshot, connect/disconnect/test/search/execute, selección de cuenta activa y apertura del navegador), `tools.rs`/`tool_spec.rs` (tools y guía de agentes). |
 | `crates/native-code-core/src/connectors_bridge.rs` | Capability efímera por turno: MCP stdio `native-code connectors-mcp` (servidor `native_code_connectors`), CLI `native-code connectors ...`, entorno de servidores MCP directos y helpers de inyección para Claude, Codex y ACP. |
 | `crates/native-code-gpui/src/marketplace/mod.rs` | Marketplace → Apps (`AppView::Marketplace`, `Marketplace`): catálogo combinado (curados destacados + búsqueda en todo el catálogo remoto cacheado, curados primero), tarjetas con estado, popover por app con cuentas conectadas/activa, **Connect another** con etiqueta, Test/Disconnect/backend y disclosure **Connection settings** con la API key de Composio y la detección MCP directa. |
-| `crates/native-code-gpui/src/settings/pages/computer.rs` | Capacidad global `Connectors` (toggle **Connector tools**), enlace **Open Marketplace** y overrides por hilo/Bot (`Capability::Connectors`). |
+| `crates/native-code-gpui/src/settings/pages/computer.rs` | Capacidad global `Connectors` (toggle **Connected apps**), enlace **Browse apps** y overrides por hilo/Bot (`Capability::Connectors`). |
 | `crates/native-code-core/src/capabilities.rs` | Capacidad `Connectors` (opt-in global, override por hilo y por Bot, igual que Browser/Computer/Sandbox/Vault/Email). |
 | `crates/native-code-gpui/src/runtime.rs` | Arranca el bridge solo si la capacidad efectiva está activa; inyecta el entorno de la capability (y los secretos directos detectados) y el `cli_hint` en transportes sin MCP por turno. |
 | `crates/native-code-core/src/provider.rs`, `provider/acp.rs` | Inyectan `native_code_connectors` y los servidores MCP directos disponibles (`github`, `google_workspace`) más las instrucciones del sistema. |
@@ -414,8 +414,8 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
   La página tiene una sección **Apps** preparada para futuras secciones
   (Plantillas de Bots / Skills) sin secciones vacías ni stubs.
 - **Capacidad Connectors en Settings → Computer Use**: se conserva el toggle
-  global **Connector tools** (`connectors_enabled`, opt-in por defecto), el
-  enlace **Open Marketplace** y los overrides por hilo y por Bot
+  global **Connected apps** (`connectors_enabled`, opt-in por defecto), el
+  enlace **Browse apps** y los overrides por hilo y por Bot
   (`capability:thread:connectors:toggle`, `bot-tool-connectors-*`). La antigua
   página Settings → Connectors ya no existe en la navegación.
 - La cabecera de **Apps** muestra `N connected · M available`, **Add custom**

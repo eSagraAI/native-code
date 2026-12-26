@@ -40,6 +40,9 @@ const MAX_MESSAGE: usize = 100_000;
 #[derive(Default)]
 pub(super) struct Mobile {
     host: Option<MobileHost>,
+    /// The last status `refresh_mobile_status` read, for Settings.
+    pub(super) status: Option<Status>,
+    status_read: u64,
     /// The visible pairing code, until it expires, is used or is closed.
     pub(super) invite: Option<Invite>,
     /// Commands by device-scoped ID, so a phone's retry never runs one twice.
@@ -225,6 +228,7 @@ impl Shell {
             }
         };
         self.mobile.host = Some(host);
+        self.refresh_mobile_status(cx);
         // Close the link and release the router mapping with the app.
         cx.on_app_quit(|this, _| {
             this.shutdown_mobile_host();
@@ -264,8 +268,30 @@ impl Shell {
         }
     }
 
-    pub(super) fn mobile_status(&self) -> Option<Status> {
-        self.mobile.host.as_ref().map(MobileHost::status)
+    /// Reads mobile access again, off the main thread: listing the network
+    /// adapters takes milliseconds.
+    pub(super) fn refresh_mobile_status(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.mobile.host.clone() else {
+            return;
+        };
+        self.mobile.status_read += 1;
+        let read = self.mobile.status_read;
+        let work = cx.background_executor().spawn(async move { host.status() });
+        cx.spawn(async move |this, cx| {
+            let status = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.mobile.status_read == read && this.mobile.status.as_ref() != Some(&status) {
+                    this.mobile.status = Some(status);
+                    this.sync_settings(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether a phone could pair right now.
+    pub(super) fn mobile_ready(&self) -> bool {
+        self.mobile.host.as_ref().is_some_and(MobileHost::ready)
     }
 
     pub(super) fn mobile_configure(
@@ -294,7 +320,7 @@ impl Shell {
                     this.error = Some(format!("Mobile access: {error}"));
                 }
                 this.publish_mobile_catalog(cx);
-                this.sync_settings(cx);
+                this.refresh_mobile_status(cx);
                 cx.notify();
             });
         })
@@ -338,7 +364,7 @@ impl Shell {
             log::error!("Mobile device revoke failed: {error}");
             self.error = Some(format!("Mobile access: {error}"));
         }
-        self.sync_settings(cx);
+        self.refresh_mobile_status(cx);
     }
 
     fn handle_mobile_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {

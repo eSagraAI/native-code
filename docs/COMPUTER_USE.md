@@ -120,12 +120,12 @@ ComputerService (crates/native-code-core/src/computer/)
   el escritorio real, pero el input en segundo plano se entrega ventana a
   ventana. Algunas toolkits (contenido Chromium/Electron, ciertos controles UWP
   y combinaciones con modificadores) rechazan input en segundo plano con
-  `background_unavailable`; solo con «Background only» desactivado puede el
+  `background_unavailable`; solo con «Stay in the background» desactivado puede el
   agente reintentar esa acción concreta en primer plano (`delivery_mode:
   "foreground"`, activación breve + `SendInput` real). `computer_focus`
   (`bring_to_front`) y el input con `scope:"desktop"` también quedan bloqueados
   en modo background-only.
-- En **Bounded** solo se admiten apps de una allowlist generada en el manifiesto
+- En **Limited** (`bounded`) solo se admiten apps de una allowlist generada en el manifiesto
   (Notepad —resuelto a su ejecutable real de WindowsApps en Win11— y Mapa de
   caracteres si existen); el resto devuelve `bounded_resource_outside_manifest`.
 - Capturas: PNG/JPEG acotados por `maxDimension` (1280 por defecto), guardados
@@ -175,17 +175,20 @@ Bots (antes se cargaban hasta 50 hilos con sus overrides solo para pintar esa
 lista; se eliminó esa carga y los campos `threads`/`CapabilityTarget` de
 `SettingsContext`):
 
-- **Computer Use (Windows)**: toggle global real (persistido, arranca/para el
-  runtime), modo de permisos *Standard* / *Bounded*, toggle **Background only
-  (non-intrusive)** activado por defecto, toggle de **preview en vivo**.
-- **Controls**: toggles globales de Browser, Cloud Sandboxes, Vault, Email y
-  Connectors (con enlace a Marketplace para Connectors).
-- **Advanced** (colapsado): **Engine and diagnostics** con versión, ruta,
-  origen, runtime privado (estado/pid/error), daemon global detectado (no
-  usado), versión fijada y mínima, probes reales de `cua-driver doctor --json`,
-  allowlist de Bounded, botones *Refresh diagnostics*, *Install/Update/Repair
-  0.81.1*, *Restart engine*, *Test live preview (8 s)*, *Copy install command*,
-  *Open Cua Driver docs*; y **Requirements, limits and provenance**.
+- **Computer Use**: toggle global (persistido, arranca/para el runtime),
+  **Apps agents can use** (*Standard* / *Limited*, que es el modo `bounded` del
+  driver), **Stay in the background** activado por defecto y **Live preview**.
+- La fila **Engine** solo aparece cuando hay que instalar o actualizar el
+  driver.
+- **Other tools**: toggles globales del navegador integrado (**Built-in
+  browser**) y de las apps conectadas (**Connected apps**, con **Browse apps**
+  hacia Marketplace). Cloud Sandboxes, Vault y Email tienen el suyo en su
+  propia página.
+- **Engine and diagnostics** (colapsado): versión, ruta, runtime privado,
+  servicio del sistema detectado (no usado) y resultado de
+  `cua-driver doctor --json`. Su menú **⋯** reúne *Run diagnostics*, *Restart
+  engine*, *Test live preview*, *Repair install* / *Reinstall*, *Copy install
+  command* y *Open docs*.
 - Se retiraron los grupos `Threads` y `Bots` (`capability-threads`,
   `capability-bots`), la búsqueda `capability-overrides` («Thread and Bot
   access») y el estado `SettingsView::mcp_*`/`threads` asociado.
@@ -291,7 +294,7 @@ muere al terminar el turno (`computer_bridge.rs`).
 - En reposo sin PiP visible no hay capturas ni hilos de captura (cero CPU del
   stream). El stream no escribe archivos PNG; solo las capturas pedidas por el
   agente se guardan en disco (podadas a 80).
-- **Test live preview (8 s)** en Settings → Computer Use arranca el runtime si
+- **Test live preview** (menú de *Engine and diagnostics*) en Settings → Computer Use arranca el runtime si
   hace falta, marca una sesión diagnóstica de 8 s con el escritorio como
   objetivo y muestra el PiP con capturas reales; al terminar, la sesión
   sintética se retira y el estado vuelve a `Idle`. Es la forma de comprobar
@@ -303,11 +306,11 @@ muere al terminar el turno (`computer_bridge.rs`).
   observar y conducir ventanas, pero el driver mantiene sus invariantes
   (prompts de seguridad del SO, terminación de procesos ajenos, attach a perfil
   de navegador existente, etc.).
-- **Bounded**: manifiesto YAML deny-by-default generado en
+- **Limited** (`bounded`): manifiesto YAML deny-by-default generado en
   `<datos>/computer/bounded-manifest.yaml` con tools curadas y allowlist de apps
   (Notepad resuelto a su `.exe` real, Mapa de caracteres). Herramientas de
   archivos, portapapeles, browser y `run_script` quedan fuera.
-- **Background only** (por defecto): bloquea en el servicio, antes de llamar al
+- **Stay in the background** (por defecto): bloquea en el servicio, antes de llamar al
   driver, `deliveryMode:"foreground"`, `foregroundFallback`, `scope:"desktop"`,
   `computer_move_cursor scope=desktop` y `computer_focus`. Desactivarlo habilita
   explícitamente el fallback foreground, bring-to-front y el input de escritorio.

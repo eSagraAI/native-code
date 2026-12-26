@@ -4,13 +4,14 @@ use crate::{
     settings::{
         ModelChoice, Section, SettingsView,
         widgets::{
-            accent, note, primary_button, secondary_button, secondary_button_with_leading,
-            secondary_icon_button, status_badge,
+            Choice, confirm, field, form, form_actions, help, labelled, loading, mark, note,
+            primary_button, secondary_button, secondary_button_with_leading, status_badge, titled,
+            tooltip,
         },
     },
     theme::*,
 };
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, div, prelude::*, px};
 use native_code_core::{
     engines::{self, Engine, EngineType, LOCAL_PROBE_TIMEOUT, LocalServer},
     provider::{Kind, RuntimeSource},
@@ -143,22 +144,28 @@ pub(crate) struct CustomEnginesState {
 
 fn engine_field_spec(key: &str) -> (&'static str, &'static str) {
     match key {
-        "engine-id" => ("Engine id (slug)", "e.g. vibe-local"),
-        "engine-name" => ("Display name", "e.g. Vibe local"),
-        "engine-command" => (
-            "Command",
-            "e.g. vibe-acp, or an absolute path to the executable",
-        ),
-        "engine-args" => ("Arguments", "Space-separated; quote arguments with spaces"),
-        "engine-env" => (
-            "Environment",
-            "KEY=value; KEY2=value2 (secrets: vault:<entry>)",
-        ),
+        "engine-id" => ("Id", "vibe-local"),
+        "engine-name" => ("Name", "Vibe local"),
+        "engine-command" => ("Command", "vibe-acp"),
+        "engine-args" => ("Arguments", "--stdio"),
+        "engine-env" => ("Environment", "KEY=value; TOKEN=vault:my-token"),
         "engine-base-url" => ("Base URL", "http://127.0.0.1:11434/v1"),
-        "engine-model" => ("Model", "e.g. qwen2.5-coder"),
-        "engine-api-key" => ("API key (Vault reference)", "vault:<entry>"),
+        "engine-model" => ("Model", "qwen2.5-coder"),
+        "engine-api-key" => ("API key", "vault:my-key"),
         _ => ("Value", "Value"),
     }
+}
+
+/// What a field's name cannot say.
+fn engine_field_help(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "engine-id" => "Lowercase letters, numbers and dashes.",
+        "engine-command" => "A command on your PATH or the full path of a program.",
+        "engine-args" => "Separated by spaces. Quote the ones that contain spaces.",
+        "engine-env" => "Separated by semicolons. For secrets use vault:<entry>.",
+        "engine-api-key" => "The name of a Vault entry. Keys written out are rejected.",
+        _ => return None,
+    })
 }
 
 impl SettingsView {
@@ -183,32 +190,14 @@ impl SettingsView {
         input
     }
 
-    fn engine_field(
-        &mut self,
-        key: &'static str,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn engine_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let input = self.engine_input(key, cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .text_size(px(12.))
-            .text_color(content(0.65))
-            .child(label)
-            .child(
-                div()
-                    .min_h(px(34.))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.12))
-                    .bg(content(0.03))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .child(input),
-            )
+        let (label, _) = engine_field_spec(key);
+        let label = match engine_field_help(key) {
+            Some(why) => titled(label, why).into_any_element(),
+            None => label.into_any_element(),
+        };
+        labelled(label, field(input)).into_any_element()
     }
 
     fn engine_set_field(&mut self, key: &'static str, value: &str, cx: &mut Context<Self>) {
@@ -552,593 +541,339 @@ impl SettingsView {
     }
 
     fn custom_engines_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut cards: Vec<AnyElement> = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(error) = self.engines.load_error.clone() {
-            cards.push(
+            rows.push(
                 div()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.12))
-                    .bg(content(0.03))
-                    .p(px(11.))
-                    .text_size(px(12.))
+                    .px_4()
+                    .py_3()
+                    .text_size(px(12.5))
                     .text_color(status_fail())
                     .child(error)
                     .into_any_element(),
             );
         }
-        if self.engines.engines.is_empty() && self.engines.load_error.is_none() {
-            cards.push(
-                div()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.03))
-                    .child(note("No custom engines yet. Add an ACP server or an OpenAI-compatible endpoint; API keys stay in Vault."))
-                    .into_any_element(),
-            );
+        for engine in self.engines.engines.clone() {
+            let row = self.engine_row(rows.is_empty(), engine, cx);
+            rows.push(row);
         }
-        let engine_list = self.engines.engines.clone();
-        for engine in engine_list {
-            let slug = engine.id.clone();
-            let harness = engine.harness();
-            let detail = match engine.kind {
-                EngineType::Acp => {
-                    let command = engine.command.clone().unwrap_or_default();
-                    let args = if engine.args.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {}", engine.args.join(" "))
-                    };
-                    format!("{command}{args}")
-                }
-                EngineType::OpenAi => format!(
-                    "{} · {}",
-                    engine.base_url.clone().unwrap_or_default(),
-                    engine.model.clone().unwrap_or_default()
-                ),
-            };
-            let testing = matches!(self.engines.tests.get(&slug), Some(EngineTest::Testing));
-            let test_state = self.engines.tests.get(&slug).cloned();
-            let test_badge = match &test_state {
-                Some(EngineTest::Testing) => Some(status_badge("Testing…", content(0.55), false)),
-                Some(EngineTest::Ok(message)) => {
-                    Some(status_badge(message.clone(), status_ok(), true))
-                }
-                Some(EngineTest::Error(_)) => {
-                    Some(status_badge("Connection failed", status_fail(), true))
-                }
-                None => None,
-            };
-            let confirming = self.engines.confirm_remove.as_deref() == Some(slug.as_str());
-            let mut controls: Vec<AnyElement> = Vec::new();
-            let test_id = SharedString::from(format!("engine-test-{slug}"));
-            controls.push(
-                secondary_button(
-                    test_id,
-                    if testing { "Testing…" } else { "Test" },
-                    false,
-                    testing,
-                )
-                .when(!testing, |d| {
-                    let slug = slug.clone();
-                    d.on_click(
-                        cx.listener(move |this, _, _, cx| this.test_saved_engine(slug.clone(), cx)),
-                    )
-                })
-                .into_any_element(),
-            );
-            let edit_slug = slug.clone();
-            controls.push(
-                secondary_button(
-                    SharedString::from(format!("engine-edit-{slug}")),
-                    "Edit",
-                    false,
-                    false,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(engine) = this
-                        .engines
-                        .engines
-                        .iter()
-                        .find(|engine| engine.id == edit_slug)
-                        .cloned()
-                    {
-                        this.open_edit_engine_form(&engine, cx);
-                    }
-                }))
-                .into_any_element(),
-            );
-            if confirming {
-                let confirm_slug = slug.clone();
-                controls.push(
-                    secondary_button(
-                        SharedString::from(format!("engine-remove-confirm-{slug}")),
-                        "Confirm remove",
-                        true,
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.remove_engine(confirm_slug.clone(), cx)
-                    }))
-                    .into_any_element(),
-                );
-                controls.push(
-                    secondary_button(
-                        SharedString::from(format!("engine-remove-cancel-{slug}")),
-                        "Cancel",
-                        false,
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.engines.confirm_remove = None;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                );
-            } else {
-                let remove_slug = slug.clone();
-                controls.push(
-                    secondary_button(
-                        SharedString::from(format!("engine-remove-{slug}")),
-                        "Remove",
-                        true,
-                        false,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.engines.confirm_remove = Some(remove_slug.clone());
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                );
-            }
-            let header = div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .size(px(34.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(9.))
-                        .border_1()
-                        .border_color(content(0.12))
-                        .bg(content(0.05))
-                        .child(provider_icon(&harness, 18.)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .line_height(px(19.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(content(1.))
-                                        .child(engine.name.clone()),
-                                )
-                                .child(status_badge(engine.kind.label(), content(0.55), false))
-                                .child(status_badge(harness.clone(), content(0.45), false))
-                                .when_some(test_badge, |d, badge| d.child(badge)),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .text_size(px(12.))
-                                .line_height(px(19.))
-                                .text_color(content(0.45))
-                                .child(detail),
-                        ),
-                );
-            let card_slug = slug.clone();
-            let card_probe = move || format!("custom-engine-{card_slug}");
-            if let Some(EngineTest::Error(error)) = &test_state {
-                cards.push(
-                    div()
-                        .debug_selector(card_probe.clone())
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(content(0.1))
-                        .bg(content(0.03))
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .px_4()
-                        .py(px(11.))
-                        .child(header)
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .line_height(px(17.))
-                                .text_color(status_fail())
-                                .child(error.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .children(controls),
-                        )
-                        .into_any_element(),
-                );
-            } else {
-                cards.push(
-                    div()
-                        .debug_selector(card_probe)
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(content(0.1))
-                        .bg(content(0.03))
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .px_4()
-                        .py(px(11.))
-                        .child(header)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .children(controls),
-                        )
-                        .into_any_element(),
-                );
-            }
-        }
-
         // Local detection: only shown while/after scanning; never blocks startup.
         if self.engines.detecting {
-            cards.push(
-                div()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.03))
-                    .child(note(
-                        "Scanning local ports 127.0.0.1:11434 and 127.0.0.1:1234…",
-                    ))
-                    .into_any_element(),
-            );
+            rows.push(loading("Looking for Ollama and LM Studio…"));
         } else if !self.engines.local.is_empty() {
-            let local = self.engines.local.clone();
-            cards.push(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(0.55))
-                    .pt_1()
-                    .child("Local servers detected")
-                    .into_any_element(),
-            );
-            for server in local {
+            for server in self.engines.local.clone() {
                 let already = self
                     .engines
                     .engines
                     .iter()
                     .any(|engine| engine.base_url.as_deref() == Some(server.base_url.as_str()));
                 let models = if server.models.is_empty() {
-                    "No models advertised".to_owned()
+                    "no models listed".to_owned()
                 } else {
-                    server
-                        .models
-                        .iter()
-                        .take(4)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    let first: Vec<_> = server.models.iter().take(4).cloned().collect();
+                    first.join(", ")
                 };
-                let label = if already {
-                    "Added"
-                } else if server.models.is_empty() {
-                    "Configure"
+                let control = if already {
+                    status_badge("Added", content(0.5), false)
                 } else {
-                    "Add local engine"
+                    let id = SharedString::from(format!("local-engine-add-{}", server.id));
+                    let label = if server.models.is_empty() {
+                        "Set up"
+                    } else {
+                        "Add"
+                    };
+                    let server = server.clone();
+                    secondary_button(id, label, false, false)
+                        .aria_label(format!("{label} {}", server.name))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.add_local_engine(server.clone(), cx)
+                        }))
+                        .into_any_element()
                 };
-                let id = SharedString::from(format!("local-engine-add-{}", server.id));
-                let server_for_click = server.clone();
-                cards.push(
-                    div()
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(content(0.1))
-                        .bg(content(0.03))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_4()
-                        .py(px(11.))
-                        .child(
-                            div()
-                                .size(px(34.))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(9.))
-                                .border_1()
-                                .border_color(content(0.12))
-                                .bg(content(0.05))
-                                .child(icon("terminal", 18.)),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(content(1.))
-                                        .child(server.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .mt_1()
-                                        .text_size(px(11.5))
-                                        .text_color(content(0.45))
-                                        .child(format!("{} · {}", server.base_url, models)),
-                                ),
-                        )
-                        .child(
-                            secondary_button(id, label, false, already).when(!already, |d| {
-                                d.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.add_local_engine(server_for_click.clone(), cx)
-                                }))
-                            }),
-                        )
-                        .into_any_element(),
-                );
+                rows.push(self.row_with(
+                    None,
+                    rows.is_empty(),
+                    Some(mark(icon("terminal", 17.).text_color(content(0.7))).into_any_element()),
+                    server.name.clone(),
+                    Some(format!("{} · {models}", server.base_url).into()),
+                    vec![control],
+                ));
             }
         } else if self.engines.scan_done {
-            cards.push(
-                div()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.03))
-                    .child(note("No local servers detected on 127.0.0.1:11434 (Ollama) or 127.0.0.1:1234 (LM Studio)."))
-                    .into_any_element(),
-            );
+            rows.push(note("Neither Ollama nor LM Studio is running."));
         }
-
-        // Add/Edit form.
-        if let Some(form) = self.engines.form.clone() {
-            let editing = form.original.is_some();
-            let mut fields: Vec<AnyElement> = Vec::new();
-            let kind_segmented = self.segmented(
-                "engine-kind",
-                "Engine type",
-                form.kind.id(),
-                &[("acp", "ACP"), ("openai", "OpenAI-compatible")],
-                cx,
-                |this, value, cx| {
-                    if let Some(form) = &mut this.engines.form {
-                        form.kind = if value == "openai" {
-                            EngineType::OpenAi
-                        } else {
-                            EngineType::Acp
-                        };
-                        this.engines.form_error = None;
-                        this.engines.tests.remove("__form__");
-                    }
-                    cx.notify();
-                },
-            );
-            fields.push(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .text_size(px(12.))
-                    .text_color(content(0.65))
-                    .child("Engine type")
-                    .child(kind_segmented)
-                    .into_any_element(),
-            );
-            fields.push(
-                self.engine_field("engine-id", "Engine id (slug)", cx)
-                    .into_any_element(),
-            );
-            fields.push(
-                self.engine_field("engine-name", "Display name", cx)
-                    .into_any_element(),
-            );
-            if form.kind == EngineType::Acp {
-                fields.push(
-                    self.engine_field("engine-command", "Command", cx)
-                        .into_any_element(),
-                );
-                fields.push(
-                    self.engine_field("engine-args", "Arguments", cx)
-                        .into_any_element(),
-                );
-                fields.push(
-                    self.engine_field("engine-env", "Environment", cx)
-                        .into_any_element(),
-                );
-            } else {
-                fields.push(
-                    self.engine_field("engine-base-url", "Base URL", cx)
-                        .into_any_element(),
-                );
-                fields.push(
-                    self.engine_field("engine-model", "Model", cx)
-                        .into_any_element(),
-                );
-                fields.push(
-                    self.engine_field("engine-api-key", "API key (Vault reference)", cx)
-                        .into_any_element(),
-                );
-            }
-            let form_test = self.engines.tests.get("__form__").cloned();
-            let testing = matches!(form_test, Some(EngineTest::Testing));
-            let mut form_controls: Vec<AnyElement> = Vec::new();
-            form_controls.push(
-                primary_button("engine-save", "Save", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_engine_form(cx)))
-                    .into_any_element(),
-            );
-            form_controls.push(
+        if rows.is_empty() {
+            rows.push(note("Bring your own agent or an OpenAI-compatible model."));
+        }
+        if self.engines.form.is_some() {
+            rows.push(self.engine_form(cx));
+        }
+        let detecting = self.engines.detecting;
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
                 secondary_button(
-                    "engine-form-test",
-                    if testing {
-                        "Testing…"
+                    "engine-scan-local",
+                    if detecting {
+                        "Scanning…"
                     } else {
-                        "Test connection"
+                        "Find local"
                     },
                     false,
-                    testing,
+                    detecting,
                 )
-                .when(!testing, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| this.test_engine_form(cx)))
+                .aria_label("Find local model servers")
+                .when(!detecting, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.scan_local_engines(cx)))
+                }),
+            )
+            .child(
+                secondary_button("engine-add", "Add engine", false, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_add_engine_form(cx))),
+            )
+            .into_any_element();
+        div()
+            .debug_selector(|| "custom-engines-section".into())
+            .child(self.group(
+                None,
+                false,
+                titled(
+                    "Custom engines",
+                    "ACP agents and OpenAI-compatible servers. API keys stay in the Vault.",
+                ),
+                None,
+                Some(actions),
+                rows,
+            ))
+            .into_any_element()
+    }
+
+    fn engine_row(&self, first: bool, engine: Engine, cx: &mut Context<Self>) -> AnyElement {
+        let slug = engine.id.clone();
+        let detail = match engine.kind {
+            EngineType::Acp => {
+                let command = engine.command.clone().unwrap_or_default();
+                format!("{command} {}", engine.args.join(" "))
+                    .trim_end()
+                    .to_owned()
+            }
+            EngineType::OpenAi => format!(
+                "{} · {}",
+                engine.model.clone().unwrap_or_default(),
+                engine.base_url.clone().unwrap_or_default(),
+            ),
+        };
+        let state = self.engines.tests.get(&slug).cloned();
+        let testing = matches!(state, Some(EngineTest::Testing));
+        let mut controls: Vec<AnyElement> = Vec::new();
+        match &state {
+            Some(EngineTest::Testing) => {
+                controls.push(status_badge("Testing…", content(0.55), false))
+            }
+            Some(EngineTest::Ok(message)) => {
+                controls.push(status_badge(message.clone(), status_ok(), false))
+            }
+            Some(EngineTest::Error(_)) => {
+                controls.push(status_badge("Failed", status_fail(), false))
+            }
+            None => {}
+        }
+        let (test, edit, remove) = (slug.clone(), engine.clone(), slug.clone());
+        controls.push(self.more_menu(
+            SharedString::from(format!("engine-more-{slug}")),
+            format!("More for {}", engine.name),
+            false,
+            vec![
+                Choice::new(
+                    format!("engine-test-{slug}"),
+                    "Test connection",
+                    "refresh-cw",
+                    move |this, _, cx| this.test_saved_engine(test.clone(), cx),
+                )
+                .disabled(testing),
+                Choice::new(
+                    format!("engine-edit-{slug}"),
+                    "Edit…",
+                    "pencil",
+                    move |this, _, cx| this.open_edit_engine_form(&edit, cx),
+                ),
+                Choice::new(
+                    format!("engine-remove-{slug}"),
+                    "Remove…",
+                    "trash",
+                    move |this, _, cx| {
+                        this.engines.confirm_remove = Some(remove.clone());
+                        cx.notify();
+                    },
+                )
+                .danger(),
+            ],
+            cx,
+        ));
+        let confirming = self.engines.confirm_remove.as_deref() == Some(slug.as_str());
+        let selector = format!("custom-engine-{slug}");
+        div()
+            .debug_selector(move || selector.clone())
+            .child(self.row_with(
+                None,
+                first,
+                Some(mark(provider_icon(&engine.harness(), 17.)).into_any_element()),
+                engine.name.clone(),
+                Some(detail.into()),
+                controls,
+            ))
+            .when_some(
+                match state {
+                    Some(EngineTest::Error(error)) => Some(error),
+                    _ => None,
+                },
+                |d, error| {
+                    d.child(
+                        div()
+                            .pl(px(64.))
+                            .pr_4()
+                            .pb_3()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(status_fail())
+                            .child(error),
+                    )
+                },
+            )
+            .when(confirming, |d| {
+                let slug = slug.clone();
+                d.child(confirm(
+                    format!("Remove {}?", engine.name),
+                    vec![
+                        secondary_button(
+                            SharedString::from(format!("engine-remove-cancel-{slug}")),
+                            "Cancel",
+                            false,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.engines.confirm_remove = None;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                        secondary_button(
+                            SharedString::from(format!("engine-remove-confirm-{slug}")),
+                            "Remove",
+                            true,
+                            false,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.remove_engine(slug.clone(), cx)),
+                        )
+                        .into_any_element(),
+                    ],
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn engine_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(open) = self.engines.form.clone() else {
+            return div().into_any_element();
+        };
+        let kind = self.segmented(
+            "engine-kind",
+            "Engine type",
+            open.kind.id(),
+            &[("acp", "ACP agent"), ("openai", "OpenAI-compatible")],
+            cx,
+            |this, value, cx| {
+                if let Some(form) = &mut this.engines.form {
+                    form.kind = if value == "openai" {
+                        EngineType::OpenAi
+                    } else {
+                        EngineType::Acp
+                    };
+                    this.engines.form_error = None;
+                    this.engines.tests.remove("__form__");
+                }
+                cx.notify();
+            },
+        );
+        let mut fields: Vec<AnyElement> = vec![
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(if open.original.is_some() {
+                    "Edit engine"
+                } else {
+                    "New engine"
                 })
                 .into_any_element(),
-            );
-            form_controls.push(
-                secondary_button("engine-cancel", "Cancel", false, false)
-                    .on_click(cx.listener(|this, _, _, cx| this.close_engine_form(cx)))
+            labelled("Type", div().flex().child(kind)).into_any_element(),
+        ];
+        let keys: &[&'static str] = if open.kind == EngineType::Acp {
+            &[
+                "engine-name",
+                "engine-id",
+                "engine-command",
+                "engine-args",
+                "engine-env",
+            ]
+        } else {
+            &[
+                "engine-name",
+                "engine-id",
+                "engine-base-url",
+                "engine-model",
+                "engine-api-key",
+            ]
+        };
+        for key in keys {
+            fields.push(self.engine_field(key, cx));
+        }
+        let test = self.engines.tests.get("__form__").cloned();
+        let testing = matches!(test, Some(EngineTest::Testing));
+        let said = self
+            .engines
+            .form_error
+            .clone()
+            .map(|error| (error, status_fail()))
+            .or(match test {
+                Some(EngineTest::Ok(message)) => Some((message, status_ok())),
+                Some(EngineTest::Error(error)) => Some((error, status_fail())),
+                _ => None,
+            });
+        if let Some((text, tint)) = said {
+            fields.push(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(tint)
+                    .child(text)
                     .into_any_element(),
             );
-            let mut form_card = div()
-                .rounded_xl()
-                .border_1()
-                .border_color(accent(0.35))
-                .bg(content(0.04))
-                .flex()
-                .flex_col()
-                .gap_3()
-                .p(px(14.))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(content(1.))
-                        .child(if editing {
-                            "Edit custom engine"
-                        } else {
-                            "Add custom engine"
-                        }),
-                )
-                .child(div().flex().flex_col().gap(px(10.)).children(fields));
-            if let Some(error) = self.engines.form_error.clone() {
-                form_card = form_card.child(
-                    div()
-                        .text_size(px(11.5))
-                        .line_height(px(17.))
-                        .text_color(status_fail())
-                        .child(error),
-                );
-            }
-            if let Some(EngineTest::Ok(message)) = &form_test {
-                form_card = form_card.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(status_ok())
-                        .child(message.clone()),
-                );
-            }
-            if let Some(EngineTest::Error(error)) = &form_test {
-                form_card = form_card.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(status_fail())
-                        .child(error.clone()),
-                );
-            }
-            form_card = form_card.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(form_controls),
-            );
-            cards.push(form_card.into_any_element());
         }
-
-        let mut header_actions: Vec<AnyElement> = Vec::new();
-        header_actions.push(
+        fields.push(form_actions(vec![
+            secondary_button("engine-cancel", "Cancel", false, false)
+                .on_click(cx.listener(|this, _, _, cx| this.close_engine_form(cx)))
+                .into_any_element(),
             secondary_button(
-                "engine-scan-local",
-                if self.engines.detecting {
-                    "Scanning…"
-                } else {
-                    "Scan local"
-                },
+                "engine-form-test",
+                if testing { "Testing…" } else { "Test" },
                 false,
-                self.engines.detecting,
+                testing,
             )
-            .when(!self.engines.detecting, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.scan_local_engines(cx)))
+            .aria_label("Test connection")
+            .when(!testing, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.test_engine_form(cx)))
             })
             .into_any_element(),
-        );
-        header_actions.push(
-            primary_button("engine-add", "Add engine", false)
-                .on_click(cx.listener(|this, _, _, cx| this.open_add_engine_form(cx)))
+            primary_button("engine-save", "Save", false)
+                .on_click(cx.listener(|this, _, _, cx| this.save_engine_form(cx)))
                 .into_any_element(),
-        );
+        ]));
         div()
-            .relative()
-            .pt_6()
-            .debug_selector(|| "custom-engines-section".into())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .pb(px(7.))
-                    .px(px(2.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .line_height(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(0.55))
-                                    .child("Custom engines"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .line_height(px(16.))
-                                    .text_color(content(0.4))
-                                    .child("ACP servers and OpenAI-compatible endpoints from engines.json. API keys and secret environment values must be vault:<entry> references."),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .children(header_actions),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .children(cards),
-            )
+            .border_t_1()
+            .border_color(content(0.05))
+            .child(form(fields))
             .into_any_element()
     }
 }
@@ -1232,41 +967,11 @@ impl SettingsView {
                 center.settings_rows(cx)
             })
         } else {
-            vec![note("Provider accounts load with the workspace.")]
+            vec![loading("Loading accounts…")]
         };
-        let usage = vec![
-            self.row(
-                Some("show-remaining-usage"),
-                true,
-                "Show remaining usage",
-                None,
-                vec![self.toggle(
-                    "show-remaining-usage",
-                    "Show remaining usage",
-                    p.show_remaining_usage,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.show_remaining_usage = on),
-                )],
-            ),
-            self.row(
-                Some("mask-emails"),
-                false,
-                "Mask account emails",
-                None,
-                vec![self.toggle(
-                    "mask-emails",
-                    "Mask account emails",
-                    p.mask_emails,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.mask_emails = on),
-                )],
-            ),
-        ];
         let mut options = vec![(
             "global".into(),
-            SharedString::from("Global"),
+            SharedString::from("All projects"),
             Some(icon("globe", 14.).into_any_element()),
         )];
         options.extend(self.ctx.projects.iter().map(|(path, label)| {
@@ -1291,8 +996,8 @@ impl SettingsView {
         );
         let binaries = self.discovery.binaries.clone();
         let runtime_statuses = self.discovery.runtimes.clone();
-        let flash = self.flashing(Some("agent-clis"));
-        let mut clis = Vec::new();
+        let mut ready = Vec::new();
+        let mut missing = Vec::new();
         for kind in Kind::ALL {
             let runtime_status = runtime_statuses.get(&kind).cloned();
             let installed = runtime_status
@@ -1340,181 +1045,62 @@ impl SettingsView {
                 .or(p.default_models.get(kind.id()))
                 .cloned()
                 .or_else(|| models.first().map(|m| m.0.clone()));
-            let description: SharedString = if is_installed {
-                let base = format!(
-                    "{} {}",
-                    models.len(),
-                    if models.len() == 1 { "model" } else { "models" }
-                );
-                let source = match &resolved_source {
-                    RuntimeSource::Managed { version } => format!("Managed CLI v{version}"),
+            let mut facts: Vec<String> = Vec::new();
+            if is_installed {
+                if !models.is_empty() {
+                    facts.push(format!(
+                        "{} {}",
+                        models.len(),
+                        if models.len() == 1 { "model" } else { "models" }
+                    ));
+                }
+                facts.push(match &resolved_source {
+                    RuntimeSource::Managed { version } => format!("v{version}"),
                     RuntimeSource::Configured => "Custom path".into(),
-                    RuntimeSource::Environment => "Environment override".into(),
-                    RuntimeSource::System | RuntimeSource::Missing => "System CLI".into(),
-                };
+                    RuntimeSource::Environment => "Path from environment".into(),
+                    RuntimeSource::System | RuntimeSource::Missing => "Your own CLI".into(),
+                });
                 if kind == Kind::MistralVibe {
-                    format!("{source} · {base} · sign-in via `vibe --setup`").into()
-                } else if update_available && let Some(entry) = &locked_entry {
-                    format!("{source} · update to v{} verified · {base}", entry.version).into()
-                } else {
-                    format!("{source} · {base}").into()
+                    facts.push("sign in with `vibe --setup`".into());
+                }
+                if update_available && let Some(entry) = &locked_entry {
+                    facts.push(format!("v{} available", entry.version));
                 }
             } else if let Some(entry) = &locked_entry {
-                format!(
-                    "Not installed · verified download v{} available, installed under Native Code data",
-                    entry.version
-                )
-                .into()
+                facts.push(format!("v{} ready to install", entry.version));
             } else {
-                kind.unavailable_hint().into()
-            };
-            let upstream_note: Option<SharedString> = locked_entry.as_ref().and_then(|entry| {
+                facts.push(kind.unavailable_hint().to_string());
+            }
+            let upstream: Option<String> = locked_entry.as_ref().and_then(|entry| {
                 let latest = updates.latest(kind)?;
                 cli_runtimes::upstream_newer(Some(latest), entry).then(|| {
-                    SharedString::from(format!(
-                        "Upstream v{latest} released; pinned v{} remains the verified build.",
+                    format!(
+                        "v{latest} is out. v{} is the latest one we have verified.",
                         entry.version
-                    ))
+                    )
                 })
             });
-            // (a) The provider's mark on a tile: brand-tinted while the CLI
-            // is installed, neutral and dimmed when it is not.
+            // The provider's mark: brand-tinted while the CLI is installed,
+            // neutral and dimmed when it is not.
             let brand = provider_tile(kind.id()).filter(|_| is_installed);
-            let tile = div()
-                .size(px(34.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(9.))
-                .border_1()
-                .border_color(brand.map_or(content(0.1), |(top, _)| top.opacity(0.35)))
-                .bg(brand.map_or(content(0.05), |(top, _)| {
-                    top.opacity(if is_light() { 0.1 } else { 0.16 })
-                }))
+            let tile = mark(provider_icon(kind.id(), 17.))
+                .when_some(brand, |d, (top, _)| {
+                    d.bg(top.opacity(if is_light() { 0.1 } else { 0.16 }))
+                })
                 .when(!is_installed, |d| d.opacity(0.55))
-                .child(provider_icon(kind.id(), 18.));
-            // (b) Name, description and (c) the shared status badge; the
-            // folder button keeps its anchor slot and management action.
-            let header = div()
+                .into_any_element();
+            let name = div()
                 .flex()
                 .items_center()
-                .gap_3()
-                .child(tile)
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .line_height(px(19.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(content(1.))
-                                        .child(kind.label()),
-                                )
-                                .child(status_badge(
-                                    if is_installed {
-                                        "Available"
-                                    } else {
-                                        "Not installed"
-                                    },
-                                    if is_installed {
-                                        status_ok()
-                                    } else {
-                                        content(0.5)
-                                    },
-                                    is_installed,
-                                ))
-                                .when(update_available, |d| {
-                                    d.child(status_badge("Update available", status_warn(), true))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .text_size(px(12.))
-                                .line_height(px(19.5))
-                                .text_color(content(0.45))
-                                .child(description),
-                        )
-                        .when_some(upstream_note, |d, note| {
-                            d.child(
-                                div()
-                                    .mt_1()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.))
-                                    .text_color(content(0.38))
-                                    .child(note),
-                            )
-                        }),
-                )
-                .child({
-                    let slot = self
-                        .binary_anchors
-                        .borrow_mut()
-                        .entry(kind)
-                        .or_default()
-                        .clone();
-                    secondary_icon_button(
-                        SharedString::from(format!("binary-{}", kind.id())),
-                        format!("Show {} CLI details", kind.label()),
-                        "folder-open",
-                        14.,
-                        false,
-                        false,
-                    )
-                    .relative()
-                    .size_6()
-                    .p_0()
-                    .justify_center()
-                    .child(slot.probe())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_management(
-                            super::super::management::Target::Cli(kind),
-                            window,
-                            cx,
-                        )
-                    }))
-                });
-            let mut controls = vec![
-                secondary_button(
-                    SharedString::from(format!("default-provider-{}", kind.id())),
-                    if selected {
-                        "Default"
-                    } else {
-                        "Use by default"
-                    },
-                    false,
-                    selected || selected_model.is_none() || installed.is_none(),
-                )
-                .when(
-                    !selected && selected_model.is_some() && installed.is_some(),
-                    |d| {
-                        d.on_click(cx.listener(move |this, _, _, cx| {
-                            let scope = this.provider_scope.clone();
-                            this.update(cx, |p| {
-                                if scope == "global" {
-                                    p.default_provider = Some(kind.id().into());
-                                } else {
-                                    p.project_providers.entry(scope).or_default().provider =
-                                        Some(kind.id().into());
-                                }
-                            })
-                        }))
-                    },
-                )
-                .into_any_element(),
-            ];
+                .gap(px(5.))
+                .child(kind.label())
+                .when_some(upstream, |d, why| d.child(help(why)));
+            let mut controls = Vec::new();
+            if selected && is_installed {
+                controls.push(status_badge("Default", content(0.6), false));
+            }
             if let Some(model) = &selected_model {
-                controls.insert(
-                    0,
+                controls.push(
                     self.select(
                         kind.id(),
                         kind.label(),
@@ -1542,22 +1128,15 @@ impl SettingsView {
                     ),
                 );
             }
-            if installed.is_some() {
+            if is_installed {
                 controls.push(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(content(0.5))
-                                .child(if locked {
-                                    "Hidden globally"
-                                } else {
-                                    "Show in picker"
-                                }),
-                        )
+                        .id(SharedString::from(format!("picker-{}", kind.id())))
+                        .tooltip(tooltip(if locked {
+                            "Hidden for all projects"
+                        } else {
+                            "Show in the model picker"
+                        }))
                         .child(self.toggle(
                             kind.id(),
                             "Show provider in the model picker",
@@ -1610,48 +1189,110 @@ impl SettingsView {
                     .into_any_element(),
                 );
             }
+            // The CLI details open beside this button.
+            let slot = self
+                .binary_anchors
+                .borrow_mut()
+                .entry(kind)
+                .or_default()
+                .clone();
+            let can_default = !selected && is_installed && selected_model.is_some();
+            controls.push(
+                div()
+                    .relative()
+                    .child(slot.probe())
+                    .child(self.more_menu(
+                        SharedString::from(format!("provider-more-{}", kind.id())),
+                        format!("More for {}", kind.label()),
+                        false,
+                        vec![
+                            Choice::new(
+                                format!("default-provider-{}", kind.id()),
+                                "Use by default",
+                                "check",
+                                move |this, _, cx| {
+                                    let scope = this.provider_scope.clone();
+                                    this.update(cx, |p| {
+                                        if scope == "global" {
+                                            p.default_provider = Some(kind.id().into());
+                                        } else {
+                                            p.project_providers
+                                                .entry(scope)
+                                                .or_default()
+                                                .provider = Some(kind.id().into());
+                                        }
+                                    })
+                                },
+                            )
+                            .disabled(!can_default),
+                            Choice::new(
+                                format!("binary-{}", kind.id()),
+                                "CLI details…",
+                                "terminal",
+                                move |this, window, cx| {
+                                    this.open_management(
+                                        super::super::management::Target::Cli(kind),
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            ),
+                        ],
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
             let mut runtime_feedback = Vec::new();
             if let Some(phase) = &phase {
                 runtime_feedback.push(runtime_feedback_row(kind, phase));
             }
-            // (d) The existing controls, unchanged, in a wrapping row under
-            // the header. The card itself is not clickable, so the hover
-            // affordance stays on the controls.
-            let mut card = div()
-                .rounded_xl()
-                .border_1()
-                .border_color(if flash { accent(0.6) } else { content(0.1) })
-                .bg(content(0.03))
-                .flex()
-                .flex_col()
-                .gap_3()
-                .px_4()
-                .py(px(11.))
-                .child(header)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .children(controls),
-                );
-            if !runtime_feedback.is_empty() {
-                card = card.child(div().flex().flex_col().gap_2().children(runtime_feedback));
-            }
-            clis.push(card.into_any_element());
-        }
-        if self.discovery_loading {
-            clis.insert(
-                0,
+            let working = phase.is_some();
+            let list = if is_installed || working {
+                &mut ready
+            } else {
+                &mut missing
+            };
+            list.push(
                 div()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .bg(content(0.03))
-                    .child(note("Checking installed CLIs…"))
+                    .when(!list.is_empty(), |d| {
+                        d.border_t_1().border_color(content(0.05))
+                    })
+                    .child(self.row_with(
+                        None,
+                        true,
+                        Some(tile),
+                        name,
+                        Some(facts.join(" · ").into()),
+                        controls,
+                    ))
+                    .when(!runtime_feedback.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .pl(px(64.))
+                                .pr_4()
+                                .pb_3()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .children(runtime_feedback),
+                        )
+                    })
                     .into_any_element(),
             );
+        }
+        // Agents not installed wait behind one row, unless there is nothing
+        // else to show yet.
+        let mut clis = Vec::new();
+        if self.discovery_loading {
+            clis.push(loading("Checking installed agents…"));
+        }
+        if ready.is_empty() && !self.discovery_loading {
+            clis.extend(missing);
+        } else {
+            clis.extend(ready);
+            if !missing.is_empty() {
+                clis.push(self.disclosure_rows("more-agents", "More agents", missing, cx));
+            }
         }
         // Any installed harness that can write one-off text, with the models
         // its sessions have listed; the harness default when none are loaded.
@@ -1705,7 +1346,7 @@ impl SettingsView {
             Some("background-model"),
             true,
             "Background model",
-            Some("Titles, branches, commits and pull requests.".into()),
+            Some("Writes titles, commits and pull requests.".into()),
             vec![self.select(
                 "background-model",
                 "Background model",
@@ -1729,7 +1370,7 @@ impl SettingsView {
                 Some("idle-agents"),
                 true,
                 "Keep idle agents ready",
-                Some("Faster follow-ups; uses more memory.".into()),
+                Some("Faster replies, more memory.".into()),
                 vec![self.segmented(
                     "idle-agents",
                     "Keep idle agents ready",
@@ -1749,25 +1390,20 @@ impl SettingsView {
                     },
                 )],
             ),
-            self.row(
-                Some("claude-hooks"),
+            self.toggle_row(
+                "claude-hooks",
                 false,
                 "Claude Code hooks",
-                Some("Run your configured hooks.".into()),
-                vec![self.toggle(
-                    "claude-hooks",
-                    "Claude Code hooks",
-                    p.claude_hooks,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.claude_hooks = on),
-                )],
+                None,
+                p.claude_hooks,
+                cx,
+                |p, on| p.claude_hooks = on,
             ),
             self.row(
                 Some("claude-entrypoint"),
                 false,
-                "Identify as Native Code to Claude (experimental)",
-                Some("Experimental client identity; applies to new sessions.".into()),
+                "Identify as Native Code to Claude",
+                Some("Experimental. Applies to new sessions.".into()),
                 vec![self.toggle(
                     "claude-entrypoint",
                     "Identify as Native Code to Claude",
@@ -1778,10 +1414,6 @@ impl SettingsView {
                 )],
             ),
         ];
-        // Agent CLIs renders as a header plus one card per provider: the
-        // cards sit as siblings under the same title block `group` draws,
-        // each card keeping the group card's metrics (rounded_xl, hairline
-        // border, content(0.03) fill) and the row's inner padding.
         let check_label = if runtime_checking {
             "Checking…"
         } else {
@@ -1806,7 +1438,7 @@ impl SettingsView {
         .aria_label("Check for verified CLI updates")
         .on_click(cx.listener(|this, _, _, cx| this.check_runtime_updates(true, cx)));
         let checked_status = if runtime_checking {
-            Some(("Checking upstream releases…".to_owned(), content(0.42)))
+            Some(("Checking for updates…".to_owned(), content(0.42)))
         } else {
             crate::provider_runtimes::human_checked(&updates, native_code_core::time::now_ms()).map(
                 |text| {
@@ -1819,60 +1451,46 @@ impl SettingsView {
                 },
             )
         };
-        let clis_header = div()
-            .relative()
-            .pt_6()
-            .child(self.reveal_probe("agent-clis"))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .pb(px(7.))
-                    .px(px(2.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .line_height(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(0.55))
-                                    .child("Agent CLIs"),
-                            )
-                            .when_some(checked_status, |d, (text, tint)| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .line_height(px(15.))
-                                        .text_color(tint)
-                                        .child(text),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(check_button)
-                            .child(action),
-                    ),
-            )
-            .into_any_element();
-        let clis_cards = div()
+        let actions = div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .children(clis)
+            .items_center()
+            .gap_2()
+            .child(check_button)
+            .child(action)
             .into_any_element();
+        let title = div()
+            .child("Agents")
+            .when_some(checked_status, |d, (text, tint)| {
+                d.child(
+                    div()
+                        .mt(px(1.))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(tint)
+                        .child(text),
+                )
+            });
         let custom_engines = self.custom_engines_section(cx);
+        let mut advanced = advanced;
+        advanced.push(self.toggle_row(
+            "show-remaining-usage",
+            false,
+            "Show remaining usage",
+            Some("Count down instead of up."),
+            p.show_remaining_usage,
+            cx,
+            |p, on| p.show_remaining_usage = on,
+        ));
+        advanced.push(self.toggle_row(
+            "mask-emails",
+            false,
+            "Mask account emails",
+            None,
+            p.mask_emails,
+            cx,
+            |p, on| p.mask_emails = on,
+        ));
         vec![
             self.group(
                 Some("provider-accounts"),
@@ -1882,11 +1500,9 @@ impl SettingsView {
                 Some(self.refresh_button("refresh-provider-accounts", "Refresh", cx)),
                 accounts,
             ),
-            self.group(None, false, "Usage and privacy", None, None, usage),
-            clis_header,
-            clis_cards,
+            self.group(Some("agent-clis"), false, title, None, Some(actions), clis),
             custom_engines,
-            self.group(None, false, "Background tasks", None, None, background),
+            self.group(None, false, "Background work", None, None, background),
             self.disclosure("providers-advanced", "Advanced", None, advanced, cx),
         ]
     }

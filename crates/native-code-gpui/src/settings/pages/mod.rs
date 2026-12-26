@@ -45,6 +45,17 @@ use super::{Section, SettingsView};
 use gpui::{AnyElement, Context, Window};
 
 impl SettingsView {
+    /// The page's main action, beside its name.
+    pub(super) fn page_action(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.section {
+            Section::Mcp => Some(self.mcp_actions(cx)),
+            Section::Vault => self.vault_action(cx),
+            Section::Skills => Some(self.skills_actions(cx)),
+            Section::Webhooks => Some(self.webhooks_action(cx)),
+            _ => None,
+        }
+    }
+
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.section {
             Section::General => self.general_page(cx),

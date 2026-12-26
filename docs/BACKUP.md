@@ -204,7 +204,7 @@ con archivos reemplazados por debajo.
   y coincidencia; después abre el diálogo nativo de guardar con el nombre
   sugerido `native-code-backup-YYYYMMDD-HHMMSS.ncbak`. El progreso se muestra
   en el diálogo y en la página; el éxito indica ruta y tamaño.
-- **Restaurar**: *Choose backup file…* abre el selector nativo de archivos,
+- **Restaurar**: *Choose file…* abre el selector nativo de archivos,
   inspecciona la cabecera y muestra una previsualización con fecha, tamaño,
   hilos, mensajes, Bots, artefactos, archivos y versión de app. Un aviso visible
   (`Role::Alert`) explica que la restauración **sustituye** todos los datos

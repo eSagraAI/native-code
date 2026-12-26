@@ -2,7 +2,7 @@
 //! default model, point at a Vault-stored API key and bound the per-turn and
 //! per-call image budgets. Persists `<data>/images.json`; the key value itself
 //! never enters this page or the settings file.
-use super::super::widgets::{note, primary_button, status_badge};
+use super::super::widgets::{Tone, field, notice, primary_button, status_badge, titled};
 use super::super::{Section, SettingsView};
 use crate::input::Input;
 use crate::theme::*;
@@ -26,25 +26,19 @@ const FIELD_BASE: &str = "images-base-url";
 fn field_spec(key: &str) -> (&'static str, String) {
     match key {
         FIELD_MODEL => ("Default model", Provider::OpenAi.default_model().to_owned()),
-        FIELD_KEY => (
-            "API key (Vault reference)",
-            "vault:openai-images".to_owned(),
-        ),
-        FIELD_BASE => (
-            "Base URL (optional)",
-            "https://api.openai.com/v1".to_owned(),
-        ),
+        FIELD_KEY => ("Vault key", "vault:openai-images".to_owned()),
+        FIELD_BASE => ("Base URL", "https://api.openai.com/v1".to_owned()),
         _ => ("Value", String::new()),
     }
 }
 
 fn status_badge_for(config: &Config) -> (SharedString, Hsla) {
     if !config.enabled {
-        ("Disabled".into(), content(0.5))
+        ("Off".into(), content(0.5))
     } else if config.validate().is_err() {
-        ("Invalid settings".into(), status_fail())
+        ("Check settings".into(), status_fail())
     } else if !config.configured() {
-        ("Needs Vault key".into(), status_warn())
+        ("Needs a key".into(), status_warn())
     } else {
         ("Ready".into(), status_ok())
     }
@@ -90,18 +84,9 @@ impl SettingsView {
     fn images_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let input = self.images_input(key, cx);
         let selector = format!("settings-{key}");
-        div()
+        field(input)
             .debug_selector(move || selector.clone())
-            .w(px(280.))
-            .h(px(30.))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.12))
-            .bg(content(0.03))
-            .px(px(8.))
-            .child(input)
+            .w(px(260.))
             .into_any_element()
     }
 
@@ -236,14 +221,16 @@ impl SettingsView {
 
     pub(super) fn images_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut page = Vec::new();
-        if let Some(error) = self.images.load_error.clone() {
-            page.push(note(error));
+        for (selector, error) in [
+            ("images-load-error", self.images.load_error.clone()),
+            ("images-error", self.images.error.clone()),
+        ] {
+            if let Some(error) = error {
+                page.push(notice(selector, Tone::Bad, error, None));
+            }
         }
-        if let Some(error) = self.images.error.clone() {
-            page.push(note(error));
-        }
-        if let Some(notice) = self.images.notice.clone() {
-            page.push(note(notice));
+        if let Some(text) = self.images.notice.clone() {
+            page.push(notice("images-notice", Tone::Good, text, None));
         }
 
         let config = self.images.config.clone();
@@ -256,15 +243,6 @@ impl SettingsView {
                     .into_owned()
             })
             .unwrap_or_else(|_| "<data>/generated".into());
-        let key_summary = if config.configured() {
-            format!(
-                "API key reference: {} (stored in the Vault; never shown here).",
-                config.api_key_ref
-            )
-        } else {
-            "No API key reference yet. Add the key in Settings -> Vault, then reference it here."
-                .to_owned()
-        };
         let enabled = config.enabled;
         let toggle = self.toggle(
             "images-enabled-toggle",
@@ -274,39 +252,29 @@ impl SettingsView {
             cx,
             |this, on, cx| this.images_set_enabled(on, cx),
         );
-        let status_badge = status_badge(badge_label, badge_tint, true);
-        let status_row = self.row(
-            Some("images-status"),
-            false,
-            "Image tools",
-            Some(format!("{key_summary} Images are saved under {generated}/.").into()),
-            vec![status_badge],
-        );
-        page.push(self.group(
-            Some("images-enabled"),
+        let mut controls = Vec::new();
+        // The switch already says "off".
+        if enabled {
+            controls.push(status_badge(badge_label, badge_tint, false));
+        }
+        controls.push(toggle);
+        let row = self.row(
+            Some("images-enabled-toggle"),
             true,
-            "Image generation",
-            Some(
-                "Expose generate_image and edit_image to threads and Bots. Off by default until a provider and Vault key are configured."
-                    .into(),
+            titled(
+                "Image generation",
+                format!("Images are saved in {generated}."),
             ),
-            None,
-            vec![
-                self.row(
-                    Some("images-enabled-toggle"),
-                    true,
-                    "Enable image generation",
-                    Some(
-                        "When off, agents receive no image tools and image cards are not produced."
-                            .into(),
-                    ),
-                    vec![toggle],
-                ),
-                status_row,
-            ],
-        ));
+            Some("Threads and Bots can create and edit images.".into()),
+            controls,
+        );
+        page.push(
+            div()
+                .debug_selector(|| "settings-group-images-enabled".into())
+                .child(self.lead(vec![row]))
+                .into_any_element(),
+        );
 
-        let provider_label = config.provider.label().to_owned();
         let provider_select = self.select(
             "images-provider",
             "Image provider",
@@ -329,64 +297,62 @@ impl SettingsView {
         let model_field = self.images_field(FIELD_MODEL, cx);
         let key_field = self.images_field(FIELD_KEY, cx);
         let base_field = self.images_field(FIELD_BASE, cx);
-        let key_placeholder = config.provider.key_hint();
+        let key_hint = config.provider.key_hint();
         let base_default = config.provider.default_base_url();
-        let save = primary_button("images-save", "Save image settings", false)
+        let save = primary_button("images-save", "Save", false)
             .on_click(cx.listener(|this, _, _, cx| this.images_save(cx)))
             .into_any_element();
 
         page.push(self.group(
             Some("images-provider"),
             false,
-            "Provider",
-            Some(format!(
-                "Configured provider: {provider_label}. Keys live in the encrypted Vault; only the vault:<entry> reference is saved in images.json."
-            ).into()),
+            "Service",
+            None,
             None,
             vec![
-                self.row(
-                    Some("images-provider-select"),
-                    true,
-                    "Provider",
-                    Some(
-                        "OpenAI Images calls the documented /images endpoints; OpenRouter and Google Gemini use their image modalities."
-                            .into(),
+                    self.row(
+                        Some("images-provider-select"),
+                        true,
+                        "Provider",
+                        None,
+                        vec![provider_select],
                     ),
-                    vec![provider_select],
-                ),
-                self.row(
-                    Some("images-model"),
-                    false,
-                    "Default model",
-                    Some(format!("Empty uses the provider default ({model_default}).").into()),
-                    vec![model_field],
-                ),
-                self.row(
-                    Some("images-api-key"),
-                    false,
-                    "API key (Vault reference)",
-                    Some(format!(
-                        "{} Literal keys are rejected; create a vault:<entry> reference in Settings -> Vault."
-                        , key_placeholder
-                    ).into()),
-                    vec![key_field],
-                ),
-                self.row(
-                    Some("images-base-url"),
-                    false,
-                    "Base URL (optional)",
-                    Some(format!("Leave empty to use {base_default}.").into()),
-                    vec![base_field],
-                ),
-                div()
-                    .px_4()
-                    .py(px(12.))
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(save)
-                    .into_any_element(),
-            ],
+                    self.row(
+                        Some("images-api-key"),
+                        false,
+                        titled(
+                            "Vault key",
+                            format!(
+                                "{key_hint} Save the key in Vault and write vault:<entry> here."
+                            ),
+                        ),
+                        None,
+                        vec![key_field],
+                    ),
+                    self.row(
+                        Some("images-model"),
+                        false,
+                        titled("Model", format!("Leave empty to use {model_default}.")),
+                        None,
+                        vec![model_field],
+                    ),
+                    self.row(
+                        Some("images-base-url"),
+                        false,
+                        titled("Base URL", format!("Leave empty to use {base_default}.")),
+                        None,
+                        vec![base_field],
+                    ),
+                    div()
+                        .px_4()
+                        .py(px(12.))
+                        .border_t_1()
+                        .border_color(content(0.05))
+                        .flex()
+                        .justify_end()
+                        .child(save)
+                        .into_any_element(),
+                ],
         ));
 
         let max_turn = self.select(
@@ -411,40 +377,25 @@ impl SettingsView {
             Some("images-limits"),
             false,
             "Limits",
-            Some(
-                "Budgets apply to every thread and Bot. The turn counter resets each turn; exceeding the budget returns an actionable error to the agent."
-                    .into(),
-            ),
+            None,
             None,
             vec![
                 self.row(
                     Some("images-max-turn"),
                     true,
-                    "Max images per turn",
-                    Some("1-10 images across one agent turn.".into()),
+                    "Images per turn",
+                    None,
                     vec![max_turn],
                 ),
                 self.row(
                     Some("images-max-call"),
                     false,
-                    "Max images per call",
-                    Some("1-4 images in one generate_image or edit_image call (caps n).".into()),
+                    "Images per request",
+                    None,
                     vec![max_call],
                 ),
             ],
         ));
-
-        page.push(
-            div()
-                .pt_5()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(content(0.38))
-                .child(
-                    "API keys are resolved from the Vault only while a tool runs and are never logged or included in errors. Prompts are sent only to the selected provider.",
-                )
-                .into_any_element(),
-        );
         page
     }
 }
@@ -525,7 +476,7 @@ mod tests {
             "settings-images-model",
             "settings-images-api-key",
             "settings-images-base-url",
-            "settings-button-label-Save image settings",
+            "settings-button-label-Save",
         ] {
             assert!(
                 visual.debug_bounds(selector).is_some(),

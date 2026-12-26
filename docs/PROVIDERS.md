@@ -317,18 +317,19 @@ configuración vive en `<datos>/engines.json` (el mismo directorio que
 
 ### UI: Settings → Providers → Custom engines
 
-La sección **Custom engines** lista los motores de `engines.json` con acciones
-`Add engine`, `Edit`, `Remove` (con confirmación inline) y `Test` (handshake ACP
-o `GET /v1/models`), mostrando estado `Testing…`, `Connected…` o
+La sección **Custom engines** lista los motores de `engines.json` con
+`Add engine` y, en el menú **⋯** de cada fila, `Test connection` (handshake ACP
+o `GET /v1/models`), `Edit…` y `Remove…` (con confirmación inline), mostrando
+estado `Testing…`, `Connected…` o
 `Connection failed` con el detalle del error. El formulario valida antes de
 guardar: los argumentos se escriben separados por espacios con comillas y el
 entorno como pares `KEY=value` separados por `;`.
 
 Al abrir la página se escanean en segundo plano, con timeouts cortos (450 ms),
 `127.0.0.1:11434` (Ollama) y `127.0.0.1:1234` (LM Studio), sin bloquear el
-arranque. Si un servidor responde se ofrece **Add local engine** (crea un motor
-OpenAI con el primer modelo anunciado) o **Configure** si no anuncia ninguno.
-`Scan local` repite el escaneo.
+arranque. Si un servidor responde se ofrece **Add** (crea un motor
+OpenAI con el primer modelo anunciado) o **Set up** si no anuncia ninguno.
+`Find local` repite el escaneo.
 
 ### Test de conexión
 
