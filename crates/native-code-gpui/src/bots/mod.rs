@@ -228,6 +228,8 @@ pub(crate) struct Bots {
     /// Cached transcript rows of the active room.
     room_rows: Option<(String, Vec<native_code_core::transcript::Row>)>,
     room_composer: Entity<Input>,
+    /// Whether a room message prefers steering busy members when allowed.
+    room_steer: bool,
     room_scroll: gpui::ScrollHandle,
     settings_scroll: gpui::ScrollHandle,
     /// The next General settings page scrolls to where the Bot works.
@@ -628,6 +630,7 @@ impl Bots {
             active_room: None,
             room_rows: None,
             room_composer: room_composer.clone(),
+            room_steer: true,
             room_scroll: gpui::ScrollHandle::new(),
             settings_scroll: gpui::ScrollHandle::new(),
             settings_to_workplace: false,
@@ -908,7 +911,13 @@ impl Bots {
             return Err(block.message);
         }
         self.ensure_chat(id, cx);
-        self.enqueue(id, text, attachments, false, cx);
+        let _ = self.enqueue_user(
+            id,
+            text,
+            attachments,
+            native_code_core::delivery::SendMode::Auto,
+            cx,
+        );
         Ok(())
     }
     /// Posts an app-event delivery card in a Bot's chat without starting a turn.
@@ -1017,8 +1026,10 @@ impl Bots {
             delegation: None,
             room: None,
             thread: None,
+            mode: native_code_core::delivery::SendMode::Queue,
+            delivery: native_code_core::delivery::DeliveryStatus::Queued,
         };
-        self.enqueue_message(&target, message, cx);
+        let _ = self.enqueue_message(&target, message, cx);
         Ok(())
     }
     /// Sends a message to a Bot from a surface outside its chat: the top dock's
@@ -1281,6 +1292,17 @@ impl Bots {
                 }
                 bot.set_thread_session(&thread, Some(summary.id));
                 bot.outbox.retain(|q| !delivered.contains(&q.id));
+                for queued in &mut bot.outbox {
+                    if queued.error.is_none()
+                        && matches!(
+                            queued.delivery,
+                            native_code_core::delivery::DeliveryStatus::Delivered
+                                | native_code_core::delivery::DeliveryStatus::Steered
+                        )
+                    {
+                        queued.delivery = native_code_core::delivery::DeliveryStatus::Queued;
+                    }
+                }
                 let bot = bot.for_thread(&thread);
                 let view = cx.new(|cx| Conversation::new(summary, this.store.clone(), cx));
                 let root = this.root.clone();
@@ -1311,7 +1333,7 @@ impl Bots {
                 this.observations.push(cx.subscribe(
                     &view,
                     move |this, _, event: &BotSubmitted, cx| {
-                        this.enqueue(
+                        let _ = this.enqueue_user(
                             &source,
                             event.text.clone(),
                             event
@@ -1319,9 +1341,9 @@ impl Bots {
                                 .iter()
                                 .map(|p| p.to_string_lossy().to_string())
                                 .collect(),
-                            false,
+                            event.mode,
                             cx,
-                        )
+                        );
                     },
                 ));
                 let source = id.clone();
@@ -1460,17 +1482,17 @@ impl Bots {
         })
         .detach();
     }
-    /// Retry clears a queued message's error; discard drops it.
+    /// Retry clears a queued message's error; discard drops it and settles
+    /// any delegation/room request it carried.
     fn queue_changed(&mut self, source: &str, id: &str, remove: bool, cx: &mut Context<Self>) {
-        if let Some(bot) = self.roster.get_mut(split_key(source).0) {
-            if remove {
-                bot.outbox.retain(|m| m.id != id);
-            } else if let Some(message) = bot.outbox.iter_mut().find(|m| m.id == id) {
-                message.error = None;
-            }
+        if remove {
+            self.discard_message_metadata(source, id, cx);
+            return;
         }
+        self.retry_message_metadata(source, id);
         self.save(cx);
         self.configure_chat(source, cx);
+        self.dispatch(source, cx);
     }
     /// Refreshes the Bot context of chats: every loaded thread for a Bot id,
     /// just that one for a thread's key.
@@ -1516,6 +1538,8 @@ impl Bots {
             });
         }
     }
+    /// Queues an internal message (completion report, webhook, habit, room or
+    /// delegation metadata default): stored messages wait in FIFO order.
     fn enqueue(
         &mut self,
         id: &str,
@@ -1524,7 +1548,27 @@ impl Bots {
         internal: bool,
         cx: &mut Context<Self>,
     ) {
-        self.enqueue_from(id, text, attachments, internal, false, cx);
+        let _ = self.enqueue_from(
+            id,
+            text,
+            attachments,
+            internal,
+            false,
+            native_code_core::delivery::SendMode::Queue,
+            cx,
+        );
+    }
+    /// A user message from outside the chat, with an explicit steering mode.
+    fn enqueue_user(
+        &mut self,
+        id: &str,
+        text: String,
+        attachments: Vec<String>,
+        mode: native_code_core::delivery::SendMode,
+        cx: &mut Context<Self>,
+    ) -> native_code_core::delivery::DeliveryStatus {
+        self.enqueue_from(id, text, attachments, false, false, mode, cx)
+            .0
     }
     /// `unattended`: another app wrote it, not the person using this one.
     fn enqueue_from(
@@ -1534,13 +1578,16 @@ impl Bots {
         attachments: Vec<String>,
         internal: bool,
         unattended: bool,
+        mode: native_code_core::delivery::SendMode,
         cx: &mut Context<Self>,
-    ) {
+    ) -> (native_code_core::delivery::DeliveryStatus, Option<String>) {
+        use native_code_core::delivery::{DeliveryStatus, SendMode};
         let bot = split_key(id).0;
         if let Some(block) = self.budget_block_for(Some(bot)) {
-            self.error = Some(block.message);
+            let reason = block.message;
+            self.error = Some(reason.clone());
             cx.notify();
-            return;
+            return (DeliveryStatus::Failed, Some(reason));
         }
         let message = Message {
             id: bot::new_id(),
@@ -1553,26 +1600,44 @@ impl Bots {
             delegation: None,
             room: None,
             thread: None,
+            mode: if internal { SendMode::Queue } else { mode },
+            delivery: DeliveryStatus::Queued,
         };
-        self.enqueue_message(id, message, cx);
+        self.enqueue_message(id, message, cx)
     }
     /// Queues an already built message (including delegation metadata),
     /// persists the roster and lets the normal dispatch path pick it up.
+    /// Returns the planned acceptance state and why steering (if requested)
+    /// was unavailable.
     pub(super) fn enqueue_message(
         &mut self,
         key: &str,
         mut message: Message,
         cx: &mut Context<Self>,
-    ) {
+    ) -> (native_code_core::delivery::DeliveryStatus, Option<String>) {
+        use native_code_core::delivery::{DeliveryStatus, SendMode};
         let (bot_id, thread) = split_key(key);
         if let Some(block) = self.budget_block_for(Some(bot_id)) {
-            self.error = Some(block.message);
+            let reason = block.message;
+            self.error = Some(reason.clone());
             cx.notify();
-            return;
+            return (DeliveryStatus::Failed, Some(reason));
         }
+        let thread = self
+            .roster
+            .get(bot_id)
+            .map(|bot| bot.route_thread(Some(thread)).to_owned())
+            .unwrap_or_else(|| MAIN_THREAD.to_owned());
+        let mut planned_message = message.clone();
+        if planned_message.internal
+            && planned_message.delegation.is_none()
+            && planned_message.room.is_none()
+        {
+            planned_message.mode = SendMode::Queue;
+        }
+        let plan = self.plan_bot_delivery(bot_id, &thread, &planned_message, cx);
+        message.thread = stored_thread(&thread);
         if let Some(bot) = self.roster.get_mut(bot_id) {
-            let thread = bot.route_thread(Some(thread)).to_owned();
-            message.thread = stored_thread(&thread);
             bot.outbox.push(message);
             let key = chat_key(bot_id, &thread);
             self.save(cx);
@@ -1582,6 +1647,135 @@ impl Bots {
             self.configure_chat(&key, cx);
             self.dispatch(&key, cx);
         }
+        plan
+    }
+    /// Why a steer into `thread` must queue instead of joining the active
+    /// turn. Coordination requests may only steer into their own active
+    /// delegation thread or room; plain user messages only steer turns that
+    /// are not serving another Bot or room.
+    fn coordination_steer_policy(
+        &self,
+        bot_id: &str,
+        thread: &str,
+        message: &Message,
+    ) -> Result<(), String> {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum Active {
+            Delegation { thread_id: String },
+            Room { room_id: String },
+        }
+        let active = {
+            let key = chat_key(bot_id, thread);
+            let from_inflight = self.inflight.get(&key).and_then(|message| {
+                message
+                    .delegation
+                    .as_ref()
+                    .map(|delegation| Active::Delegation {
+                        thread_id: delegation.thread_id.clone(),
+                    })
+                    .or_else(|| {
+                        message.room.as_ref().map(|room| Active::Room {
+                            room_id: room.room_id.clone(),
+                        })
+                    })
+            });
+            from_inflight.or_else(|| {
+                self.roster.get(bot_id).and_then(|bot| {
+                    bot.delegations
+                        .iter()
+                        .rev()
+                        .find(|record| {
+                            record.side == native_code_core::bot::delegation::DelegationSide::Incoming
+                                && record.status
+                                    == native_code_core::bot::delegation::DelegationStatus::Working
+                                && record.bot_thread_id() == thread
+                        })
+                        .map(|record| Active::Delegation {
+                            thread_id: record.thread_id.clone(),
+                        })
+                })
+            })
+            .or_else(|| {
+                (thread == MAIN_THREAD).then(|| {
+                    self.roster.groups.iter().rev().find_map(|group| {
+                        group
+                            .requests
+                            .iter()
+                            .rev()
+                            .find(|request| {
+                                request.bot_id == bot_id
+                                    && request.status
+                                        == native_code_core::bot::room::RoomRequestStatus::Working
+                            })
+                            .map(|request| Active::Room {
+                                room_id: request.room_id.clone(),
+                            })
+                    })
+                })?
+            })
+        };
+        if message.internal && message.delegation.is_none() && message.room.is_none() {
+            return Err("Background updates wait for the next turn.".into());
+        }
+        match active {
+            None => {
+                if message.delegation.is_some() || message.room.is_some() {
+                    Err("The active turn belongs to the user; queued for the next turn.".into())
+                } else {
+                    Ok(())
+                }
+            }
+            Some(Active::Delegation { thread_id }) => match &message.delegation {
+                Some(delegation) if delegation.thread_id == thread_id => Ok(()),
+                _ => Err(
+                    "The Bot is answering another coordination request; queued for the next turn."
+                        .into(),
+                ),
+            },
+            Some(Active::Room { room_id }) => match &message.room {
+                Some(room) if room.room_id == room_id => Ok(()),
+                _ => Err(
+                    "The Bot is answering another coordination request or the user; queued for the next turn."
+                        .into(),
+                ),
+            },
+        }
+    }
+    /// Planned acceptance state for a Bot message, including the steering
+    /// policy for coordination messages and the reason a requested steer
+    /// degrades to a queue.
+    pub(super) fn plan_bot_delivery(
+        &self,
+        bot_id: &str,
+        thread: &str,
+        message: &Message,
+        cx: &gpui::App,
+    ) -> (native_code_core::delivery::DeliveryStatus, Option<String>) {
+        use native_code_core::delivery::DeliveryStatus;
+        let Some(chat) = self.chats.get(&chat_key(bot_id, thread)) else {
+            let reason = message.mode.may_steer().then(|| {
+                if message.internal {
+                    "The chat is loading; queued for the next turn.".into()
+                } else {
+                    "The chat is loading; queued.".into()
+                }
+            });
+            return (DeliveryStatus::Queued, reason);
+        };
+        let (status, mut reason) = chat.read(cx).bot_delivery_plan(message, cx);
+        if status == DeliveryStatus::Steered {
+            if let Err(policy) = self.coordination_steer_policy(bot_id, thread, message) {
+                return (DeliveryStatus::Queued, Some(policy));
+            }
+        }
+        if status == DeliveryStatus::Queued
+            && message.mode.may_steer()
+            && chat.read(cx).busy
+            && reason.is_none()
+        {
+            reason = Some("Queued for the next turn.".into());
+        }
+        (status, reason)
     }
     fn dispatch(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.dispatch_guard.insert(id.to_string()) {
@@ -1604,16 +1798,61 @@ impl Bots {
             .unwrap_or_default();
         let (bot, thread) = split_key(id);
         let mut changed = false;
+        let mut delivered_rooms: Vec<(String, String)> = Vec::new();
         if let Some(bot) = self.roster.get_mut(bot) {
+            let removed: Vec<Message> = bot
+                .outbox
+                .iter()
+                .filter(|message| delivered.contains(&message.id))
+                .cloned()
+                .collect();
             let before = bot.outbox.len();
             bot.outbox
                 .retain(|message| !delivered.contains(&message.id));
-            changed = before != bot.outbox.len();
-            for (id, error) in failures {
-                if let Some(message) = bot.outbox.iter_mut().find(|m| m.id == id) {
-                    message.error = Some(error);
+            if before != bot.outbox.len() {
+                changed = true;
+            }
+            for message in &removed {
+                for record in &mut bot.delegations {
+                    if record.message_id == message.id
+                        || record.reply_message_id.as_deref() == Some(message.id.as_str())
+                    {
+                        if record.delivery != native_code_core::delivery::DeliveryStatus::Delivered
+                        {
+                            record.delivery = native_code_core::delivery::DeliveryStatus::Delivered;
+                            changed = true;
+                        }
+                    }
+                }
+                if let Some(room) = &message.room {
+                    delivered_rooms.push((room.room_id.clone(), room.message_id.clone()));
+                }
+            }
+            for (message_id, error) in failures {
+                if let Some(message) = bot.outbox.iter_mut().find(|m| m.id == message_id) {
+                    message.error = Some(error.clone());
+                    message.delivery = native_code_core::delivery::DeliveryStatus::Failed;
                     changed = true;
                 }
+                for record in &mut bot.delegations {
+                    if record.message_id == message_id && !record.status.terminal() {
+                        record.delivery = native_code_core::delivery::DeliveryStatus::Failed;
+                        record.error = Some(error.clone());
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (room_id, message_id) in delivered_rooms {
+            let mut updated = false;
+            if let Some(group) = self.roster.group_mut(&room_id)
+                && let Some(request) = group.request_for_mut(&message_id, bot)
+            {
+                request.delivery = native_code_core::delivery::DeliveryStatus::Delivered;
+                updated = true;
+            }
+            if updated {
+                self.sync_room_cards(&room_id, cx);
             }
         }
         if changed {
@@ -1675,17 +1914,33 @@ impl Bots {
             return;
         };
         let busy = view.read(cx).busy;
+        let unattended_allowed = view.read(cx).settings.unattended;
         let Some(message) = self
             .roster
             .get(bot)
             .and_then(|m| {
                 m.outbox
                     .iter()
-                    .filter(|message| m.message_thread(message) == thread)
-                    .find(|message| !busy || !message.internal)
+                    .filter(|message| {
+                        m.message_thread(message) == thread
+                            && message.error.is_none()
+                            && self.persisted_messages.contains(&message.id)
+                    })
+                    .find(|message| {
+                        if busy {
+                            message.mode.may_steer()
+                                && message.delivery
+                                    == native_code_core::delivery::DeliveryStatus::Queued
+                                && !(message.unattended && !unattended_allowed)
+                                && view.read(cx).bot_can_steer(message, cx)
+                                && self.coordination_steer_policy(bot, thread, message).is_ok()
+                        } else {
+                            message.delivery
+                                != native_code_core::delivery::DeliveryStatus::Delivered
+                        }
+                    })
             })
             .cloned()
-            .filter(|m| m.error.is_none() && self.persisted_messages.contains(&m.id))
         else {
             return;
         };
@@ -1697,6 +1952,7 @@ impl Bots {
                     .filter(|queued| queued.error.as_deref() != Some(block.message.as_str()))
                     .map(|queued| {
                         queued.error = Some(block.message.clone());
+                        queued.delivery = native_code_core::delivery::DeliveryStatus::Failed;
                     })
                     .is_some()
             });
@@ -1722,16 +1978,156 @@ impl Bots {
             self.reject_room_hop(id, &message, cx);
             return;
         }
-        if view.update(cx, |v, cx| v.bot_dispatch(&message, cx)) && !busy {
-            self.inflight.insert(id.into(), message.clone());
-            if message.room.is_some() {
-                self.mark_room_dispatched(id, &message, cx);
+        let accepted = view.update(cx, |v, cx| v.bot_dispatch(&message, cx));
+        if accepted {
+            use native_code_core::delivery::DeliveryStatus;
+            let status = if busy {
+                DeliveryStatus::Steered
+            } else {
+                DeliveryStatus::Delivered
+            };
+            if let Some(bot) = self.roster.get_mut(bot)
+                && let Some(queued) = bot.outbox.iter_mut().find(|m| m.id == message.id)
+            {
+                queued.delivery = status;
             }
-            if message.delegation.is_some() {
-                self.mark_delegation_dispatched(id, &message, cx);
-                self.sync_delegation_cards(id, cx);
+            if busy {
+                if message.delegation.is_some() {
+                    self.supersede_delegation(bot, thread, &message, cx);
+                    self.mark_delegation_dispatched(id, &message, status, cx);
+                }
+                if message.room.is_some() {
+                    self.supersede_room(bot, &message, cx);
+                    self.mark_room_dispatched(id, &message, status, cx);
+                }
+            } else {
+                self.inflight.insert(id.into(), message.clone());
+                if message.room.is_some() {
+                    self.mark_room_dispatched(id, &message, status, cx);
+                }
+                if message.delegation.is_some() {
+                    self.mark_delegation_dispatched(id, &message, status, cx);
+                }
+            }
+            self.save(cx);
+            self.configure_chat(id, cx);
+        }
+    }
+    /// Clears a queued message's failure and makes it eligible again.
+    pub(super) fn retry_message_metadata(&mut self, source: &str, id: &str) {
+        use native_code_core::delivery::DeliveryStatus;
+        let (bot, _) = split_key(source);
+        let Some(bot_record) = self.roster.get_mut(bot) else {
+            return;
+        };
+        if let Some(message) = bot_record.outbox.iter_mut().find(|m| m.id == id) {
+            message.error = None;
+            message.delivery = if message.delivery == DeliveryStatus::Failed {
+                DeliveryStatus::Queued
+            } else {
+                message.delivery
+            };
+        }
+        for record in &mut bot_record.delegations {
+            if record.message_id == id && !record.status.terminal() {
+                record.delivery = DeliveryStatus::Queued;
+                record.error = None;
             }
         }
+    }
+    /// Removes a queued message and settles any delegation/room request it
+    /// carried so senders and room cards never wait forever.
+    pub(super) fn discard_message_metadata(
+        &mut self,
+        source: &str,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        use native_code_core::delivery::DeliveryStatus;
+        let (bot, thread) = split_key(source);
+        let removed = self.roster.get_mut(bot).and_then(|record| {
+            let index = record.outbox.iter().position(|m| m.id == id)?;
+            Some(record.outbox.remove(index))
+        });
+        let Some(message) = removed else {
+            return;
+        };
+        let now = native_code_core::time::now_ms();
+        let mut room_id = None;
+        if let Some(delegation) = &message.delegation {
+            for record in &mut self.roster.get_mut(bot).unwrap().delegations {
+                if record.message_id == id
+                    && (record.side == native_code_core::bot::delegation::DelegationSide::Incoming
+                        || record.side
+                            == native_code_core::bot::delegation::DelegationSide::Outgoing)
+                {
+                    record.status = native_code_core::bot::delegation::DelegationStatus::Failed;
+                    record.delivery = DeliveryStatus::Failed;
+                    record.error = Some("Removed from the queue.".into());
+                    record.replied_at = Some(now);
+                }
+            }
+            let sender_id = delegation.from.id.as_str();
+            if sender_id != bot
+                && let Some(sender) = self.roster.get_mut(sender_id)
+            {
+                for record in &mut sender.delegations {
+                    if record.thread_id == delegation.thread_id
+                        && record.side
+                            == native_code_core::bot::delegation::DelegationSide::Outgoing
+                        && record.hop == delegation.hop
+                    {
+                        record.status = native_code_core::bot::delegation::DelegationStatus::Failed;
+                        record.delivery = DeliveryStatus::Failed;
+                        record.error = Some("Removed from the recipient's queue.".into());
+                        record.replied_at = Some(now);
+                    }
+                }
+            }
+        }
+        if let Some(room) = &message.room {
+            room_id = Some(room.room_id.clone());
+            if let Some(group) = self.roster.group_mut(&room.room_id)
+                && let Some(request) = group.request_for_mut(&room.message_id, bot)
+            {
+                request.status = native_code_core::bot::room::RoomRequestStatus::Stopped;
+                request.delivery = DeliveryStatus::Failed;
+                request.error = Some("Removed from the queue.".into());
+                request.replied_at = Some(now);
+            }
+        }
+        self.save(cx);
+        self.configure_chat(source, cx);
+        if message.delegation.is_some() {
+            self.sync_delegation_cards(source, cx);
+            if let Some(delegation) = &message.delegation {
+                let sender = &delegation.from.id;
+                if sender != bot {
+                    let sender_thread = self
+                        .roster
+                        .get(sender)
+                        .and_then(|record| {
+                            record
+                                .delegations
+                                .iter()
+                                .rev()
+                                .find(|r| {
+                                    r.thread_id == delegation.thread_id
+                                        && r.side
+                                            == native_code_core::bot::delegation::DelegationSide::Outgoing
+                                })
+                                .map(|r| r.bot_thread_id().to_owned())
+                        })
+                        .unwrap_or_else(|| MAIN_THREAD.to_owned());
+                    let key = chat_key(sender, &sender_thread);
+                    self.sync_delegation_cards(&key, cx);
+                }
+            }
+        }
+        if let Some(room_id) = room_id {
+            self.sync_room_cards(&room_id, cx);
+        }
+        let _ = thread;
     }
     fn chat_changed(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(view) = self.chats.get(id) else {
@@ -1770,9 +2166,11 @@ impl Bots {
                     if let Some(bot) = self.roster.get_mut(bot) {
                         if let Some(queued) = bot.outbox.iter_mut().find(|m| m.id == sent.id) {
                             queued.error = Some(status);
+                            queued.delivery = native_code_core::delivery::DeliveryStatus::Failed;
                         } else {
                             sent.id = bot::new_id();
                             sent.error = Some(status);
+                            sent.delivery = native_code_core::delivery::DeliveryStatus::Failed;
                             bot.outbox.insert(0, sent);
                         }
                     }
@@ -1782,7 +2180,15 @@ impl Bots {
             }
             self.finish_delegation_turn(id, had_inflight, cx);
             // Rooms talk to a Bot's main thread.
-            if thread == MAIN_THREAD && (room_turn || !had_inflight) {
+            let room_working = thread == MAIN_THREAD
+                && self.roster.groups.iter().any(|group| {
+                    group.requests.iter().any(|request| {
+                        request.bot_id == bot
+                            && request.status
+                                == native_code_core::bot::room::RoomRequestStatus::Working
+                    })
+                });
+            if thread == MAIN_THREAD && (room_turn || !had_inflight || room_working) {
                 self.finish_room_turn(id, had_inflight, cx);
             }
             self.sync_delegation_cards(id, cx);

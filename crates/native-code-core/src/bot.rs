@@ -473,10 +473,20 @@ pub struct Message {
     /// The Bot thread it is queued for; `None` is the main one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// Whether this message may steer an active turn or must wait in FIFO.
+    /// Stored messages without the field default to queue.
+    #[serde(default)]
+    pub mode: crate::delivery::SendMode,
+    /// Live delivery state; `queued` until dispatch hands it to a turn.
+    #[serde(default)]
+    pub delivery: crate::delivery::DeliveryStatus,
 }
 impl Message {
     pub fn thread_id(&self) -> &str {
         self.thread.as_deref().unwrap_or(threads::MAIN_THREAD)
+    }
+    pub fn may_steer(&self) -> bool {
+        self.mode.may_steer()
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

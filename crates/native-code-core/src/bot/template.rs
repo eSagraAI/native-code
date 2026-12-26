@@ -1557,6 +1557,8 @@ mod tests {
             delegation: None,
             room: None,
             thread: None,
+            mode: crate::delivery::SendMode::Queue,
+            delivery: crate::delivery::DeliveryStatus::Queued,
         });
         files::save(
             root,

@@ -10,9 +10,27 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 ### Añadido
 
 - **Vídeo de presentación en los READMEs**: póster y acceso al launch film (43 s, 16:9, 1080p60) en los cuatro idiomas. El MP4 optimizado (<10 MB) y el póster viven en `assets/video/` y se sirven por jsDelivr.
+- **Coordinación y steering entre Bots e hilos**: `sessions.send`,
+  `bots.send`, `threads_send`, `native-code send`, `run --bot --mode` y el
+  bridge externo aceptan `mode` (`auto`/`steer`/`queue`) y devuelven un estado
+  explícito (`queued`/`steered`/`delivered`/`failed`) con `messageId`,
+  `duplicate` y `steerUnavailable?`. Si el harness no permite steering o el
+  turno no es apto, el mensaje se encola de forma durable y visible en vez de
+  fallar. El composer de Bot y Salas expone **Steer**/**Queue** con foco
+  visible, y las tarjetas de delegación/sala, la cola del Bot y los informes
+  de hilo muestran los estados en vivo. Campos nuevos con `serde(default)`,
+  sin migración destructiva.
 
 ### Cambiado
 
+- **Entrega y steering de mensajes a conversaciones en curso**:
+  `sessions.send` ya no rechaza un hilo ocupado: inyecta en el turno activo
+  cuando el harness admite steering o encola en la cola durable de follow-ups
+  (nunca duplica con el mismo `requestId`). `threads_send`/`bots_send`
+  externos y `native-code send` comparten la misma semántica; los envíos
+  `unattended` siguen sin prestar permisos de usuario. `bots.send` admite
+  steering en la misma cadena de delegación o sala, sustituyendo el eslabón
+  anterior sin cruces.
 - **Settings rediseñado de arriba abajo**: las 23 páginas comparten un solo
   sistema de componentes, con la navegación en cinco grupos cortos, una línea de
   ayuda como mucho por ajuste y más aire. El detalle pasa a tooltips, las
@@ -25,6 +43,12 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Reintentos de delegación con `threadId`**: continuar una cadena con el
+  mismo `requestId` reutiliza el eslabón ya aceptado (guardado en
+  `Delegation.requestId`) en vez de incrementar el salto y encolar o inyectar
+  un duplicado. Un steering rechazado o un mensaje descartado queda `failed`
+  con error visible y Retry/Discard; los eslabones anteriores se marcan
+  superseded para que ninguna respuesta llegue al destinatario equivocado.
 - **Settings ya no va a tirones**: en cada frame se volvían a leer la red, la
   base de datos y todos los hilos, y las listas largas construían filas que no
   se ven. Ahora ese trabajo se hace solo cuando algo cambia. En la misma máquina

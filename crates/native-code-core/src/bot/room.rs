@@ -76,6 +76,12 @@ pub struct RoomRequest {
     pub sent_at: u64,
     pub started_at: Option<u64>,
     pub replied_at: Option<u64>,
+    /// How the room message was requested to enter this Bot.
+    #[serde(default)]
+    pub mode: crate::delivery::SendMode,
+    /// Delivery state (queued/steered/delivered/failed) before the reply.
+    #[serde(default)]
+    pub delivery: crate::delivery::DeliveryStatus,
 }
 impl Default for RoomRequest {
     fn default() -> Self {
@@ -92,6 +98,8 @@ impl Default for RoomRequest {
             sent_at: now_ms(),
             started_at: None,
             replied_at: None,
+            mode: crate::delivery::SendMode::Queue,
+            delivery: crate::delivery::DeliveryStatus::Queued,
         }
     }
 }
@@ -118,6 +126,8 @@ impl RoomRequest {
             "text": self.text,
             "reply": self.reply,
             "status": self.status.id(),
+            "mode": self.mode.id(),
+            "delivery": self.delivery.id(),
             "hop": self.hop,
             "sentAt": self.sent_at,
             "startedAt": self.started_at,
@@ -594,11 +604,19 @@ mod tests {
         assert_eq!(card["type"], "room-message");
         assert_eq!(card["from"]["name"], "Marea");
         assert_eq!(card["status"], "working");
+        assert_eq!(card["mode"], "queue");
+        assert_eq!(card["delivery"], "queued");
         assert!(record.active());
         let encoded = serde_json::to_string(&record).unwrap();
         let loaded: RoomRequest = serde_json::from_str(&encoded).unwrap();
         assert_eq!(loaded.card_id(), record.card_id());
         assert_eq!(loaded.status, RoomRequestStatus::Working);
+        let legacy: RoomRequest = serde_json::from_str(
+            r#"{"roomId":"r","messageId":"m","botId":"b","status":"working"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.mode, crate::delivery::SendMode::Queue);
+        assert_eq!(legacy.delivery, crate::delivery::DeliveryStatus::Queued);
         assert!(RoomRequestStatus::parse("replied") == Some(RoomRequestStatus::Replied));
         assert!(RoomRequestStatus::Replied.terminal());
         assert!(RoomRequestStatus::Failed.terminal());

@@ -1340,7 +1340,23 @@ impl Conversation {
                 .unwrap_or_default();
             let attachments = std::mem::take(&mut self.attachments);
             if !text.trim().is_empty() || !attachments.is_empty() {
-                cx.emit(bot::Submitted { text, attachments });
+                let previews_steer = cx
+                    .try_global::<crate::settings::Preferences>()
+                    .is_none_or(|prefs| prefs.follow_up == "steer");
+                let prefers_steer = previews_steer != invert;
+                let steer = self.busy
+                    && prefers_steer
+                    && native_code_core::engines::can_steer_harness(&self.summary.provider);
+                let mode = if steer {
+                    native_code_core::delivery::SendMode::Steer
+                } else {
+                    native_code_core::delivery::SendMode::Queue
+                };
+                cx.emit(bot::Submitted {
+                    text,
+                    attachments,
+                    mode,
+                });
                 cx.notify();
             }
             return;
@@ -1452,8 +1468,7 @@ impl Conversation {
         cx: &gpui::App,
     ) -> Option<(&'static str, &'static str)> {
         // Stop and provider switches send the message as the next turn.
-        if self.settings.bot.is_some()
-            || self.is_remote()
+        if self.is_remote()
             || self.stopping
             || self.settings.pending_provider_switch.is_some()
             || !self.sends_as_follow_up()

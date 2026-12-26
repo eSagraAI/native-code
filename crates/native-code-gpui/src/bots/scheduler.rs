@@ -1700,6 +1700,8 @@ impl Bots {
                             delegation: None,
                             room: None,
                             thread: None,
+                            mode: native_code_core::delivery::SendMode::Queue,
+                            delivery: native_code_core::delivery::DeliveryStatus::Queued,
                         };
                         view.update(cx, |v, cx| v.bot_dispatch(&message, cx));
                     }
@@ -1737,6 +1739,8 @@ impl Bots {
                 delegation: None,
                 room: None,
                 thread: None,
+                mode: native_code_core::delivery::SendMode::Queue,
+                delivery: native_code_core::delivery::DeliveryStatus::Queued,
             };
             view.update(cx, |v, cx| v.bot_dispatch(&message, cx));
             return;
