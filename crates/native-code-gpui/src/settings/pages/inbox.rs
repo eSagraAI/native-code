@@ -1,74 +1,77 @@
 use crate::{
-    settings::{SettingsEvent, SettingsView, widgets::secondary_button},
+    settings::{
+        SettingsEvent, SettingsView,
+        widgets::{help, mark, secondary_button, status_badge},
+    },
     theme::*,
 };
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
+/// (id, name, what it brings, its icon, what connecting takes).
+const PROVIDERS: [(&str, &str, &str, &str, &str); 5] = [
+    (
+        "github",
+        "GitHub",
+        "Pull requests, reviews and issues",
+        "inbox-github",
+        "Install `gh`, run `gh auth login`, then check again.",
+    ),
+    (
+        "gitlab",
+        "GitLab",
+        "Merge requests",
+        "inbox-gitlab",
+        "Needs a personal access token, stored on this PC.",
+    ),
+    (
+        "azuredevops",
+        "Azure DevOps",
+        "Pull requests and work items",
+        "inbox-azuredevops",
+        "Needs a personal access token, stored on this PC.",
+    ),
+    (
+        "jira",
+        "Jira",
+        "Jira Cloud issues",
+        "inbox-jira",
+        "Needs your site, email and API token.",
+    ),
+    (
+        "linear",
+        "Linear",
+        "Assigned issues",
+        "inbox-linear",
+        "Needs a personal API key, stored on this PC.",
+    ),
+];
 impl SettingsView {
     pub(super) fn inbox_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut page = vec![self.project_notification_settings(cx)];
-        for (id, title, description, label, hint) in [
-            (
-                "github",
-                "GitHub",
-                "Pull requests, reviews and issues.",
-                "Connection",
-                "Install `gh`, run `gh auth login`, then check again.",
-            ),
-            (
-                "gitlab",
-                "GitLab",
-                "Merge requests.",
-                "Connection",
-                "Personal access token, stored locally.",
-            ),
-            (
-                "azuredevops",
-                "ADO",
-                "Pull requests and Boards work items.",
-                "Connection",
-                "Personal access token, stored locally.",
-            ),
-            (
-                "jira",
-                "Jira",
-                "Jira Cloud issues.",
-                "Connection",
-                "Site, email and API token.",
-            ),
-            (
-                "linear",
-                "Linear",
-                "Assigned issues.",
-                "API key",
-                "Personal API key, stored locally.",
-            ),
-        ] {
-            let (connected, connection_label) = self
-                .ctx
-                .inbox_connections
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| (false, "Checking connection…".into()));
-            let status = div()
-                .text_size(px(12.))
-                .text_color(content(if connected { 0.7 } else { 0.5 }))
-                .child(connection_label)
-                .into_any_element();
-            let controls = if id == "github" {
-                vec![
-                    status,
-                    secondary_button("github-check-again", "Check again", false, false)
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(SettingsEvent::ManageInboxProvider("github".into()))
-                        }))
-                        .into_any_element(),
-                ]
-            } else {
-                vec![
-                    status,
+        let rows = PROVIDERS
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (id, name, brings, glyph, needs))| {
+                let state = self.ctx.inbox_connections.get(id).cloned();
+                let connected = state.as_ref().is_some_and(|(on, _)| *on);
+                // Connected, the provider says as whom; otherwise what it is for.
+                let (description, checking) = match state {
+                    Some((true, label)) => (label, false),
+                    Some((false, _)) => (brings.to_owned(), false),
+                    None => (brings.to_owned(), true),
+                };
+                let mut controls = Vec::new();
+                if checking {
+                    controls.push(status_badge("Checking", content(0.5), false));
+                } else if connected {
+                    controls.push(status_badge("Connected", status_ok(), false));
+                }
+                controls.push(
                     secondary_button(
                         SharedString::from(format!("connect-{id}")),
-                        if connected { "Manage" } else { "Connect" },
+                        match (id, connected) {
+                            ("github", _) => "Check again",
+                            (_, true) => "Manage",
+                            _ => "Connect",
+                        },
                         false,
                         false,
                     )
@@ -76,34 +79,32 @@ impl SettingsView {
                         cx.emit(SettingsEvent::ManageInboxProvider(id.into()))
                     }))
                     .into_any_element(),
-                ]
-            };
-            let row = self.row(None, true, label, Some(hint.into()), controls);
-            page.push(
-                self.group(
-                    Some(id),
-                    false,
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(icon(
-                            match id {
-                                "linear" => "inbox-linear",
-                                "jira" => "inbox-jira",
-                                "gitlab" => "inbox-gitlab",
-                                "azuredevops" => "inbox-azuredevops",
-                                _ => "inbox-github",
-                            },
-                            16.,
-                        ))
-                        .child(title),
-                    Some(description.into()),
-                    None,
-                    vec![row],
-                ),
-            );
-        }
-        page
+                );
+                div()
+                    .relative()
+                    .child(self.reveal_probe(id))
+                    .when(self.flashing(Some(id)), |d| d.bg(content(0.06)))
+                    .child(
+                        self.row_with(
+                            None,
+                            ix == 0,
+                            Some(mark(icon(glyph, 17.)).into_any_element()),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .child(name)
+                                .when(!connected, |d| d.child(help(needs))),
+                            Some(description.into()),
+                            controls,
+                        ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        vec![
+            self.group(None, true, "Services", None, None, rows),
+            self.project_notification_settings(cx),
+        ]
     }
 }

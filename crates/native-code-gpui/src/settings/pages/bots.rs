@@ -3,7 +3,7 @@ use crate::{
     settings::{
         SettingsEvent,
         management::Target,
-        widgets::{icon_action, secondary_button},
+        widgets::{Choice, empty, secondary_button},
     },
     theme::*,
 };
@@ -11,25 +11,20 @@ use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 impl SettingsView {
     pub(super) fn bots_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
-        let rows = vec![self.row(
-            Some("bots-enabled"),
+        let mut rows = vec![self.toggle_row(
+            "bots-enabled",
             true,
             "Show bots",
-            Some("Bots beside your tabs.".into()),
-            vec![self.toggle(
-                "bots-enabled",
-                "Show bots",
-                p.bots,
-                false,
-                cx,
-                |this, on, cx| this.update(cx, |p| p.bots = on),
-            )],
+            None,
+            p.bots,
+            cx,
+            |p, on| p.bots = on,
         )];
         let mut advanced = vec![self.row(
             Some("rail-bots-pinned"),
             true,
             "Pin bots to the icon rail",
-            Some("Show Bots at the top of the collapsed project rail.".into()),
+            None,
             vec![self.toggle(
                 "rail-bots-pinned",
                 "Pin bots to the icon rail",
@@ -40,19 +35,14 @@ impl SettingsView {
             )],
         )];
         if cfg!(target_os = "macos") {
-            advanced.push(self.row(
-                Some("bot-menu-bar-icon"),
+            advanced.push(self.toggle_row(
+                "bot-menu-bar-icon",
                 false,
                 "Menu bar icon",
-                Some("Quick access from the macOS menu bar.".into()),
-                vec![self.toggle(
-                    "bot-menu-bar-icon",
-                    "Menu bar icon",
-                    p.bot_menu_bar_icon,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.bot_menu_bar_icon = on),
-                )],
+                None,
+                p.bot_menu_bar_icon,
+                cx,
+                |p, on| p.bot_menu_bar_icon = on,
             ));
         }
         let mut active = Vec::new();
@@ -63,28 +53,13 @@ impl SettingsView {
             let folders = bot.folders;
             let archive_id = bot.id.clone();
             let restore_id = bot.id.clone();
+            let export_id = bot.id.clone();
             let description = match bot.projects.split_last() {
                 None => "No projects yet".to_owned(),
                 Some((last, [])) => format!("Works on {last}"),
                 Some((last, others)) => {
                     format!("Works on {} and {last}", others.join(", "))
                 }
-            };
-            let description = if bot.archived {
-                format!(
-                    "Archived · {} · heartbeat {}",
-                    description,
-                    if bot.heartbeat_minutes == 0 {
-                        "off".into()
-                    } else {
-                        format!("{}m", bot.heartbeat_minutes)
-                    }
-                )
-            } else {
-                format!(
-                    "{description} · up to {} sub-agents",
-                    bot.max_active_sessions
-                )
             };
             let label = div()
                 .min_w_0()
@@ -112,37 +87,32 @@ impl SettingsView {
                         .child(bot.name.clone()),
                 );
             let reset = bot.clone();
-            let reset_control = icon_action(
-                "reset-bot",
-                format!("Reset {} to defaults", bot.name),
+            let reset = Choice::new(
+                "settings-bot-reset",
+                "Reset to defaults…",
                 "rotate-ccw",
-                28.,
-                14.,
-                0.4,
-                false,
+                move |this, window, cx| {
+                    this.open_management(Target::ResetBot(reset.clone()), window, cx)
+                },
             )
-            .debug_selector(|| "settings-bot-reset".into())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_management(Target::ResetBot(reset.clone()), window, cx)
-            }))
-            .into_any_element();
+            .danger();
+            let menu = SharedString::from(format!("settings-bot-more-{}", bot.id));
+            let more = format!("More for {}", bot.name);
             if bot.archived {
                 let controls = vec![
-                    icon_action(
-                        "restore-bot",
-                        format!("Restore {} to the rail", bot.name),
-                        "rotate-ccw",
-                        28.,
-                        14.,
-                        0.55,
+                    secondary_button(
+                        SharedString::from(format!("restore-bot-{}", bot.id)),
+                        "Restore",
+                        false,
                         false,
                     )
+                    .aria_label(format!("Restore {} to the rail", bot.name))
                     .debug_selector(|| "settings-bot-restore".into())
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(SettingsEvent::BotArchive(restore_id.clone(), false))
                     }))
                     .into_any_element(),
-                    reset_control,
+                    self.more_menu(menu, more, false, vec![reset], cx),
                 ];
                 archived.push(
                     div()
@@ -159,7 +129,7 @@ impl SettingsView {
                         .text_size(px(11.5))
                         .line_height(px(20.))
                         .text_color(content(0.45))
-                        .child("Show spawned sessions")
+                        .child("Sessions in sidebar")
                         .into_any_element(),
                     div()
                         .debug_selector(|| "settings-bot-sidebar-switch".into())
@@ -175,38 +145,31 @@ impl SettingsView {
                             },
                         ))
                         .into_any_element(),
-                    icon_action(
-                        "archive-bot",
-                        format!("Archive {}", bot.name),
-                        "archive",
-                        28.,
-                        14.,
-                        0.4,
+                    self.more_menu(
+                        menu,
+                        more,
                         false,
-                    )
-                    .debug_selector(|| "settings-bot-archive".into())
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SettingsEvent::BotArchive(archive_id.clone(), true))
-                    }))
-                    .into_any_element(),
-                    {
-                        let export_id = bot.id.clone();
-                        icon_action(
-                            "export-bot-template",
-                            format!("Export {} as a template", bot.name),
-                            "share",
-                            28.,
-                            14.,
-                            0.4,
-                            false,
-                        )
-                        .debug_selector(|| "settings-bot-export".into())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsEvent::ExportBotTemplate(export_id.clone()))
-                        }))
-                        .into_any_element()
-                    },
-                    reset_control,
+                        vec![
+                            Choice::new(
+                                "settings-bot-export",
+                                "Export as template…",
+                                "share",
+                                move |_, _, cx| {
+                                    cx.emit(SettingsEvent::ExportBotTemplate(export_id.clone()))
+                                },
+                            ),
+                            Choice::new(
+                                "settings-bot-archive",
+                                "Archive",
+                                "archive",
+                                move |_, _, cx| {
+                                    cx.emit(SettingsEvent::BotArchive(archive_id.clone(), true))
+                                },
+                            ),
+                            reset,
+                        ],
+                        cx,
+                    ),
                 ];
                 active.push(
                     div()
@@ -217,10 +180,10 @@ impl SettingsView {
             }
         }
         if active.is_empty() {
-            active.push(super::super::widgets::note("No bots yet."));
+            active.push(empty("bot", "No bots yet", None, None).into_any_element());
         }
         let template_controls = vec![
-            secondary_button("import-bot-template", "Import template…", false, false)
+            secondary_button("import-bot-template", "Import…", false, false)
                 .debug_selector(|| "settings-import-template".into())
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportBotTemplate)))
                 .into_any_element(),
@@ -229,53 +192,25 @@ impl SettingsView {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportTeamTemplate)))
                 .into_any_element(),
         ];
-        let templates = vec![
-            self.row(
-                Some("bot-templates"),
-                true,
-                "Portable Bot templates",
-                Some(
-                    "Export one Bot or your team as a versioned JSON + Markdown bundle. Import shows a detailed preview; existing Bots are only replaced after explicit confirmation."
-                        .into(),
-                ),
-                template_controls,
-            ),
-        ];
+        rows.push(self.row(
+            Some("bot-templates"),
+            false,
+            "Templates",
+            Some("Share a Bot, or the whole team, as a file.".into()),
+            template_controls,
+        ));
         let mut groups = vec![
-            self.group(None, true, "Bots", None, None, rows),
-            self.group(
-                Some("bot-templates"),
-                false,
-                "Templates",
-                None,
-                None,
-                templates,
-            ),
+            self.lead(rows),
             self.group(Some("bot-list"), false, "Your bots", None, None, active),
         ];
-        if !archived.is_empty() {
-            advanced.push(
-                div()
-                    .p_3()
-                    .child(self.group(
-                        Some("bot-archived-list"),
-                        true,
-                        "Archived bots",
-                        None,
-                        None,
-                        archived,
-                    ))
-                    .into_any_element(),
-            );
-        } else {
-            advanced.push(self.row(
-                Some("bot-archived-empty"),
-                false,
-                "Archived bots",
-                Some("Archive a Bot to rest it here.".into()),
-                vec![],
-            ));
-        }
+        advanced.push(self.row(
+            Some("bot-archived-list"),
+            false,
+            "Archived bots",
+            archived.is_empty().then(|| "None.".into()),
+            vec![],
+        ));
+        advanced.extend(archived);
         groups.push(self.disclosure("bots-advanced", "Advanced", None, advanced, cx));
         groups
     }

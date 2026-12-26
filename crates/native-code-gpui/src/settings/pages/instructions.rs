@@ -6,7 +6,7 @@ use crate::{
     input::Input,
     settings::{
         SettingsEvent, SettingsView,
-        widgets::{note, page_header},
+        widgets::{loading, note, titled},
     },
     theme::*,
 };
@@ -20,7 +20,7 @@ impl SettingsView {
         let input = cx.new(|cx| {
             let mut input = Input::multiline_field(
                 "Global agent instructions",
-                "Always-apply instructions injected into every agent harness…",
+                "How should your agents work?",
                 cx,
             );
             input.set_font_size(12.);
@@ -44,108 +44,97 @@ impl SettingsView {
         input
     }
 
+    /// Reads the project's instruction files off the UI thread, once per
+    /// project: long ones would otherwise be read again by every frame.
+    fn load_instructions_preview(&mut self, cx: &mut Context<Self>) {
+        let project = self.selected_project.clone();
+        if self
+            .instructions_preview
+            .as_ref()
+            .is_some_and(|(of, _)| *of == project)
+        {
+            return;
+        }
+        self.instructions_preview = Some((project.clone(), None));
+        let work = cx.background_executor().spawn({
+            let project = project.clone();
+            async move { native_code_core::control::preview_project_instructions(&project) }
+        });
+        cx.spawn(async move |this, cx| {
+            let text = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some((of, slot)) = &mut this.instructions_preview
+                    && *of == project
+                {
+                    *slot = Some(text.into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn instructions_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let input = self.instructions_input(cx);
-        let project_enabled = self.prefs.project_instructions;
-        let preview =
-            native_code_core::control::preview_project_instructions(&self.selected_project);
-        let mut page =
-            vec![page_header(
-            "Agent instructions",
-            "Applied by Native Code's control layer to every harness, for threads and Bots.",
-        )
-        .into_any_element()];
-        page.push(
-            div()
-                .relative()
-                .child(self.reveal_probe("agent-instructions"))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .px_4()
-                .py(px(12.))
-                .rounded_xl()
-                .border_1()
-                .border_color(content(0.1))
-                .bg(content(0.03))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child("Global instructions"),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(content(0.45))
-                        .child("Passed as system/developer instructions on every turn (Claude, Codex, ACP, OpenCode, Pi, omp), before project instructions and the skills catalog."),
-                )
-                .child(div().debug_selector(|| "settings-agent-instructions".into()).child(input))
-                .child(note("Changes apply to the next turn; saved instructions are never sent to the CLI's own config files."))
-                .into_any_element(),
+        self.load_instructions_preview(cx);
+        let editor = div()
+            .debug_selector(|| "settings-agent-instructions".into())
+            .px_4()
+            .py_3()
+            .child(input)
+            .into_any_element();
+        let toggle = self.toggle(
+            "project-instructions",
+            "Project instructions",
+            self.prefs.project_instructions,
+            false,
+            cx,
+            |this, on, cx| this.update(cx, |prefs| prefs.project_instructions = on),
         );
-        page.push(
-            div()
-                .mt_4()
-                .rounded_xl()
-                .border_1()
-                .border_color(content(0.1))
-                .bg(content(0.03))
-                .child(
-                    div()
-                        .relative()
-                        .child(self.reveal_probe("project-instructions"))
-                        .child(self.row(
-                            Some("project-instructions"),
-                            true,
-                            "Project instructions",
-                            Some("Inject AGENTS.md, CLAUDE.md and .cursorrules from the project root to the current folder. Same-content files are deduplicated; a file the harness already reads natively is skipped for that harness.".into()),
-                            vec![self.toggle(
-                                "project-instructions",
-                                "Project instructions",
-                                project_enabled,
-                                false,
-                                cx,
-                                |this, on, cx| {
-                                    this.update(cx, |prefs| prefs.project_instructions = on);
-                                },
-                            )],
-                        )),
-                )
-                .into_any_element(),
-        );
-        let preview_text = if preview.is_empty() {
-            "No AGENTS.md, CLAUDE.md or .cursorrules found for this project.".to_owned()
-        } else {
-            preview
-        };
-        page.push(
-            div()
-                .mt_4()
-                .rounded_xl()
-                .border_1()
-                .border_color(content(0.1))
-                .bg(content(0.03))
-                .child(
-                    div()
-                        .px_4()
-                        .py(px(10.))
-                        .text_size(px(12.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("Project preview"),
-                )
-                .child(
+        let mut project = vec![self.row(
+            Some("project-instructions"),
+            true,
+            titled(
+                "Use project files",
+                "From the project root down to the current folder. Repeated content is added once, and files an agent already reads by itself are skipped.",
+            ),
+            Some("AGENTS.md, CLAUDE.md and .cursorrules".into()),
+            vec![toggle],
+        )];
+        let preview = self
+            .instructions_preview
+            .as_ref()
+            .and_then(|(_, text)| text.clone());
+        project.push(match preview {
+            None => loading("Reading project files…"),
+            Some(text) if text.is_empty() => note("This project has none of these files."),
+            Some(text) => self.disclosure_rows(
+                "instructions-preview",
+                "Preview",
+                vec![
                     div()
                         .debug_selector(|| "settings-instructions-preview".into())
                         .px_4()
                         .pb_4()
-                        .text_size(px(11.5))
-                        .line_height(px(17.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
                         .text_color(content(0.65))
-                        .child(preview_text),
-                )
-                .into_any_element(),
-        );
-        page
+                        .child(text)
+                        .into_any_element(),
+                ],
+                cx,
+            ),
+        });
+        vec![
+            self.group(
+                Some("agent-instructions"),
+                true,
+                "Your instructions",
+                None,
+                None,
+                vec![editor],
+            ),
+            self.group(None, false, "Project", None, None, project),
+        ]
     }
 }

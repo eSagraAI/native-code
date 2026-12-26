@@ -66,8 +66,10 @@ impl Shell {
                 catalogs.insert(session.summary.provider.clone(), models);
             }
         }
-        let store_guard = locked(&self.store).ok();
-        let store = store_guard.as_deref();
+        let data_dir = self.settings_data_dir.get().cloned().or_else(|| {
+            let dir = locked(&self.store).ok()?.data_dir()?.to_path_buf();
+            Some(self.settings_data_dir.get_or_init(|| dir).clone())
+        });
         let bots: Vec<BotSetting> = self
             .bots
             .as_ref()
@@ -91,8 +93,6 @@ impl Shell {
                     .collect()
             })
             .unwrap_or_default();
-        let data_dir = store.and_then(|store| store.data_dir().map(std::path::Path::to_path_buf));
-        drop(store_guard);
         SettingsContext {
             remote: Some(self.remote.clone()),
             data_dir,
@@ -101,7 +101,7 @@ impl Shell {
                 .webhook_service
                 .clone()
                 .or_else(native_code_core::webhooks::global),
-            mobile: self.mobile_status(),
+            mobile: self.mobile.status.clone(),
             mobile_invite: self.mobile.invite.clone(),
             quick_error: self.quick.error.clone(),
             ask_screen_error: self.ask.error.clone(),
@@ -157,6 +157,7 @@ impl Shell {
         }
         self.settings_restore = window.focused(cx);
         self.navigation_revision += 1;
+        self.refresh_mobile_status(cx);
         let context = self.settings_context(cx);
         let prefs = self.workspace.preferences.clone();
         let view = cx.new(|cx| SettingsView::new(section, prefs, context, cx));
@@ -291,7 +292,7 @@ impl Shell {
                         m.update(cx, |m, cx| m.choose_template_import(cx));
                     }
                 }
-                SettingsEvent::MobileRefresh => this.sync_settings(cx),
+                SettingsEvent::MobileRefresh => this.refresh_mobile_status(cx),
                 SettingsEvent::MobileConfigure {
                     enabled,
                     open_router,
@@ -350,6 +351,7 @@ impl Shell {
         this_update(self, cx);
     }
     pub(super) fn sync_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_stale = false;
         if let Some(view) = self.settings.clone() {
             let context = self.settings_context(cx);
             let prefs = &self.workspace.preferences;
@@ -384,10 +386,10 @@ impl Shell {
     /// MobileSettings.tsx's pair: the desktop listens only while a phone is
     /// paired or being paired, so start listening before making the code.
     fn pair_mobile(&mut self, cx: &mut Context<Self>) {
-        let Some(status) = self.mobile_status() else {
+        let Some(status) = self.mobile.status.clone() else {
             return;
         };
-        if status.enabled && status.listening {
+        if self.mobile_ready() {
             self.mobile_invite(cx);
             return;
         }
@@ -398,10 +400,7 @@ impl Shell {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(100))
                     .await;
-                let Ok(ready) = this.update(cx, |this, _| {
-                    this.mobile_status()
-                        .is_some_and(|status| status.enabled && status.listening)
-                }) else {
+                let Ok(ready) = this.update(cx, |this, _| this.mobile_ready()) else {
                     return;
                 };
                 if ready {

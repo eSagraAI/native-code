@@ -268,6 +268,8 @@ pub(crate) struct SettingsView {
     pending_scroll: bool,
     _reveal: Option<Task<()>>,
     targets: RefCell<HashMap<&'static str, AnchorSlot>>,
+    /// Where each windowed list starts in its page.
+    list_tops: RefCell<HashMap<&'static str, std::rc::Rc<std::cell::Cell<Option<f32>>>>>,
     slider_tracks: RefCell<HashMap<SliderKind, AnchorSlot>>,
     slider_drag: Option<SliderKind>,
     select_open: Option<&'static str>,
@@ -278,6 +280,11 @@ pub(crate) struct SettingsView {
     select_query: String,
     select_scroll: ScrollHandle,
     select_anchors: RefCell<HashMap<&'static str, AnchorSlot>>,
+    /// The project's instruction files, read once: its path and their text.
+    instructions_preview: Option<(String, Option<SharedString>)>,
+    latest_log: Option<Option<std::path::PathBuf>>,
+    /// The open "more" menu of a row.
+    row_menu: Option<widgets::RowMenu>,
     search: Entity<Input>,
     search_query: String,
     search_active: usize,
@@ -439,6 +446,7 @@ impl SettingsView {
             pending_scroll: false,
             _reveal: None,
             targets: Default::default(),
+            list_tops: Default::default(),
             slider_tracks: Default::default(),
             slider_drag: None,
             select_open: None,
@@ -448,6 +456,9 @@ impl SettingsView {
             select_query: String::new(),
             select_scroll: ScrollHandle::new(),
             select_anchors: Default::default(),
+            instructions_preview: None,
+            latest_log: None,
+            row_menu: None,
             search,
             search_query: String::new(),
             search_active: 0,
@@ -595,7 +606,6 @@ impl SettingsView {
             self.leave_backup(cx);
             self.leave_webhooks(cx);
             self.leave_engines(cx);
-            self.mcp.clear_menu();
             self.section = section;
             self.watch_mobile(cx);
             self.watch_connections(cx);
@@ -618,6 +628,9 @@ impl SettingsView {
                 self.check_runtime_updates(false, cx);
             }
             self.select_open = None;
+            self.row_menu = None;
+            self.instructions_preview = None;
+            self.latest_log = None;
             self.recording = None;
             self.diagnostics_copied = false;
             self.diagnostics_feedback = None;
@@ -644,6 +657,11 @@ impl SettingsView {
             return true;
         }
         if self.dismiss_backup_transient(cx) {
+            return true;
+        }
+        if self.row_menu.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
             return true;
         }
         if self.dismiss_mcp_transient(window, cx) {
@@ -831,6 +849,25 @@ impl SettingsView {
                     .children(search),
             )
             .into_any_element()
+    }
+
+    /// The newest log file, looked up once per visit rather than per frame.
+    fn latest_log(&mut self) -> Option<std::path::PathBuf> {
+        self.latest_log
+            .get_or_insert_with(crate::app_log::latest_log_path)
+            .clone()
+    }
+
+    /// Whether the page is a slim column, as beside a wide sidebar.
+    fn narrow(&self) -> bool {
+        let width = self.scroll.bounds().size.width;
+        width > px(0.) && width < px(560.)
+    }
+
+    /// The page's name, its caption and its main action.
+    fn page_title(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let action = self.page_action(cx);
+        widgets::page_header(self.section.label(), self.section.caption(), action)
     }
 
     /// Moves the highlighted search result; false while no results show.
@@ -1094,9 +1131,12 @@ pub(crate) fn nav(
             .w_full()
             .flex()
             .items_center()
-            .gap_2()
-            .rounded_md()
-            .px_2()
+            .gap(px(9.))
+            .rounded_lg()
+            // Room for the focus ring, so gaining it moves nothing.
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .px(px(7.))
             .py(px(5.))
             .tab_index(0)
             .focus(crate::primitives::focus_ring)
@@ -1105,7 +1145,7 @@ pub(crate) fn nav(
                 if active {
                     d.bg(content(0.09)).text_color(content(1.))
                 } else {
-                    d.text_color(content(0.48))
+                    d.text_color(content(0.65))
                         .hover(|s| s.bg(content(0.05)).text_color(content(1.)))
                 }
             })
@@ -1114,8 +1154,7 @@ pub(crate) fn nav(
                     .path(path)
                     .size(px(16.))
                     .flex_shrink_0()
-                    .opacity(0.7)
-                    .text_color(if active { content(1.) } else { content(0.5) }),
+                    .text_color(content(if active { 0.9 } else { 0.5 })),
             )
             .child(
                 div()
@@ -1154,25 +1193,28 @@ pub(crate) fn nav(
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap_4()
+                .gap(px(18.))
                 .px_2()
-                .pt_2()
+                .pt_1()
                 .pb_3()
                 .children(model::GROUPS.iter().map(|(group, sections)| {
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .gap_px()
-                        .child(
-                            div()
-                                .px_2()
-                                .pb_1()
-                                .text_size(px(10.5))
-                                .line_height(px(14.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(content(0.32))
-                                .child(*group),
-                        )
+                        .when(!group.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .px_2()
+                                    .pb(px(5.))
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(content(0.4))
+                                    .child(*group),
+                            )
+                        })
                         .children(sections.iter().map(|&item| {
                             let select = select.clone();
                             row(
@@ -1259,13 +1301,9 @@ impl Render for SettingsView {
         self.connections_window_state(window, cx);
         self.mcp_window_state(window, cx);
         let page = self.page(window, cx);
-        let narrow = self
-            .scroll
-            .bounds()
-            .size
-            .width
-            .as_f32()
-            .finite_and(|w| w > 0. && w < 560.);
+        // Skills sets its own title, inside the half that scrolls.
+        let header = (self.section != Section::Skills).then(|| self.page_title(cx));
+        let narrow = self.narrow();
         div()
             .id("settings-view")
             .debug_selector(|| "settings-view".into())
@@ -1310,24 +1348,15 @@ impl Render for SettingsView {
                             div()
                                 .mx_auto()
                                 .w_full()
-                                .max_w(px(1024.))
+                                .max_w(px(widgets::COLUMN))
                                 .map(|d| {
                                     if narrow {
-                                        d.px_4().pt_4().pb(px(40.))
+                                        d.px_4().pt_5().pb(px(40.))
                                     } else {
-                                        d.px_7().pt_6().pb(px(56.))
+                                        d.px_7().pt(px(36.)).pb(px(72.))
                                     }
                                 })
-                                .map(|d| {
-                                    if self.section == Section::Mcp {
-                                        d
-                                    } else {
-                                        d.child(widgets::page_header(
-                                            self.section.label(),
-                                            self.section.description(),
-                                        ))
-                                    }
-                                })
+                                .children(header)
                                 .children(page),
                         )
                         .into_any_element(),
@@ -1337,15 +1366,6 @@ impl Render for SettingsView {
             .children(self.notification_overlay(cx))
             .children(self.webhooks_overlay(window, cx))
             .children(self.backup_overlay(window, cx))
-            .children(self.mcp_overlay(cx))
-    }
-}
-
-trait FiniteAnd {
-    fn finite_and(self, f: impl FnOnce(f32) -> bool) -> bool;
-}
-impl FiniteAnd for f32 {
-    fn finite_and(self, f: impl FnOnce(f32) -> bool) -> bool {
-        self.is_finite() && f(self)
+            .children(self.row_menu_overlay(cx))
     }
 }

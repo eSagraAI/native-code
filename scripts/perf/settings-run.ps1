@@ -12,12 +12,14 @@ Launches the binary with its own NATIVE_CODE_DATA_DIR and user folder and a
 Modes:
   perf  Opens, navigates, hovers, scrolls, types, drags a slider, resizes and
         idles; -Out receives one line per phase and the process totals.
-  tour  Saves one PNG per page and screen in the -Out folder.
+  tour  Saves one PNG per page and screen in the -Out folder; -Pages limits it
+        to a comma-separated list such as "general,mcp".
 #>
 param(
     [Parameter(Mandatory)][string]$Binary,
     [ValidateSet("perf", "tour")][string]$Mode = "perf",
     [Parameter(Mandatory)][string]$Out,
+    [string]$Pages = "",
     [string]$DataDir = "",
     [int]$TimeoutSeconds = 180
 )
@@ -32,6 +34,14 @@ $project = Join-Path $work "project"
 $user = Join-Path $work "user"
 $tour = Join-Path $work "tour"
 New-Item -ItemType Directory -Force $data, $project, $user, $tour | Out-Null
+# A lived-in profile: a personal skill collection and long project instructions.
+foreach ($ix in 1..120) {
+    $skill = Join-Path $user (".claude/skills/sample-skill-{0:D3}" -f $ix)
+    New-Item -ItemType Directory -Force $skill | Out-Null
+    "---`nname: sample-skill-{0:D3}`ndescription: Reviews release area {0} and reports what changed, with owners and dates.`n---`n# Sample`n" -f $ix |
+        Set-Content (Join-Path $skill "SKILL.md")
+}
+"# Guide`n" + ("Keep changes small, tested and documented.`n" * 700) | Set-Content (Join-Path $project "AGENTS.md")
 
 Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives, System.Private.Windows.GdiPlus, System.Private.Windows.Core -TypeDefinition @'
 using System; using System.Drawing; using System.Runtime.InteropServices;
@@ -40,6 +50,23 @@ public static class SettingsShot {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out Rect r);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  delegate bool Visit(IntPtr w, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Visit v, IntPtr p);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+  // The app's largest visible window; GPUI windows are not a "main window".
+  public static IntPtr Find(uint process) {
+    var found = IntPtr.Zero; long largest = 0;
+    EnumWindows((w, p) => {
+      uint pid; GetWindowThreadProcessId(w, out pid);
+      if (pid == process && IsWindowVisible(w)) {
+        Rect r; GetWindowRect(w, out r); long area = (long)(r.R - r.L) * (r.B - r.T);
+        if (area > largest) { largest = area; found = w; }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
   public static void Save(IntPtr window, string path) {
     SetProcessDPIAware(); Rect r; GetWindowRect(window, out r);
     using (var image = new Bitmap(r.R - r.L, r.B - r.T))
@@ -51,7 +78,7 @@ public static class SettingsShot {
 }
 '@
 
-$names = "NATIVE_CODE_DATA_DIR", "NATIVE_CODE_PERF_SETTINGS", "NATIVE_CODE_SETTINGS_TOUR", "USERPROFILE", "HOME"
+$names = "NATIVE_CODE_DATA_DIR", "NATIVE_CODE_PERF_SETTINGS", "NATIVE_CODE_SETTINGS_TOUR", "NATIVE_CODE_SETTINGS_PAGES", "USERPROFILE", "HOME"
 $before = @{}
 foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -66,6 +93,7 @@ try {
     } else {
         $env:NATIVE_CODE_PERF_SETTINGS = $null
         $env:NATIVE_CODE_SETTINGS_TOUR = $tour
+        $env:NATIVE_CODE_SETTINGS_PAGES = $Pages
         New-Item -ItemType Directory -Force $Out | Out-Null
     }
     $app = Start-Process -FilePath $Binary -ArgumentList "--dev-data", "--cwd", "`"$project`"" -PassThru
@@ -80,7 +108,7 @@ while (-not $app.HasExited -and (Get-Date) -lt $deadline) {
     $app.Refresh()
     if (-not $app.HasExited) { $peak = [Math]::Max($peak, $app.WorkingSet64) }
     foreach ($ready in Get-ChildItem $tour -Filter *.ready -ErrorAction SilentlyContinue) {
-        [SettingsShot]::Save($app.MainWindowHandle, (Join-Path $Out ($ready.BaseName + ".png")))
+        [SettingsShot]::Save([SettingsShot]::Find($app.Id), (Join-Path $Out ($ready.BaseName + ".png")))
         Remove-Item $ready.FullName
     }
 }

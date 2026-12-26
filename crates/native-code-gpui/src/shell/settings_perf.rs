@@ -130,7 +130,11 @@ async fn tour(
     cx: &mut AsyncWindowContext,
     folder: &std::path::Path,
 ) -> Option<()> {
-    for section in Section::ALL {
+    let pages = std::env::var("NATIVE_CODE_SETTINGS_PAGES").unwrap_or_default();
+    let visited = |section: &Section| {
+        pages.is_empty() || pages.split(',').any(|page| page.trim() == section.id())
+    };
+    for section in Section::ALL.into_iter().filter(visited) {
         shell
             .update_in(cx, |shell, window, cx| {
                 shell.open_settings(section, window, cx)
@@ -138,7 +142,7 @@ async fn tour(
             .ok()?;
         for screen in 1..=4 {
             cx.background_executor()
-                .timer(Duration::from_millis(1200))
+                .timer(Duration::from_millis(800))
                 .await;
             let ready = folder.join(format!("{}-{screen}.ready", section.id()));
             std::fs::write(&ready, "").ok()?;
@@ -301,7 +305,10 @@ async fn run(
         .await?;
     }
     report(out, "resize", &resize);
-    step(&mut Phase::default(), cx, move |window, _| window.resize(size)).await?;
+    step(&mut Phase::default(), cx, move |window, _| {
+        window.resize(size)
+    })
+    .await?;
 
     // Left alone, a page should not draw at all.
     for section in [Section::General, Section::Connections, Section::ComputerUse] {

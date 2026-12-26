@@ -2,13 +2,16 @@
 //! settings and the create/edit dialog. Secrets never reach this module in
 //! clear text except to copy them to the clipboard on explicit user action;
 //! listings show a fixed mask.
-use super::super::widgets::{note, primary_button, secondary_button, status_badge};
+use super::super::widgets::{
+    Choice, Tone, area, confirm, empty, field, labelled, loading, mark, note, notice,
+    primary_button, secondary_button, status_badge, switch, titled,
+};
 use super::super::{Section, SettingsEvent, SettingsView};
 use crate::input::Input;
 use crate::theme::*;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, Role, SharedString, Task, Window,
-    div, prelude::*, px, rgb,
+    div, prelude::*, px,
 };
 use native_code_core::webhooks::{
     self, Destination, ServerSettings, ServerStatus, WebhookDelivery, WebhookInput, WebhookService,
@@ -55,12 +58,12 @@ fn now_ms() -> i64 {
 fn field_spec(key: &str) -> (&'static str, &'static str, bool) {
     match key {
         "webhook-port" => ("Receiver port", "38471", false),
-        "webhook-name" => ("Webhook name", "e.g. GitHub deploys", false),
-        "webhook-description" => ("Description", "Optional note for this webhook", false),
+        "webhook-name" => ("Webhook name", "GitHub deploys", false),
+        "webhook-description" => ("Description", "Optional", false),
         "webhook-target" => ("Target", "Bot id or automation event name", false),
         "webhook-template" => (
             "Message template",
-            "Optional. e.g. {{event}} on {{repository.full_name}} ({{payload}} is available)",
+            "{{event}} on {{repository.full_name}}",
             false,
         ),
         _ => ("Value", "Value", false),
@@ -634,30 +637,15 @@ impl SettingsView {
         false
     }
 
-    fn webhook_field_box(
-        &mut self,
-        key: &'static str,
-        height: Option<f32>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn webhook_field_box(&mut self, key: &'static str, cx: &mut Context<Self>) -> Div {
         let input = self.webhook_input(key, cx);
         let selector = format!("settings-{key}");
-        let mut box_ = div()
-            .debug_selector(move || selector.clone())
-            .w_full()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.12))
-            .bg(content(0.03))
-            .px(px(8.));
-        if let Some(height) = height {
-            box_ = box_.h(px(height));
+        if key == "webhook-template" {
+            area(input)
         } else {
-            box_ = box_.py(px(4.));
+            field(input)
         }
-        box_.child(input)
+        .debug_selector(move || selector.clone())
     }
 
     fn destination_label(&self, webhook: &WebhookView) -> String {
@@ -670,19 +658,16 @@ impl SettingsView {
                     .find(|bot| bot.id == webhook.target)
                     .map(|bot| bot.name.clone())
                     .unwrap_or_else(|| webhook.target.clone());
-                format!("Bot · {name}")
+                name
             }
-            Destination::Automation => format!("Automation event · {}", webhook.target),
+            Destination::Automation => format!("Event “{}”", webhook.target),
         }
     }
 
+    /// How the last request went, or that none has come.
     fn webhook_last_delivery(&self, webhook: &WebhookView) -> AnyElement {
         let Some(at) = webhook.last_delivery_at else {
-            return div()
-                .text_size(px(11.))
-                .text_color(content(0.4))
-                .child("No deliveries yet")
-                .into_any_element();
+            return status_badge("No deliveries yet", content(0.45), false);
         };
         let status = webhook
             .last_delivery_status
@@ -695,18 +680,7 @@ impl SettingsView {
             _ => status,
         };
         let age = crate::artifacts::relative_time(at.max(0) as u64);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(status_badge(label, status_tint(status), true))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(content(0.42))
-                    .child(format!("last delivery {age}")),
-            )
-            .into_any_element()
+        status_badge(format!("{label} {age}"), status_tint(status), false)
     }
 
     fn webhook_deliveries_panel(&self, webhook_id: &str) -> AnyElement {
@@ -719,24 +693,18 @@ impl SettingsView {
         if deliveries.is_empty() {
             return div()
                 .debug_selector(|| "webhook-deliveries-empty".into())
-                .px(px(12.))
-                .py(px(10.))
-                .text_size(px(11.5))
-                .text_color(content(0.42))
-                .child("No deliveries recorded yet. Use Send test to verify the signed path.")
+                .child(note("Nothing yet. Use Send test to try it."))
                 .into_any_element();
         }
         div()
             .id("webhook-deliveries-panel")
             .debug_selector(|| "webhook-deliveries-panel".into())
-            .mx(px(16.))
-            .mb(px(12.))
+            .mx_4()
+            .mb_4()
             .max_h(px(230.))
             .overflow_y_scroll()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.08))
-            .bg(content(0.02))
+            .rounded_lg()
+            .bg(content(0.03))
             .children(deliveries.into_iter().enumerate().map(|(index, delivery)| {
                 let id = delivery.id.clone();
                 let payload = delivery.payload.clone();
@@ -813,312 +781,156 @@ impl SettingsView {
         let expanded = self.webhooks.expanded.as_deref() == Some(id.as_str());
         let confirming_delete = self.webhooks.confirm_delete.as_deref() == Some(id.as_str());
         let confirming_rotate = self.webhooks.confirm_rotate.as_deref() == Some(id.as_str());
-        let url_text = webhook.url.clone().unwrap_or_else(|| webhook.path.clone());
         let has_url = webhook.url.is_some();
+        let url_text = webhook.url.clone().unwrap_or_else(|| webhook.path.clone());
         // Each row owns a uniquely identified switch so multiple webhooks
         // never collide on the same GPUI element id.
-        let toggle_id = format!("webhook-toggle-{id}");
-        let toggle = div()
-            .id(SharedString::from(toggle_id.clone()))
-            .debug_selector({
-                let selector = toggle_id.clone();
-                move || selector.clone()
-            })
-            .role(Role::Switch)
-            .aria_label(if enabled {
-                "Pause webhook"
-            } else {
-                "Enable webhook"
-            })
-            .aria_toggled(if enabled {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .relative()
-            .h(px(20.))
-            .w(px(36.))
-            .flex_shrink_0()
-            .rounded_full()
-            .bg(if enabled {
-                accent_color()
-            } else {
-                content(0.2)
-            })
-            .when(busy, |d| d.opacity(0.4))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(2.))
-                    .left(px(if enabled { 18. } else { 2. }))
-                    .size(px(16.))
-                    .rounded_full()
-                    .bg(rgb(0xffffff)),
+        let toggle = {
+            let selector = format!("webhook-toggle-{id}");
+            let target = id.clone();
+            switch(
+                SharedString::from(selector.clone()),
+                format!("Use {}", webhook.name),
+                enabled,
+                busy,
             )
+            .debug_selector(move || selector.clone())
             .when(!busy, |d| {
-                let target = id.clone();
-                d.tab_index(0)
-                    .focus(crate::primitives::focus_ring)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_webhook(target.clone(), !enabled, cx)
-                    }))
-            });
-        let controls = div()
-            .debug_selector(|| "webhook-actions".into())
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                secondary_button(
-                    SharedString::from(format!("webhook-copy-url-{id}")),
-                    "Copy URL",
-                    false,
-                    busy || !has_url,
-                )
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("webhook-copy-url-{id}")
-                })
-                .on_click({
-                    let url = url_text.clone();
-                    let id = id.clone();
-                    cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                        this.webhooks.copied = Some(id.clone());
-                        this.webhook_notice("URL copied to the clipboard.", false, cx);
-                    })
-                }),
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_webhook(target.clone(), !enabled, cx)
+                }))
+            })
+        };
+        let menu = {
+            let (secret, rotate, test, deliveries, delete) =
+                (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+            let edit = webhook.clone();
+            self.more_menu(
+                SharedString::from(format!("webhook-more-{id}")),
+                format!("More for {}", webhook.name),
+                busy,
+                vec![
+                    Choice::new(
+                        format!("webhook-edit-{id}"),
+                        "Edit…",
+                        "pencil",
+                        move |this, _, cx| this.open_webhook_editor(Some(edit.clone()), cx),
+                    ),
+                    Choice::new(
+                        format!("webhook-test-{id}"),
+                        "Send test",
+                        "zap",
+                        move |this, _, cx| this.test_webhook(test.clone(), cx),
+                    )
+                    .disabled(!enabled),
+                    Choice::new(
+                        format!("webhook-deliveries-{id}"),
+                        if expanded {
+                            "Hide deliveries"
+                        } else {
+                            "Deliveries"
+                        },
+                        "clock",
+                        move |this, _, cx| this.toggle_webhook_deliveries(deliveries.clone(), cx),
+                    ),
+                    Choice::new(
+                        format!("webhook-copy-secret-{id}"),
+                        "Copy secret",
+                        "copy",
+                        move |this, _, cx| this.copy_webhook_secret(secret.clone(), cx),
+                    ),
+                    Choice::new(
+                        format!("webhook-rotate-{id}"),
+                        "Rotate secret…",
+                        "refresh-cw",
+                        move |this, _, cx| {
+                            this.webhooks.confirm_delete = None;
+                            this.webhooks.confirm_rotate = Some(rotate.clone());
+                            cx.notify();
+                        },
+                    ),
+                    Choice::new(
+                        format!("webhook-delete-{id}"),
+                        "Delete…",
+                        "trash",
+                        move |this, _, cx| {
+                            this.webhooks.confirm_rotate = None;
+                            this.webhooks.confirm_delete = Some(delete.clone());
+                            cx.notify();
+                        },
+                    )
+                    .danger(),
+                ],
+                cx,
             )
-            .child(
-                secondary_button(
-                    SharedString::from(format!("webhook-copy-secret-{id}")),
-                    "Copy secret",
-                    false,
-                    busy,
-                )
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("webhook-copy-secret-{id}")
-                })
-                .on_click({
-                    let id = id.clone();
-                    cx.listener(move |this, _, _, cx| this.copy_webhook_secret(id.clone(), cx))
-                }),
+        };
+        let copy = {
+            let (url, copied) = (url_text.clone(), id.clone());
+            let selector = format!("webhook-copy-url-{id}");
+            secondary_button(
+                SharedString::from(selector.clone()),
+                "Copy URL",
+                false,
+                busy || !has_url,
             )
-            .child(
-                secondary_button(
-                    SharedString::from(format!("webhook-rotate-{id}")),
-                    "Rotate secret",
-                    false,
-                    busy,
-                )
-                .on_click({
-                    let id = id.clone();
-                    cx.listener(move |this, _, _, cx| {
-                        this.webhooks.confirm_delete = None;
-                        this.webhooks.confirm_rotate =
-                            if this.webhooks.confirm_rotate.as_deref() == Some(id.as_str()) {
-                                None
-                            } else {
-                                Some(id.clone())
-                            };
-                        cx.notify();
-                    })
-                }),
-            )
-            .child(
-                secondary_button(
-                    SharedString::from(format!("webhook-test-{id}")),
-                    "Send test",
-                    false,
-                    busy || !enabled,
-                )
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("webhook-test-{id}")
-                })
-                .on_click({
-                    let id = id.clone();
-                    cx.listener(move |this, _, _, cx| this.test_webhook(id.clone(), cx))
-                }),
-            )
-            .child(
-                secondary_button(
-                    SharedString::from(format!("webhook-deliveries-{id}")),
-                    if expanded {
-                        "Hide deliveries"
-                    } else {
-                        "Deliveries"
-                    },
-                    false,
-                    busy,
-                )
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("webhook-deliveries-{id}")
-                })
-                .on_click({
-                    let id = id.clone();
-                    cx.listener(move |this, _, _, cx| {
-                        this.toggle_webhook_deliveries(id.clone(), cx)
-                    })
-                }),
-            )
-            .child(
-                secondary_button(
-                    SharedString::from(format!("webhook-edit-{id}")),
-                    "Edit",
-                    false,
-                    busy,
-                )
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("webhook-edit-{id}")
-                })
-                .on_click({
-                    let webhook = webhook.clone();
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_webhook_editor(Some(webhook.clone()), cx)
-                    })
-                }),
-            )
-            .child(
-                secondary_button(
-                    SharedString::from(format!("webhook-delete-{id}")),
-                    "Delete",
-                    true,
-                    busy,
-                )
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("webhook-delete-{id}")
-                })
-                .on_click({
-                    let id = id.clone();
-                    cx.listener(move |this, _, _, cx| {
-                        this.webhooks.confirm_rotate = None;
-                        this.webhooks.confirm_delete =
-                            if this.webhooks.confirm_delete.as_deref() == Some(id.as_str()) {
-                                None
-                            } else {
-                                Some(id.clone())
-                            };
-                        cx.notify();
-                    })
-                }),
-            );
-
+            .debug_selector(move || selector.clone())
+            .when(!busy && has_url, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    this.webhooks.copied = Some(copied.clone());
+                    this.webhook_notice("URL copied.", false, cx);
+                }))
+            })
+        };
+        let mut line = format!("Wakes {}", self.destination_label(&webhook));
+        if !webhook.description.trim().is_empty() {
+            line = format!("{line} · {}", webhook.description.trim());
+        }
+        let head = self.row_with(
+            None,
+            true,
+            Some(mark(icon("zap", 15.).text_color(content(0.7))).into_any_element()),
+            webhook.name.clone(),
+            Some(line.into()),
+            vec![
+                self.webhook_last_delivery(&webhook),
+                div()
+                    .debug_selector(|| "webhook-toggle".into())
+                    .child(toggle)
+                    .into_any_element(),
+                div()
+                    .debug_selector(|| "webhook-actions".into())
+                    .child(menu)
+                    .into_any_element(),
+            ],
+        );
         let mut row = div()
             .debug_selector(|| "webhook-card".into())
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(16.))
-            .py(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .size(px(30.))
-                            .flex_shrink_0()
-                            .rounded(px(9.))
-                            .bg(content(0.06))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icon("zap", 15.).text_color(content(0.7))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .truncate()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(content(0.95))
-                                            .child(webhook.name.clone()),
-                                    )
-                                    .child(status_badge(
-                                        if enabled { "Active" } else { "Paused" },
-                                        if enabled { status_ok() } else { content(0.45) },
-                                        true,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .text_size(px(11.5))
-                                    .text_color(content(0.45))
-                                    .child(self.destination_label(&webhook))
-                                    .when(!webhook.description.trim().is_empty(), |d| {
-                                        d.child(format!("· {}", webhook.description.trim()))
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "webhook-toggle".into())
-                            .child(toggle),
-                    ),
-            )
+            .child(head)
             .child(
                 div()
                     .debug_selector(|| "webhook-url".into())
+                    .pl(px(64.))
+                    .pr_4()
+                    .pb_3()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(content(0.08))
-                    .bg(content(0.025))
-                    .px(px(8.))
-                    .py(px(5.))
-                    .text_size(px(11.5))
-                    .text_color(if has_url { content(0.75) } else { content(0.4) })
-                    .child(div().min_w_0().flex_1().truncate().child(if has_url {
-                        url_text
-                    } else {
-                        format!("{} · receiver stopped", url_text)
-                    }))
+                    .gap_2()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(content(if has_url { 0.65 } else { 0.4 }))
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(content(0.4))
-                            .child("Secret ••••••••••••"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(self.webhook_last_delivery(&webhook))
-                    .child(controls),
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .font_family(crate::fonts::mono())
+                            .child(url_text),
+                    )
+                    .child(copy),
             );
-
         if let Some(error) = webhook
             .last_delivery_error
             .as_deref()
@@ -1126,103 +938,71 @@ impl SettingsView {
         {
             row = row.child(
                 div()
-                    .text_size(px(11.))
+                    .pl(px(64.))
+                    .pr_4()
+                    .pb_3()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
                     .text_color(status_fail())
                     .child(error.to_owned()),
             );
         }
         if confirming_rotate {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(status_warn().opacity(0.35))
-                    .bg(status_warn().opacity(0.06))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(11.5))
-                            .text_color(content(0.7))
-                            .child("Rotate this secret? The external service will reject the old signature until you update it."),
+            let target = id.clone();
+            row = row.child(confirm(
+                "Rotate this secret? The service is refused until you give it the new one.",
+                vec![
+                    secondary_button(
+                        SharedString::from(format!("webhook-cancel-rotate-{id}")),
+                        "Cancel",
+                        false,
+                        busy,
                     )
-                    .child(
-                        secondary_button(
-                            SharedString::from(format!("webhook-cancel-rotate-{id}")),
-                            "Cancel",
-                            false,
-                            busy,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.webhooks.confirm_rotate = None;
-                            cx.notify();
-                        })),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.webhooks.confirm_rotate = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                    primary_button(
+                        SharedString::from(format!("webhook-confirm-rotate-{id}")),
+                        "Rotate",
+                        busy,
                     )
-                    .child(
-                        primary_button(
-                            SharedString::from(format!("webhook-confirm-rotate-{id}")),
-                            "Rotate",
-                            busy,
-                        )
-                        .on_click({
-                            let id = id.clone();
-                            cx.listener(move |this, _, _, cx| {
-                                this.rotate_webhook_secret(id.clone(), cx)
-                            })
-                        }),
-                    ),
-            );
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.rotate_webhook_secret(target.clone(), cx)
+                    }))
+                    .into_any_element(),
+                ],
+            ));
         }
         if confirming_delete {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(status_fail().opacity(0.35))
-                    .bg(status_fail().opacity(0.06))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(11.5))
-                            .text_color(content(0.7))
-                            .child("Delete this webhook, its deliveries and its Vault secret? This cannot be undone."),
+            let target = id.clone();
+            row = row.child(confirm(
+                "Delete this webhook, its deliveries and its secret? This cannot be undone.",
+                vec![
+                    secondary_button(
+                        SharedString::from(format!("webhook-cancel-delete-{id}")),
+                        "Cancel",
+                        false,
+                        busy,
                     )
-                    .child(
-                        secondary_button(
-                            SharedString::from(format!("webhook-cancel-delete-{id}")),
-                            "Cancel",
-                            false,
-                            busy,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.webhooks.confirm_delete = None;
-                            cx.notify();
-                        })),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.webhooks.confirm_delete = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                    secondary_button(
+                        SharedString::from(format!("webhook-confirm-delete-{id}")),
+                        "Delete",
+                        true,
+                        busy,
                     )
-                    .child(
-                        secondary_button(
-                            SharedString::from(format!("webhook-confirm-delete-{id}")),
-                            "Delete",
-                            true,
-                            busy,
-                        )
-                        .on_click({
-                            let id = id.clone();
-                            cx.listener(move |this, _, _, cx| {
-                                this.delete_webhook(id.clone(), cx)
-                            })
-                        }),
-                    ),
-            );
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.delete_webhook(target.clone(), cx)),
+                    )
+                    .into_any_element(),
+                ],
+            ));
         }
         if expanded {
             row = row.child(self.webhook_deliveries_panel(&webhook.id));
@@ -1237,59 +1017,46 @@ impl SettingsView {
             .clone()
             .or_else(|| service.server_status().error.clone());
         let any_active = self.webhooks.items.iter().any(|webhook| webhook.enabled);
-        let (badge_label, badge_tint) = if !status.running {
+        let (state, tint) = if !status.running {
             if error.is_some() {
                 ("Unavailable", status_fail())
             } else if any_active {
-                ("Starting…", status_warn())
+                ("Starting", status_warn())
             } else {
-                ("Stopped", content(0.45))
+                ("Off until a webhook is on", content(0.45))
             }
         } else if status.bind_lan {
-            ("Listening on LAN", status_warn())
+            ("Open to your network", status_warn())
         } else {
-            ("Listening on loopback", status_ok())
-        };
-        let detail = if !status.running {
-            "Starts automatically while at least one webhook is active."
-        } else if status.bind_lan {
-            "Listening on 0.0.0.0 on a fixed port; local requests use 127.0.0.1."
-        } else {
-            "Listening on 127.0.0.1 only; other machines cannot reach it."
+            ("Running", status_ok())
         };
         let mut children: Vec<AnyElement> = Vec::new();
-        if status.running {
-            children.push(
-                div()
-                    .debug_selector(|| "webhook-receiver-address".into())
-                    .px(px(16.))
-                    .py(px(9.))
-                    .text_size(px(11.5))
-                    .text_color(content(0.62))
-                    .child(format!(
-                        "{}  ·  /webhooks/whk_…{}",
-                        status.base_url().unwrap_or_default(),
-                        status
-                            .lan_url()
-                            .map(|url| format!("  ·  LAN {url}"))
-                            .unwrap_or_default()
-                    ))
-                    .into_any_element(),
-            );
-        }
+        let address = status.running.then(|| {
+            let base = status.base_url().unwrap_or_default();
+            match status.lan_url() {
+                Some(lan) => format!("{base} · {lan}"),
+                None => base,
+            }
+        });
+        children.push(
+            div()
+                .debug_selector(|| "webhook-receiver-address".into())
+                .child(self.row(
+                    None,
+                    true,
+                    "Status",
+                    address.map(Into::into),
+                    vec![status_badge(state, tint, false)],
+                ))
+                .into_any_element(),
+        );
         if let Some(error) = error.clone() {
             children.push(
                 div()
                     .debug_selector(|| "webhook-receiver-error".into())
-                    .mx(px(16.))
-                    .mb(px(8.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(status_fail().opacity(0.35))
-                    .bg(status_fail().opacity(0.06))
-                    .px(px(10.))
-                    .py(px(7.))
-                    .text_size(px(11.5))
+                    .px_4()
+                    .pb_3()
+                    .text_size(px(12.))
                     .line_height(px(17.))
                     .text_color(status_fail())
                     .child(error)
@@ -1297,15 +1064,15 @@ impl SettingsView {
             );
         }
         let port_field = self
-            .webhook_field_box("webhook-port", Some(30.), cx)
+            .webhook_field_box("webhook-port", cx)
             .w(px(96.))
             .into_any_element();
         let busy = self.webhooks.busy.is_some();
         children.push(self.row(
             Some("webhooks-port"),
-            true,
-            "Port",
-            Some("Fixed loopback port. If it is busy the receiver falls back to an ephemeral one.".into()),
+            false,
+            titled("Port", "If it is busy, another free port is used."),
+            None,
             vec![
                 port_field,
                 secondary_button("webhook-apply-port", "Apply", false, busy)
@@ -1316,7 +1083,7 @@ impl SettingsView {
         let bind_lan = self.webhooks.bind_lan_draft;
         let toggle = self.toggle(
             "webhook-lan",
-            "Listen on LAN (0.0.0.0)",
+            "Allow your network",
             bind_lan,
             busy,
             cx,
@@ -1328,16 +1095,16 @@ impl SettingsView {
         children.push(self.row(
             Some("webhooks-lan"),
             false,
-            "Listen on LAN (0.0.0.0)",
-            Some("Off by default. Anyone on your network can reach this receiver and must still sign every request; enable it only on trusted networks.".into()),
+            "Allow your network",
+            Some("Only on networks you trust. Requests must still be signed.".into()),
             vec![toggle],
         ));
         self.group(
             Some("webhooks-receiver"),
-            true,
-            "Local receiver",
-            Some(SharedString::from(detail)),
-            Some(status_badge(badge_label, badge_tint, true)),
+            false,
+            "Receiver",
+            None,
+            None,
             children,
         )
     }
@@ -1349,153 +1116,75 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let mut page: Vec<AnyElement> = Vec::new();
         if let Some((message, error)) = self.webhooks.notice.clone() {
-            page.push(
-                div()
-                    .debug_selector(|| "webhook-notice".into())
-                    .mb_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if error {
-                        status_fail().opacity(0.4)
-                    } else {
-                        status_ok().opacity(0.35)
-                    })
-                    .bg(if error {
-                        status_fail().opacity(0.08)
-                    } else {
-                        status_ok().opacity(0.08)
-                    })
-                    .px_3()
-                    .py_2()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(if error { status_fail() } else { content(0.85) })
-                    .child(message)
-                    .into_any_element(),
-            );
+            page.push(notice(
+                "webhook-notice",
+                if error { Tone::Bad } else { Tone::Good },
+                message,
+                None,
+            ));
         }
         if let Some(busy) = self.webhooks.busy.clone() {
-            page.push(
-                div()
-                    .mb_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .child(icon("loader", 13.))
-                    .child(busy)
-                    .into_any_element(),
-            );
+            page.push(notice("webhook-busy", Tone::Info, busy, None));
         }
         let Some(service) = self.webhook_service() else {
-            page.push(self.group(
-                None,
-                true,
-                "Webhooks",
-                None,
-                None,
-                vec![note("The webhook service is unavailable on this machine.")],
-            ));
+            page.push(self.lead(vec![note("Webhooks are not available on this PC.")]));
             return page;
         };
         if !self.webhooks.loaded && self.webhooks.loading {
-            page.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .child(icon("loader", 13.))
-                    .child("Reading webhooks…")
-                    .into_any_element(),
-            );
+            page.push(self.lead(vec![loading("Loading webhooks…")]));
             return page;
         }
         if let Some(error) = self.webhooks.error.clone() {
-            page.push(
-                div()
-                    .mb_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(status_fail().opacity(0.4))
-                    .bg(status_fail().opacity(0.08))
-                    .px_3()
-                    .py_2()
-                    .text_size(px(12.))
-                    .text_color(status_fail())
-                    .child(error)
-                    .into_any_element(),
-            );
+            page.push(notice("webhook-error", Tone::Bad, error, None));
         }
-        page.push(self.receiver_group(&service, cx));
-
         let busy = self.webhooks.busy.is_some();
         let items = self.webhooks.items.clone();
-        let mut children: Vec<AnyElement> = Vec::new();
-        if items.is_empty() {
-            children.push(note(
-                "No webhooks yet. Create one, copy its URL and secret, then point GitHub, Stripe, IFTTT, Zapier, CI or your own script at it.",
-            ));
+        let rows = if items.is_empty() {
+            vec![
+                empty(
+                    "zap",
+                    "No webhooks yet",
+                    Some("Create one and give its URL and secret to GitHub, Stripe, CI or your own script.".into()),
+                    None,
+                )
+                .into_any_element(),
+            ]
         } else {
-            children.push(
-                div()
-                    .border_b_1()
-                    .border_color(content(0.06))
-                    .child(
-                        div()
-                            .px(px(16.))
-                            .py(px(10.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(11.5))
-                                    .text_color(content(0.42))
-                                    .child(format!(
-                                        "{} webhook{} · {} active",
-                                        items.len(),
-                                        if items.len() == 1 { "" } else { "s" },
-                                        items.iter().filter(|w| w.enabled).count()
-                                    )),
-                            )
-                            .child(
-                                primary_button("webhooks-new", "New webhook", busy)
-                                    .debug_selector(|| "webhooks-new".into())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_webhook_editor(None, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element(),
-            );
-            for (index, webhook) in items.into_iter().enumerate() {
-                if index > 0 {
-                    children.push(div().h(px(1.)).bg(content(0.05)).into_any_element());
-                }
-                children.push(self.webhook_row(webhook, busy, cx));
-            }
-        }
-        let action = self.webhooks.items.is_empty().then(|| {
-            primary_button("webhooks-new", "New webhook", busy)
-                .debug_selector(|| "webhooks-new".into())
-                .on_click(cx.listener(|this, _, _, cx| this.open_webhook_editor(None, cx)))
-                .into_any_element()
-        });
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(ix, webhook)| {
+                    div()
+                        .when(ix > 0, |d| d.border_t_1().border_color(content(0.05)))
+                        .child(self.webhook_row(webhook, busy, cx))
+                        .into_any_element()
+                })
+                .collect()
+        };
         page.push(self.group(
             Some("webhooks-list"),
-            false,
-            "Webhooks",
-            Some(SharedString::from(
-                "Each URL is private and unguessable. Requests must carry a valid HMAC-SHA256 signature; payloads reach Bots and automations marked as untrusted data.",
-            )),
-            action,
-            children,
+            true,
+            titled(
+                "Your webhooks",
+                "Requests need a valid HMAC-SHA256 signature. What they bring reaches agents marked as untrusted.",
+            ),
+            None,
+            None,
+            rows,
         ));
+        page.push(self.receiver_group(&service, cx));
         page
+    }
+
+    /// New webhook, beside the page's name.
+    pub(super) fn webhooks_action(&self, cx: &mut Context<Self>) -> AnyElement {
+        let disabled = self.webhooks.busy.is_some() || self.webhook_service().is_none();
+        primary_button("webhooks-new", "New webhook", disabled)
+            .debug_selector(|| "webhooks-new".into())
+            .when(!disabled, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.open_webhook_editor(None, cx)))
+            })
+            .into_any_element()
     }
 
     /// The create/edit dialog, painted over the whole Settings viewport.
@@ -1551,14 +1240,14 @@ impl SettingsView {
             },
         );
         let name = self
-            .webhook_field_box("webhook-name", Some(32.), cx)
+            .webhook_field_box("webhook-name", cx)
             .into_any_element();
         let description = self
-            .webhook_field_box("webhook-description", Some(32.), cx)
+            .webhook_field_box("webhook-description", cx)
             .into_any_element();
         let target_text = self.webhook_value("webhook-target", cx);
         let target_input = self
-            .webhook_field_box("webhook-target", Some(32.), cx)
+            .webhook_field_box("webhook-target", cx)
             .into_any_element();
         let bot_chips: Vec<AnyElement> = if destination == Destination::Bot {
             self.ctx
@@ -1586,7 +1275,7 @@ impl SettingsView {
             Vec::new()
         };
         let template = self
-            .webhook_field_box("webhook-template", None, cx)
+            .webhook_field_box("webhook-template", cx)
             .into_any_element();
         let enabled = editor.enabled;
         let enabled_toggle = self.toggle(
@@ -1602,25 +1291,6 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        let label = |text: &'static str, hint: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(0.72))
-                        .child(text),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(content(0.4))
-                        .child(hint),
-                )
-        };
         let title = if editor.id.is_some() {
             "Edit webhook"
         } else {
@@ -1636,11 +1306,12 @@ impl SettingsView {
         let cancel = secondary_button("webhook-edit-cancel", "Cancel", false, busy)
             .debug_selector(|| "webhook-edit-cancel".into())
             .on_click(cx.listener(|this, _, _, cx| this.close_webhook_editor(cx)));
-        let target_hint = match destination {
-            Destination::Bot => "Choose a Bot; its chat receives the event as untrusted data.",
-            Destination::Automation => {
-                "Event name (e.g. deploy). Add a Webhook trigger with this event to an automation."
-            }
+        let (target_label, target_help) = match destination {
+            Destination::Bot => ("Bot", "The event arrives in its chat, as untrusted data."),
+            Destination::Automation => (
+                "Event name",
+                "Add a Webhook trigger with this name to an automation.",
+            ),
         };
         Some(
             div()
@@ -1722,53 +1393,16 @@ impl SettingsView {
                                 .p(px(18.))
                                 .flex()
                                 .flex_col()
-                                .gap(px(12.))
-                                .child(
+                                .gap_4()
+                                .child(labelled("Name", name))
+                                .child(labelled("Description", description))
+                                .child(labelled("Wakes", div().flex().child(segmented)))
+                                .child(labelled(
+                                    titled(target_label, target_help),
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(5.))
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(content(0.55))
-                                                .child("Name"),
-                                        )
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(5.))
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(content(0.55))
-                                                .child("Description"),
-                                        )
-                                        .child(description),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(5.))
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(content(0.55))
-                                                .child("Destination"),
-                                        )
-                                        .child(segmented),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(5.))
-                                        .child(label("Target", target_hint))
-                                        .child(target_input)
+                                        .gap_2()
                                         .when(!bot_chips.is_empty(), |d| {
                                             d.child(
                                                 div()
@@ -1777,19 +1411,16 @@ impl SettingsView {
                                                     .gap(px(6.))
                                                     .children(bot_chips),
                                             )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(5.))
-                                        .child(label(
-                                            "Message template (optional)",
-                                            "Variables: {{payload}}, {{text}}, {{event}}, {{delivery}}, {{webhook.name}} and payload paths like {{repository.full_name}}. Unknown placeholders render empty.",
-                                        ))
-                                        .child(template),
-                                )
+                                        })
+                                        .child(target_input),
+                                ))
+                                .child(labelled(
+                                    titled(
+                                        "Message",
+                                        "Leave empty for the whole payload. Use {{payload}}, {{text}}, {{event}}, {{delivery}}, {{webhook.name}} or any path in the payload.",
+                                    ),
+                                    template,
+                                ))
                                 .child(
                                     div()
                                         .flex()

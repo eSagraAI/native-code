@@ -142,19 +142,14 @@ impl SettingsView {
         ));
         #[cfg(target_os = "linux")]
         if cx.compositor_name() == "Wayland" {
-            theme.push(self.row(
-                Some("wayland-window-decorations"),
+            theme.push(self.toggle_row(
+                "wayland-window-decorations",
                 false,
                 "Wayland window decorations",
-                Some("Show compositor decorations. Native Code's title bar stays visible.".into()),
-                vec![self.toggle(
-                    "wayland-window-decorations",
-                    "Wayland window decorations",
-                    p.wayland_window_decorations,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.wayland_window_decorations = on),
-                )],
+                None,
+                p.wayland_window_decorations,
+                cx,
+                |p, on| p.wayland_window_decorations = on,
             ));
         }
         let accent_picker = self.accent_picker(cx);
@@ -162,7 +157,7 @@ impl SettingsView {
             Some("accent-color"),
             false,
             "Accent color",
-            Some("Send button and your bubbles.".into()),
+            None,
             vec![accent_picker],
         ));
         theme.push(self.row(
@@ -184,7 +179,7 @@ impl SettingsView {
             )],
         ));
         let mut page = vec![self.group(None, true, "Theme", None, None, theme)];
-        let color = vec![
+        let mut advanced = vec![
             self.row(
                 Some("hue"),
                 true,
@@ -208,11 +203,7 @@ impl SettingsView {
                 Some("dark-lightness"),
                 false,
                 "Dark-mode lightness",
-                Some(if light {
-                    "Dark mode only.".into()
-                } else {
-                    "Base dark-mode brightness.".into()
-                }),
+                light.then(|| "Dark mode only.".into()),
                 vec![self.slider(
                     SliderKind::DarkLightness,
                     format!("{}%", p.theme_dark_lightness),
@@ -221,7 +212,6 @@ impl SettingsView {
                 )],
             ),
         ];
-        let color_group = self.group(None, false, "Color", None, None, color);
         let translucency = vec![
             self.row(
                 Some("sidebar-opacity"),
@@ -239,7 +229,7 @@ impl SettingsView {
                 Some("main-pane-glass"),
                 false,
                 "Main pane glass",
-                Some("Glass behind sessions and editors.".into()),
+                None,
                 vec![self.toggle(
                     "main-pane-glass",
                     "Main pane glass",
@@ -279,7 +269,7 @@ impl SettingsView {
                 Some("inset-layout"),
                 true,
                 "Layout",
-                Some("Classic is one sidebar; Focused adds tabs and a right panel.".into()),
+                Some("Focused adds tabs and a right panel.".into()),
                 vec![self.segmented(
                     "inset-layout",
                     "Layout",
@@ -312,7 +302,7 @@ impl SettingsView {
                 Some("chat-text-scale"),
                 false,
                 "Chat text size",
-                Some("Conversation text only.".into()),
+                None,
                 vec![
                     self.select(
                         "chat-text-scale",
@@ -340,19 +330,14 @@ impl SettingsView {
                     ),
                 ],
             ),
-            self.row(
-                Some("show-excluded-files"),
+            self.toggle_row(
+                "show-excluded-files",
                 false,
                 "Show excluded files",
-                Some("Include Git-ignored files in Explorer.".into()),
-                vec![self.toggle(
-                    "show-excluded-files",
-                    "Show excluded files",
-                    p.show_excluded_files,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.show_excluded_files = on),
-                )],
+                Some("Git-ignored files in Explorer."),
+                p.show_excluded_files,
+                cx,
+                |p, on| p.show_excluded_files = on,
             ),
         ];
         if inset {
@@ -379,17 +364,8 @@ impl SettingsView {
             );
         }
         page.push(self.group(None, false, "Layout", None, None, layout));
-        let theme_file = self.theme_file_card(cx);
-        page.push(self.disclosure(
-            "appearance-advanced",
-            "Advanced",
-            None,
-            vec![
-                div().p_3().child(color_group).into_any_element(),
-                div().p_3().pt_0().child(theme_file).into_any_element(),
-            ],
-            cx,
-        ));
+        advanced.push(self.theme_file_row(cx));
+        page.push(self.disclosure("appearance-advanced", "Advanced", None, advanced, cx));
         page
     }
 
@@ -450,6 +426,10 @@ impl SettingsView {
                                     .items_center()
                                     .justify_center()
                                     .rounded_full()
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
+                                    .tab_index(0)
+                                    .focus(crate::primitives::focus_ring)
                                     .cursor_pointer()
                                     .child(dot(preset == Some(ix), color))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -470,6 +450,10 @@ impl SettingsView {
                             .items_center()
                             .justify_center()
                             .rounded_full()
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .tab_index(0)
+                            .focus(crate::primitives::focus_ring)
                             .cursor_pointer()
                             .child(
                                 div()
@@ -555,84 +539,56 @@ impl SettingsView {
             .filter(|path| std::path::Path::new(path).is_file());
         let empty = p.chat_background_empty;
         let session = p.chat_background_session;
+        let Some(path) = image else {
+            let choose = secondary_button("choose-chat-background", "Choose…", false, false)
+                .aria_label("Choose a background image")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ChooseBackground)))
+                .into_any_element();
+            return self.group(
+                Some("chat-background"),
+                false,
+                "Chat background",
+                None,
+                None,
+                vec![self.row(None, true, "Image", None, vec![choose])],
+            );
+        };
         let preview = div()
-            .p_4()
+            .relative()
+            .h(px(144.))
+            .child(
+                crate::image_memory::preview(std::path::PathBuf::from(path))
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .opacity(empty as f32 / 100.),
+            )
             .child(
                 div()
-                    .overflow_hidden()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .map(|d| match &image {
-                        Some(path) => d.child(
-                            div()
-                                .relative()
-                                .h(px(144.))
-                                .child(
-                                    crate::image_memory::preview(std::path::PathBuf::from(path))
-                                        .size_full()
-                                        .object_fit(gpui::ObjectFit::Cover)
-                                        .opacity(empty as f32 / 100.),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .bottom_2()
-                                        .left_2()
-                                        .text_size(px(11.))
-                                        .text_color(content(0.4))
-                                        .child(format!("Empty chat preview at {empty}%")),
-                                ),
-                        ),
-                        None => d.child(
-                            div()
-                                .id("choose-chat-background")
-                                .role(Role::Button)
-                                .aria_label("Choose an image")
-                                .h(px(144.))
-                                .w_full()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap_2()
-                                .text_color(content(0.4))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(content(0.05)).text_color(content(0.7)))
-                                .child(icon("image-add", 20.).text_color(content(0.4)))
-                                .child(div().text_size(px(12.)).child("Choose an image"))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(SettingsEvent::ChooseBackground)
-                                })),
-                        ),
-                    }),
+                    .absolute()
+                    .bottom_3()
+                    .right_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        secondary_button("change-chat-background", "Change", false, false)
+                            .bg(floating_fill())
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ChooseBackground)),
+                            ),
+                    )
+                    .child(
+                        secondary_button("remove-chat-background", "Remove", true, false)
+                            .bg(floating_fill())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update(cx, |p| p.chat_background = None)
+                            })),
+                    ),
             )
-            .when(image.is_some(), |d| {
-                d.child(
-                    div()
-                        .mt_3()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            secondary_button("change-chat-background", "Change", false, false)
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(SettingsEvent::ChooseBackground)
-                                })),
-                        )
-                        .child(
-                            secondary_button("remove-chat-background", "Remove", true, false)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.update(cx, |p| p.chat_background = None)
-                                })),
-                        ),
-                )
-            })
             .into_any_element();
-        let mut rows = vec![preview];
-        if image.is_some() {
-            rows.push(self.row(
+        let rows = vec![
+            preview,
+            self.row(
                 None,
                 false,
                 "Background effect",
@@ -645,12 +601,12 @@ impl SettingsView {
                     cx,
                     |this, v, cx| this.update(cx, |p| p.chat_background_effect = v.into()),
                 )],
-            ));
-            rows.push(self.row(
+            ),
+            self.row(
                 None,
                 false,
                 "Show on",
-                Some("Empty sessions only, or every conversation.".into()),
+                None,
                 vec![self.segmented(
                     "background-scope",
                     "Show background on",
@@ -659,52 +615,51 @@ impl SettingsView {
                     cx,
                     |this, v, cx| this.update(cx, |p| p.chat_background_scope = v.into()),
                 )],
-            ));
-            rows.push(self.row(
+            ),
+            self.row(
                 None,
                 false,
-                "Empty chat visibility",
-                Some("Background strength before a chat has messages.".into()),
+                "Visibility in empty chats",
+                None,
                 vec![self.slider(SliderKind::BackgroundEmpty, format!("{empty}%"), false, cx)],
-            ));
-            rows.push(self.row(
+            ),
+            self.row(
                 None,
                 false,
-                "Session visibility",
-                Some("Background strength once the conversation has messages.".into()),
+                "Visibility in conversations",
+                None,
                 vec![self.slider(
                     SliderKind::BackgroundSession,
                     format!("{session}%"),
                     false,
                     cx,
                 )],
-            ));
-            rows.push(self.row(
+            ),
+            self.row(
                 None,
                 false,
                 "Background dim",
-                Some("The readability veil over the image; higher keeps the text calmer.".into()),
+                Some("Higher keeps text easier to read.".into()),
                 vec![self.slider(
                     SliderKind::ChatBackgroundDim,
                     format!("{}%", p.chat_background_dim),
                     false,
                     cx,
                 )],
-            ));
-        }
+            ),
+        ];
         self.group(
             Some("chat-background"),
             false,
             "Chat background",
-            Some("An image behind your chat panes. It stays on this device.".into()),
+            None,
             None,
             rows,
         )
     }
 
-    /// The ambient procedural backdrop: one thumbnail per kind, the intensity
-    /// slider, and a note that each thread can override the kind from its
-    /// Thread tools menu.
+    /// The ambient procedural backdrop: one thumbnail per kind and the
+    /// intensity slider. Each thread can override it from its Thread tools.
     fn chat_backdrop_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.prefs.clone();
         let current = p.chat_backdrop_kind();
@@ -731,6 +686,8 @@ impl SettingsView {
                             .rounded_lg()
                             .border_1()
                             .border_color(content(if selected { 0.55 } else { 0.08 }))
+                            .tab_index(0)
+                            .focus(crate::primitives::focus_ring)
                             .when(selected, |d| d.bg(content(0.06)))
                             .cursor_pointer()
                             .hover(|s| s.bg(content(0.05)))
@@ -747,7 +704,7 @@ impl SettingsView {
                 None,
                 false,
                 "Backdrop intensity",
-                Some("How strongly the pattern shows behind the conversation. It stays subtle so text keeps its contrast.".into()),
+                None,
                 vec![self.slider(
                     SliderKind::ChatBackdropIntensity,
                     format!("{}%", p.chat_backdrop_intensity),
@@ -756,57 +713,35 @@ impl SettingsView {
                 )],
             ));
         }
-        rows.push(
-            div()
-                .px_4()
-                .pb_3()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(content(0.4))
-                .child(SharedString::from(
-                    "A thread can override this from Thread tools.",
-                ))
-                .into_any_element(),
-        );
         self.group(
             Some("chat-backdrop"),
             false,
             "Chat backdrop",
-            Some("A quiet procedural pattern behind every chat.".into()),
+            Some("Each thread can pick its own in Thread tools.".into()),
             None,
             rows,
         )
     }
 
     /// Export/import of the Appearance settings as a versioned JSON theme file.
-    fn theme_file_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = vec![
-            div()
-                .px_4()
-                .py(px(11.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    secondary_button("export-theme", "Export…", false, false)
-                        .debug_selector(|| "export-theme".into())
-                        .aria_label("Export theme")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportTheme))),
-                )
-                .child(
-                    secondary_button("import-theme", "Import…", false, false)
-                        .debug_selector(|| "import-theme".into())
-                        .aria_label("Import theme")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTheme))),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(content(0.38))
-                        .child("Versioned JSON"),
-                )
-                .into_any_element(),
-        ];
-        self.group(Some("theme-file"), true, "Theme file", None, None, rows)
+    fn theme_file_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.row(
+            Some("theme-file"),
+            false,
+            "Theme file",
+            None,
+            vec![
+                secondary_button("import-theme", "Import…", false, false)
+                    .debug_selector(|| "import-theme".into())
+                    .aria_label("Import theme")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ImportTheme)))
+                    .into_any_element(),
+                secondary_button("export-theme", "Export…", false, false)
+                    .debug_selector(|| "export-theme".into())
+                    .aria_label("Export theme")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::ExportTheme)))
+                    .into_any_element(),
+            ],
+        )
     }
 }

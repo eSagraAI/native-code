@@ -21,19 +21,14 @@ impl SettingsView {
                     |this, v, cx| this.update(cx, |p| p.transcript_layout = v.into()),
                 )],
             ),
-            self.row(
-                Some("anchor-prompts"),
+            self.toggle_row(
+                "anchor-prompts",
                 false,
                 "Anchor prompts to top",
-                Some("Prompts above their replies.".into()),
-                vec![self.toggle(
-                    "anchor-prompts",
-                    "Anchor prompts to top",
-                    p.anchor_prompts,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.anchor_prompts = on),
-                )],
+                None,
+                p.anchor_prompts,
+                cx,
+                |p, on| p.anchor_prompts = on,
             ),
         ];
         let composer = vec![
@@ -41,7 +36,7 @@ impl SettingsView {
                 Some("follow-up"),
                 true,
                 "Follow-up behavior",
-                Some("Queue or steer the active turn.".into()),
+                Some("What a message does while an agent works.".into()),
                 vec![self.segmented(
                     "follow-up",
                     "Follow-up behavior",
@@ -55,7 +50,7 @@ impl SettingsView {
                 Some("model-controls"),
                 false,
                 "Model controls",
-                Some("Beside the picker or inside its menu.".into()),
+                None,
                 vec![self.segmented(
                     "model-controls",
                     "Model controls",
@@ -65,119 +60,86 @@ impl SettingsView {
                     |this, v, cx| this.update(cx, |p| p.model_controls = v.into()),
                 )],
             ),
-            self.row(
-                Some("composer-autocorrect"),
+            self.toggle_row(
+                "composer-autocorrect",
                 false,
                 "Autocorrect",
                 None,
-                vec![self.toggle(
-                    "composer-autocorrect",
-                    "Autocorrect",
-                    p.autocorrect,
-                    false,
+                p.autocorrect,
+                cx,
+                |p, on| p.autocorrect = on,
+            ),
+        ];
+        let code = vec![
+            self.toggle_row(
+                "format-on-save",
+                true,
+                "Format on save",
+                Some("Runs Prettier."),
+                p.format_on_save,
+                cx,
+                |p, on| p.format_on_save = on,
+            ),
+            self.row(
+                Some("diff-view"),
+                false,
+                "Diff view",
+                None,
+                vec![self.segmented(
+                    "diff-view",
+                    "Diff view",
+                    &p.diff_view,
+                    &[("editor", "Editor"), ("unified", "Unified")],
                     cx,
-                    |this, on, cx| this.update(cx, |p| p.autocorrect = on),
+                    |this, v, cx| this.update(cx, |p| p.diff_view = v.into()),
                 )],
             ),
         ];
-        let editor = vec![self.row(
-            Some("format-on-save"),
-            true,
-            "Format on save",
-            Some("Prettier before saving.".into()),
-            vec![self.toggle(
-                "format-on-save",
-                "Format on save",
-                p.format_on_save,
-                false,
-                cx,
-                |this, on, cx| this.update(cx, |p| p.format_on_save = on),
-            )],
-        )];
-        let review = vec![self.row(
-            Some("diff-view"),
-            true,
-            "Diff view",
-            None,
-            vec![self.segmented(
-                "diff-view",
-                "Diff view",
-                &p.diff_view,
-                &[("editor", "Editor"), ("unified", "Unified")],
-                cx,
-                |this, v, cx| this.update(cx, |p| p.diff_view = v.into()),
-            )],
-        )];
         let advanced = vec![
-            self.row(
-                Some("paced-reveal"),
+            self.toggle_row(
+                "paced-reveal",
                 true,
                 "Smooth text reveal",
-                Some("Reveal incoming text gradually.".into()),
-                vec![self.toggle(
-                    "paced-reveal",
-                    "Smooth text reveal",
-                    p.paced_reveal,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.paced_reveal = on),
-                )],
+                None,
+                p.paced_reveal,
+                cx,
+                |p, on| p.paced_reveal = on,
             ),
-            self.row(
-                Some("collapse-tool-groups"),
+            self.toggle_row(
+                "collapse-tool-groups",
                 false,
                 "Collapse tool groups",
-                Some("Keep tool groups closed until clicked.".into()),
-                vec![self.toggle(
-                    "collapse-tool-groups",
-                    "Collapse tool groups",
-                    p.collapse_tool_groups,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.collapse_tool_groups = on),
-                )],
+                None,
+                p.collapse_tool_groups,
+                cx,
+                |p, on| p.collapse_tool_groups = on,
             ),
-            self.row(
-                Some("fold-finished-work"),
+            self.toggle_row(
+                "fold-finished-work",
                 false,
                 "Fold finished work",
-                Some("Fold finished tool calls under \"worked for\".".into()),
-                vec![self.toggle(
-                    "fold-finished-work",
-                    "Fold finished work",
-                    p.fold_finished_work,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.fold_finished_work = on),
-                )],
+                Some("Under \"worked for\"."),
+                p.fold_finished_work,
+                cx,
+                |p, on| p.fold_finished_work = on,
             ),
-            self.row(
-                Some("bot-activity"),
+            self.toggle_row(
+                "bot-activity",
                 false,
                 "Show Bot activity",
-                Some("Inline Bot steps in chat.".into()),
-                vec![self.toggle(
-                    "bot-activity",
-                    "Show Bot activity",
-                    p.show_bot_activity,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.show_bot_activity = on),
-                )],
+                Some("Bot steps, inline in the chat."),
+                p.show_bot_activity,
+                cx,
+                |p, on| p.show_bot_activity = on,
             ),
-            self.row(
-                Some("composer-mascot"),
+            self.toggle_row(
+                "composer-mascot",
                 false,
                 "Composer avatar",
-                Some("Show the project avatar while working.".into()),
-                vec![self.toggle(
-                    "composer-mascot",
-                    "Composer avatar",
-                    p.composer_mascot,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.composer_mascot = on),
-                )],
+                Some("The project avatar while an agent works."),
+                p.composer_mascot,
+                cx,
+                |p, on| p.composer_mascot = on,
             ),
             self.row(
                 Some("empty-session"),
@@ -197,8 +159,7 @@ impl SettingsView {
         vec![
             self.group(None, true, "Transcript", None, None, transcript),
             self.group(None, false, "Composer", None, None, composer),
-            self.group(None, false, "Editor", None, None, editor),
-            self.group(None, false, "Code review", None, None, review),
+            self.group(None, false, "Code", None, None, code),
             self.disclosure("chat-advanced", "Advanced", None, advanced, cx),
         ]
     }

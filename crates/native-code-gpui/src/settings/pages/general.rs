@@ -2,8 +2,10 @@
 //! disclosure for tray/dock/terminal options and the About card.
 use crate::notifications::updater::{self, Action};
 use crate::settings::{
-    SettingsView,
-    widgets::{primary_button_with_leading, secondary_button, secondary_button_with_leading},
+    SettingsEvent, SettingsView,
+    widgets::{
+        Choice, primary_button_with_leading, secondary_button, secondary_button_with_leading,
+    },
 };
 use crate::theme::*;
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
@@ -12,22 +14,14 @@ impl SettingsView {
     pub(super) fn general_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = self.prefs.clone();
         let alerts = vec![
-            self.row(
-                Some("sounds"),
-                true,
-                "Sounds",
-                Some("Activity and completion cues.".into()),
-                vec![
-                    self.toggle("sounds", "Sounds", p.sounds, false, cx, |this, on, cx| {
-                        this.update(cx, |p| p.sounds = on)
-                    }),
-                ],
-            ),
+            self.toggle_row("sounds", true, "Sounds", None, p.sounds, cx, |p, on| {
+                p.sounds = on
+            }),
             self.row(
                 Some("notifications"),
                 false,
                 "Notifications",
-                Some("Reminders and finished turns.".into()),
+                Some("Finished turns, questions and reminders.".into()),
                 {
                     let mut controls = self.notification_permission_controls(cx);
                     controls.push(self.toggle(
@@ -62,76 +56,44 @@ impl SettingsView {
                     |this, v, cx| this.update(cx, |p| p.file_tabs = v.into()),
                 )],
             ),
-            self.row(
-                Some("file-word-wrap"),
+            self.toggle_row(
+                "file-word-wrap",
                 false,
                 "Word wrap",
                 None,
-                vec![self.toggle(
-                    "file-word-wrap",
-                    "Word wrap",
-                    p.file_word_wrap,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.file_word_wrap = on),
-                )],
+                p.file_word_wrap,
+                cx,
+                |p, on| p.file_word_wrap = on,
             ),
-            self.row(
-                Some("tab-animations"),
+            self.toggle_row(
+                "tab-animations",
                 false,
                 "Tab animations",
                 None,
-                vec![self.toggle(
-                    "tab-animations",
-                    "Tab animations",
-                    p.tab_animations,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.tab_animations = on),
-                )],
+                p.tab_animations,
+                cx,
+                |p, on| p.tab_animations = on,
             ),
-            self.row(
-                Some("todos"),
-                false,
-                "To-dos",
-                Some("Show To-dos in navigation.".into()),
-                vec![
-                    self.toggle("todos", "To-dos", p.todos, false, cx, |this, on, cx| {
-                        this.update(cx, |p| p.todos = on)
-                    }),
-                ],
-            ),
-            self.row(
-                Some("inbox-agent-grants"),
-                false,
-                "Let agents answer Needs you",
-                Some(
-                    "Agents, Bots, MCP and the CLI may approve and answer other sessions' \
-                     requests. Off, they can only deny or dismiss."
-                        .into(),
-                ),
-                vec![self.toggle(
-                    "inbox-agent-grants",
-                    "Let agents answer Needs you",
-                    p.inbox_agent_grants,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.inbox_agent_grants = on),
-                )],
-            ),
-            self.row(
-                Some("working-agents"),
+            self.toggle_row("todos", false, "To-dos", None, p.todos, cx, |p, on| {
+                p.todos = on
+            }),
+            self.toggle_row(
+                "working-agents",
                 false,
                 "Working agents",
-                Some("Active chats across projects.".into()),
-                vec![self.toggle(
-                    "working-agents",
-                    "Working agents",
-                    p.working_agents,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.working_agents = on),
-                )],
+                Some("Active chats across projects."),
+                p.working_agents,
+                cx,
+                |p, on| p.working_agents = on,
+            ),
+            self.toggle_row(
+                "inbox-agent-grants",
+                false,
+                "Let agents answer Needs you",
+                Some("Otherwise they can only deny or dismiss requests."),
+                p.inbox_agent_grants,
+                cx,
+                |p, on| p.inbox_agent_grants = on,
             ),
         ];
         if cfg!(target_os = "windows") {
@@ -141,21 +103,20 @@ impl SettingsView {
                 Some("ask-screen"),
                 false,
                 "Ask the screen",
-                Some(
-                    format!(
-                        "{shortcut} from any app: capture a region and send it to a thread or Bot."
-                    )
-                    .into(),
-                ),
+                Some(match &self.ctx.ask_screen_error {
+                    Some(error) => error.clone().into(),
+                    None => format!("{shortcut} from any app.").into(),
+                }),
                 {
                     let mut controls = Vec::new();
-                    if let Some(error) = &self.ctx.ask_screen_error {
-                        controls.push(super::super::widgets::note(error.clone()));
+                    if self.ctx.ask_screen_error.is_some() {
                         controls.push(
                             secondary_button("ask-screen-retry", "Retry", false, false)
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(crate::settings::SettingsEvent::RetryAskScreen)
-                                }))
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| {
+                                        cx.emit(SettingsEvent::RetryAskScreen)
+                                    }),
+                                )
                                 .into_any_element(),
                         );
                     }
@@ -163,10 +124,7 @@ impl SettingsView {
                         secondary_button("ask-screen-shortcut", "Shortcut", false, false)
                             .aria_label("Change shortcut")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.select_section(
-                                    crate::settings::Section::Keybindings,
-                                    cx,
-                                )
+                                this.select_section(crate::settings::Section::Keybindings, cx)
                             }))
                             .into_any_element(),
                     );
@@ -188,59 +146,43 @@ impl SettingsView {
                     Some("quick-composer"),
                     false,
                     "Quick composer",
-                    Some(
-                        format!(
+                    Some(match &self.ctx.quick_error {
+                        Some(error) => error.clone().into(),
+                        None => format!(
                             "{} from any app.",
                             super::keybindings::quick_composer_label(&p)
                         )
                         .into(),
-                    ),
-                    {
-                        let mut controls = Vec::new();
-                        if let Some(error) = &self.ctx.quick_error {
-                            controls.push(super::super::widgets::note(error.clone()));
-                        }
-                        controls.push(self.toggle(
-                            "quick-composer",
-                            "Quick composer",
-                            p.quick_composer,
-                            false,
-                            cx,
-                            |this, on, cx| this.update(cx, |p| p.quick_composer = on),
-                        ));
-                        controls
-                    },
+                    }),
+                    vec![self.toggle(
+                        "quick-composer",
+                        "Quick composer",
+                        p.quick_composer,
+                        false,
+                        cx,
+                        |this, on, cx| this.update(cx, |p| p.quick_composer = on),
+                    )],
                 ),
             );
         }
         let mut advanced = vec![
-            self.row(
-                Some("search-panel"),
+            self.toggle_row(
+                "search-panel",
                 true,
                 "Search as command panel",
-                Some("Floating panel instead of a page.".into()),
-                vec![self.toggle(
-                    "search-panel",
-                    "Search as command panel",
-                    p.search_panel,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.search_panel = on),
-                )],
+                Some("A floating panel instead of a page."),
+                p.search_panel,
+                cx,
+                |p, on| p.search_panel = on,
             ),
-            self.row(
-                Some("action-opens-terminal"),
+            self.toggle_row(
+                "action-opens-terminal",
                 false,
                 "Show terminal for actions",
-                Some("Open the terminal when actions run.".into()),
-                vec![self.toggle(
-                    "action-opens-terminal",
-                    "Show terminal for actions",
-                    p.action_opens_terminal,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.action_opens_terminal = on),
-                )],
+                None,
+                p.action_opens_terminal,
+                cx,
+                |p, on| p.action_opens_terminal = on,
             ),
             self.row(
                 Some("terminal-placement"),
@@ -260,66 +202,46 @@ impl SettingsView {
                     |this, v, cx| this.update(cx, |p| p.set_terminal_placement(v)),
                 )],
             ),
-            self.row(
-                Some("top-dock"),
+            self.toggle_row(
+                "top-dock",
                 false,
                 "Top dock",
-                Some("Floating dock for working threads and Bots.".into()),
-                vec![self.toggle(
-                    "top-dock",
-                    "Top dock",
-                    p.top_dock,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.top_dock = on),
-                )],
+                Some("Working threads and Bots, floating above every app."),
+                p.top_dock,
+                cx,
+                |p, on| p.top_dock = on,
             ),
         ];
         if p.top_dock {
-            advanced.push(self.row(
-                Some("top-dock-autohide"),
+            advanced.push(self.toggle_row(
+                "top-dock-autohide",
                 false,
                 "Hide the dock when idle",
-                Some("Reveal from the top hot zone.".into()),
-                vec![self.toggle(
-                    "top-dock-autohide",
-                    "Hide the dock when idle",
-                    p.top_dock_autohide,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.top_dock_autohide = on),
-                )],
+                Some("Touch the top edge to bring it back."),
+                p.top_dock_autohide,
+                cx,
+                |p, on| p.top_dock_autohide = on,
             ));
         }
         if cfg!(target_os = "windows") {
-            advanced.push(self.row(
-                Some("close-to-tray"),
+            advanced.push(self.toggle_row(
+                "close-to-tray",
                 false,
                 "Close to tray",
-                Some("Keep agents running when the window closes.".into()),
-                vec![self.toggle(
-                    "close-to-tray",
-                    "Close to tray",
-                    p.close_to_tray,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.close_to_tray = on),
-                )],
+                Some("Agents keep running when the window closes."),
+                p.close_to_tray,
+                cx,
+                |p, on| p.close_to_tray = on,
             ));
             if p.close_to_tray {
-                advanced.push(self.row(
-                    Some("tray-finish-notifications"),
+                advanced.push(self.toggle_row(
+                    "tray-finish-notifications",
                     false,
                     "Tray notices when a turn finishes",
-                    Some("Quiet balloon for finished threads.".into()),
-                    vec![self.toggle(
-                        "tray-finish-notifications",
-                        "Tray notices when a turn finishes",
-                        p.tray_finish_notifications,
-                        false,
-                        cx,
-                        |this, on, cx| this.update(cx, |p| p.tray_finish_notifications = on),
-                    )],
+                    None,
+                    p.tray_finish_notifications,
+                    cx,
+                    |p, on| p.tray_finish_notifications = on,
                 ));
             }
         }
@@ -341,37 +263,28 @@ impl SettingsView {
                             .text_color(content(0.45))
                             .child(version),
                     ),
-                Some(
-                    cx.try_global::<updater::Shared>()
-                        .and_then(|shared| updater::status(&shared.0, cx))
-                        .unwrap_or_else(|| "App and harness updates.".into())
-                        .into(),
-                ),
+                cx.try_global::<updater::Shared>()
+                    .and_then(|shared| updater::status(&shared.0, cx))
+                    .map(Into::into),
                 vec![
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            secondary_button("whats-new", "What's new", false, false).on_click(
-                                cx.listener(|_, _, _, cx| {
-                                    cx.emit(crate::settings::SettingsEvent::WhatsNew)
-                                }),
-                            ),
-                        )
-                        .child(
-                            secondary_button(
+                    self.app_update_button(cx),
+                    self.more_menu(
+                        "about-more",
+                        "More about this version",
+                        false,
+                        vec![
+                            Choice::new("whats-new", "What's new", "sparkles", |_, _, cx| {
+                                cx.emit(SettingsEvent::WhatsNew)
+                            }),
+                            Choice::new(
                                 "check-harness-updates",
                                 "Check harness updates",
-                                false,
-                                false,
-                            )
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(crate::settings::SettingsEvent::CheckHarnessUpdates)
-                            })),
-                        )
-                        .child(self.app_update_button(cx))
-                        .into_any_element(),
+                                "refresh-cw",
+                                |_, _, cx| cx.emit(SettingsEvent::CheckHarnessUpdates),
+                            ),
+                        ],
+                        cx,
+                    ),
                 ],
             ),
         ];
@@ -422,9 +335,7 @@ impl SettingsView {
                 false,
                 false,
             )
-            .on_click(
-                cx.listener(|_, _, _, cx| cx.emit(crate::settings::SettingsEvent::CheckAppUpdates)),
-            )
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::CheckAppUpdates)))
             .into_any_element(),
         }
     }

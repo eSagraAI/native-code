@@ -224,15 +224,14 @@ impl Accounts {
 
     pub(crate) fn settings_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        for kind in accounts::PROVIDERS {
+        for (nth, kind) in accounts::PROVIDERS.into_iter().enumerate() {
             let accounts = self.book.list(kind);
-            let count = accounts.len();
             let adding = self.editor.as_ref().is_some_and(|e| {
                 e.kind == kind && e.id.is_none() && e.surface == Surface::Settings
             });
             let header = div()
                 .px_4()
-                .py(px(14.))
+                .py(px(11.))
                 .flex()
                 .items_center()
                 .gap_4()
@@ -245,34 +244,19 @@ impl Accounts {
                         .gap(px(10.))
                         .child(
                             div()
-                                .size_7()
-                                .rounded_lg()
-                                .bg(content(0.05))
-                                .border_1()
-                                .border_color(content(0.06))
+                                .size(px(34.))
+                                .rounded(px(10.))
+                                .bg(content(0.06))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(provider_icon(kind.id(), 16.)),
+                                .child(provider_icon(kind.id(), 17.)),
                         )
                         .child(
                             div()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(kind.label()),
-                                )
-                                .child(
-                                    div()
-                                        .mt(px(2.))
-                                        .text_size(px(11.))
-                                        .text_color(content(0.4))
-                                        .child(format!(
-                                            "{count} {}",
-                                            if count == 1 { "account" } else { "accounts" }
-                                        )),
-                                ),
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(kind.label()),
                         ),
                 )
                 .when(accounts::supports_profiles(kind), |d| {
@@ -291,12 +275,8 @@ impl Accounts {
                         )),
                     )
                 });
-            let mut body = div()
-                .border_t_1()
-                .border_color(content(0.05))
-                .bg(content(0.015))
-                .pl_10();
-            for account in accounts {
+            let mut body = div().border_t_1().border_color(content(0.05)).pl(px(44.));
+            for (ix, account) in accounts.into_iter().enumerate() {
                 if self.editor.as_ref().is_some_and(|e| {
                     e.kind == kind
                         && e.id.as_ref() == Some(&account.id)
@@ -314,9 +294,9 @@ impl Accounts {
                     .and_then(|i| i.email.clone().or(i.name.clone()))
                     .unwrap_or_else(|| {
                         if account.is_default() {
-                            "Provider CLI profile".into()
+                            "From the CLI".into()
                         } else {
-                            "Isolated profile".into()
+                            "Separate profile".into()
                         }
                     });
                 let masked = self.mask_emails
@@ -336,9 +316,9 @@ impl Accounts {
                     controls = controls.child(
                         div()
                             .mr_1()
-                            .text_size(px(10.))
-                            .text_color(content(0.3))
-                            .child("DEFAULT"),
+                            .text_size(px(11.5))
+                            .text_color(content(0.4))
+                            .child("Default"),
                     );
                 }
                 controls = controls.child(
@@ -373,8 +353,8 @@ impl Accounts {
                     );
                 }
                 let row = div()
-                    .h_12()
-                    .border_b_1()
+                    .min_h(px(52.))
+                    .when(ix > 0, |d| d.border_t_1())
                     .border_color(content(0.05))
                     .px_4()
                     .py_2()
@@ -392,7 +372,7 @@ impl Accounts {
                                     .gap(px(6.))
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(px(12.5))
                                             .truncate()
                                             .child(account.label.clone()),
                                     )
@@ -401,7 +381,7 @@ impl Accounts {
                                             .px_1()
                                             .rounded_sm()
                                             .bg(content(0.07))
-                                            .text_size(px(9.))
+                                            .text_size(px(10.5))
                                             .text_color(content(0.5))
                                             .child(org)
                                     })),
@@ -412,7 +392,7 @@ impl Accounts {
                                     .flex()
                                     .items_center()
                                     .gap(px(10.))
-                                    .text_size(px(10.))
+                                    .text_size(px(11.5))
                                     .child(status_label(&status).flex_shrink_0())
                                     .child(
                                         div()
@@ -433,7 +413,7 @@ impl Accounts {
                                                     })
                                                 },
                                             )
-                                            .text_color(content(0.3))
+                                            .text_color(content(0.4))
                                             .relative()
                                             .truncate()
                                             .child(masked_text(subtitle, masked))
@@ -455,7 +435,7 @@ impl Accounts {
             }
             rows.push(
                 div()
-                    .border_b_1()
+                    .when(nth > 0, |d| d.border_t_1())
                     .border_color(content(0.05))
                     .child(header)
                     .child(body)
@@ -503,7 +483,7 @@ impl Accounts {
                         div()
                             .flex()
                             .justify_between()
-                            .text_size(px(9.))
+                            .text_size(px(10.5))
                             .text_color(content(0.4))
                             .child(w.label())
                             .child(format!("{percent:.0}%")),

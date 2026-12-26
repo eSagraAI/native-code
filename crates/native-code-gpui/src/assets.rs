@@ -225,6 +225,15 @@ impl AssetSource for Assets {
 }
 fn icon_body(path: &str) -> Option<&'static str> {
     Some(match path {
+        "bell" => {
+            "<path d='M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0'/>"
+        }
+        "help" => {
+            "<circle cx='12' cy='12' r='9'/><path d='M9.5 9.4a2.6 2.6 0 1 1 3.8 2.3c-.8.4-1.3 1-1.3 1.8v.2m0 3h.01'/>"
+        }
+        "file-text" => {
+            "<path d='M7 3h7l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 12h6M9 16h4'/>"
+        }
         "circle-alert" => "<circle cx='12' cy='12' r='9'/><path d='M12 7v6m0 4h.01'/>",
         "refresh" => {
             "<path d='M20 7v5h-5M4 17v-5h5'/><path d='M6 6a8 8 0 0 1 13 2l1 4M4 12l1 4a8 8 0 0 0 13 2'/>"

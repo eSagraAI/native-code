@@ -1,6 +1,9 @@
 //! React's command names, defaults, scopes, filter and shortcut recorder.
 use crate::{
-    settings::{Preferences, SettingsView},
+    settings::{
+        Preferences, SettingsView,
+        widgets::{Tone, icon_action, note, notice, search_box, titled},
+    },
     theme::*,
 };
 use gpui::{AnyElement, Context, FontWeight, Role, div, prelude::*, px};
@@ -399,6 +402,25 @@ pub(crate) fn shortcut_label(shortcut: &str) -> String {
     }
     label
 }
+/// The height of every line in the list.
+const ROW: f32 = 42.;
+enum Line {
+    Area(&'static str),
+    Shortcut(Binding),
+}
+/// Where a shortcut works, in words; nothing when it always does.
+fn condition(when: &str) -> Option<&'static str> {
+    Some(match when {
+        "sessionFocus && !overlay" => "in a session",
+        "sessionBusy && !terminalFocus" => "while an agent works",
+        "!overlay && (!textFocus || emptyComposer)" => "outside text",
+        "!editorFocus" => "outside the editor",
+        "editorFocus" => "in the editor",
+        "Active chat or session" => "in a chat",
+        "Anywhere" => "from any app",
+        _ => return None,
+    })
+}
 impl SettingsView {
     pub(super) fn keybindings_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let query = self.keybinding_query.trim().to_lowercase();
@@ -413,195 +435,172 @@ impl SettingsView {
             })
             .copied()
             .collect();
-        let action = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(content(0.4))
-                    .child(format!(
-                        "{} {}",
-                        rows.len(),
-                        if rows.len() == 1 {
-                            "binding"
-                        } else {
-                            "bindings"
-                        }
-                    )),
-            )
-            .child(
-                div()
-                    .h(px(28.))
-                    .w(px(176.))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(content(0.1))
-                    .px_2()
-                    .child(icon("search-01", 14.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(self.keybinding_filter.clone()),
-                    ),
-            )
-            .into_any_element();
-        let mut children = vec![
-            div()
-                .flex()
-                .items_center()
-                .border_b_1()
-                .border_color(content(0.1))
-                .bg(content(0.05))
-                .px_4()
-                .py_2()
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(content(0.4))
-                .child(div().min_w_0().flex_1().child("COMMAND"))
-                .child(div().w(px(160.)).flex_shrink_0().child("KEYBINDING"))
-                .child(div().w(px(112.)).flex_shrink_0().child("WHEN"))
-                .into_any_element(),
-        ];
-        if rows.is_empty() {
-            children.push(super::super::widgets::note("No matching bindings"));
-        }
+        // One row per shortcut, under a row naming its area.
+        let mut lines = Vec::with_capacity(rows.len() + 12);
+        let mut area = "";
         for row in rows {
-            let command = row.command;
-            let recording = self.recording.as_deref() == Some(command);
-            let modified = self.prefs.keybindings.contains_key(command);
-            let disabled = self.prefs.keybindings.get(command) == Some(&None);
-            let label = if recording {
-                if self.recording_preview.is_empty() {
-                    "Record…".into()
-                } else {
-                    self.recording_preview.clone()
-                }
-            } else {
-                self.binding_label(&row)
-            };
+            let of = row.command.split_once(": ").map_or("", |(area, _)| area);
+            if of != area {
+                area = of;
+                lines.push(Line::Area(of));
+            }
+            lines.push(Line::Shortcut(row));
+        }
+        let mut children = Vec::new();
+        if lines.is_empty() {
+            children.push(note("No matching shortcuts"));
+        } else {
             children.push(
-                div()
-                    .h(px(38.))
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(content(0.05))
-                    .px_4()
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .text_color(content(if disabled { 0.45 } else { 1. }))
-                            .child(command),
-                    )
-                    .child(
-                        div()
-                            .w(px(160.))
-                            .flex_shrink_0()
+                self.windowed_rows("keybindings", lines.len(), ROW, cx, |ix, cx| {
+                    match lines[ix] {
+                        Line::Area(area) => div()
+                            .size_full()
                             .flex()
                             .items_center()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .id(gpui::SharedString::from(format!("shortcut-{command}")))
-                                    .debug_selector(move || format!("shortcut-{command}"))
-                                    .role(if row.fixed { Role::Label } else { Role::Button })
-                                    .aria_label(format!("Change {command} shortcut"))
-                                    .h(px(24.))
-                                    .w(px(112.))
-                                    .flex()
-                                    .items_center()
-                                    .truncate()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(if recording {
-                                        accent_color()
-                                    } else {
-                                        content(0.15)
-                                    })
-                                    .px(px(6.))
-                                    .font_family(crate::fonts::mono())
-                                    .text_size(px(11.))
-                                    .text_color(content(if disabled {
-                                        0.35
-                                    } else if row.fixed {
-                                        0.6
-                                    } else {
-                                        0.8
-                                    }))
-                                    .child(label)
-                                    .when(!row.fixed, |d| {
-                                        d.cursor_pointer().hover(|s| s.bg(content(0.1))).on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.recording = Some(command.into());
-                                                this.recording_preview.clear();
-                                                this.recording_error = None;
-                                                window.focus(&this.recorder_focus, cx);
-                                                cx.notify();
-                                            }),
-                                        )
-                                    }),
-                            )
-                            .when(modified, |d| {
-                                d.child(
-                                    div()
-                                        .id(gpui::SharedString::from(format!("reset-{command}")))
-                                        .debug_selector(move || format!("reset-shortcut-{command}"))
-                                        .role(Role::Button)
-                                        .aria_label(format!("Reset {command} shortcut"))
-                                        .p_1()
-                                        .rounded_md()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(content(0.1)))
-                                        .child(icon("rotate-ccw", 14.))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.update(cx, |p| {
-                                                p.keybindings.remove(command);
-                                            })
-                                        })),
-                                )
-                            }),
-                    )
+                            .px_4()
+                            .bg(content(0.03))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(0.5))
+                            .child(area)
+                            .into_any_element(),
+                        Line::Shortcut(row) => self.shortcut_row(row, cx),
+                    }
+                }),
+            );
+        }
+        let mut page = Vec::new();
+        if let Some(error) = &self.recording_error {
+            page.push(notice("shortcut-error", Tone::Bad, error.clone(), None));
+        }
+        page.push(
+            self.group(
+                None,
+                true,
+                titled(
+                    "Shortcuts",
+                    "Click a shortcut, then press the new keys. Delete turns it off, Escape cancels.",
+                ),
+                None,
+                Some(
+                    search_box(self.keybinding_filter.clone())
+                        .w(px(200.))
+                        .into_any_element(),
+                ),
+                children,
+            ),
+        );
+        page
+    }
+    fn shortcut_row(&self, row: Binding, cx: &mut Context<Self>) -> AnyElement {
+        let command = row.command;
+        let recording = self.recording.as_deref() == Some(command);
+        let modified = self.prefs.keybindings.contains_key(command);
+        let disabled = self.prefs.keybindings.get(command) == Some(&None);
+        let label = if recording {
+            if self.recording_preview.is_empty() {
+                "Press keys…".into()
+            } else {
+                self.recording_preview.clone()
+            }
+        } else {
+            self.binding_label(&row)
+        };
+        let name = command.split_once(": ").map_or(command, |(_, name)| name);
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .text_size(px(13.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
                     .child(
                         div()
-                            .w(px(112.))
-                            .flex_shrink_0()
+                            .min_w_0()
                             .truncate()
-                            .font_family(crate::fonts::mono())
-                            .text_size(px(11.))
-                            .text_color(content(0.4))
-                            .child(row.when),
+                            .text_color(content(if disabled { 0.45 } else { 0.95 }))
+                            .child(name),
                     )
-                    .into_any_element(),
-            );
-        }
-        if let Some(error) = &self.recording_error {
-            children.push(
+                    .when_some(condition(row.when), |d, when| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.5))
+                                .text_color(content(0.4))
+                                .child(when),
+                        )
+                    }),
+            )
+            .when(modified, |d| {
+                d.child(
+                    icon_action(
+                        gpui::SharedString::from(format!("reset-{command}")),
+                        format!("Reset {command} shortcut"),
+                        "rotate-ccw",
+                        24.,
+                        13.,
+                        0.5,
+                        false,
+                    )
+                    .debug_selector(move || format!("reset-shortcut-{command}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.update(cx, |p| {
+                            p.keybindings.remove(command);
+                        })
+                    })),
+                )
+            })
+            .child(
                 div()
-                    .px_4()
-                    .py_2()
-                    .text_size(px(11.))
-                    .text_color(gpui::rgb(0xf87171))
-                    .child(error.clone())
-                    .into_any_element(),
-            );
-        }
-        vec![self.group(
-            None,
-            true,
-            "Shortcuts",
-            Some("Click to record keys; Delete disables.".into()),
-            Some(action),
-            children,
-        )]
+                    .id(gpui::SharedString::from(format!("shortcut-{command}")))
+                    .debug_selector(move || format!("shortcut-{command}"))
+                    .role(if row.fixed { Role::Label } else { Role::Button })
+                    .aria_label(if row.fixed {
+                        format!("{command} shortcut")
+                    } else {
+                        format!("Change {command} shortcut")
+                    })
+                    .h(px(26.))
+                    .min_w(px(44.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if recording {
+                        accent_color()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .px(px(9.))
+                    .font_family(crate::fonts::mono())
+                    .text_size(px(11.5))
+                    .text_color(content(if disabled { 0.4 } else { 0.8 }))
+                    .child(label)
+                    .when(!row.fixed, |d| {
+                        d.bg(content(0.06))
+                            .tab_index(0)
+                            .focus(crate::primitives::focus_ring)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(content(0.11)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.recording = Some(command.into());
+                                this.recording_preview.clear();
+                                this.recording_error = None;
+                                window.focus(&this.recorder_focus, cx);
+                                cx.notify();
+                            }))
+                    }),
+            )
+            .into_any_element()
     }
     fn binding_label(&self, row: &Binding) -> String {
         command_shortcut(&self.prefs, row.command).unwrap_or_else(|| "Disabled".into())

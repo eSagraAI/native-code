@@ -769,7 +769,11 @@ impl Shell {
                 .min_w_0()
                 .flex()
                 .overflow_hidden()
-                .child(settings.clone());
+                .child(
+                    settings
+                        .clone()
+                        .cached(StyleRefinement::default().size_full()),
+                );
         }
         let panel: Option<Entity<RightPanel>> = self
             .right_panel
