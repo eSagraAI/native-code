@@ -49,6 +49,7 @@ impl SettingsView {
     pub(super) fn page_action(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.section {
             Section::Mcp => Some(self.mcp_actions(cx)),
+            Section::Vault => self.vault_action(cx),
             Section::Skills => Some(self.skills_actions(cx)),
             Section::Webhooks => Some(self.webhooks_action(cx)),
             _ => None,

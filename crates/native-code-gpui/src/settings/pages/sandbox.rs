@@ -5,13 +5,13 @@
 //! of the provider views and their sandboxes and never holds an API key beyond
 //! the input the user is typing.
 use super::super::widgets::{
-    note, primary_button, secondary_button, secondary_button_with_leading, status_badge,
+    Choice, Tone, empty, field as input_box, form_actions, icon_action, loading, notice,
+    primary_button, secondary_button, status_badge, titled,
 };
 use super::super::{Section, SettingsView};
 use crate::theme::*;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, SharedString, Task, div, prelude::*, px,
-    rgb,
+    AnyElement, ClipboardItem, Context, FontWeight, SharedString, Task, div, prelude::*, px, rgb,
 };
 use native_code_core::sandbox::{
     ConnectInput, ProviderId, ProviderView, Sandbox, SandboxService, SandboxState as State,
@@ -88,10 +88,8 @@ fn monogram_tile(view: &ProviderView) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(9.))
-        .border_1()
-        .border_color(tint.opacity(0.35))
-        .bg(tint.opacity(if is_light() { 0.14 } else { 0.2 }))
+        .rounded(px(10.))
+        .bg(tint.opacity(if is_light() { 0.14 } else { 0.18 }))
         .text_size(px(if view.monogram.len() > 1 { 10.5 } else { 14. }))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(tint)
@@ -180,17 +178,18 @@ impl SettingsView {
             })
     }
 
-    fn sandbox_field(&mut self, provider: ProviderId, field: Field, cx: &mut Context<Self>) -> Div {
+    fn sandbox_field(
+        &mut self,
+        provider: ProviderId,
+        field: Field,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let view = self.sandbox_view(provider);
         let key = self.sandbox_field_id(provider, field);
         let placeholder: SharedString = match field {
             Field::Key => {
                 if view.has_key {
-                    format!(
-                        "Stored (••••{}) — type to replace",
-                        view.key_tail.clone().unwrap_or_default()
-                    )
-                    .into()
+                    format!("Saved (••••{})", view.key_tail.clone().unwrap_or_default()).into()
                 } else {
                     view.key_hint.clone().into()
                 }
@@ -232,87 +231,87 @@ impl SettingsView {
             }
         };
         let selector = format!("settings-sandbox-{}-{}", provider.id(), field.id());
-        div()
+        input_box(input)
             .debug_selector(move || selector.clone())
             .w(px(260.))
-            .h(px(30.))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.12))
-            .bg(content(0.03))
-            .px(px(8.))
-            .child(input)
+            .into_any_element()
     }
 
-    fn sandbox_buttons(&self, provider: ProviderId, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let view = self.sandbox_view(provider);
+    /// What a provider's row offers: connecting it, or managing its key.
+    fn sandbox_controls(&self, view: &ProviderView, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let provider = view.id;
+        let id = provider.id();
         let busy = self.sandbox.busy.is_some();
+        let docs = view.docs_url.clone();
+        let docs = Choice::new(
+            format!("sandbox-docs-{id}"),
+            "Open docs",
+            "external-link",
+            move |_, _, cx| cx.open_url(&docs),
+        );
         let mut controls = Vec::new();
+        let mut choices = Vec::new();
         if view.has_key {
-            controls.push(
-                secondary_button(
-                    SharedString::from(format!("sandbox-toggle-{}", provider.id())),
-                    "Edit",
-                    false,
-                    busy,
+            controls.push(status_badge("Connected", status_ok(), false));
+            choices.push(
+                Choice::new(
+                    format!("sandbox-toggle-{id}"),
+                    "Edit connection",
+                    "pencil",
+                    move |this, _, _| this.sandbox.open = Some(provider),
                 )
-                .when(!busy, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.sandbox.open = if this.sandbox.open == Some(provider) {
-                            None
-                        } else {
-                            Some(provider)
-                        };
-                        cx.notify();
-                    }))
-                })
-                .into_any_element(),
+                .disabled(busy),
             );
-            controls.push(
-                secondary_button(
-                    SharedString::from(format!("sandbox-validate-{}", provider.id())),
-                    "Validate",
-                    false,
-                    busy,
+            choices.push(
+                Choice::new(
+                    format!("sandbox-validate-{id}"),
+                    "Test connection",
+                    "check",
+                    move |this, _, cx| this.validate_sandbox(provider, cx),
                 )
-                .when(!busy, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.validate_sandbox(provider, cx);
-                    }))
-                })
-                .into_any_element(),
+                .disabled(busy),
             );
-            controls.push(
-                secondary_button(
-                    SharedString::from(format!("sandbox-disconnect-{}", provider.id())),
+            choices.push(docs);
+            choices.push(
+                Choice::new(
+                    format!("sandbox-disconnect-{id}"),
                     "Disconnect",
-                    true,
-                    busy,
+                    "trash",
+                    move |this, _, cx| this.disconnect_sandbox(provider, cx),
                 )
-                .when(!busy, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.disconnect_sandbox(provider, cx);
-                    }))
-                })
-                .into_any_element(),
+                .danger()
+                .disabled(busy),
             );
         } else {
-            controls.push(
-                primary_button(
-                    SharedString::from(format!("sandbox-connect-{}", provider.id())),
-                    "Connect",
-                    busy,
-                )
-                .when(!busy, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
-                        this.connect_sandbox(provider, cx);
-                    }))
-                })
-                .into_any_element(),
-            );
+            choices.push(docs);
+            if self.sandbox.open != Some(provider) {
+                let selector = format!("settings-sandbox-open-{id}");
+                controls.push(
+                    secondary_button(
+                        SharedString::from(format!("sandbox-open-{id}")),
+                        "Connect",
+                        false,
+                        busy,
+                    )
+                    .aria_label(format!("Connect {}", view.label))
+                    .debug_selector(move || selector.clone())
+                    .when(!busy, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.sandbox.open = Some(provider);
+                            cx.notify();
+                        }))
+                    })
+                    .into_any_element(),
+                );
+            }
         }
+        controls.push(self.more_menu(
+            format!("settings-sandbox-more-{id}"),
+            format!("More for {}", view.label),
+            false,
+            choices,
+            cx,
+        ));
         controls
     }
 
@@ -583,407 +582,315 @@ impl SettingsView {
         }));
     }
 
-    fn sandbox_row(&self, sandbox: &Sandbox, cx: &mut Context<Self>) -> AnyElement {
+    fn sandbox_row(&self, sandbox: &Sandbox, first: bool, cx: &mut Context<Self>) -> AnyElement {
         let provider = sandbox.provider;
-        let id = sandbox.id.clone();
+        let key = format!("{}-{}", provider.id(), sandbox.id);
         let busy = self.sandbox.busy.is_some();
-        let stop_id = id.clone();
-        let delete_id = id.clone();
-        let url = sandbox.url.clone();
-        let copy_url = url.clone();
-        let title: SharedString = match &sandbox.name {
-            Some(name) => format!("{name} · {}", sandbox.id).into(),
-            None => sandbox.id.clone().into(),
-        };
-        let detail: SharedString = {
-            let mut parts = vec![sandbox.state.label().to_owned()];
-            if let Some(template) = &sandbox.template {
-                parts.push(template.clone());
-            }
-            if let Some(size) = &sandbox.size {
-                parts.push(size.clone());
-            }
-            if let Some(url) = &url {
-                parts.push(url.clone());
-            }
-            parts.join(" · ").into()
-        };
-        let mut controls = Vec::new();
-        if let Some(url) = copy_url {
-            controls.push(
-                secondary_button(
-                    SharedString::from(format!("sandbox-copy-{}-{}", provider.id(), sandbox.id)),
-                    "Copy URL",
-                    false,
-                    false,
-                )
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                })
-                .into_any_element(),
-            );
+        let mut choices = Vec::new();
+        if let Some(url) = sandbox.url.clone() {
+            choices.push(Choice::new(
+                format!("sandbox-copy-{key}"),
+                "Copy URL",
+                "copy",
+                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone())),
+            ));
         }
         if sandbox.state.is_live() || sandbox.state == State::Creating {
-            let stop = self.sandbox_control(
-                format!("sandbox-stop-{}-{}", provider.id(), sandbox.id),
-                "Stop",
-                false,
-                busy,
-                cx,
-                move |this, cx| this.sandbox_operation(provider, stop_id.clone(), "stop", cx),
+            let id = sandbox.id.clone();
+            choices.push(
+                Choice::new(
+                    format!("sandbox-stop-{key}"),
+                    "Stop",
+                    "stop",
+                    move |this, _, cx| this.sandbox_operation(provider, id.clone(), "stop", cx),
+                )
+                .disabled(busy),
             );
-            controls.push(stop);
         }
-        controls.push(self.sandbox_control(
-            format!("sandbox-delete-{}-{}", provider.id(), sandbox.id),
-            "Delete",
-            true,
-            busy,
+        let id = sandbox.id.clone();
+        choices.push(
+            Choice::new(
+                format!("sandbox-delete-{key}"),
+                "Delete with its disk",
+                "trash",
+                move |this, _, cx| this.sandbox_operation(provider, id.clone(), "delete", cx),
+            )
+            .danger()
+            .disabled(busy),
+        );
+        let title: SharedString = sandbox
+            .name
+            .clone()
+            .unwrap_or_else(|| sandbox.id.clone())
+            .into();
+        let detail = [
+            Some(provider.label().to_owned()),
+            sandbox.name.as_ref().map(|_| sandbox.id.clone()),
+            sandbox.template.clone(),
+            sandbox.size.clone(),
+            sandbox.url.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let more = self.more_menu(
+            format!("settings-sandbox-machine-more-{key}"),
+            format!("More for {title}"),
+            false,
+            choices,
             cx,
-            move |this, cx| this.sandbox_operation(provider, delete_id.clone(), "delete", cx),
-        ));
-        let selector = format!("settings-sandbox-row-{}-{}", provider.id(), sandbox.id);
+        );
+        let selector = format!("settings-sandbox-row-{key}");
         div()
             .debug_selector(move || selector.clone())
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_4()
-            .py(px(10.))
+            .child(self.row(
+                None,
+                first,
+                title,
+                Some(detail.into()),
+                vec![
+                    status_badge(sandbox.state.label(), state_tint(sandbox.state), false),
+                    more,
+                ],
+            ))
+            .into_any_element()
+    }
+
+    /// The key and addresses of a provider, open under its row.
+    fn sandbox_form(&mut self, view: &ProviderView, cx: &mut Context<Self>) -> AnyElement {
+        let provider = view.id;
+        let id = provider.id();
+        let busy = self.sandbox.busy.is_some();
+        let mut rows = Vec::new();
+        for (field, show, hint) in [
+            (
+                Field::Key,
+                true,
+                Some(if view.has_key {
+                    "The saved key stays unless you type another one.".to_owned()
+                } else {
+                    "Kept on this computer and tested before use.".to_owned()
+                }),
+            ),
+            (
+                Field::Data,
+                view.data_hint.is_some(),
+                view.data_hint.clone(),
+            ),
+            (
+                Field::Template,
+                view.template_hint.is_some(),
+                view.template_hint.clone(),
+            ),
+            (
+                Field::Region,
+                view.region_hint.is_some(),
+                view.region_hint.clone(),
+            ),
+            (
+                Field::Base,
+                true,
+                Some(format!("Default: {}", view.default_base_url)),
+            ),
+        ] {
+            if !show {
+                continue;
+            }
+            let input = self.sandbox_field(provider, field, cx);
+            let label = match hint {
+                Some(hint) => titled(field.label(), hint).into_any_element(),
+                None => field.label().into_any_element(),
+            };
+            rows.push(self.row(None, rows.is_empty(), label, None, vec![input]));
+        }
+        let cancel = secondary_button(
+            SharedString::from(format!("sandbox-cancel-{id}")),
+            "Cancel",
+            false,
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.sandbox.open = None;
+            cx.notify();
+        }));
+        let selector = format!("settings-sandbox-connect-{id}");
+        let submit = primary_button(
+            SharedString::from(format!("sandbox-connect-{id}")),
+            if view.has_key { "Save" } else { "Connect" },
+            busy,
+        )
+        .debug_selector(move || selector.clone())
+        .when(!busy, |d| {
+            d.on_click(cx.listener(move |this, _, _, cx| this.connect_sandbox(provider, cx)))
+        });
+        div()
+            .bg(content(0.02))
             .border_t_1()
             .border_color(content(0.05))
-            .child(
-                div()
-                    .size(px(6.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(state_tint(sandbox.state)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(12.5))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.95))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.))
-                            .line_height(px(16.))
-                            .text_color(content(0.45))
-                            .child(detail),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children(controls),
-            )
+            .children(rows)
+            .child(div().px_4().pb(px(14.)).child(form_actions(vec![
+                cancel.into_any_element(),
+                submit.into_any_element(),
+            ])))
             .into_any_element()
     }
 
-    fn sandbox_control(
-        &self,
-        id: String,
-        label: &'static str,
-        danger: bool,
-        disabled: bool,
-        cx: &mut Context<Self>,
-        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        secondary_button(SharedString::from(id), label, danger, disabled)
-            .when(!disabled, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
-            })
-            .into_any_element()
-    }
-
-    fn sandbox_provider_card(
-        &mut self,
-        provider: ProviderId,
-        first: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let view = self.sandbox_view(provider);
-        let connected = view.has_key;
-        let open = self.sandbox.open == Some(provider) || !connected;
-        let tile = monogram_tile(&view);
-        let label = view.label.clone();
-        let base = view.base_url.clone();
-        let title = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(tile)
-            .child(
-                div()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(19.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(1.))
-                                    .child(label.clone()),
-                            )
-                            .child(if connected {
-                                status_badge("Connected", status_ok(), true)
-                            } else {
-                                status_badge("Not connected", content(0.5), false)
-                            }),
-                    )
-                    .when(connected, |d| {
-                        d.child(
-                            div()
-                                .truncate()
-                                .max_w(px(420.))
-                                .text_size(px(11.5))
-                                .line_height(px(16.))
-                                .text_color(content(0.45))
-                                .child(base),
-                        )
-                    }),
-            )
-            .into_any_element();
-        let docs: SharedString = view.docs_url.clone().into();
-        let docs_button = secondary_button_with_leading(
-            SharedString::from(format!("sandbox-docs-{}", provider.id())),
-            "Docs",
-            icon("external-link", 12.),
-            false,
-            false,
-        )
-        .on_click(move |_, _, cx| cx.open_url(docs.as_ref()))
-        .into_any_element();
-        let mut action = vec![docs_button];
-        action.extend(self.sandbox_buttons(provider, cx));
-
-        let mut children: Vec<AnyElement> = Vec::new();
-        if open {
-            let mut first_row = true;
-            for (field, show) in [
-                (Field::Key, true),
-                (Field::Base, true),
-                (Field::Data, view.data_hint.is_some()),
-                (Field::Template, view.template_hint.is_some()),
-                (Field::Region, view.region_hint.is_some()),
-            ] {
-                if !show {
-                    continue;
-                }
-                let input = self.sandbox_field(provider, field, cx);
-                let hint: Option<SharedString> = match field {
-                    Field::Key if view.has_key => {
-                        Some("Stored key is kept unless replaced.".into())
-                    }
-                    Field::Base => Some(format!("Default: {}", view.default_base_url).into()),
-                    Field::Data => view.data_hint.clone().map(Into::into),
-                    Field::Template => view.template_hint.clone().map(Into::into),
-                    Field::Region => view.region_hint.clone().map(Into::into),
-                    _ => None,
-                };
-                children.push(self.row(
-                    None,
-                    first_row,
-                    field.label(),
-                    hint,
-                    vec![input.into_any_element()],
-                ));
-                first_row = false;
-            }
-        }
-        if connected {
-            let sandboxes: Vec<Sandbox> = self
-                .sandbox
-                .sandboxes
-                .iter()
-                .filter(|sandbox| sandbox.provider == provider)
-                .cloned()
-                .collect();
-            let count = sandboxes.len();
-            let create_id = format!("sandbox-create-{}", provider.id());
-            let create = primary_button(
-                SharedString::from(create_id),
-                "New sandbox",
-                self.sandbox.busy.is_some(),
-            )
-            .when(self.sandbox.busy.is_none(), |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| {
-                    this.sandbox_operation(provider, String::new(), "create", cx);
-                }))
-            });
-            let refresh = secondary_button(
-                SharedString::from(format!("sandbox-refresh-{}", provider.id())),
-                "Refresh",
-                false,
-                self.sandbox.loading,
-            )
-            .when(!self.sandbox.loading, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.refresh_sandbox_list(cx)))
-            });
-            children.push(self.row(
+    fn sandbox_providers(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = Vec::new();
+        for provider in ProviderId::ALL {
+            let view = self.sandbox_view(provider);
+            let controls = self.sandbox_controls(&view, cx);
+            rows.push(self.row_with(
                 None,
-                children.is_empty(),
-                "Sandboxes",
-                Some(if count == 0 {
-                    "No sandboxes yet at this provider.".into()
-                } else {
-                    format!("{count} listed").into()
-                }),
-                vec![create.into_any_element(), refresh.into_any_element()],
+                rows.is_empty(),
+                Some(monogram_tile(&view)),
+                view.label.clone(),
+                Some(view.tagline.clone().into()),
+                controls,
             ));
-            for sandbox in &sandboxes {
-                let row = self.sandbox_row(sandbox, cx);
-                children.push(row);
+            if self.sandbox.open == Some(provider) {
+                rows.push(self.sandbox_form(&view, cx));
             }
-        } else {
-            children.push(note(
-                "Key stays on this machine and is validated before use.",
-            ));
         }
-        let described = Some(SharedString::from(view.tagline.clone()));
         self.group(
             Some("sandbox-providers"),
-            first,
-            title,
-            described,
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .children(action)
-                    .into_any_element(),
-            ),
-            children,
+            false,
+            "Providers",
+            None,
+            None,
+            rows,
         )
     }
 
-    pub(in crate::settings) fn sandbox_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        self.sandbox.providers = service()
-            .map(|service| service.providers())
-            .unwrap_or_default();
-        let mut page: Vec<AnyElement> = Vec::new();
-        page.push(self.group(
-            Some("sandbox-enabled"),
-            true,
-            "Cloud sandbox tools",
-            None,
-            None,
-            vec![self.row(
-                Some("sandbox-enabled"),
-                true,
-                "Offer sandbox tools to agents",
-                None,
-                vec![self.toggle(
-                    "sandbox-tools",
-                    "Cloud sandbox tools",
-                    self.prefs.sandbox_enabled,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.sandbox_enabled = on),
-                )],
-            )],
-        ));
-        if let Some((message, error)) = self.sandbox.notice.clone() {
-            page.push(
-                div()
-                    .mb_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if error {
-                        rgb(0xf87171).opacity(0.4)
-                    } else {
-                        rgb(0x34d399).opacity(0.35)
-                    })
-                    .bg(if error {
-                        rgb(0xf87171).opacity(0.08)
-                    } else {
-                        rgb(0x34d399).opacity(0.08)
-                    })
-                    .px_3()
-                    .py_2()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(if error {
-                        rgb(0xf87171).into()
-                    } else {
-                        content(0.8)
-                    })
-                    .child(message)
-                    .into_any_element(),
-            );
-        }
-        if let Some(busy) = self.sandbox.busy.clone() {
-            page.push(
-                div()
-                    .mb_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .child(icon("loader", 13.))
-                    .child(busy)
-                    .into_any_element(),
-            );
-        }
-        let connected = self
+    /// The machines at every connected provider.
+    fn sandbox_machines(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let connected: Vec<ProviderId> = self
             .sandbox
             .providers
             .iter()
             .filter(|view| view.has_key)
-            .count();
-        if connected == 0 {
-            page.push(
-                div()
-                    .mb_5()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.08))
-                    .bg(content(0.03))
-                    .px_4()
-                    .py_3()
-                    .text_size(px(12.))
-                    .line_height(px(19.))
-                    .text_color(content(0.55))
-                    .child("Connect a provider below to give agents cloud sandboxes.")
-                    .into_any_element(),
-            );
+            .map(|view| view.id)
+            .collect();
+        if connected.is_empty() {
+            return None;
         }
-        for (index, provider) in ProviderId::ALL.into_iter().enumerate() {
-            let card = self.sandbox_provider_card(provider, index == 0 && connected == 0, cx);
-            page.push(card);
+        let busy = self.sandbox.busy.is_some();
+        let refreshing = self.sandbox.loading;
+        let refresh = icon_action(
+            "sandbox-refresh",
+            "Refresh sandboxes",
+            "refresh",
+            28.,
+            14.,
+            0.55,
+            refreshing,
+        )
+        .debug_selector(|| "settings-sandbox-refresh".into())
+        .when(!refreshing, |d| {
+            d.on_click(cx.listener(|this, _, _, cx| this.refresh_sandbox_list(cx)))
+        });
+        let create = match connected.as_slice() {
+            [provider] => {
+                let provider = *provider;
+                secondary_button("sandbox-create", "New sandbox", false, busy)
+                    .debug_selector(|| "sandbox-create".into())
+                    .when(!busy, |d| {
+                        d.on_click(cx.listener(move |this, _, _, cx| {
+                            this.sandbox_operation(provider, String::new(), "create", cx);
+                        }))
+                    })
+                    .into_any_element()
+            }
+            _ => self.menu_button(
+                "sandbox-create",
+                "New sandbox",
+                busy,
+                connected
+                    .iter()
+                    .map(|provider| {
+                        let provider = *provider;
+                        Choice::new(
+                            format!("sandbox-create-{}", provider.id()),
+                            provider.label(),
+                            "plus",
+                            move |this, _, cx| {
+                                this.sandbox_operation(provider, String::new(), "create", cx)
+                            },
+                        )
+                    })
+                    .collect(),
+                cx,
+            ),
+        };
+        let sandboxes = self.sandbox.sandboxes.clone();
+        let mut rows: Vec<AnyElement> = sandboxes
+            .iter()
+            .enumerate()
+            .map(|(ix, sandbox)| self.sandbox_row(sandbox, ix == 0, cx))
+            .collect();
+        if rows.is_empty() {
+            rows.push(if refreshing {
+                loading("Loading sandboxes…")
+            } else {
+                empty("cloud-upload", "No sandboxes yet", None, None).into_any_element()
+            });
         }
-        page.push(
-            div()
-                .pt_5()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(content(0.38))
-                .child("Deleting a sandbox removes its disk.")
-                .into_any_element(),
+        Some(
+            self.group(
+                Some("sandbox-machines"),
+                false,
+                "Sandboxes",
+                None,
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(refresh)
+                        .child(create)
+                        .into_any_element(),
+                ),
+                rows,
+            ),
+        )
+    }
+
+    pub(in crate::settings) fn sandbox_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut page: Vec<AnyElement> = Vec::new();
+        if let Some((message, error)) = self.sandbox.notice.clone() {
+            page.push(notice(
+                "sandbox-notice",
+                if error { Tone::Bad } else { Tone::Good },
+                message,
+                None,
+            ));
+        }
+        if let Some(busy) = self.sandbox.busy.clone() {
+            page.push(notice("sandbox-busy", Tone::Info, busy, None));
+        }
+        let toggle = self.toggle(
+            "sandbox-tools",
+            "Cloud sandbox tools",
+            self.prefs.sandbox_enabled,
+            false,
+            cx,
+            |this, on, cx| this.update(cx, |p| p.sandbox_enabled = on),
         );
+        let row = self.row(
+            Some("sandbox-enabled"),
+            true,
+            "Let agents use sandboxes",
+            None,
+            vec![toggle],
+        );
+        page.push(self.lead(vec![row]));
+        page.extend(self.sandbox_machines(cx));
+        page.push(self.sandbox_providers(cx));
         page
     }
 }
 
-/// Small helper so an empty field falls back to the saved value.
 trait PipeNonEmpty {
     fn pipe_non_empty(self, fallback: impl FnOnce() -> String) -> String;
 }

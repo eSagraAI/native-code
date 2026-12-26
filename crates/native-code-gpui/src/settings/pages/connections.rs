@@ -4,13 +4,16 @@ use crate::{
     popover::AnchorSlot,
     settings::{
         Section, SettingsView,
-        widgets::{red, secondary_button, secondary_button_with_leading, secondary_icon_button},
+        widgets::{
+            Choice, Tone, confirm, empty, field, form, form_actions, help, labelled, loading, mark,
+            notice, primary_button, secondary_button, status_badge,
+        },
     },
     theme::*,
 };
 use gpui::{
     AnyElement, Context, Div, Focusable, FontWeight, Role, SharedString, Task, Window, div,
-    prelude::*, px, rgb,
+    prelude::*, px,
 };
 use native_code_core::remote::{Connections, JobView, Machine};
 use serde_json::{Value, json};
@@ -31,7 +34,6 @@ const ANSWER: &str = "SSH password or passphrase";
 pub(in crate::settings) struct ConnectionsState {
     adding: bool,
     url: bool,
-    advanced: bool,
     initialized: bool,
     loaded: bool,
     machines: Vec<Machine>,
@@ -116,14 +118,6 @@ fn parse_port(value: &str) -> Result<Option<u16>, String> {
         .ok_or_else(|| "SSH port must be between 1 and 65535.".into())
 }
 
-fn paragraph(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(12.))
-        .line_height(px(19.5))
-        .text_color(content(0.45))
-        .child(text.into())
-}
-
 fn remove_machine(remote: &Connections, machine: Machine, revoke: bool) -> Result<Machine, String> {
     if revoke {
         remote.request(&machine.id, "devices.revokeSelf", json!({})).map_err(|reason| format!(
@@ -194,27 +188,7 @@ impl SettingsView {
     ) -> Div {
         let input = self.fields[key].clone();
         input.update(cx, |input, _| input.set_read_only(disabled));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .text_size(px(12.))
-            .text_color(content(0.65))
-            .child(label)
-            .child(
-                div()
-                    .h(px(36.))
-                    .min_w_0()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(content(0.15))
-                    .bg(content(0.03))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .when(disabled, |d| d.opacity(0.4))
-                    .child(input),
-            )
+        labelled(label, field(input).when(disabled, |d| d.opacity(0.4)))
     }
 
     pub(in crate::settings) fn watch_connections(&mut self, cx: &mut Context<Self>) {
@@ -264,8 +238,9 @@ impl SettingsView {
             cx.notify();
             return true;
         }
-        if self.connections.adding {
+        if self.connections.adding || self.connections.url {
             self.connections.adding = false;
+            self.connections.url = false;
             cx.notify();
             return true;
         }
@@ -681,298 +656,352 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Opens one of the two ways to add a machine, with its first field ready.
+    fn add_machine(&mut self, by_url: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connections.busy || self.connections.revoking || self.ctx.remote.is_none() {
+            return;
+        }
+        self.connections.adding = !by_url;
+        self.connections.url = by_url;
+        self.connections.error.clear();
+        self.connections.notice.clear();
+        if let Some(input) = self.fields.get(if by_url { TOKEN } else { TARGET }) {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn connections_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.initialize_connection_fields(cx);
         let busy = self.connections.busy;
-        let unavailable = self.ctx.remote.is_none();
-        let disabled = busy || unavailable || self.connections.revoking;
-        let mut page = vec![
-            div()
-                .relative()
-                .child(self.reveal_probe("remote-machines"))
-                .flex()
-                .items_end()
-                .justify_between()
-                .gap_4()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Your machines"),
-                        )
-                        .child(
-                            paragraph("Run agents on another computer.")
-                                .mt_1()
-                                .text_size(px(11.5))
-                                .text_color(content(0.42)),
-                        ),
-                )
-                .when(!self.connections.adding, |d| {
-                    d.child(
-                        secondary_button_with_leading(
-                            "add-machine",
-                            "Add machine",
-                            icon("plus", 16.),
-                            false,
-                            disabled,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.connections.busy
-                                || this.connections.revoking
-                                || this.ctx.remote.is_none()
-                            {
-                                return;
-                            }
-                            this.connections.adding = true;
-                            if let Some(input) = this.fields.get(TARGET) {
-                                window.focus(&input.focus_handle(cx), cx);
-                            }
-                            this.connections.error.clear();
-                            this.connections.notice.clear();
-                            cx.notify();
-                        })),
-                    )
-                })
-                .into_any_element(),
-        ];
-        if !self.connections.machines.is_empty() {
-            let mut list = div()
-                .mt_5()
-                .rounded_xl()
-                .border_1()
-                .border_color(content(0.1))
-                .overflow_hidden();
-            for machine in self.connections.machines.clone() {
-                let id = machine.id.clone();
-                let endpoint = machine
-                    .ssh
-                    .as_ref()
-                    .map(|ssh| {
-                        format!(
-                            "SSH · {}{}",
-                            ssh.target,
-                            ssh.port
-                                .map(|port| format!(" · port {port}"))
-                                .unwrap_or_default()
-                        )
-                    })
-                    .unwrap_or_else(|| machine.endpoint.clone());
-                let update = self.connections.needs_update.contains(&id);
-                let reconnect_id = id.clone();
-                let update_id = id.clone();
-                let remove_id = id.clone();
-                list = list.child(div().border_b_1().border_color(content(0.1))
-                    .child(div().flex().items_center().gap_3().p_4()
-                        .child(icon("globe", 20.).text_color(content(0.45)))
-                        .child(div().min_w_0().flex_1()
-                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(machine.name.clone()))
-                            .child(paragraph(endpoint).mt_1())
-                            .child(paragraph(self.connections.status.get(&id).cloned().unwrap_or_else(|| "Checking connection…".into())).mt_1().text_color(content(0.5)))
-                            .when(machine.ssh.is_some() && update, |d| d.child(paragraph("Updating restarts the host and interrupts active agent turns.").mt_1().text_size(px(11.)))))
-                        .when(machine.ssh.is_some(), |d| d.child(div().flex().items_center().gap_2()
-                            .when(update, |d| d.child(secondary_button(SharedString::from(format!("update-host-{id}")), "Update Host", false, disabled)
-                                .on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(update_id.clone()), true, cx)))))
-                            .child(secondary_button(SharedString::from(format!("reconnect-{id}")), "Reconnect", false, disabled)
-                                .on_click(cx.listener(move |this, _, _, cx| this.begin_connection(Some(reconnect_id.clone()), false, cx))))))
-                        .child(secondary_icon_button(SharedString::from(format!("remove-machine-{id}")), format!("Remove {}", machine.name), "trash", 16., true, disabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.connections.busy || this.connections.revoking { return; }
-                                this.connections.error.clear(); this.connections.removing = Some(remove_id.clone()); cx.notify();
-                            }))))
-                    .when(self.connections.removing.as_ref() == Some(&id), |d| d.child(self.remove_connection_confirmation(machine.clone(), cx))));
-            }
-            page.push(list.into_any_element());
-        } else if self.connections.loaded && !self.connections.adding {
-            page.push(
-                div()
-                    .mt_5()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(content(0.15))
-                    .px_5()
-                    .py_8()
-                    .text_center()
-                    .text_size(px(13.))
-                    .text_color(content(0.45))
-                    .child("Add an always-on machine to get started.")
-                    .into_any_element(),
-            );
+        let disabled = busy || self.ctx.remote.is_none() || self.connections.revoking;
+        let mut page = Vec::new();
+        if !self.connections.error.is_empty() {
+            page.push(notice(
+                "remote-connection-error",
+                Tone::Bad,
+                self.connections.error.clone(),
+                None,
+            ));
+        } else if !self.connections.notice.is_empty() {
+            page.push(notice(
+                "remote-connection-notice",
+                Tone::Good,
+                self.connections.notice.clone(),
+                None,
+            ));
         }
-        if self.connections.adding {
-            let target = self.connection_field(TARGET, "SSH address", disabled, cx);
-            let name = self.connection_field(NAME, "Name (optional)", disabled, cx);
-            let port = self.connection_field(PORT, "SSH port", disabled, cx);
-            let connect_disabled = disabled || self.connection_value(TARGET, cx).trim().is_empty();
-            page.push(div().mt_5().p_5().rounded_xl().border_1().border_color(content(0.1)).flex().flex_col().gap_4()
-                .child(div().flex().justify_between().child(div().text_size(px(14.)).font_weight(FontWeight::MEDIUM).child("Connect through SSH"))
-                    .child(div().rounded_sm().bg(content(0.1)).px_2().py_1().text_size(px(11.)).text_color(content(0.6)).child("SSH")))
-                .child(target).child(name)
-                .child(div().id("ssh-advanced").role(Role::Button).aria_label("Advanced SSH settings").text_size(px(12.)).text_color(content(0.5)).cursor_pointer()
-                    .child(if self.connections.advanced { "▾ Advanced" } else { "▸ Advanced" })
-                    .on_click(cx.listener(|this, _, _, cx| { this.connections.advanced = !this.connections.advanced; cx.notify(); })))
-                .when(self.connections.advanced, |d| d.child(div().max_w(px(160.)).child(port)))
-                .child(paragraph("Installs the background host over SSH. Keep the host signed in and awake; Linux uses a systemd user service.").text_size(px(11.5)).text_color(content(0.42)))
-                .child(div().flex().justify_end().gap_2()
-                    .child(secondary_button("cancel-machine", "Cancel", false, busy).on_click(cx.listener(|this, _, _, cx| {
-                        if !this.connections.busy { this.connections.adding = false; cx.notify(); }
-                    })))
-                    .child(secondary_button("connect-machine", if busy { "Connecting…" } else { "Connect" }, false, connect_disabled)
-                        .on_click(cx.listener(|this, _, _, cx| this.begin_connection(None, false, cx)))))
-                .into_any_element());
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for machine in self.connections.machines.clone() {
+            rows.push(self.machine_row(machine, rows.is_empty(), disabled, cx));
         }
         if busy && self.connections.lease.is_some() {
-            let job = self.connections.job.clone();
-            let mut progress = div()
-                .id("ssh-connection-progress")
-                .role(Role::Status)
-                .relative()
-                .child(self.connections.progress.probe())
-                .mt_5()
-                .p_5()
-                .rounded_xl()
-                .border_1()
-                .border_color(content(0.1))
+            rows.push(self.connection_progress(cx));
+        } else if self.connections.adding {
+            rows.push(self.ssh_form(disabled, cx));
+        } else if self.connections.url {
+            rows.push(self.url_form(disabled, cx));
+        }
+        if rows.is_empty() {
+            rows.push(if self.connections.loaded || self.ctx.remote.is_none() {
+                empty(
+                    "globe",
+                    "No machines yet",
+                    Some("Run agents on a computer that stays on.".into()),
+                    None,
+                )
+                .into_any_element()
+            } else {
+                loading("Loading machines…")
+            });
+        }
+        let add = self.menu_button(
+            "add-machine",
+            "Add machine",
+            disabled,
+            vec![
+                Choice::new(
+                    "add-machine-ssh",
+                    "Connect over SSH",
+                    "terminal",
+                    |this, window, cx| this.add_machine(false, window, cx),
+                ),
+                Choice::new(
+                    "add-machine-url",
+                    "Connect by URL",
+                    "link",
+                    |this, window, cx| this.add_machine(true, window, cx),
+                ),
+            ],
+            cx,
+        );
+        page.push(self.group(
+            Some("remote-machines"),
+            true,
+            "Machines",
+            None,
+            Some(add),
+            rows,
+        ));
+        page
+    }
+
+    fn machine_row(
+        &mut self,
+        machine: Machine,
+        first: bool,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = machine.id.clone();
+        let endpoint = machine
+            .ssh
+            .as_ref()
+            .map(|ssh| match ssh.port {
+                Some(port) => format!("{} · port {port}", ssh.target),
+                None => ssh.target.clone(),
+            })
+            .unwrap_or_else(|| machine.endpoint.clone());
+        let update = self.connections.needs_update.contains(&id);
+        let health = self.connections.status.get(&id).cloned();
+        let (label, tint) = match health.as_deref() {
+            None => ("Checking…", content(0.5)),
+            Some(_) if update => ("Update needed", status_warn()),
+            Some("Connected") => ("Connected", status_ok()),
+            Some(text) if text.starts_with("Connected") => ("Needs setup", status_warn()),
+            Some(_) => ("Offline", status_fail()),
+        };
+        // "Connected" says it all; anything else explains itself.
+        let detail = match health {
+            Some(text) if text != "Connected" => format!("{endpoint} · {text}"),
+            _ => endpoint,
+        };
+        let mut controls = vec![status_badge(label, tint, false)];
+        if machine.ssh.is_some() && update {
+            let id = id.clone();
+            controls.push(
+                secondary_button(
+                    SharedString::from(format!("update-host-{id}")),
+                    "Update",
+                    false,
+                    disabled,
+                )
+                .tooltip(super::super::widgets::tooltip(
+                    "Restarts the host and stops the agents running there.",
+                ))
+                .when(!disabled, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.begin_connection(Some(id.clone()), true, cx)
+                    }))
+                })
+                .into_any_element(),
+            );
+        }
+        let mut choices = Vec::new();
+        if machine.ssh.is_some() {
+            let id = id.clone();
+            choices.push(Choice::new(
+                format!("reconnect-{id}"),
+                "Reconnect",
+                "refresh",
+                move |this, _, cx| this.begin_connection(Some(id.clone()), false, cx),
+            ));
+        }
+        let removed = id.clone();
+        choices.push(
+            Choice::new(
+                format!("remove-machine-{id}"),
+                "Remove",
+                "trash",
+                move |this, _, _| {
+                    if !this.connections.busy && !this.connections.revoking {
+                        this.connections.error.clear();
+                        this.connections.removing = Some(removed.clone());
+                    }
+                },
+            )
+            .danger(),
+        );
+        controls.push(self.more_menu(
+            format!("settings-machine-more-{id}"),
+            format!("More for {}", machine.name),
+            disabled,
+            choices,
+            cx,
+        ));
+        let row = self.row_with(
+            None,
+            first,
+            Some(mark(icon("globe", 17.).text_color(content(0.65))).into_any_element()),
+            machine.name.clone(),
+            Some(detail.into()),
+            controls,
+        );
+        div()
+            .child(row)
+            .when(self.connections.removing.as_ref() == Some(&id), |d| {
+                d.child(self.remove_connection_confirmation(machine, cx))
+            })
+            .into_any_element()
+    }
+
+    /// The end of a machine form, under the list it adds to.
+    fn machine_form(&self, fields: Vec<AnyElement>) -> AnyElement {
+        div()
+            .when(!self.connections.machines.is_empty(), |d| {
+                d.border_t_1().border_color(content(0.05))
+            })
+            .child(form(fields))
+            .into_any_element()
+    }
+
+    fn ssh_form(&mut self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.connections.busy;
+        let blocked = disabled || self.connection_value(TARGET, cx).trim().is_empty();
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .font_weight(FontWeight::MEDIUM)
+            .child("Connect over SSH")
+            .child(help(
+                "Installs a small background host on that computer. Keep it signed in and awake.",
+            ));
+        let fields = vec![
+            title.into_any_element(),
+            self.connection_field(TARGET, "SSH address", disabled, cx)
+                .into_any_element(),
+            div()
                 .flex()
-                .flex_col()
                 .gap_3()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(13.))
-                        .child(icon("loader", 16.))
-                        .child(
-                            job.as_ref()
-                                .map(|job| job.message.clone())
-                                .unwrap_or_else(|| "Starting connection…".into()),
-                        ),
-                );
-            if let Some(prompt) = job.and_then(|job| job.prompt) {
-                let answering = self.connections.answering;
-                progress = progress.child(paragraph(prompt.message).text_color(content(0.7)));
-                if !prompt.confirm {
-                    progress = progress.child(self.connection_field(
-                        ANSWER,
-                        "SSH password or passphrase",
-                        answering,
-                        cx,
-                    ));
-                }
-                progress = progress.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            secondary_button(
-                                "answer-ssh-prompt",
-                                if prompt.confirm {
-                                    "Trust host and continue"
-                                } else {
-                                    "Continue"
-                                },
-                                false,
-                                answering,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.answer_connection(None, cx)),
-                            ),
+                    self.connection_field(NAME, "Name (optional)", disabled, cx)
+                        .flex_1(),
+                )
+                .child(
+                    self.connection_field(PORT, "Port (optional)", disabled, cx)
+                        .w(px(150.)),
+                )
+                .into_any_element(),
+            form_actions(vec![
+                secondary_button("cancel-machine", "Cancel", false, busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.connections.busy {
+                            this.connections.adding = false;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                primary_button(
+                    "connect-machine",
+                    if busy { "Connecting…" } else { "Connect" },
+                    blocked,
+                )
+                .when(!blocked, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.begin_connection(None, false, cx)))
+                })
+                .into_any_element(),
+            ]),
+        ];
+        self.machine_form(fields)
+    }
+
+    fn url_form(&mut self, disabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let fields = vec![
+            self.connection_field(URL, "Host URL", disabled, cx)
+                .into_any_element(),
+            self.connection_field(TOKEN, "Device token", disabled, cx)
+                .into_any_element(),
+            form_actions(vec![
+                secondary_button("cancel-host-url", "Cancel", false, disabled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.connections.busy {
+                            this.connections.url = false;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                primary_button("connect-host-url", "Connect", disabled)
+                    .when(!disabled, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| this.connect_url(cx)))
+                    })
+                    .into_any_element(),
+            ]),
+        ];
+        self.machine_form(fields)
+    }
+
+    /// An SSH connection under way: what it is doing, and what it asks.
+    fn connection_progress(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let job = self.connections.job.clone();
+        let message = job
+            .as_ref()
+            .map(|job| job.message.clone())
+            .unwrap_or_else(|| "Starting connection…".into());
+        let mut fields = vec![
+            div()
+                .id("ssh-connection-progress")
+                .role(Role::Status)
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(13.))
+                .line_height(px(19.))
+                .child(icon("loader", 15.).text_color(content(0.55)))
+                .child(div().min_w_0().flex_1().child(message))
+                .into_any_element(),
+        ];
+        let mut actions = vec![
+            secondary_button("cancel-ssh-connection", "Cancel", false, false)
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_connection(cx)))
+                .into_any_element(),
+        ];
+        if let Some(prompt) = job.and_then(|job| job.prompt) {
+            let answering = self.connections.answering;
+            fields.push(
+                div()
+                    .text_size(px(12.5))
+                    .line_height(px(18.))
+                    .text_color(content(0.75))
+                    .child(prompt.message)
+                    .into_any_element(),
+            );
+            if prompt.confirm {
+                actions.push(
+                    secondary_button("reject-ssh-host", "Reject", true, answering)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.answer_connection(Some("no"), cx)),
                         )
-                        .when(prompt.confirm, |d| {
-                            d.child(
-                                secondary_button("reject-ssh-host", "Reject", false, answering)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.answer_connection(Some("no"), cx)
-                                    })),
-                            )
-                        }),
+                        .into_any_element(),
+                );
+            } else {
+                fields.push(
+                    self.connection_field(ANSWER, "Password or passphrase", answering, cx)
+                        .into_any_element(),
                 );
             }
-            page.push(
-                progress
-                    .child(
-                        secondary_button(
-                            "cancel-ssh-connection",
-                            "Cancel connection",
-                            false,
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_connection(cx))),
-                    )
-                    .into_any_element(),
-            );
-        }
-        if !self.connections.error.is_empty() {
-            page.push(
-                div()
-                    .id("remote-connection-error")
-                    .role(Role::Alert)
-                    .mt_4()
-                    .rounded_lg()
-                    .bg(red(0.05))
-                    .p_3()
-                    .text_size(px(12.))
-                    .line_height(px(19.5))
-                    .text_color(red(1.))
-                    .child(self.connections.error.clone())
-                    .into_any_element(),
-            );
-        }
-        if !self.connections.notice.is_empty() {
-            page.push(
-                div()
-                    .id("remote-connection-notice")
-                    .role(Role::Status)
-                    .mt_4()
-                    .text_size(px(13.))
-                    .text_color(rgb(0x10b981))
-                    .child(self.connections.notice.clone())
-                    .into_any_element(),
-            );
-        }
-        page.push(
-            div()
-                .id("existing-host-url")
-                .role(Role::Button)
-                .aria_label("Connect to an existing host by URL")
-                .mt_5()
-                .text_size(px(12.))
-                .text_color(content(0.45))
-                .cursor_pointer()
-                .child(if self.connections.url {
-                    "▾ Connect to an existing host by URL"
-                } else {
-                    "▸ Connect to an existing host by URL"
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.connections.url = !this.connections.url;
-                    cx.notify();
-                }))
+            actions.push(
+                primary_button(
+                    "answer-ssh-prompt",
+                    if prompt.confirm {
+                        "Trust and continue"
+                    } else {
+                        "Continue"
+                    },
+                    answering,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.answer_connection(None, cx)))
                 .into_any_element(),
-        );
-        if self.connections.url {
-            let url = self.connection_field(URL, "Host URL", disabled, cx);
-            let token = self.connection_field(TOKEN, "Device token", disabled, cx);
-            page.push(
-                div()
-                    .mt_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(url)
-                    .child(token)
-                    .child(
-                        secondary_button("connect-host-url", "Connect by URL", false, disabled)
-                            .on_click(cx.listener(|this, _, _, cx| this.connect_url(cx))),
-                    )
-                    .into_any_element(),
             );
         }
-        page
+        fields.push(form_actions(actions));
+        div()
+            .relative()
+            .child(self.connections.progress.probe())
+            .child(self.machine_form(fields))
+            .into_any_element()
     }
 
     fn remove_connection_confirmation(
@@ -982,71 +1011,35 @@ impl SettingsView {
     ) -> AnyElement {
         let revoke_machine = machine.clone();
         let disabled = self.connections.revoking;
-        div()
-            .id("remote-remove-confirmation")
-            .role(Role::Group)
-            .aria_label(format!("Confirm removing {}", machine.name))
-            .border_t_1()
-            .border_color(content(0.1))
-            .bg(content(0.03))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(format!("Remove {} from this desktop?", machine.name)),
-            )
-            .child(
-                paragraph("Closes this desktop’s connection; the host and sessions keep running.")
-                    .text_size(px(11.5))
-                    .text_color(content(0.42)),
-            )
-            .child(
-                paragraph("Revoke also invalidates this desktop’s credential on the host.")
-                    .text_size(px(11.5))
-                    .text_color(content(0.42)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        secondary_button(
-                            "revoke-remove-machine",
-                            "Revoke access and remove",
-                            true,
-                            disabled,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_connection(revoke_machine.clone(), true, cx)
-                        })),
-                    )
-                    .child(
-                        secondary_button(
-                            "remove-machine-only",
-                            "Remove from this desktop only",
-                            false,
-                            disabled,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_connection(machine.clone(), false, cx)
-                        })),
-                    )
-                    .child(
-                        secondary_button("cancel-remove-machine", "Cancel", false, disabled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if !this.connections.revoking {
-                                    this.connections.removing = None;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            )
-            .into_any_element()
+        confirm(
+            format!(
+                "Remove {}? Its sessions keep running there. Revoking also cancels this computer's access.",
+                machine.name
+            ),
+            vec![
+                secondary_button("cancel-remove-machine", "Cancel", false, disabled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.connections.revoking {
+                            this.connections.removing = None;
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                secondary_button("remove-machine-only", "Remove only", false, disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove_connection(machine.clone(), false, cx)
+                    }))
+                    .into_any_element(),
+                secondary_button("revoke-remove-machine", "Revoke and remove", true, disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove_connection(revoke_machine.clone(), true, cx)
+                    }))
+                    .into_any_element(),
+            ],
+        )
+        .id("remote-remove-confirmation")
+        .role(Role::Group)
+        .into_any_element()
     }
 }
 

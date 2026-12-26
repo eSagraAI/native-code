@@ -7,7 +7,10 @@
 //! registry keyed by the view's entity id; the text inputs live in the
 //! view's shared `fields` map, like the Vault page's do.
 use super::super::SettingsView;
-use super::super::widgets::{note, primary_button, secondary_button, status_badge};
+use super::super::widgets::{
+    Choice, Tone, empty, field, form, form_actions, labelled, loading, mark, notice,
+    primary_button, secondary_button, status_badge, titled,
+};
 use crate::input::Input;
 use crate::theme::*;
 use gpui::{AnyElement, Context, Entity, EntityId, SharedString, div, prelude::*, px};
@@ -99,19 +102,19 @@ fn service() -> Option<Arc<EmailService>> {
 /// The cached inputs of the page: key -> (label, placeholder, secret).
 fn field_spec(key: &str) -> (&'static str, &'static str, bool) {
     match key {
-        "email-form-name" => ("Name", "e.g. Work", false),
+        "email-form-name" => ("Name", "Work", false),
         "email-form-address" => ("Address", "you@example.com", false),
-        "email-form-username" => ("Username", "Empty means the address", false),
+        "email-form-username" => ("Username", "Same as the address", false),
         "email-form-password" => ("Password", "App password when required", true),
         "email-form-imap-host" => ("IMAP host", "imap.example.com", false),
         "email-form-imap-port" => ("IMAP port", "993", false),
         "email-form-smtp-host" => ("SMTP host", "smtp.example.com", false),
         "email-form-smtp-port" => ("SMTP port", "465", false),
-        "email-rule-name" => ("Rule name", "e.g. Newsletters", false),
+        "email-rule-name" => ("Rule name", "Newsletters", false),
         "email-rule-from" => ("From contains", "sender@example.com", false),
         "email-rule-subject" => ("Subject contains", "invoice", false),
         "email-rule-folder" => ("Folder contains", "Optional", false),
-        "email-rule-move-to" => ("Move to folder", "Folder path, optional", false),
+        "email-rule-move-to" => ("Move to folder", "Optional", false),
         _ => ("Value", "Value", false),
     }
 }
@@ -152,31 +155,39 @@ impl SettingsView {
     fn email_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let input = self.email_input(key, cx);
         let selector = format!("settings-{key}");
-        div()
+        field(input)
             .debug_selector(move || selector.clone())
-            .w(px(260.))
-            .h(px(30.))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.12))
-            .bg(content(0.03))
-            .px(px(8.))
-            .child(input)
             .into_any_element()
     }
 
-    /// A settings row holding one of the page's fields.
-    fn email_form_row(
+    /// One of the page's fields under its label.
+    fn email_labelled(&mut self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let field = self.email_field(key, cx);
+        labelled(field_spec(key).0, field).into_any_element()
+    }
+
+    /// A server's host, port and security, on one line.
+    fn email_server(
         &mut self,
-        key: &'static str,
         label: &'static str,
-        first: bool,
+        host: &'static str,
+        port: &'static str,
+        security: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let field = self.email_field(key, cx);
-        self.row(None, first, label, None, vec![field])
+        let host = self.email_field(host, cx);
+        let port = self.email_field(port, cx);
+        labelled(
+            label,
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().min_w_0().flex_1().child(host))
+                .child(div().w(px(72.)).flex_shrink_0().child(port))
+                .child(security),
+        )
+        .into_any_element()
     }
 
     fn email_value(&self, key: &str, cx: &Context<Self>) -> String {
@@ -722,7 +733,7 @@ impl SettingsView {
             self.refresh_email(cx);
         }
         let mut page = Vec::new();
-        let (error, notice, busy) = with_state(cx, |state| {
+        let (error, said, busy) = with_state(cx, |state| {
             (
                 state.error.clone(),
                 state.notice.clone(),
@@ -730,127 +741,105 @@ impl SettingsView {
             )
         });
         if let Some(error) = error {
-            page.push(note(error));
+            page.push(notice("email-error", Tone::Bad, error, None));
         }
-        if let Some(notice) = notice {
-            page.push(note(notice));
+        if let Some(text) = said {
+            page.push(notice("email-notice", Tone::Good, text, None));
         }
         if let Some(busy) = busy {
-            page.push(note(busy));
+            page.push(notice("email-busy", Tone::Info, busy, None));
         }
-        page.push(self.group(
-            Some("email-tools-group"),
-            true,
-            "Email tools for agents",
-            Some(
-                "Opt-in. Agents can list accounts and messages, read sanitized bodies and save drafts; no tool ever sends mail."
-                    .into(),
-            ),
-            None,
-            vec![self.row(
-                Some("email-enabled"),
-                true,
-                "Offer email tools to agents",
-                Some(
-                    "Agents can read your cached mail and save drafts. Sending always requires your explicit confirmation in the Email view."
-                        .into(),
-                ),
-                vec![self.toggle(
-                    "email-tools",
-                    "Email tools",
-                    self.prefs.email_enabled,
-                    false,
-                    cx,
-                    |this, on, cx| this.update(cx, |p| p.email_enabled = on),
-                )],
-            )],
-        ));
-        page.push(self.email_accounts_group(cx));
-        let form_open = with_state(cx, |state| state.form_open);
-        if form_open {
+        if with_state(cx, |state| state.form_open) {
             page.push(self.email_form_group(cx));
         }
+        page.push(self.email_accounts_group(cx));
         page.push(self.email_rules_group(cx));
+        let tools = self.toggle_row(
+            "email-enabled",
+            true,
+            "Let agents use your mail",
+            Some("They read it and save drafts. Only you can send."),
+            self.prefs.email_enabled,
+            cx,
+            |p, on| p.email_enabled = on,
+        );
+        page.push(self.group(
+            Some("email-tools-group"),
+            false,
+            "Agents",
+            None,
+            None,
+            vec![tools],
+        ));
         page
     }
 
     fn email_accounts_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (accounts, loaded, loading) = with_state(cx, |state| {
+        let (accounts, loaded, reading) = with_state(cx, |state| {
             (state.accounts.clone(), state.loaded, state.loading)
         });
         let mut rows: Vec<AnyElement> = Vec::new();
-        if loading && accounts.is_empty() {
-            rows.push(note("Loading accounts…"));
+        if reading && accounts.is_empty() {
+            rows.push(loading("Loading accounts…"));
         } else if accounts.is_empty() && loaded {
-            rows.push(note(
-                "No email accounts yet. Add one to read and send mail from the Email view.",
-            ));
+            rows.push(empty("mail", "No accounts yet", None, None).into_any_element());
         }
         for status in &accounts {
             let account = &status.account;
             let id = account.id.clone();
-            let badge = if let Some(error) = &status.last_error {
-                status_badge(format!("Error: {error}"), status_fail(), false)
+            let badge = if status.last_error.is_some() {
+                status_badge("Error", status_fail(), false)
             } else if status.syncing {
                 status_badge("Syncing…", status_warn(), false)
             } else {
                 status_badge("Ready", status_ok(), false)
             };
-            let detail = format!(
-                "{} · IMAP {}:{} · SMTP {}:{}{}",
-                account.address,
-                account.imap.host,
-                account.imap.port,
-                account.smtp.host,
-                account.smtp.port,
-                if status.unread_total > 0 {
-                    format!(" · {} unread", status.unread_total)
-                } else {
-                    String::new()
+            // What went wrong is worth more than the counters.
+            let detail = match &status.last_error {
+                Some(error) => error.clone(),
+                None if status.unread_total > 0 => {
+                    format!("{} · {} unread", account.address, status.unread_total)
                 }
+                None => account.address.clone(),
+            };
+            let (test_id, edit_id, remove_id) = (id.clone(), id.clone(), id.clone());
+            let menu = self.more_menu(
+                SharedString::from(format!("email-more-{id}")),
+                format!("More for {}", account.name),
+                false,
+                vec![
+                    Choice::new(
+                        format!("email-test-{id}"),
+                        "Test connection",
+                        "refresh-cw",
+                        move |this, _, cx| this.email_test_account(test_id.clone(), cx),
+                    ),
+                    Choice::new(
+                        format!("email-edit-{id}"),
+                        "Edit…",
+                        "pencil",
+                        move |this, _, cx| this.email_open_form(Some(edit_id.clone()), cx),
+                    ),
+                    Choice::new(
+                        format!("email-remove-{id}"),
+                        "Remove…",
+                        "trash",
+                        move |this, window, cx| {
+                            this.email_remove_account(remove_id.clone(), window, cx)
+                        },
+                    )
+                    .danger(),
+                ],
+                cx,
             );
-            let test_id = id.clone();
-            let edit_id = id.clone();
-            let remove_id = id.clone();
             let first = rows.is_empty();
-            rows.push(self.row(
+            rows.push(self.row_with(
                 None,
                 first,
-                format!("{} <{}>", account.name, account.address),
+                Some(mark(icon("mail", 16.).text_color(content(0.7))).into_any_element()),
+                account.name.clone(),
                 Some(detail.into()),
-                vec![
-                        badge,
-                        secondary_button(
-                            SharedString::from(format!("email-test-{id}")),
-                            "Test connection",
-                            false,
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.email_test_account(test_id.clone(), cx)
-                        }))
-                        .into_any_element(),
-                        secondary_button(
-                            SharedString::from(format!("email-edit-{id}")),
-                            "Edit",
-                            false,
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.email_open_form(Some(edit_id.clone()), cx)
-                        }))
-                        .into_any_element(),
-                        secondary_button(
-                            SharedString::from(format!("email-remove-{id}")),
-                            "Remove",
-                            true,
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.email_remove_account(remove_id.clone(), window, cx)
-                        }))
-                        .into_any_element(),
-                    ],
+                vec![badge, menu],
             ));
         }
         let add = secondary_button("email-add-account", "Add account", false, false)
@@ -859,16 +848,8 @@ impl SettingsView {
         self.group(
             Some("email-accounts"),
             true,
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(icon("mail", 16.))
-                .child("Accounts"),
-            Some(
-                "Credentials are stored in the encrypted vault, never in the message database."
-                    .into(),
-            ),
+            titled("Accounts", "Passwords are kept in the encrypted Vault."),
+            None,
             Some(add),
             rows,
         )
@@ -887,35 +868,33 @@ impl SettingsView {
                     state.smtp_tls,
                 )
             });
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let push = |this: &mut Self,
-                    key: &'static str,
-                    label: &'static str,
-                    rows: &mut Vec<AnyElement>,
-                    cx: &mut Context<Self>| {
-            let first = rows.is_empty();
-            rows.push(this.email_form_row(key, label, first, cx));
-        };
-        push(self, "email-form-name", "Name", &mut rows, cx);
-        push(self, "email-form-address", "Address", &mut rows, cx);
-        push(self, "email-form-username", "Username", &mut rows, cx);
-        push(
-            self,
-            "email-form-password",
-            if editing { "New password" } else { "Password" },
-            &mut rows,
-            cx,
+        let mut rows: Vec<AnyElement> = vec![
+            self.email_labelled("email-form-name", cx),
+            self.email_labelled("email-form-address", cx),
+            self.email_labelled("email-form-username", cx),
+        ];
+        let secret_box = self.email_field("email-form-password", cx);
+        rows.push(
+            labelled(
+                if editing {
+                    titled("New password", "Leave it empty to keep the saved one.")
+                } else {
+                    titled("Password", "Many providers need an app password.")
+                },
+                secret_box,
+            )
+            .into_any_element(),
         );
-        if editing {
-            rows.push(note("Leave the password empty to keep the stored one."));
-        }
         if let Some(preset_note) = preset_note {
-            rows.push(note(preset_note));
+            rows.push(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(content(0.55))
+                    .child(preset_note)
+                    .into_any_element(),
+            );
         }
-        // IMAP server: host, port and transport security.
-        let first = rows.is_empty();
-        let imap_host = self.email_field("email-form-imap-host", cx);
-        let imap_port = self.email_field("email-form-imap-port", cx);
         let imap_tls_select = self.select(
             "email-imap-tls",
             "IMAP security",
@@ -925,7 +904,7 @@ impl SettingsView {
                 ("starttls".to_owned(), "STARTTLS".into(), None),
                 ("none".to_owned(), "None".into(), None),
             ],
-            Some(140.),
+            Some(116.),
             cx,
             |_, value, cx| {
                 with_state(cx, |state| {
@@ -934,16 +913,13 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        rows.push(self.row(
-            None,
-            first,
-            "IMAP server",
-            None,
-            vec![imap_host, imap_port, imap_tls_select],
+        rows.push(self.email_server(
+            "Incoming (IMAP)",
+            "email-form-imap-host",
+            "email-form-imap-port",
+            imap_tls_select,
+            cx,
         ));
-        let first = rows.is_empty();
-        let smtp_host = self.email_field("email-form-smtp-host", cx);
-        let smtp_port = self.email_field("email-form-smtp-port", cx);
         let smtp_tls_select = self.select(
             "email-smtp-tls",
             "SMTP security",
@@ -953,7 +929,7 @@ impl SettingsView {
                 ("starttls".to_owned(), "STARTTLS".into(), None),
                 ("none".to_owned(), "None".into(), None),
             ],
-            Some(140.),
+            Some(116.),
             cx,
             |_, value, cx| {
                 with_state(cx, |state| {
@@ -962,38 +938,43 @@ impl SettingsView {
                 cx.notify();
             },
         );
-        rows.push(self.row(
-            None,
-            first,
-            "SMTP server",
-            None,
-            vec![smtp_host, smtp_port, smtp_tls_select],
+        rows.push(self.email_server(
+            "Outgoing (SMTP)",
+            "email-form-smtp-host",
+            "email-form-smtp-port",
+            smtp_tls_select,
+            cx,
         ));
+        let mut said: Vec<(String, gpui::Hsla)> = Vec::new();
         if let Some(report) = test_report {
-            rows.push(note(format!(
-                "IMAP: {} · SMTP: {}",
-                if report.imap_ok {
-                    "OK".to_owned()
+            for (name, ok, error) in [
+                ("IMAP", report.imap_ok, report.imap_error),
+                ("SMTP", report.smtp_ok, report.smtp_error),
+            ] {
+                said.push(if ok {
+                    (format!("{name} works"), status_ok())
                 } else {
-                    report.imap_error.unwrap_or_else(|| "failed".into())
-                },
-                if report.smtp_ok {
-                    "OK".to_owned()
-                } else {
-                    report.smtp_error.unwrap_or_else(|| "failed".into())
-                }
-            )));
+                    (
+                        format!("{name}: {}", error.unwrap_or_else(|| "failed".into())),
+                        status_fail(),
+                    )
+                });
+            }
         }
-        if let Some(form_error) = form_error {
-            rows.push(note(form_error));
+        if let Some(error) = form_error {
+            said.push((error, status_fail()));
         }
+        rows.extend(said.into_iter().map(|(text, tint)| {
+            div()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(tint)
+                .child(text)
+                .into_any_element()
+        }));
         let test = secondary_button(
             "email-test-form",
-            if testing {
-                "Testing…"
-            } else {
-                "Test connection"
-            },
+            if testing { "Testing…" } else { "Test" },
             false,
             testing,
         )
@@ -1004,39 +985,27 @@ impl SettingsView {
             .into_any_element();
         let save = primary_button(
             "email-save-account",
-            if editing {
-                "Save changes"
-            } else {
-                "Add account"
-            },
+            if editing { "Save" } else { "Add account" },
             false,
         )
         .on_click(cx.listener(|this, _, _, cx| this.email_save_account(cx)))
         .into_any_element();
-        rows.push(
-            div()
-                .px_4()
-                .py(px(12.))
-                .flex()
-                .justify_end()
-                .gap_2()
-                .child(test)
-                .child(cancel)
-                .child(save)
-                .into_any_element(),
-        );
-        self.group(
-            Some("email-form"),
-            false,
-            if editing {
-                "Edit account"
-            } else {
-                "Add account"
-            },
-            Some("The address fills in the usual servers for known providers.".into()),
-            None,
-            rows,
-        )
+        rows.push(form_actions(vec![cancel, test, save]));
+        div()
+            .pb(px(30.))
+            .child(self.group(
+                Some("email-form"),
+                true,
+                if editing {
+                    "Edit account"
+                } else {
+                    "New account"
+                },
+                None,
+                None,
+                vec![form(rows)],
+            ))
+            .into_any_element()
     }
 
     fn email_rules_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1053,10 +1022,16 @@ impl SettingsView {
                 )
             });
         let mut rows: Vec<AnyElement> = Vec::new();
-        if rules.is_empty() {
-            rows.push(note(
-                "No rules yet. Rules run on incoming mail during a sync.",
-            ));
+        if rules.is_empty() && !rule_open {
+            rows.push(
+                empty(
+                    "filter",
+                    "No rules yet",
+                    Some("Sort incoming mail by itself.".into()),
+                    None,
+                )
+                .into_any_element(),
+            );
         }
         for rule in &rules {
             let id = rule.id.clone();
@@ -1103,68 +1078,43 @@ impl SettingsView {
                                 matches.join(" · ")
                             },
                             actions.join(", "),
-                            if rule.enabled { "" } else { " (disabled)" }
+                            if rule.enabled { "" } else { " · off" }
                         )
                         .into(),
                     ),
-                    vec![
-                        secondary_button(
-                            SharedString::from(format!("email-rule-edit-{id}")),
-                            "Edit",
-                            false,
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.email_open_rule(Some(edit_id.clone()), cx)
-                        }))
-                        .into_any_element(),
-                        secondary_button(
-                            SharedString::from(format!("email-rule-delete-{id}")),
-                            "Delete",
-                            true,
-                            false,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.email_delete_rule(delete_id.clone(), cx)
-                        }))
-                        .into_any_element(),
-                    ],
+                    vec![self.more_menu(
+                        SharedString::from(format!("email-rule-more-{id}")),
+                        format!("More for {}", rule.name),
+                        false,
+                        vec![
+                            Choice::new(
+                                format!("email-rule-edit-{id}"),
+                                "Edit…",
+                                "pencil",
+                                move |this, _, cx| this.email_open_rule(Some(edit_id.clone()), cx),
+                            ),
+                            Choice::new(
+                                format!("email-rule-delete-{id}"),
+                                "Delete",
+                                "trash",
+                                move |this, _, cx| this.email_delete_rule(delete_id.clone(), cx),
+                            )
+                            .danger(),
+                        ],
+                        cx,
+                    )],
                 ),
             );
         }
         if rule_open {
-            let mut form_rows: Vec<AnyElement> = Vec::new();
-            let push = |this: &mut Self,
-                        key: &'static str,
-                        label: &'static str,
-                        rows: &mut Vec<AnyElement>,
-                        cx: &mut Context<Self>| {
-                let first = rows.is_empty();
-                rows.push(this.email_form_row(key, label, first, cx));
-            };
-            push(self, "email-rule-name", "Name", &mut form_rows, cx);
-            push(self, "email-rule-from", "From contains", &mut form_rows, cx);
-            push(
-                self,
-                "email-rule-subject",
-                "Subject contains",
-                &mut form_rows,
-                cx,
-            );
-            push(
-                self,
-                "email-rule-folder",
-                "Folder contains",
-                &mut form_rows,
-                cx,
-            );
-            push(
-                self,
-                "email-rule-move-to",
-                "Move to folder",
-                &mut form_rows,
-                cx,
-            );
+            let mut fields: Vec<AnyElement> = vec![
+                self.email_labelled("email-rule-name", cx),
+                self.email_labelled("email-rule-from", cx),
+                self.email_labelled("email-rule-subject", cx),
+                self.email_labelled("email-rule-folder", cx),
+                self.email_labelled("email-rule-move-to", cx),
+            ];
+            let mut actions: Vec<AnyElement> = Vec::new();
             for (id, label, on) in [
                 ("email-rule-mark-read", "Mark as read", mark_read),
                 ("email-rule-star", "Star", star),
@@ -1180,11 +1130,38 @@ impl SettingsView {
                     });
                     cx.notify();
                 });
-                let first = form_rows.is_empty();
-                form_rows.push(self.row(None, first, label, None, vec![toggle]));
+                actions.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(12.5))
+                        .child(toggle)
+                        .child(label)
+                        .into_any_element(),
+                );
             }
-            if let Some(rule_error) = rule_error {
-                form_rows.push(note(rule_error));
+            fields.push(
+                labelled(
+                    "Then",
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x_5()
+                        .gap_y_2()
+                        .children(actions),
+                )
+                .into_any_element(),
+            );
+            if let Some(error) = rule_error {
+                fields.push(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(status_fail())
+                        .child(error)
+                        .into_any_element(),
+                );
             }
             let cancel = secondary_button("email-rule-cancel", "Cancel", false, false)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1199,24 +1176,12 @@ impl SettingsView {
             let save = primary_button("email-rule-save", "Save rule", false)
                 .on_click(cx.listener(|this, _, _, cx| this.email_save_rule(cx)))
                 .into_any_element();
-            form_rows.push(
-                div()
-                    .px_4()
-                    .py(px(12.))
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(cancel)
-                    .child(save)
-                    .into_any_element(),
-            );
+            fields.push(form_actions(vec![cancel, save]));
+            let first = rows.is_empty();
             rows.push(
                 div()
-                    .border_t_1()
-                    .border_color(content(0.06))
-                    .flex()
-                    .flex_col()
-                    .children(form_rows)
+                    .when(!first, |d| d.border_t_1().border_color(content(0.05)))
+                    .child(form(fields))
                     .into_any_element(),
             );
         }
@@ -1226,15 +1191,11 @@ impl SettingsView {
         self.group(
             Some("email-rules"),
             false,
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(icon("filter", 16.))
-                .child("Rules"),
-            Some(
-                "Empty match fields match every message; a rule needs at least one action.".into(),
+            titled(
+                "Rules",
+                "Rules run as mail arrives. A field left empty matches every message.",
             ),
+            None,
             Some(add),
             rows,
         )

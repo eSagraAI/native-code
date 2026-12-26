@@ -505,6 +505,7 @@ pub(super) fn disclosure_for(setting: &str) -> Option<&'static str> {
         | "idle-agents"
         | "show-remaining-usage"
         | "mask-emails" => Some("providers-advanced"),
+        "mobile-remote" => Some("mobile-away"),
         "computer-engine" | "computer-requirements" => Some("computer-advanced"),
         _ => None,
     }

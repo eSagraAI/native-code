@@ -5,13 +5,16 @@
 //! All encryption, snapshotting and restoration work runs on the background
 //! executor. Passphrase inputs are masked (`set_secret(true)`) and cleared as
 //! soon as the operation finishes or the page is left.
-use super::super::widgets::{note, primary_button, secondary_button};
+use super::super::widgets::{
+    Tone, field, form, form_actions, help, icon_action, labelled, note, notice, primary_button,
+    secondary_button, titled,
+};
 use super::super::{Section, SettingsEvent, SettingsView};
 use crate::input::Input;
 use crate::theme::*;
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, PathPromptOptions, Role, SharedString, Task,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Entity, FontWeight, PathPromptOptions, Role, Task, Window, div,
+    prelude::*, px,
 };
 use native_code_core::backup::{self, BackupInfo};
 use std::path::PathBuf;
@@ -37,11 +40,7 @@ fn backup_field_spec(key: &str) -> (&'static str, &'static str, bool) {
     match key {
         "backup-export-passphrase" => ("Backup passphrase", "At least 8 characters", true),
         "backup-export-confirm" => ("Confirm passphrase", "Type the passphrase again", true),
-        "backup-restore-passphrase" => (
-            "Backup passphrase",
-            "Passphrase used when this backup was created",
-            true,
-        ),
+        "backup-restore-passphrase" => ("Backup passphrase", "The one it was created with", true),
         _ => ("Value", "Value", true),
     }
 }
@@ -72,30 +71,22 @@ fn format_date(ms: i64) -> String {
         .unwrap_or_else(|| "unknown date".into())
 }
 
+/// One fact of an inspected backup: its name above its value.
 fn backup_fact(label: &'static str, value: String) -> AnyElement {
     div()
-        .flex()
-        .flex_col()
-        .gap(px(1.))
-        .rounded_md()
-        .border_1()
-        .border_color(content(0.07))
-        .bg(content(0.025))
-        .px(px(9.))
-        .py(px(6.))
+        .w(px(150.))
         .child(
             div()
-                .text_size(px(10.5))
-                .line_height(px(14.))
-                .text_color(content(0.42))
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .text_color(content(0.45))
                 .child(label),
         )
         .child(
             div()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(content(0.92))
+                .truncate()
+                .text_size(px(13.))
+                .line_height(px(19.))
                 .child(value),
         )
         .into_any_element()
@@ -161,22 +152,11 @@ impl SettingsView {
         input
     }
 
-    fn backup_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> Div {
+    fn backup_field(&mut self, key: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let input = self.backup_input(key, cx);
-        let selector = format!("settings-{key}");
-        div()
-            .debug_selector(move || selector.clone())
-            .w_full()
-            .max_w(px(360.))
-            .h(px(32.))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(content(0.12))
-            .bg(content(0.03))
-            .px(px(8.))
-            .child(input)
+        field(input)
+            .debug_selector(move || format!("settings-{key}"))
+            .into_any_element()
     }
 
     fn backup_value(&self, key: &str, cx: &Context<Self>) -> String {
@@ -505,288 +485,158 @@ impl SettingsView {
 
     fn backup_pending_card(&mut self, pending: &BackupInfo, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.backup.busy.is_some();
-        div()
-            .debug_selector(|| "backup-pending-banner".into())
-            .mb_4()
-            .rounded_xl()
-            .border_1()
-            .border_color(status_warn().opacity(0.4))
-            .bg(status_warn().opacity(0.08))
-            .px_4()
-            .py_3()
+        let actions = div()
             .flex()
-            .flex_col()
+            .items_center()
             .gap_2()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(icon("loader", 13.).text_color(status_warn()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.92))
-                            .child(format!(
-                                "Restore pending: backup from {} · {} threads · {} Bots · {}",
-                                format_date(pending.created_at_ms),
-                                pending.summary.threads,
-                                pending.summary.bots,
-                                format_bytes(pending.file_bytes)
-                            )),
-                    )
-                    .child(
-                        primary_button("backup-restart", "Restart now", busy)
-                            .debug_selector(|| "backup-restart".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.backup_restart(cx))),
-                    )
-                    .child(
-                        secondary_button("backup-pending-cancel", "Discard restore", false, busy)
-                            .debug_selector(|| "backup-pending-cancel".into())
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.backup_discard_pending(cx)),
-                            ),
-                    ),
+                secondary_button("backup-pending-cancel", "Discard", false, busy)
+                    .debug_selector(|| "backup-pending-cancel".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.backup_discard_pending(cx))),
             )
             .child(
-                div()
-                    .id("backup-pending-warning")
-                    .role(Role::Alert)
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .text_color(content(0.66))
-                    .child(
-                        "The verified restore will replace threads, Bots, memory, artifacts and settings on the next launch. Current data is untouched until then.",
-                    ),
+                primary_button("backup-restart", "Restart now", busy)
+                    .debug_selector(|| "backup-restart".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.backup_restart(cx))),
             )
+            .into_any_element();
+        notice(
+            "backup-pending-banner",
+            Tone::Warn,
+            format!(
+                "The backup from {} replaces your current data when Native Code restarts.",
+                format_date(pending.created_at_ms),
+            ),
+            Some(actions),
+        )
+    }
+
+    fn backup_create_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.backup.busy.is_some();
+        self.row(
+            Some("backup-create"),
+            true,
+            "Create a backup",
+            Some("One encrypted file, protected by a passphrase.".into()),
+            vec![
+                primary_button("backup-create-open", "Create backup…", busy)
+                    .debug_selector(|| "backup-create-open".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.backup_open_export(cx)))
+                    .into_any_element(),
+            ],
+        )
+    }
+
+    fn backup_restore_row(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.backup.busy.is_some();
+        self.row(
+            Some("backup-restore"),
+            false,
+            "Restore a backup",
+            Some("Look inside before anything changes.".into()),
+            vec![
+                secondary_button("backup-restore-choose", "Choose file…", false, busy)
+                    .debug_selector(|| "backup-restore-choose".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.backup_choose_restore(cx)))
+                    .into_any_element(),
+            ],
+        )
+    }
+
+    fn backup_preview(&mut self, info: BackupInfo, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.backup.busy.is_some();
+        let passphrase = self.backup_field("backup-restore-passphrase", cx);
+        let facts = div().flex().flex_wrap().gap_4().children([
+            backup_fact("Created", format_date(info.created_at_ms)),
+            backup_fact("Size", format_bytes(info.file_bytes)),
+            backup_fact("App version", info.app_version.clone()),
+            backup_fact("Threads", info.summary.threads.to_string()),
+            backup_fact("Messages", info.summary.messages.to_string()),
+            backup_fact("Bots", info.summary.bots.to_string()),
+            backup_fact("Artifacts", info.summary.artifacts.to_string()),
+            backup_fact("Files", info.summary.files.to_string()),
+        ]);
+        let warning = div()
+            .id("backup-restore-warning")
+            .debug_selector(|| "backup-restore-warning".into())
+            .role(Role::Alert)
+            .flex()
+            .items_start()
+            .gap_2()
+            .text_size(px(12.5))
+            .line_height(px(18.))
+            .text_color(content(0.75))
+            .child(
+                div()
+                    .pt(px(2.))
+                    .child(icon("alert-circle", 14.).text_color(status_warn())),
+            )
+            .child(div().min_w_0().flex_1().child(
+                "This replaces your threads, Bots, skills, artifacts and settings on the next restart. Vault secrets and sign-ins stay as they are.",
+            ));
+        let actions = form_actions(vec![
+            secondary_button("backup-restore-cancel", "Cancel", false, busy)
+                .debug_selector(|| "backup-restore-cancel".into())
+                .on_click(cx.listener(|this, _, _, cx| this.backup_cancel_restore(cx)))
+                .into_any_element(),
+            secondary_button(
+                "backup-restore-confirm",
+                if busy {
+                    "Restoring…"
+                } else {
+                    "Restore and replace"
+                },
+                true,
+                busy,
+            )
+            .debug_selector(|| "backup-restore-confirm".into())
+            .on_click(cx.listener(|this, _, _, cx| this.backup_confirm_restore(cx)))
+            .into_any_element(),
+        ]);
+        let name = info
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| info.path.display().to_string());
+        div()
+            .debug_selector(|| "backup-restore-preview".into())
+            .child(self.group(
+                Some("backup-preview"),
+                false,
+                titled(name, info.path.display().to_string()),
+                None,
+                None,
+                vec![form(vec![
+                    facts.into_any_element(),
+                    warning.into_any_element(),
+                    labelled("Backup passphrase", passphrase).into_any_element(),
+                    actions,
+                ])],
+            ))
             .into_any_element()
     }
 
-    fn backup_create_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.backup.busy.is_some();
-        self.group(
-            Some("backup-create"),
-            true,
-            "Create backup",
-            Some(SharedString::from(
-                "One AES-256-GCM encrypted .ncbak file. The passphrase is never stored and cannot be recovered.",
-            )),
-            None,
-            vec![
-                div()
-                    .px_4()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .text_color(content(0.7))
-                            .child(
-                                "Choose where to save the file and protect it with a passphrase of at least 8 characters. Threads, Bots, memory, skills, artifacts and settings travel inside the encrypted container; Vault secrets and provider credentials never do.",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                primary_button("backup-create-open", "Create backup…", busy)
-                                    .debug_selector(|| "backup-create-open".into())
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.backup_open_export(cx)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(content(0.42))
-                                    .child("The passphrase is asked before the save dialog."),
-                            ),
-                    )
-                    .into_any_element(),
-            ],
-        )
-    }
-
-    fn backup_restore_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.backup.busy.is_some();
-        let children = if let Some(info) = self.backup.inspected.clone() {
-            let pass_field = self.backup_field("backup-restore-passphrase", cx);
-            vec![div()
-                .debug_selector(|| "backup-restore-preview".into())
-                .px_4()
-                .py_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(content(0.95))
-                                .child("Review this backup before replacing current data"),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(content(0.45))
-                                .child(info.path.display().to_string()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(backup_fact("Created", format_date(info.created_at_ms)))
-                        .child(backup_fact("Size", format_bytes(info.file_bytes)))
-                        .child(backup_fact("Threads", info.summary.threads.to_string()))
-                        .child(backup_fact("Messages", info.summary.messages.to_string()))
-                        .child(backup_fact("Bots", info.summary.bots.to_string()))
-                        .child(backup_fact("Artifacts", info.summary.artifacts.to_string()))
-                        .child(backup_fact("Files", info.summary.files.to_string()))
-                        .child(backup_fact("App", info.app_version.clone())),
-                )
-                .child(
-                    div()
-                        .id("backup-restore-warning")
-                        .debug_selector(|| "backup-restore-warning".into())
-                        .role(Role::Alert)
-                        .rounded_md()
-                        .border_1()
-                        .border_color(status_warn().opacity(0.4))
-                        .bg(status_warn().opacity(0.08))
-                        .px_3()
-                        .py_2()
-                        .text_size(px(11.5))
-                        .line_height(px(17.))
-                        .text_color(content(0.78))
-                        .child(
-                            "Restoring replaces all current threads, Bots, memory, skills, artifacts and settings with the contents of this backup. Vault secrets and provider credentials are not part of the backup and are left as they are. If anything fails, current data is kept intact; because the running app holds its databases open, the verified restore is applied on the next restart.",
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(content(0.62))
-                                .child("Backup passphrase"),
-                        )
-                        .child(pass_field),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            secondary_button("backup-restore-cancel", "Cancel", false, busy)
-                                .debug_selector(|| "backup-restore-cancel".into())
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.backup_cancel_restore(cx)),
-                                ),
-                        )
-                        .child(
-                            secondary_button(
-                                "backup-restore-confirm",
-                                if busy {
-                                    "Restoring…"
-                                } else {
-                                    "Restore and replace"
-                                },
-                                true,
-                                busy,
-                            )
-                            .debug_selector(|| "backup-restore-confirm".into())
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.backup_confirm_restore(cx)),
-                            ),
-                        ),
-                )
-                .into_any_element()]
-        } else {
-            vec![div()
-                .px_4()
-                .py_4()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    secondary_button("backup-restore-choose", "Choose backup file…", false, busy)
-                        .debug_selector(|| "backup-restore-choose".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.backup_choose_restore(cx))),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .line_height(px(16.))
-                        .text_color(content(0.42))
-                        .child(
-                            "Pick a .ncbak file to inspect its date, size, threads, messages and Bots first. Nothing is changed until you confirm the replacement.",
-                        ),
-                )
-                .into_any_element()]
-        };
-        self.group(
-            Some("backup-restore"),
-            false,
-            "Restore backup",
-            Some(SharedString::from(
-                "Preview a backup, confirm the replacement and restart Native Code to apply it.",
-            )),
-            None,
-            children,
-        )
-    }
-
-    fn backup_scope_group(&self) -> AnyElement {
-        self.group(
-            Some("backup-scope"),
-            false,
-            "What the backup includes",
-            Some(SharedString::from(
-                "Credentials stay out of the archive; included settings are encrypted.",
-            )),
-            None,
-            vec![
-                div()
-                    .px_4()
-                    .py_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .text_size(px(11.5))
-                    .line_height(px(17.))
-                    .text_color(content(0.62))
-                    .child(
-                        "Included: threads and messages, Bot definitions and files (SOUL.md, MEMORY.md, DIARY.md, habits, heartbeat, memory topics and revision journal), the skills library, native artifacts, To-dos, and settings/preferences (engines, MCP servers, images, remote machines, incoming webhooks, connector preferences, visual backgrounds, project images and generated images).",
-                    )
-                    .child(
-                        "Excluded: Vault secrets, provider account logins, sandbox credentials, mobile and external access grants, Bot workspaces, checkpoints, browser and computer profiles, managed runtimes, email cache and ephemeral staging. The included settings never appear in clear text outside the encrypted container.",
-                    )
-                    .into_any_element(),
-            ],
-        )
+    fn backup_scope_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = vec![
+            self.row(
+                None,
+                true,
+                "Included",
+                Some("Threads, Bots and their files, skills, artifacts, to-dos, images, MCP servers and settings.".into()),
+                Vec::new(),
+            ),
+            self.row(
+                None,
+                false,
+                "Left out",
+                Some("Vault secrets, sign-ins, sandbox credentials, paired devices, Bot workspaces, checkpoints, browser and computer profiles, downloaded runtimes and cached email.".into()),
+                Vec::new(),
+            ),
+        ];
+        div()
+            .debug_selector(|| "settings-group-backup-scope".into())
+            .child(self.disclosure("backup-scope", "What a backup contains", None, rows, cx))
+            .into_any_element()
     }
 
     pub(in crate::settings) fn backup_page(
@@ -796,78 +646,31 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let mut page: Vec<AnyElement> = Vec::new();
         if let Some((message, error)) = self.backup.notice.clone() {
-            page.push(
-                div()
-                    .id("backup-notice")
-                    .debug_selector(|| "backup-notice".into())
-                    .role(if error { Role::Alert } else { Role::Status })
-                    .mb_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if error {
-                        status_fail().opacity(0.4)
-                    } else {
-                        status_ok().opacity(0.35)
-                    })
-                    .bg(if error {
-                        status_fail().opacity(0.08)
-                    } else {
-                        status_ok().opacity(0.08)
-                    })
-                    .px_3()
-                    .py_2()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(if error { status_fail() } else { content(0.85) })
-                    .child(message)
-                    .into_any_element(),
-            );
+            page.push(notice(
+                "backup-notice",
+                if error { Tone::Bad } else { Tone::Good },
+                message,
+                None,
+            ));
         }
         if let Some(busy) = self.backup.busy.clone() {
-            page.push(
-                div()
-                    .id("backup-progress")
-                    .debug_selector(|| "backup-progress".into())
-                    .role(Role::Status)
-                    .mb_4()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(content(0.6))
-                    .child(icon("loader", 13.))
-                    .child(busy)
-                    .into_any_element(),
-            );
+            page.push(notice("backup-progress", Tone::Info, busy, None));
         }
         if self.ctx.data_dir.is_none() {
-            page.push(self.group(
-                None,
-                true,
-                "Backup & Restore",
-                None,
-                None,
-                vec![note("The app data folder is unavailable on this machine.")],
-            ));
+            page.push(self.lead(vec![note(
+                "The app data folder is unavailable on this machine.",
+            )]));
             return page;
         }
         if let Some(pending) = self.backup.pending.clone() {
             page.push(self.backup_pending_card(&pending, cx));
         }
-        page.push(self.backup_create_group(cx));
-        page.push(self.backup_restore_group(cx));
-        page.push(self.backup_scope_group());
-        page.push(
-            div()
-                .pt_5()
-                .text_size(px(11.))
-                .line_height(px(16.))
-                .text_color(content(0.38))
-                .child(
-                    "The passphrase is the only key to the backup. Keep it safe: it is never stored and cannot be recovered.",
-                )
-                .into_any_element(),
-        );
+        let rows = vec![self.backup_create_row(cx), self.backup_restore_row(cx)];
+        page.push(self.lead(rows));
+        if let Some(info) = self.backup.inspected.clone() {
+            page.push(self.backup_preview(info, cx));
+        }
+        page.push(self.backup_scope_group(cx));
         page
     }
 
@@ -882,31 +685,11 @@ impl SettingsView {
         }
         let busy = self.backup.busy.is_some();
         let viewport = window.viewport_size();
-        let width = 520f32.min((viewport.width.as_f32() - 24.).max(0.));
+        let width = 440f32.min((viewport.width.as_f32() - 24.).max(0.));
         let max_height = (viewport.height.as_f32() - 32.).max(0.);
         let pass_field = self.backup_field("backup-export-passphrase", cx);
         let confirm_field = self.backup_field("backup-export-confirm", cx);
         let error = self.backup.dialog_error.clone();
-        let label = |text: &'static str, hint: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(0.72))
-                        .child(text),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .line_height(px(15.))
-                        .text_color(content(0.42))
-                        .child(hint),
-                )
-        };
         Some(
             div()
                 .id("backup-export-overlay")
@@ -930,7 +713,7 @@ impl SettingsView {
                         .id("backup-export-dialog")
                         .debug_selector(|| "backup-export-dialog".into())
                         .role(Role::Dialog)
-                        .aria_label("Create encrypted backup")
+                        .aria_label("Create backup")
                         .relative()
                         .w(px(width))
                         .max_h(px(max_height))
@@ -958,30 +741,24 @@ impl SettingsView {
                                     div()
                                         .text_size(px(15.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Create encrypted backup"),
+                                        .child("Create backup"),
                                 )
                                 .child(
-                                    div()
-                                        .id("backup-export-close")
-                                        .debug_selector(|| "backup-export-close".into())
-                                        .role(Role::Button)
-                                        .aria_label("Close")
-                                        .tab_index(0)
-                                        .focus(crate::primitives::focus_ring)
-                                        .size(px(26.))
-                                        .rounded(px(6.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_color(content(0.5))
-                                        .when(!busy, |d| {
-                                            d.cursor_pointer()
-                                                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.backup_close_export(cx)
-                                                }))
-                                        })
-                                        .child(icon("close", 14.)),
+                                    icon_action(
+                                        "backup-export-close",
+                                        "Close",
+                                        "close",
+                                        26.,
+                                        14.,
+                                        0.5,
+                                        busy,
+                                    )
+                                    .debug_selector(|| "backup-export-close".into())
+                                    .when(!busy, |d| {
+                                        d.on_click(cx.listener(|this, _, _, cx| {
+                                            this.backup_close_export(cx)
+                                        }))
+                                    }),
                                 ),
                         )
                         .child(
@@ -992,52 +769,27 @@ impl SettingsView {
                                 .p(px(18.))
                                 .flex()
                                 .flex_col()
-                                .gap(px(12.))
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .line_height(px(18.))
-                                        .text_color(content(0.7))
-                                        .child(
-                                            "The backup is one AES-256-GCM encrypted .ncbak file containing threads, Bots, memory, skills, artifacts and settings. Vault secrets and provider credentials are never included.",
-                                        ),
-                                )
-                                .child(
+                                .gap_4()
+                                .child(labelled(
                                     div()
                                         .flex()
-                                        .flex_col()
+                                        .items_center()
                                         .gap(px(5.))
-                                        .child(label(
-                                            "Passphrase",
-                                            "At least 8 characters. It is never stored; if you lose it the backup cannot be opened.",
-                                        ))
-                                        .child(pass_field),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(5.))
-                                        .child(label(
-                                            "Confirm passphrase",
-                                            "Type the same passphrase again.",
-                                        ))
-                                        .child(confirm_field),
-                                )
+                                        .child("Passphrase")
+                                        .child(help(
+                                            "It is never stored. Without it, nobody can open the backup.",
+                                        )),
+                                    pass_field,
+                                ))
+                                .child(labelled("Confirm passphrase", confirm_field))
                                 .when_some(error, |d, error| {
                                     d.child(
                                         div()
                                             .id("backup-export-error")
                                             .debug_selector(|| "backup-export-error".into())
                                             .role(Role::Alert)
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(status_fail().opacity(0.4))
-                                            .bg(status_fail().opacity(0.08))
-                                            .px_3()
-                                            .py_2()
-                                            .text_size(px(11.5))
-                                            .line_height(px(17.))
+                                            .text_size(px(12.5))
+                                            .line_height(px(18.))
                                             .text_color(status_fail())
                                             .child(error),
                                     )
@@ -1067,7 +819,7 @@ impl SettingsView {
                                         if busy {
                                             "Creating backup…"
                                         } else {
-                                            "Choose file & create"
+                                            "Choose file and create"
                                         },
                                         busy,
                                     )
