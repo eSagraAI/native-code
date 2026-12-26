@@ -263,6 +263,8 @@ pub(crate) struct SettingsView {
     pub(crate) ctx: SettingsContext,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    /// The sidebar's page list, which keeps the open page's group in view.
+    pub(crate) nav_scroll: ScrollHandle,
     /// The row or group search just landed on, flashing for 1.8s.
     revealed: Option<String>,
     pending_scroll: bool,
@@ -442,6 +444,7 @@ impl SettingsView {
             ctx,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            nav_scroll: nav_scroll(section),
             revealed: None,
             pending_scroll: false,
             _reveal: None,
@@ -607,6 +610,7 @@ impl SettingsView {
             self.leave_webhooks(cx);
             self.leave_engines(cx);
             self.section = section;
+            self.nav_scroll.scroll_to_item(model::group_of(section));
             self.watch_mobile(cx);
             self.watch_connections(cx);
             self.watch_computer(cx);
@@ -897,6 +901,27 @@ impl SettingsView {
         self.update(cx, |p| SliderKind::Saturation.set(p, value));
     }
 
+    /// Opens or closes every disclosure, for the Settings tour.
+    pub(crate) fn open_disclosures(&mut self, open: bool, cx: &mut Context<Self>) {
+        for id in [
+            "general-advanced",
+            "appearance-advanced",
+            "chat-advanced",
+            "providers-advanced",
+            "more-agents",
+            "instructions-preview",
+            "mcp-discovered",
+            "bots-advanced",
+            "desktops-activity",
+            "computer-advanced",
+            "backup-scope",
+            "mobile-away",
+        ] {
+            self.disclosures.insert(id, open);
+        }
+        cx.notify();
+    }
+
     /// Scrolls the page by `by` for the Settings tour; false at its end.
     pub(crate) fn scroll_page(&mut self, by: f32, cx: &mut Context<Self>) -> bool {
         let offset = self.scroll.offset();
@@ -1114,10 +1139,17 @@ impl SettingsView {
     }
 }
 
+fn nav_scroll(section: Section) -> ScrollHandle {
+    let scroll = ScrollHandle::new();
+    scroll.scroll_to_item(model::group_of(section));
+    scroll
+}
+
 /// SettingsNav: the rail body while Settings is open. The search heads it,
 /// the pages scroll beneath, and Back to app sits at the bottom.
 pub(crate) fn nav(
     section: Section,
+    scroll: &ScrollHandle,
     search: AnyElement,
     select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
     back: impl Fn(&mut Window, &mut App) + 'static,
@@ -1192,6 +1224,7 @@ pub(crate) fn nav(
                 .min_h_0()
                 .flex_1()
                 .overflow_y_scroll()
+                .track_scroll(scroll)
                 .flex()
                 .flex_col()
                 .gap(px(18.))

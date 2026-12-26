@@ -1081,8 +1081,8 @@ impl SettingsView {
             rows.push(self.row(
                 None,
                 true,
-                "Found in your CLIs",
-                Some("Import them to share them with every agent.".into()),
+                "Share them with every agent",
+                None,
                 vec![import],
             ));
         }

@@ -7867,12 +7867,16 @@ impl Shell {
     }
     fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if let Some(settings) = self.settings.clone() {
-            let section = settings.read(cx).section;
+            let (section, scroll) = {
+                let view = settings.read(cx);
+                (view.section, view.nav_scroll.clone())
+            };
             let search = settings.update(cx, |v, cx| v.search_field(true, cx));
             let select = cx.weak_entity();
             let back = select.clone();
             return crate::settings::nav(
                 section,
+                &scroll,
                 search,
                 move |section, _, cx| {
                     let _ = select.update(cx, |this, cx| this.select_settings(section, cx));

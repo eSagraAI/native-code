@@ -68,15 +68,15 @@ impl SettingsView {
             self.row(
                 Some("diagnostics-folder"),
                 true,
-                "Log folder",
-                Some(dir.display().to_string().into()),
+                titled("Log folder", dir.display().to_string()),
+                None,
                 vec![open_folder],
             ),
             self.row(
                 Some("diagnostics-current"),
                 false,
-                "Latest log",
-                Some(latest_label.into()),
+                titled("Latest log", latest_label),
+                None,
                 vec![open_log],
             ),
             self.row(

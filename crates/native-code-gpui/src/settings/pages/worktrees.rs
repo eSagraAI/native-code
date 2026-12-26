@@ -40,6 +40,18 @@ impl SettingsView {
             .into_any_element();
         let mut page = vec![toolbar];
         if let Some(error) = &self.discovery.worktrees.error {
+            if error.contains("not a git repository") {
+                page.push(self.lead(vec![
+                    empty(
+                        "folder-tree",
+                        "This project isn't a Git repository",
+                        Some("Worktrees need one.".into()),
+                        None,
+                    )
+                    .into_any_element(),
+                ]));
+                return page;
+            }
             page.push(notice(
                 "settings-page-error",
                 Tone::Bad,

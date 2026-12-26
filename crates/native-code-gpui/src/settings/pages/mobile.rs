@@ -272,12 +272,7 @@ impl SettingsView {
         }
         let initial = status.remote_address.clone();
         let field = cx.new(|cx| {
-            let mut input = Input::field(
-                "Remote address",
-                "Public hostname or VPN IP, optionally :port",
-                content(0.35),
-                cx,
-            );
+            let mut input = Input::field("Remote address", "Hostname or IP", content(0.35), cx);
             input.set_font_size(12.);
             input.set_text(initial, cx);
             input
@@ -550,7 +545,7 @@ impl SettingsView {
                     "Open the router port",
                     "Uses UPnP and needs a public IP. Otherwise forward UDP 38416 or use a VPN.",
                 ),
-                (!status.router_status.is_empty()).then(|| status.router_status.clone().into()),
+                (status.enabled && !status.router_status.is_empty()).then(|| status.router_status.clone().into()),
                 vec![router],
             ),
             self.row(

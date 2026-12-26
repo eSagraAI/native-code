@@ -79,6 +79,13 @@ pub(crate) const GROUPS: [(&str, &[Section]); 5] = [
         ],
     ),
 ];
+/// The navigation group a page sits in.
+pub(crate) fn group_of(section: Section) -> usize {
+    GROUPS
+        .iter()
+        .position(|(_, sections)| sections.contains(&section))
+        .unwrap_or(0)
+}
 
 impl Section {
     pub(crate) const ALL: [Section; 23] = [

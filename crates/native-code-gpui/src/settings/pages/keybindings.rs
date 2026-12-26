@@ -424,7 +424,7 @@ fn condition(when: &str) -> Option<&'static str> {
 impl SettingsView {
     pub(super) fn keybindings_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let query = self.keybinding_query.trim().to_lowercase();
-        let rows: Vec<_> = BINDINGS
+        let mut rows: Vec<_> = BINDINGS
             .iter()
             .filter(|r| cfg!(target_os = "macos") || r.command != "App: Quick Composer")
             .filter(|r| cfg!(target_os = "windows") || r.command != "App: Ask the Screen")
@@ -435,11 +435,20 @@ impl SettingsView {
             })
             .copied()
             .collect();
+        // The table goes by feature; the page keeps each area in one place.
+        let area_of = |command: &'static str| command.split_once(": ").map_or("", |(area, _)| area);
+        let mut areas: Vec<&str> = Vec::new();
+        for row in &rows {
+            if !areas.contains(&area_of(row.command)) {
+                areas.push(area_of(row.command));
+            }
+        }
+        rows.sort_by_key(|row| areas.iter().position(|area| *area == area_of(row.command)));
         // One row per shortcut, under a row naming its area.
         let mut lines = Vec::with_capacity(rows.len() + 12);
         let mut area = "";
         for row in rows {
-            let of = row.command.split_once(": ").map_or("", |(area, _)| area);
+            let of = area_of(row.command);
             if of != area {
                 area = of;
                 lines.push(Line::Area(of));

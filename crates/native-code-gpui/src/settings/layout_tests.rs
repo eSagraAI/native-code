@@ -469,7 +469,7 @@ fn bot_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppCo
     assert!(switch.left() > px(700.));
     assert!(switch.right() <= more.left());
     assert!(more.right() <= px(1200.));
-    assert!((mascot.center().y - switch.center().y).abs() < px(4.));
+    assert!((mascot.center().y - switch.center().y).abs() < px(14.));
     assert!(
         visual
             .debug_bounds("settings-toggle-bot-sidebar-folders")

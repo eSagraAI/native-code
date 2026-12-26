@@ -134,10 +134,42 @@ async fn tour(
     let visited = |section: &Section| {
         pages.is_empty() || pages.split(',').any(|page| page.trim() == section.id())
     };
+    let look = std::env::var("NATIVE_CODE_SETTINGS_LOOK").unwrap_or_default();
+    let wants = |name: &str| look.split(',').any(|item| item.trim() == name);
+    let (open, light) = (wants("open"), wants("light"));
+    let width = [("narrow", 760.), ("wide", 1800.)]
+        .into_iter()
+        .find_map(|(name, width)| wants(name).then_some(width));
+    shell
+        .update_in(cx, |shell, window, cx| {
+            if light {
+                shell.workspace.preferences.theme = "light".into();
+                shell.apply_preferences(cx);
+            }
+            if let Some(width) = width {
+                let height = window.viewport_size().height;
+                window.resize(gpui::size(px(width), height));
+            }
+        })
+        .ok()?;
     for section in Section::ALL.into_iter().filter(visited) {
         shell
             .update_in(cx, |shell, window, cx| {
-                shell.open_settings(section, window, cx)
+                shell.open_settings(section, window, cx);
+                if open && let Some(settings) = &shell.settings {
+                    settings.update(cx, |view, cx| view.open_disclosures(true, cx));
+                }
+            })
+            .ok()?;
+        // Pages that read the disk or a CLI show what they found.
+        cx.background_executor()
+            .timer(Duration::from_millis(900))
+            .await;
+        // A notice about this computer would hide part of the page.
+        shell
+            .update(cx, |shell, cx| {
+                shell.error = None;
+                cx.notify();
             })
             .ok()?;
         for screen in 1..=4 {

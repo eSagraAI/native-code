@@ -306,7 +306,7 @@ impl SettingsView {
         page.push(self.group(
             Some("images-provider"),
             false,
-            "Provider",
+            "Service",
             None,
             None,
             vec![

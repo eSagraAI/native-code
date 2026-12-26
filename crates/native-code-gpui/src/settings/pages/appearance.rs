@@ -178,7 +178,7 @@ impl SettingsView {
                 |this, v, cx| this.update(cx, |p| p.diff_palette = v.into()),
             )],
         ));
-        let mut page = vec![self.group(None, true, "Theme", None, None, theme)];
+        let mut page = vec![self.group(None, true, "Colors", None, None, theme)];
         let mut advanced = vec![
             self.row(
                 Some("hue"),
@@ -363,7 +363,7 @@ impl SettingsView {
                 ),
             );
         }
-        page.push(self.group(None, false, "Layout", None, None, layout));
+        page.push(self.group(None, false, "Interface", None, None, layout));
         advanced.push(self.theme_file_row(cx));
         page.push(self.disclosure("appearance-advanced", "Advanced", None, advanced, cx));
         page

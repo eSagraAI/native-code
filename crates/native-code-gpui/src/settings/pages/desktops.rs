@@ -234,7 +234,7 @@ impl SettingsView {
         if let Some(error) = overview.error.as_deref().or(view.error("old-images")) {
             rows.push(note(error.to_owned()));
         }
-        self.group(None, false, "Docker", None, None, rows)
+        self.group(None, false, "Engine", None, None, rows)
     }
 
     fn desktops_list(&mut self, cx: &mut Context<Self>) -> AnyElement {

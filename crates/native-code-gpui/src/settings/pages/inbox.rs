@@ -54,7 +54,9 @@ impl SettingsView {
                 let connected = state.as_ref().is_some_and(|(on, _)| *on);
                 // Connected, the provider says as whom; otherwise what it is for.
                 let (description, checking) = match state {
-                    Some((true, label)) => (label, false),
+                    // "Connected" is the badge's to say.
+                    Some((true, label)) if label != "Connected" => (label, false),
+                    Some((true, _)) => (brings.to_owned(), false),
                     Some((false, _)) => (brings.to_owned(), false),
                     None => (brings.to_owned(), true),
                 };

@@ -14,7 +14,7 @@ impl SettingsView {
         let mut rows = vec![self.toggle_row(
             "bots-enabled",
             true,
-            "Show bots",
+            "Show Bots",
             None,
             p.bots,
             cx,
@@ -23,11 +23,11 @@ impl SettingsView {
         let mut advanced = vec![self.row(
             Some("rail-bots-pinned"),
             true,
-            "Pin bots to the icon rail",
+            "Pin Bots to the icon rail",
             None,
             vec![self.toggle(
                 "rail-bots-pinned",
-                "Pin bots to the icon rail",
+                "Pin Bots to the icon rail",
                 p.rail_bots_pinned,
                 !p.bots,
                 cx,
@@ -180,7 +180,7 @@ impl SettingsView {
             }
         }
         if active.is_empty() {
-            active.push(empty("bot", "No bots yet", None, None).into_any_element());
+            active.push(empty("bot", "No Bots yet", None, None).into_any_element());
         }
         let template_controls = vec![
             secondary_button("import-bot-template", "Import…", false, false)
@@ -201,12 +201,12 @@ impl SettingsView {
         ));
         let mut groups = vec![
             self.lead(rows),
-            self.group(Some("bot-list"), false, "Your bots", None, None, active),
+            self.group(Some("bot-list"), false, "Your Bots", None, None, active),
         ];
         advanced.push(self.row(
             Some("bot-archived-list"),
             false,
-            "Archived bots",
+            "Archived Bots",
             archived.is_empty().then(|| "None.".into()),
             vec![],
         ));

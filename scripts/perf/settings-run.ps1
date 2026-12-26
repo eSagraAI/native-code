@@ -4,7 +4,9 @@ Profiles Settings, or photographs every Settings page, on isolated data.
 
 .DESCRIPTION
 Launches the binary with its own NATIVE_CODE_DATA_DIR and user folder and a
-400-thread fixture, so neither your conversations nor your accounts are read.
+400-thread fixture, so your conversations and settings are never touched.
+Pages that ask this computer (network, Docker, installed CLIs) still show its
+answers: look at the pictures before sharing them.
 
   pwsh scripts/perf/settings-run.ps1 -Binary <native-code.exe> -Out settings.tsv
   pwsh scripts/perf/settings-run.ps1 -Binary <native-code.exe> -Mode tour -Out shots
@@ -13,13 +15,16 @@ Modes:
   perf  Opens, navigates, hovers, scrolls, types, drags a slider, resizes and
         idles; -Out receives one line per phase and the process totals.
   tour  Saves one PNG per page and screen in the -Out folder; -Pages limits it
-        to a comma-separated list such as "general,mcp".
+        to a comma-separated list such as "general,mcp" and -Look changes how
+        they are taken: any of open (every section expanded), narrow, wide and
+        light, separated by commas.
 #>
 param(
     [Parameter(Mandatory)][string]$Binary,
     [ValidateSet("perf", "tour")][string]$Mode = "perf",
     [Parameter(Mandatory)][string]$Out,
     [string]$Pages = "",
+    [string]$Look = "",
     [string]$DataDir = "",
     [int]$TimeoutSeconds = 180
 )
@@ -78,7 +83,7 @@ public static class SettingsShot {
 }
 '@
 
-$names = "NATIVE_CODE_DATA_DIR", "NATIVE_CODE_PERF_SETTINGS", "NATIVE_CODE_SETTINGS_TOUR", "NATIVE_CODE_SETTINGS_PAGES", "USERPROFILE", "HOME"
+$names = "NATIVE_CODE_DATA_DIR", "NATIVE_CODE_PERF_SETTINGS", "NATIVE_CODE_SETTINGS_TOUR", "NATIVE_CODE_SETTINGS_PAGES", "NATIVE_CODE_SETTINGS_LOOK", "USERPROFILE", "HOME"
 $before = @{}
 foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
@@ -94,6 +99,7 @@ try {
         $env:NATIVE_CODE_PERF_SETTINGS = $null
         $env:NATIVE_CODE_SETTINGS_TOUR = $tour
         $env:NATIVE_CODE_SETTINGS_PAGES = $Pages
+        $env:NATIVE_CODE_SETTINGS_LOOK = $Look
         New-Item -ItemType Directory -Force $Out | Out-Null
     }
     $app = Start-Process -FilePath $Binary -ArgumentList "--dev-data", "--cwd", "`"$project`"" -PassThru
