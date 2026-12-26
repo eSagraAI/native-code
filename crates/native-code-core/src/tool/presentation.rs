@@ -431,10 +431,14 @@ fn mcp_words(name: &str) -> Option<(String, String)> {
             .collect::<Vec<_>>()
             .join(" ")
     };
+    let server = words(server);
+    if server.is_empty() {
+        return None;
+    }
     let tool = words(tool);
     let mut chars = tool.chars();
     let first = chars.next()?;
-    Some((words(server), first.to_uppercase().chain(chars).collect()))
+    Some((server, first.to_uppercase().chain(chars).collect()))
 }
 /// A step of Native Code's own visual and artifact tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1033,6 +1037,17 @@ mod tests {
         let mut call = ToolCall::new("one", name);
         call.input = input.to_string();
         call
+    }
+
+    #[test]
+    fn mcp_display_names_need_both_server_and_tool() {
+        assert_eq!(
+            mcp_words("mcp__issue-tracker__list_open"),
+            Some(("issue tracker".into(), "List open".into()))
+        );
+        assert_eq!(mcp_words("mcp____list_open"), None);
+        assert_eq!(mcp_words("mcp__issue-tracker__"), None);
+        assert_eq!(mcp_words("mcp__---____list_open"), None);
     }
 
     #[test]
