@@ -21,7 +21,7 @@ pub(crate) enum Event {
 }
 
 fn mascot(name: &str, side: f32, color: u32) -> AnyElement {
-    crate::monos::avatar::avatar(name, color, "idle", side, true)
+    crate::bots::avatar::avatar(name, color, "idle", side, true)
 }
 pub(crate) fn project_icon(appearance: &ProjectAppearance, project: &str, side: f32) -> AnyElement {
     if project.starts_with("remote://") && appearance.logo.is_none() {

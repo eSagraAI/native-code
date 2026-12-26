@@ -126,22 +126,22 @@ impl Shell {
     /// Bot-owned sessions, hidden sessions, archived items and remote threads
     /// can never become targets.
     fn ask_screen_chooser(&self, cx: &App) -> crate::ask_screen::Chooser {
-        let monos = self.monos.as_ref().map(|monos| monos.read(cx));
-        let active_bot = monos.as_ref().and_then(|monos| monos.active.clone());
+        let bots_manager = self.bots.as_ref().map(|bots| bots.read(cx));
+        let active_bot = bots_manager.as_ref().and_then(|bots| bots.active.clone());
         let mut bot_chats = std::collections::HashSet::new();
         let mut bot_owned = std::collections::HashSet::new();
         let mut hidden_sessions = std::collections::HashSet::new();
         let mut bots = Vec::new();
-        if let Some(monos) = &monos {
-            hidden_sessions.extend(monos.roster.hidden_sessions.iter().copied());
-            for mono in &monos.roster.monos {
-                bot_chats.extend(mono.thread_sessions());
-                bot_owned.extend(mono.launches.iter().map(|launch| launch.session_id));
-                bot_owned.extend(mono.habit_sessions.iter().copied());
+        if let Some(bots_manager) = &bots_manager {
+            hidden_sessions.extend(bots_manager.roster.hidden_sessions.iter().copied());
+            for bot in &bots_manager.roster.bots {
+                bot_chats.extend(bot.thread_sessions());
+                bot_owned.extend(bot.launches.iter().map(|launch| launch.session_id));
+                bot_owned.extend(bot.habit_sessions.iter().copied());
                 bots.push(crate::ask_screen::BotCandidate {
-                    id: mono.id.clone(),
-                    name: mono.label(),
-                    archived: mono.archived,
+                    id: bot.id.clone(),
+                    name: bot.label(),
+                    archived: bot.archived,
                 });
             }
         }
@@ -246,11 +246,11 @@ impl Shell {
         submission: &crate::ask_screen::Submission,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(monos) = self.monos.clone() else {
+        let Some(bots) = self.bots.clone() else {
             return Err("Bots are unavailable in this window.".into());
         };
-        let result = monos.update(cx, |monos, cx| {
-            monos.ask_screen_send(
+        let result = bots.update(cx, |bots, cx| {
+            bots.ask_screen_send(
                 id,
                 submission.note.clone(),
                 submission.image.clone(),

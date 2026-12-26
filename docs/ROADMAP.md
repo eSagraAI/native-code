@@ -147,7 +147,7 @@ de Native Code, empezando por Windows.
 `icon.icns`, `Assets.car`, `Entitlements.plist`) y
 `crates/native-code-gpui/assets/monocode.png` eran heredados; `build.rs`
 incrustaba `assets/branding/icon.ico` en el ejecutable de Windows y
-`monos/status.rs` usaba `icon.png` en macOS.
+`bots/status.rs` usaba `icon.png` en macOS.
 
 **Tareas:**
 

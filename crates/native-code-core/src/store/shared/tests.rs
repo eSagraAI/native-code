@@ -7,6 +7,8 @@ fn desktop_operator_access_restores_only_from_submitted_user_messages() {
             json!({"role":"user", "text":"Start a session", "monocode":true}),
             true,
         ),
+        // `/mono` was the submitted operator command before the rename. Old
+        // transcripts keep granting access; the current `/operator` still works.
         (json!({"role":"user", "text":"/mono Start a session"}), true),
         (
             json!({"role":"user", "text":"/monocode Start a session"}),
@@ -52,11 +54,11 @@ fn saved_turn_metrics_reload_with_the_same_revision() {
 }
 
 #[test]
-fn streamed_indexed_mono_load_preserves_projection_and_revision_guards() {
+fn streamed_indexed_bot_load_preserves_projection_and_revision_guards() {
     let mut store = Store::open_desktop(Path::new(":memory:")).unwrap();
     store
         .conn
-        .execute_batch(include_str!("fixtures/legacy_mono_transcript_schema.sql"))
+        .execute_batch(include_str!("fixtures/transcript_schema.sql"))
         .unwrap();
     let blocks = (0..1_000)
         .map(|i| {
@@ -72,7 +74,7 @@ fn streamed_indexed_mono_load_preserves_projection_and_revision_guards() {
         let original = store.persisted_session_id(id).unwrap();
         store
             .conn
-            .execute("INSERT INTO mono_transcripts VALUES(?1)", [&original])
+            .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
             .unwrap();
         store.shared_store_blocks(id, &blocks).unwrap();
         let mut loaded = store.load(id).unwrap();
@@ -85,7 +87,7 @@ fn streamed_indexed_mono_load_preserves_projection_and_revision_guards() {
         loaded.append("Continue the same conversation");
         store.write_rows(id, from, &loaded.rows[from..]).unwrap();
         assert_eq!(&store.shared_blocks(id).unwrap()[..blocks.len()], &blocks);
-        store.conn.execute("UPDATE mono_blocks SET block_json=json_set(block_json,'$.future.external',true) WHERE session_id=?1 AND seq=1", [&original]).unwrap();
+        store.conn.execute("UPDATE bot_blocks SET block_json=json_set(block_json,'$.future.external',true) WHERE session_id=?1 AND seq=1", [&original]).unwrap();
         let error = store
             .write_rows(id, from, &loaded.rows[from..])
             .unwrap_err();
@@ -93,10 +95,10 @@ fn streamed_indexed_mono_load_preserves_projection_and_revision_guards() {
     }
 }
 
-fn indexed_mono(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
+fn indexed_bot(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
     store
         .conn
-        .execute_batch(include_str!("fixtures/legacy_mono_transcript_schema.sql"))
+        .execute_batch(include_str!("fixtures/transcript_schema.sql"))
         .unwrap();
     let blocks = (0..turns)
         .flat_map(|turn| {
@@ -112,7 +114,7 @@ fn indexed_mono(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
     let original = store.persisted_session_id(id).unwrap();
     store
         .conn
-        .execute("INSERT INTO mono_transcripts VALUES(?1)", [&original])
+        .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
         .unwrap();
     store.shared_store_blocks(id, &blocks).unwrap();
     // As a newly opened store would: no window or revision chosen yet.
@@ -130,8 +132,8 @@ fn indexed_mono(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
 #[test]
 fn desktop_habit_reports_are_dated_by_their_run() {
     let rows = blocks::project(&[
-        json!({"id":"habit","role":"assistant","text":"Report","monoHabit":{"at":1792224228054u64,"id":"h"}}),
-        json!({"id":"sent","role":"assistant","text":"Reply","sentAt":5,"monoHabit":{"at":9}}),
+        json!({"id":"habit","role":"assistant","text":"Report","botHabit":{"at":1792224228054u64,"id":"h"}}),
+        json!({"id":"sent","role":"assistant","text":"Reply","sentAt":5,"botHabit":{"at":9}}),
     ])
     .unwrap();
     assert_eq!(rows[0].sent_at, Some(1792224228054));
@@ -139,9 +141,9 @@ fn desktop_habit_reports_are_dated_by_their_run() {
 }
 
 #[test]
-fn a_long_indexed_mono_opens_on_its_newest_turns_and_pages_older_ones() {
+fn a_long_indexed_bot_opens_on_its_newest_turns_and_pages_older_ones() {
     let mut store = Store::open_desktop(Path::new(":memory:")).unwrap();
-    let (id, _, blocks) = indexed_mono(&mut store, 25);
+    let (id, _, blocks) = indexed_bot(&mut store, 25);
 
     let window = store.load(id).unwrap();
     assert_eq!(window.rows, blocks::project(&blocks[30..]).unwrap());
@@ -175,11 +177,11 @@ fn a_long_indexed_mono_opens_on_its_newest_turns_and_pages_older_ones() {
 #[test]
 fn window_saves_never_rewrite_or_drop_turns_before_it() {
     let mut store = Store::open_desktop(Path::new(":memory:")).unwrap();
-    let (id, original, blocks) = indexed_mono(&mut store, 25);
+    let (id, original, blocks) = indexed_bot(&mut store, 25);
     let older = |store: &Store| {
         let mut query = store
             .conn
-            .prepare("SELECT seq,block_json FROM mono_blocks WHERE session_id=?1 AND block_id GLOB '*-[0-9]' ORDER BY seq")
+            .prepare("SELECT seq,block_json FROM bot_blocks WHERE session_id=?1 AND block_id GLOB '*-[0-9]' ORDER BY seq")
             .unwrap();
         query
             .query_map([&original], |r| {
@@ -213,7 +215,7 @@ fn window_saves_never_rewrite_or_drop_turns_before_it() {
     let turns: i64 = store
         .conn
         .query_row(
-            "SELECT count(*) FROM mono_turns WHERE session_id=?1",
+            "SELECT count(*) FROM bot_turns WHERE session_id=?1",
             [&original],
             |r| r.get(0),
         )
@@ -237,8 +239,8 @@ fn desktop_sidebar_recovers_only_hidden_launches_of_listed_callers_without_histo
         ("listed-caller", "/project", false, true),
         ("app-listed-caller-review-task", "/project", true, true),
         ("app-listed-caller-other-project", "/other", true, true),
-        ("mono-conversation", "/project", true, true),
-        ("app-mono-conversation-task", "/project", true, true),
+        ("bot-conversation", "/project", true, true),
+        ("app-bot-conversation-task", "/project", true, true),
         ("blank-caller", "/project", false, false),
         ("app-blank-caller-task", "/project", true, true),
         ("worker", "/project", false, true),
@@ -390,21 +392,21 @@ fn original_desktop_schema_opens_preserving_history_and_ensuring_artifacts() {
 }
 
 #[test]
-fn indexed_mono_history_stays_in_its_desktop_tables_with_block_ids_intact() {
+fn indexed_bot_history_stays_in_its_desktop_tables_with_block_ids_intact() {
     let store = Store::open_desktop(Path::new(":memory:")).unwrap();
     let (id, source) = saved(&store, json!([]));
     store
         .conn
-        .execute_batch(include_str!("fixtures/legacy_mono_transcript_schema.sql"))
+        .execute_batch(include_str!("fixtures/transcript_schema.sql"))
         .unwrap();
     store
         .conn
-        .execute("INSERT INTO mono_transcripts VALUES(?1)", [&source])
+        .execute("INSERT INTO bot_transcripts VALUES(?1)", [&source])
         .unwrap();
     let blocks = vec![
-        json!({"id":"mono-prompt","role":"user","text":"Mono history","future":"keep"}),
-        json!({"id":"mono-answer","role":"assistant","text":"Original answer"}),
-        json!({"id":"mono-draft","role":"user","text":"Draft","draft":true}),
+        json!({"id":"bot-prompt","role":"user","text":"Bot history","future":"keep"}),
+        json!({"id":"bot-answer","role":"assistant","text":"Original answer"}),
+        json!({"id":"bot-draft","role":"user","text":"Draft","draft":true}),
     ];
     let tx = store.conn.unchecked_transaction().unwrap();
     store.shared_store_blocks(id, &blocks).unwrap();
@@ -412,13 +414,13 @@ fn indexed_mono_history_stays_in_its_desktop_tables_with_block_ids_intact() {
     let first_raw: String = store
         .conn
         .query_row(
-            "SELECT block_json FROM mono_blocks WHERE block_id='mono-prompt'",
+            "SELECT block_json FROM bot_blocks WHERE block_id='bot-prompt'",
             [],
             |r| r.get(0),
         )
         .unwrap();
     let t = store.load(id).unwrap();
-    assert_eq!(t.rows[0].text, "Mono history");
+    assert_eq!(t.rows[0].text, "Bot history");
     let mut state = store.follow_ups(id).unwrap();
     state.draft = None;
     state.revision += 1;
@@ -443,7 +445,7 @@ fn indexed_mono_history_stays_in_its_desktop_tables_with_block_ids_intact() {
         store
             .conn
             .query_row(
-                "SELECT block_json FROM mono_blocks WHERE block_id='mono-prompt'",
+                "SELECT block_json FROM bot_blocks WHERE block_id='bot-prompt'",
                 [],
                 |r| r.get::<_, String>(0)
             )
@@ -738,7 +740,7 @@ fn drafts_queues_and_receipts_keep_desktop_metadata_and_do_not_replay() {
     assert_eq!(raw, "[]");
     assert_eq!(
         store
-            .setting(&format!("mono-delivered:{id}:queued"))
+            .setting(&format!("bot-delivered:{id}:queued"))
             .unwrap(),
         Some("1".into())
     );
@@ -978,7 +980,7 @@ fn desktop_turn_receipts_restore_exact_model_timing_metrics_and_projected_offset
     let second = history
         .rows
         .iter()
-        .position(|row| row.role == "mono-system")
+        .position(|row| row.role == "bot-system")
         .unwrap()
         + 1;
     assert!(
@@ -1094,21 +1096,21 @@ fn fresh_native_turn_receipts_persist_source_fields_without_changing_saved_prove
 }
 
 #[test]
-fn indexed_mono_turn_receipts_restore_and_save_in_the_original_block_table() {
+fn indexed_bot_turn_receipts_restore_and_save_in_the_original_block_table() {
     let mut store = Store::open_desktop(Path::new(":memory:")).unwrap();
     let (id, original) = saved(&store, json!([]));
     store
         .conn
-        .execute_batch(include_str!("fixtures/legacy_mono_transcript_schema.sql"))
+        .execute_batch(include_str!("fixtures/transcript_schema.sql"))
         .unwrap();
     store
         .conn
-        .execute("INSERT INTO mono_transcripts VALUES(?1)", [&original])
+        .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
         .unwrap();
     let source = vec![
-        json!({"id":"mono-prompt","role":"user","text":"Saved Mono","startedAt":100,"durationMs":7000,
+        json!({"id":"bot-prompt","role":"user","text":"Saved Bot","startedAt":100,"durationMs":7000,
           "turnModel":{"harness":"codex","id":"codex:model","name":"Saved Model"},"future":{"keep":true}}),
-        json!({"id":"mono-answer","role":"assistant","text":"Done"}),
+        json!({"id":"bot-answer","role":"assistant","text":"Done"}),
     ];
     store.shared_store_blocks(id, &source).unwrap();
     let mut transcript = store.load(id).unwrap();
@@ -1116,7 +1118,7 @@ fn indexed_mono_turn_receipts_restore_and_save_in_the_original_block_table() {
         store.agent_settings(id).unwrap().unwrap().turns[&1].model,
         "Saved Model"
     );
-    let start = transcript.begin("mono-system");
+    let start = transcript.begin("bot-system");
     transcript.rows[start].sent_at = Some(9000);
     transcript.append("Follow up");
     let turn = transcript.begin("assistant");
@@ -1220,4 +1222,349 @@ fn a_steer_with_an_earlier_turns_start_still_joins_the_running_turn() {
     .unwrap();
     assert_eq!(turns[&5].joined_turn, Some(3));
     assert_eq!(turns[&5].started_at, None);
+}
+
+const LEGACY_INDEXED_TABLES: &str = "
+CREATE TABLE mono_transcripts (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE);
+CREATE TABLE mono_turns (
+  session_id TEXT NOT NULL REFERENCES mono_transcripts(session_id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  PRIMARY KEY (session_id, seq)
+);
+CREATE TABLE mono_blocks (
+  session_id TEXT NOT NULL REFERENCES mono_transcripts(session_id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  block_id TEXT NOT NULL,
+  block_json TEXT NOT NULL,
+  search_text TEXT NOT NULL,
+  is_user INTEGER NOT NULL,
+  is_draft INTEGER NOT NULL,
+  PRIMARY KEY (session_id, seq),
+  UNIQUE (session_id, block_id)
+);
+CREATE INDEX mono_blocks_user ON mono_blocks(session_id, is_user, is_draft);
+";
+
+fn legacy_block() -> Value {
+    json!({
+        "id": "u",
+        "role": "user",
+        "text": "Write it",
+        "monoCard": {"type": "session", "sessionId": "child"},
+        "monoSpawnedSessions": [],
+        "monoHabit": {"at": 9},
+        "monoSessionCompletion": {"ok": true},
+        "future": {"keep": true}
+    })
+}
+
+#[test]
+fn legacy_indexed_transcript_tables_blocks_paths_and_automations_migrate_idempotently() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let old_workspace = dir.path().join("monos").join("bot1").join("workspace");
+    let new_workspace = dir.path().join("bots").join("bot1").join("workspace");
+    let old_worktree = old_workspace.join("worktree");
+    let new_worktree = new_workspace.join("worktree");
+    let old_workspace_text = old_workspace.to_string_lossy().into_owned();
+    let new_workspace_text = new_workspace.to_string_lossy().into_owned();
+    let old_worktree_text = old_worktree.to_string_lossy().into_owned();
+    let new_worktree_text = new_worktree.to_string_lossy().into_owned();
+    let (session, original) = {
+        let store = Store::open_desktop(&path).unwrap();
+        let session = store.create("codex", "/project").unwrap().id;
+        let original = store.persisted_session_id(session).unwrap();
+        store
+            .shared_store_blocks(session, &[legacy_block()])
+            .unwrap();
+        (session, original)
+    };
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(LEGACY_INDEXED_TABLES).unwrap();
+        conn.execute("INSERT INTO mono_transcripts VALUES(?1)", [&original])
+            .unwrap();
+        conn.execute("INSERT INTO mono_turns VALUES(?1,0)", [&original])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO mono_blocks VALUES(?1,0,'u',?2,'Write it',1,0)",
+            params![original, legacy_block().to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sessions SET cwd=?1,worktree_cwd=?2,blocks_json=?3 WHERE id=?4",
+            params![
+                old_workspace_text,
+                old_worktree_text,
+                json!([legacy_block()]).to_string(),
+                original
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO in_flight_sessions(session_id,cwd,sort_index) VALUES(?1,?2,0)",
+            params![original, old_workspace_text],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO notes(id,slug,title,source_cwd,created_at,updated_at)
+             VALUES('n1','n1','Note',?1,1,2)",
+            params![old_workspace_text],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO todos(id,title,project,created_at,updated_at)
+             VALUES('t1','Todo',?1,1,2)",
+            params![old_workspace_text],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO artifacts(id,kind,title,body,project,created_at,updated_at)
+             VALUES('a1','document','Artifact','Body',?1,1,2)",
+            params![old_workspace_text],
+        )
+        .unwrap();
+        crate::automations::ensure_tables(&conn).unwrap();
+        let definition = json!({
+            "id": "auto1",
+            "name": "Check",
+            "prompt": "Check it",
+            "harness": "codex",
+            "model": "gpt",
+            "cwd": old_workspace_text,
+            "workspaceMode": "existing",
+            "worktreeCwd": old_worktree_text,
+            "monoId": "bot1"
+        });
+        conn.execute(
+            "INSERT INTO automations(id,definition_json,enabled,next_run_at,updated_at)
+             VALUES('auto1',?1,1,1,1)",
+            [definition.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO automation_undo(id,definition_json,deleted_at)
+             VALUES('undo1',?1,1)",
+            [definition.to_string()],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open_desktop(&path).unwrap();
+    for (old, new) in [
+        ("mono_transcripts", "bot_transcripts"),
+        ("mono_turns", "bot_turns"),
+        ("mono_blocks", "bot_blocks"),
+    ] {
+        assert!(!has_main_table(&store.conn, old).unwrap(), "{old}");
+        assert!(has_main_table(&store.conn, new).unwrap(), "{new}");
+    }
+    let old_index: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='mono_blocks_user')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let new_index: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='bot_blocks_user')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!old_index);
+    assert!(new_index);
+
+    let (cwd, worktree, blocks): (String, Option<String>, String) = store
+        .conn
+        .query_row(
+            "SELECT cwd,worktree_cwd,blocks_json FROM sessions WHERE id=?1",
+            [&original],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(cwd, new_workspace_text);
+    assert_eq!(worktree.as_deref(), Some(new_worktree_text.as_str()));
+    let blocks: Value = serde_json::from_str(&blocks).unwrap();
+    assert!(blocks[0].get("botCard").is_some());
+    for legacy in [
+        "monoCard",
+        "monoSpawnedSessions",
+        "monoHabit",
+        "monoSessionCompletion",
+    ] {
+        assert!(blocks[0].get(legacy).is_none(), "{legacy}");
+    }
+    assert_eq!(blocks[0]["future"]["keep"], true);
+
+    let stored_block_raw: String = store
+        .conn
+        .query_row(
+            "SELECT block_json FROM bot_blocks WHERE session_id=?1 AND seq=0",
+            [&original],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let stored_block: Value = serde_json::from_str(&stored_block_raw).unwrap();
+    assert!(stored_block.get("botCard").is_some());
+    assert!(stored_block.get("monoCard").is_none());
+    assert_eq!(stored_block["future"]["keep"], true);
+
+    let loaded = store.load(session).unwrap();
+    assert!(loaded.rows.iter().any(|row| row.role == "bot-card"));
+    assert!(loaded
+        .rows
+        .iter()
+        .any(|row| row.role == "user" && row.text == "Write it"));
+
+    let in_flight: String = store
+        .conn
+        .query_row("SELECT cwd FROM in_flight_sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(in_flight, new_workspace_text);
+    let note_cwd: String = store
+        .conn
+        .query_row("SELECT source_cwd FROM notes WHERE id='n1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(note_cwd, new_workspace_text);
+    let todo_project: String = store
+        .conn
+        .query_row("SELECT project FROM todos WHERE id='t1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(todo_project, new_workspace_text);
+    let artifact_project: String = store
+        .conn
+        .query_row("SELECT project FROM artifacts WHERE id='a1'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(artifact_project, new_workspace_text);
+    for table in ["automations", "automation_undo"] {
+        let raw: String = store
+            .conn
+            .query_row(&format!("SELECT definition_json FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let definition: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(definition["botId"], "bot1");
+        assert!(definition.get("monoId").is_none());
+        assert_eq!(definition["cwd"], new_workspace_text);
+        assert_eq!(definition["worktreeCwd"], new_worktree_text);
+    }
+    drop(store);
+
+    // Reopening a migrated database changes nothing.
+    let reopened = Store::open_desktop(&path).unwrap();
+    let cwd_again: String = reopened
+        .conn
+        .query_row("SELECT cwd FROM sessions WHERE id=?1", [&original], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(cwd_again, new_workspace_text);
+    let block_again: String = reopened
+        .conn
+        .query_row(
+            "SELECT block_json FROM bot_blocks WHERE session_id=?1 AND seq=0",
+            [&original],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(block_again, stored_block_raw);
+}
+
+#[test]
+fn read_only_legacy_database_opens_through_temp_views_without_rewriting_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let (session, original) = {
+        let store = Store::open_desktop(&path).unwrap();
+        let session = store.create("codex", "/project").unwrap().id;
+        let original = store.persisted_session_id(session).unwrap();
+        store
+            .shared_store_blocks(session, &[legacy_block()])
+            .unwrap();
+        (session, original)
+    };
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(LEGACY_INDEXED_TABLES).unwrap();
+        conn.execute("INSERT INTO mono_transcripts VALUES(?1)", [&original])
+            .unwrap();
+        conn.execute("INSERT INTO mono_turns VALUES(?1,0)", [&original])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO mono_blocks VALUES(?1,0,'u',?2,'Write it',1,0)",
+            params![original, legacy_block().to_string()],
+        )
+        .unwrap();
+    }
+    let before = std::fs::read(&path).unwrap();
+    let store = Store::read_desktop(&path).unwrap();
+    let loaded = store.load(session).unwrap();
+    assert!(loaded.rows.iter().any(|row| row.role == "bot-card"));
+    assert!(loaded
+        .rows
+        .iter()
+        .any(|row| row.role == "user" && row.text == "Write it"));
+    // Reading through the temporary views never rewrites the legacy file.
+    assert!(has_main_table(&store.conn, "mono_blocks").unwrap());
+    assert!(!has_main_table(&store.conn, "bot_blocks").unwrap());
+    assert!(has_table(&store.conn, "bot_blocks").unwrap());
+    drop(store);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn legacy_workspace_json_keys_migrate_before_native_preferences_apply() {
+    let store = Store::open_desktop(Path::new(":memory:")).unwrap();
+    let legacy = json!({
+        "mono_panes": {"1": {"Mono": {"id": "bot1"}}, "2": {"Main": null}},
+        "project_rail_monos_pinned": true,
+        "preferences": {
+            "monos": true,
+            "rail_monos_pinned": true,
+            "mono_menu_bar_icon": false
+        },
+        "desktop_project_preferences": {
+            "monos": true,
+            "rail_monos_pinned": true,
+            "mono_menu_bar_icon": false
+        },
+        "title_order": [{"Mono": {"id": "bot1"}}, {"Main": null}],
+        "pinned_tabs": [{"Mono": {"id": "bot1"}}],
+        "scope_focus": {"k": {"Mono": {"id": "bot1"}}},
+        "unrelated": {"keep": true}
+    });
+    store.save_ui_state(&legacy.to_string()).unwrap();
+    let migrated: Value = serde_json::from_str(&store.ui_state().unwrap().unwrap()).unwrap();
+    assert_eq!(migrated["bot_panes"]["1"]["Bot"], json!({"id": "bot1"}));
+    assert_eq!(migrated["bot_panes"]["2"]["Main"], Value::Null);
+    assert_eq!(migrated["project_rail_bots_pinned"], true);
+    for parent in ["preferences", "desktop_project_preferences"] {
+        assert_eq!(migrated[parent]["bots"], true, "{parent}");
+        assert_eq!(migrated[parent]["rail_bots_pinned"], true, "{parent}");
+        assert_eq!(migrated[parent]["bot_menu_bar_icon"], false, "{parent}");
+        for legacy_key in ["monos", "rail_monos_pinned", "mono_menu_bar_icon"] {
+            assert!(
+                migrated[parent].get(legacy_key).is_none(),
+                "{parent}.{legacy_key}"
+            );
+        }
+    }
+    assert_eq!(migrated["title_order"][0]["Bot"], json!({"id": "bot1"}));
+    assert_eq!(migrated["pinned_tabs"][0]["Bot"], json!({"id": "bot1"}));
+    assert_eq!(migrated["scope_focus"]["k"]["Bot"], json!({"id": "bot1"}));
+    assert_eq!(migrated["unrelated"]["keep"], true);
+    for legacy_key in ["mono_panes", "project_rail_monos_pinned"] {
+        assert!(migrated.get(legacy_key).is_none(), "{legacy_key}");
+    }
 }

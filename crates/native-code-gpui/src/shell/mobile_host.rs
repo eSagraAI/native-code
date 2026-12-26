@@ -56,14 +56,14 @@ pub(super) struct Mobile {
     /// Sessions whose current turn a phone started: their approvals,
     /// questions and finish are sent to it.
     started: HashSet<i64>,
-    /// The last message of each Mono conversation not open here, by its
+    /// The last message of each Bot conversation not open here, by its
     /// session, with the update time it was read at: read again only once
     /// the conversation has changed.
-    mono_previews: HashMap<i64, MonoPreview>,
+    bot_previews: HashMap<i64, BotPreview>,
 }
 
 #[derive(Clone)]
-struct MonoPreview {
+struct BotPreview {
     updated_at: u64,
     text: Value,
 }
@@ -87,7 +87,7 @@ struct GitJob {
 #[derive(Clone, PartialEq)]
 enum Target {
     Session(i64),
-    Mono(String),
+    Bot(String),
 }
 
 /// A conversation read from disk, reused until the session opens on desktop.
@@ -97,19 +97,19 @@ struct Saved {
     rows: Vec<Row>,
     harness: String,
     cwd: String,
-    /// The store cursor for turns above `rows`: a long Mono loads only its
+    /// The store cursor for turns above `rows`: a long Bot loads only its
     /// newest page.
     history: Option<i64>,
-    /// The Mono's name, so its saved turns are drawn as Mono turns, as they
+    /// The Bot's name, so its saved turns are drawn as Bot turns, as they
     /// are once its chat opens, and keep their heights when it does.
-    mono: Option<String>,
-    /// The cards of the sessions the Mono started, as they stood on reading.
+    bot: Option<String>,
+    /// The cards of the sessions the Bot started, as they stood on reading.
     launches: HashMap<i64, Value>,
 }
 
 /// How an older page's turns are drawn, as the conversation's own are.
 struct PageLook {
-    mono: Option<String>,
+    bot: Option<String>,
     launches: HashMap<i64, Value>,
     cwd: String,
     harness: String,
@@ -146,9 +146,9 @@ struct Snapshot<'a> {
     model: Option<String>,
     busy: bool,
     waiting: Option<&'static str>,
-    mono: Option<String>,
+    bot: Option<String>,
     pending: Vec<turns::Pending>,
-    /// A Mono's launched sessions, as the phone's cards show them.
+    /// A Bot's launched sessions, as the phone's cards show them.
     launches: &'a HashMap<i64, Value>,
     /// The question the agent waits on, as the phone's card shows it; null
     /// for none, as always for a saved conversation.
@@ -169,7 +169,7 @@ impl Snapshot<'_> {
             }),
             busy: self.busy,
             waiting: self.waiting,
-            mono: self.mono.as_deref(),
+            bot: self.bot.as_deref(),
             pending: &self.pending,
             launches: self.launches,
         }
@@ -353,22 +353,22 @@ impl Shell {
 
     // MARK: catalog
 
-    /// Projects on the rail and those Monos work in.
+    /// Projects on the rail and those Bots work in.
     fn mobile_projects(&self, cx: &App) -> Vec<String> {
         let mut paths: Vec<String> = Vec::new();
-        let monos = self
-            .monos
+        let bots = self
+            .bots
             .as_ref()
             .map(|m| {
                 m.read(cx)
                     .roster
-                    .monos
+                    .bots
                     .iter()
-                    .flat_map(|mono| mono.projects.clone())
+                    .flat_map(|bot| bot.projects.clone())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        for path in self.workspace.projects.iter().cloned().chain(monos) {
+        for path in self.workspace.projects.iter().cloned().chain(bots) {
             if !path.is_empty()
                 && path != "~"
                 && !paths.iter().any(|p| {
@@ -408,7 +408,7 @@ impl Shell {
                     || !summary.has_messages
                     || self.orchestration_worker(id)
                     || self
-                        .monos
+                        .bots
                         .as_ref()
                         .is_some_and(|m| m.read(cx).hidden_session(id))
                 {
@@ -484,23 +484,23 @@ impl Shell {
             })
             .collect();
         let entries = self.mobile_catalog_sessions(&paths, cx);
-        let monos: Vec<(native_code_core::mono::Mono, Option<Value>)> = self
-            .monos
+        let bots: Vec<(native_code_core::bot::Bot, Option<Value>)> = self
+            .bots
             .as_ref()
             .map(|m| {
                 let manager = m.read(cx);
                 manager
                     .roster
-                    .monos
+                    .bots
                     .iter()
-                    .filter(|mono| !mono.archived)
-                    .map(|mono| {
-                        let live = manager.open_chat(&mono.id).map(|chat| {
+                    .filter(|bot| !bot.archived)
+                    .map(|bot| {
+                        let live = manager.open_chat(&bot.id).map(|chat| {
                             let chat = chat.read(cx);
                             let rows = chat.transcript.read(cx).source_rows();
                             let last = turns::messages(rows).pop();
                             json!({
-                                "status": chat.mono_status(),
+                                "status": chat.bot_status(),
                                 "busy": chat.busy,
                                 "harness": chat.summary.provider,
                                 "model": mobile_catalog::model_id(Kind::from_id(&chat.summary.provider), chat.mobile_model()),
@@ -508,34 +508,34 @@ impl Shell {
                                 "lastActiveAt": chat.summary.updated_at,
                             })
                         });
-                        (mono.clone(), live)
+                        (bot.clone(), live)
                     })
                     .collect()
             })
             .unwrap_or_default();
-        // A Mono's conversation not open here still shows its last message
+        // A Bot's conversation not open here still shows its last message
         // on the phone, read from its saved history.
-        let saved_monos: Vec<(i64, Option<u64>)> = monos
+        let saved_bots: Vec<(i64, Option<u64>)> = bots
             .iter()
             .filter(|(_, live)| live.is_none())
-            .filter_map(|(mono, _)| mono.session_id)
+            .filter_map(|(bot, _)| bot.session_id)
             .map(|id| (id, self.session_summaries.get(&id).map(|s| s.updated_at)))
             .collect();
-        let mut previews = self.mobile.mono_previews.clone();
+        let mut previews = self.mobile.bot_previews.clone();
         let store = self.store.clone();
         let mut ids = self.mobile.ids.clone();
         self.mobile.publishing = true;
         let work = cx.background_executor().spawn(async move {
             let saved = {
                 let store = locked(&store)?;
-                for id in entries.iter().map(|entry| entry.id).chain(monos.iter().filter_map(|(mono, _)| mono.session_id)) {
+                for id in entries.iter().map(|entry| entry.id).chain(bots.iter().filter_map(|(bot, _)| bot.session_id)) {
                     if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(id)
                         && let Ok(value) = store.persisted_session_id(id)
                     {
                         entry.insert(value);
                     }
                 }
-                for (id, updated_at) in &saved_monos {
+                for (id, updated_at) in &saved_bots {
                     let fresh = previews
                         .get(id)
                         .is_some_and(|p| updated_at.is_some_and(|at| at == p.updated_at));
@@ -549,9 +549,9 @@ impl Shell {
                         .pop()
                         .map(|m| m["text"].clone())
                         .unwrap_or(json!(""));
-                    previews.insert(*id, MonoPreview { updated_at: updated_at.unwrap_or(0), text });
+                    previews.insert(*id, BotPreview { updated_at: updated_at.unwrap_or(0), text });
                 }
-                previews.retain(|id, _| saved_monos.iter().any(|(saved, _)| saved == id));
+                previews.retain(|id, _| saved_bots.iter().any(|(saved, _)| saved == id));
                 store.mobile_session_metadata()?
             };
             let mut branches = HashMap::new();
@@ -572,15 +572,15 @@ impl Shell {
                 sessions.push(mobile_catalog::session(&entry.summary, id, &entry.project, &metadata, entry.live.as_ref(), &branch));
             }
             sessions.sort_by_key(|s| std::cmp::Reverse(s["updatedAt"].as_u64()));
-            let monos: Vec<Value> = monos
+            let bots: Vec<Value> = bots
                 .into_iter()
-                .map(|(mono, live)| {
+                .map(|(bot, live)| {
                     let mut value = json!({
-                        "id": mono.id,
-                        "name": mono.label(),
-                        "mascot": mono.mascot,
-                        "color": hex(mono.color),
-                        "projectIds": mono.projects.iter().map(|p| project_id(p)).collect::<Vec<_>>(),
+                        "id": bot.id,
+                        "name": bot.label(),
+                        "mascot": bot.mascot,
+                        "color": hex(bot.color),
+                        "projectIds": bot.projects.iter().map(|p| project_id(p)).collect::<Vec<_>>(),
                         "unread": 0,
                         "status": "idle",
                         "busy": false,
@@ -588,16 +588,16 @@ impl Shell {
                         "lastMessage": "",
                         "lastActiveAt": 0,
                     });
-                    if let Some(session) = mono.session_id.and_then(|id| ids.get(&id)) {
+                    if let Some(session) = bot.session_id.and_then(|id| ids.get(&id)) {
                         value["sessionId"] = json!(session);
                     }
-                    if let Some(subsessions) = &mono.subsessions {
+                    if let Some(subsessions) = &bot.subsessions {
                         value["subsessions"] = json!(subsessions);
                     }
-                    if let Some(fallback) = &mono.fallback {
+                    if let Some(fallback) = &bot.fallback {
                         value["fallback"] = json!(fallback);
                     }
-                    if let Some(preview) = mono.session_id.and_then(|id| previews.get(&id)) {
+                    if let Some(preview) = bot.session_id.and_then(|id| previews.get(&id)) {
                         value["lastMessage"] = preview.text.clone();
                         value["lastActiveAt"] = json!(preview.updated_at);
                     }
@@ -612,12 +612,12 @@ impl Shell {
                 })
                 .collect();
             Ok::<_, String>((
-                // `monoTools`: this desktop answers the phone's Mono profile,
+                // `botTools`: this desktop answers the phone's Bot profile,
                 // editing, reset, delete and create; the older app doesn't,
                 // and its phones hide them. `push`: it notifies phones through
-                // Expo, so they no longer post their own alerts. `monoFiles`:
-                // it reads and saves a Mono's soul and memory for the phone.
-                json!({"projects": projects, "monos": monos, "sessions": sessions, "monoTools": true, "push": true, "monoFiles": true}),
+                // Expo, so they no longer post their own alerts. `botFiles`:
+                // it reads and saves a Bot's soul and memory for the phone.
+                json!({"projects": projects, "bots": bots, "sessions": sessions, "botTools": true, "push": true, "botFiles": true}),
                 ids,
                 previews,
             ))
@@ -628,7 +628,7 @@ impl Shell {
                 this.mobile.publishing = false;
                 if let Ok((catalog, ids, previews)) = result {
                     this.mobile.ids = ids;
-                    this.mobile.mono_previews = previews;
+                    this.mobile.bot_previews = previews;
                     let _ = host.publish(catalog);
                 }
             });
@@ -639,12 +639,12 @@ impl Shell {
     // MARK: requests
 
     fn mobile_target(&self, id: &str, cx: &App) -> Result<Target, String> {
-        if let Some(mono) = id.strip_prefix("mono:") {
+        if let Some(bot) = id.strip_prefix("bot:") {
             return self
-                .monos
+                .bots
                 .as_ref()
-                .is_some_and(|m| m.read(cx).roster.get(mono).is_some())
-                .then(|| Target::Mono(mono.to_owned()))
+                .is_some_and(|m| m.read(cx).roster.get(bot).is_some())
+                .then(|| Target::Bot(bot.to_owned()))
                 .ok_or_else(|| "Bot is no longer available".into());
         }
         let session = self
@@ -659,22 +659,22 @@ impl Shell {
         Ok(Target::Session(session))
     }
 
-    /// The sessions a Mono started, as the cards in its chat show them on the
+    /// The sessions a Bot started, as the cards in its chat show them on the
     /// phone: the phone's IDs for each and the project it runs in, its title
     /// and how it stands. None for a session's own conversation.
     fn mobile_launches(&self, target: &Target, cx: &App) -> HashMap<i64, Value> {
-        let Target::Mono(mono) = target else {
+        let Target::Bot(bot) = target else {
             return HashMap::new();
         };
-        let Some(mono) = self
-            .monos
+        let Some(bot) = self
+            .bots
             .as_ref()
-            .and_then(|m| m.read(cx).roster.get(mono).cloned())
+            .and_then(|m| m.read(cx).roster.get(bot).cloned())
         else {
             return HashMap::new();
         };
         let projects = self.mobile_projects(cx);
-        crate::monos::cards::launch_views(&mono, self, cx)
+        crate::bots::cards::launch_views(&bot, self, cx)
             .into_iter()
             .map(|(id, view)| {
                 // A worktree's session belongs to the project it was made from.
@@ -685,7 +685,7 @@ impl Shell {
                         native_code_core::files::path_key(path) == native_code_core::files::path_key(cwd)
                     })
                     .or_else(|| {
-                        mono.projects.iter().find(|path| {
+                        bot.projects.iter().find(|path| {
                             projects.contains(path) && cwd.starts_with(path.as_str())
                         })
                     });
@@ -739,11 +739,11 @@ impl Shell {
             "conversation.read" | "conversation.older" => self.mobile_read(request, cx),
             "models.list" => self.mobile_models(request, cx),
             "accounts.usage" => self.mobile_usage(request, cx),
-            "mono.document" => self.mobile_document(request, cx),
-            "mono.profile" | "mono.update" | "mono.reset" | "mono.delete" | "mono.create" => {
-                self.mobile_mono(request, cx)
+            "bot.document" => self.mobile_document(request, cx),
+            "bot.profile" | "bot.update" | "bot.reset" | "bot.delete" | "bot.create" => {
+                self.mobile_bot(request, cx)
             }
-            "mono.file" | "mono.saveFile" => self.mobile_mono_file(request, cx),
+            "bot.file" | "bot.saveFile" => self.mobile_bot_file(request, cx),
             "project.fileHighlight" => {
                 let job = string(&request.params, "job").unwrap_or_default();
                 let from = request.params["from"].as_u64().unwrap_or(0) as usize;
@@ -883,7 +883,7 @@ impl Shell {
             let ids = turns::turn_ids(&source);
             if older {
                 let (start, end, more) = watch::before(&ids, &before, limit)?;
-                // At the top of the loaded rows; a long Mono keeps the rest in
+                // At the top of the loaded rows; a long Bot keeps the rest in
                 // the store.
                 if start == end
                     && let Some(cursor) = snapshot.history
@@ -944,10 +944,10 @@ impl Shell {
     ) {
         let (session, name) = match target {
             Target::Session(id) => (Some(*id), None),
-            Target::Mono(mono) => {
-                let found = self.monos.as_ref().and_then(|m| {
-                    let mono = m.read(cx).roster.get(mono)?;
-                    Some((mono.session_id, mono.label()))
+            Target::Bot(bot) => {
+                let found = self.bots.as_ref().and_then(|m| {
+                    let bot = m.read(cx).roster.get(bot)?;
+                    Some((bot.session_id, bot.label()))
                 });
                 (found.as_ref().and_then(|f| f.0), found.map(|f| f.1))
             }
@@ -958,7 +958,7 @@ impl Shell {
         // Drawn as the loaded turns are, from the open chat or the summary.
         let look = self
             .with_live_snapshot(target, cx, |s| PageLook {
-                mono: s.mono.clone(),
+                bot: s.bot.clone(),
                 launches: s.launches.clone(),
                 cwd: s.cwd.to_owned(),
                 harness: s.harness.to_owned(),
@@ -967,7 +967,7 @@ impl Shell {
             .unwrap_or_else(|| {
                 let summary = self.session_summaries.get(&session);
                 PageLook {
-                    mono: name,
+                    bot: name,
                     launches: self.mobile_launches(target, cx),
                     cwd: summary.map(|s| s.cwd.clone()).unwrap_or_default(),
                     harness: summary.map(|s| s.provider.clone()).unwrap_or_default(),
@@ -990,10 +990,10 @@ impl Shell {
         cx: &App,
         f: impl FnOnce(&Snapshot) -> T,
     ) -> Option<T> {
-        let (view, mono) = match target {
+        let (view, bot) = match target {
             Target::Session(id) => (self.sessions.get(id)?.clone(), None),
-            Target::Mono(id) => {
-                let manager = self.monos.as_ref()?.read(cx);
+            Target::Bot(id) => {
+                let manager = self.bots.as_ref()?.read(cx);
                 let name = manager.roster.get(id).map(|m| m.label());
                 (manager.open_chat(id)?, name)
             }
@@ -1018,7 +1018,7 @@ impl Shell {
             model: chat.mobile_model().map(str::to_owned),
             busy: chat.busy,
             waiting,
-            mono,
+            bot,
             pending: chat.mobile_pending(cx),
             launches: &launches,
             question: chat.mobile_question(cx),
@@ -1032,11 +1032,11 @@ impl Shell {
         target: &Target,
         cx: &mut Context<Self>,
     ) -> Task<Result<Arc<Saved>, String>> {
-        let (id, mono) = match target {
+        let (id, bot) = match target {
             Target::Session(id) => (Some(*id), None),
-            Target::Mono(mono) => {
-                let manager = self.monos.as_ref().map(|m| m.read(cx));
-                let found = manager.and_then(|m| m.roster.get(mono));
+            Target::Bot(bot) => {
+                let manager = self.bots.as_ref().map(|m| m.read(cx));
+                let found = manager.and_then(|m| m.roster.get(bot));
                 (found.and_then(|m| m.session_id), found.map(|m| m.label()))
             }
         };
@@ -1045,7 +1045,7 @@ impl Shell {
         let store = self.store.clone();
         cx.background_executor().spawn(async move {
             let Some(id) = id else {
-                // A Mono that has not talked yet.
+                // A Bot that has not talked yet.
                 return Ok(Arc::new(Saved {
                     id: 0,
                     settings: Settings::default(),
@@ -1053,7 +1053,7 @@ impl Shell {
                     harness: String::new(),
                     cwd: String::new(),
                     history: None,
-                    mono,
+                    bot,
                     launches,
                 }));
             };
@@ -1077,7 +1077,7 @@ impl Shell {
                 harness,
                 cwd,
                 history,
-                mono,
+                bot,
                 launches,
             }))
         })
@@ -1132,7 +1132,7 @@ impl Shell {
         };
         let view = match &watch.target {
             Target::Session(session) => self.sessions.get(session).cloned(),
-            Target::Mono(mono) => self.monos.as_ref().and_then(|m| m.read(cx).open_chat(mono)),
+            Target::Bot(bot) => self.bots.as_ref().and_then(|m| m.read(cx).open_chat(bot)),
         };
         let Some(view) = view else {
             return;
@@ -1250,10 +1250,10 @@ impl Shell {
                         if limited {
                             let view = match target {
                                 Target::Session(session) => this.ensure_session(session, cx),
-                                Target::Mono(mono) => this
-                                    .monos
+                                Target::Bot(bot) => this
+                                    .bots
                                     .clone()
-                                    .and_then(|m| m.update(cx, |m, cx| m.mobile_chat(&mono, cx))),
+                                    .and_then(|m| m.update(cx, |m, cx| m.mobile_chat(&bot, cx))),
                             };
                             if let Some(view) = view {
                                 view.update(cx, |v, cx| v.load(cx));
@@ -1345,8 +1345,8 @@ impl Shell {
                 }
                 Ok(reply)
             }
-            ("session.cancel", Target::Mono(mono)) => {
-                if let Some(chat) = self.monos.as_ref().and_then(|m| m.read(cx).open_chat(mono)) {
+            ("session.cancel", Target::Bot(bot)) => {
+                if let Some(chat) = self.bots.as_ref().and_then(|m| m.read(cx).open_chat(bot)) {
                     chat.update(cx, |v, cx| v.stop_if_busy(cx));
                 }
                 Ok(reply)
@@ -1363,10 +1363,10 @@ impl Shell {
                 };
                 let view = match target {
                     Target::Session(id) => self.ensure_session(*id, cx),
-                    Target::Mono(mono) => self
-                        .monos
+                    Target::Bot(bot) => self
+                        .bots
                         .clone()
-                        .and_then(|m| m.update(cx, |m, cx| m.mobile_chat(mono, cx))),
+                        .and_then(|m| m.update(cx, |m, cx| m.mobile_chat(bot, cx))),
                 }
                 .ok_or("This conversation is still opening on desktop; try again")?;
                 view.update(cx, |v, cx| {
@@ -1377,10 +1377,10 @@ impl Shell {
             ("session.configure", target) => {
                 let view = match target {
                     Target::Session(id) => self.ensure_session(*id, cx),
-                    Target::Mono(mono) => self
-                        .monos
+                    Target::Bot(bot) => self
+                        .bots
                         .clone()
-                        .and_then(|m| m.update(cx, |m, cx| m.mobile_chat(mono, cx))),
+                        .and_then(|m| m.update(cx, |m, cx| m.mobile_chat(bot, cx))),
                 }
                 .ok_or("This conversation is still opening on desktop; try again")?;
                 let model = match (
@@ -1440,9 +1440,7 @@ impl Shell {
             ("session.answerQuestion" | "session.keepQuestionOpen", target) => {
                 let view = match target {
                     Target::Session(id) => self.sessions.get(id).cloned(),
-                    Target::Mono(mono) => {
-                        self.monos.as_ref().and_then(|m| m.read(cx).open_chat(mono))
-                    }
+                    Target::Bot(bot) => self.bots.as_ref().and_then(|m| m.read(cx).open_chat(bot)),
                 }
                 .ok_or("This question was already answered")?;
                 let request_id = params["requestId"]
@@ -1456,10 +1454,10 @@ impl Shell {
                 })?;
                 Ok(reply)
             }
-            ("session.rename", Target::Mono(_)) => {
+            ("session.rename", Target::Bot(_)) => {
                 Err("A Bot's conversation can't be renamed".into())
             }
-            ("session.archive" | "session.delete", Target::Mono(_)) => {
+            ("session.archive" | "session.delete", Target::Bot(_)) => {
                 Err("This session can't be changed from the phone".into())
             }
             _ => Err("Unsupported mobile command".into()),
@@ -1500,13 +1498,13 @@ impl Shell {
                         this.mobile.started.insert(*id);
                         Ok(())
                     }
-                    Target::Mono(mono) => this
-                        .monos
+                    Target::Bot(bot) => this
+                        .bots
                         .clone()
                         .ok_or("Bot is no longer available")?
                         .update(cx, |m, cx| {
                             m.mobile_send(
-                                mono,
+                                bot,
                                 text,
                                 attachments
                                     .iter()
@@ -1633,7 +1631,7 @@ impl Shell {
 
     // MARK: notifications
 
-    /// Sends a session's notice to paired phones: always a Mono's, and
+    /// Sends a session's notice to paired phones: always a Bot's, and
     /// another's while a phone started its current turn, which its finish
     /// ends. Not while the desktop shows that session in front of the user.
     pub(super) fn notify_mobile(
@@ -1649,20 +1647,20 @@ impl Shell {
         } else {
             self.mobile.started.contains(&id)
         };
-        // A Mono's own chat, or one of its habit runs.
-        let mono = self.monos.as_ref().and_then(|monos| {
-            let mono = monos.read(cx).notification_mono(id)?;
-            Some((mono.id.clone(), mono.label(), mono.session_id != Some(id)))
+        // A Bot's own chat, or one of its habit runs.
+        let bot = self.bots.as_ref().and_then(|bots| {
+            let bot = bots.read(cx).notification_bot(id)?;
+            Some((bot.id.clone(), bot.label(), bot.session_id != Some(id)))
         });
         if self.mobile.host.is_none()
-            || (mono.is_none() && !from_phone)
+            || (bot.is_none() && !from_phone)
             || (self.window_active && self.notice_session_visible(id, cx))
         {
             return;
         }
         let body = delivery::clip_body(body);
-        let notice = match mono {
-            Some((mono, name, habit)) => notify::Notice {
+        let notice = match bot {
+            Some((bot, name, habit)) => notify::Notice {
                 title: name,
                 subtitle: None,
                 body: if body.is_empty() {
@@ -1671,14 +1669,14 @@ impl Shell {
                     body
                 },
                 // A habit run's question is in its own session, not the
-                // Mono's chat: the phone opens it as it does a Mono's
+                // Bot's chat: the phone opens it as it does a Bot's
                 // sessions, in any project.
                 data: if habit && self.session_summaries.contains_key(&id) {
                     let mut data = self.mobile_notice_session(summary, cx);
-                    data["monoId"] = json!(mono);
+                    data["botId"] = json!(bot);
                     data
                 } else {
-                    json!({"monoId": mono})
+                    json!({"botId": bot})
                 },
             },
             None => {
@@ -1699,15 +1697,15 @@ impl Shell {
                 }
             }
         };
-        // A Mono's own messages are their own category; its questions and
+        // A Bot's own messages are their own category; its questions and
         // approvals are like any agent's.
         let category = if self
-            .monos
+            .bots
             .as_ref()
-            .is_some_and(|monos| monos.read(cx).notification_mono(id).is_some())
+            .is_some_and(|bots| bots.read(cx).notification_bot(id).is_some())
             && category != "agentInput"
         {
-            "monoMessages"
+            "botMessages"
         } else {
             category
         };
@@ -1740,11 +1738,11 @@ impl Shell {
         self.mobile.started.remove(&id);
     }
 
-    /// A Mono's report, posted to its chat on its own.
+    /// A Bot's report, posted to its chat on its own.
     pub(super) fn notify_mobile_post(&mut self, session: i64, body: &str, cx: &mut Context<Self>) {
         if let Some(view) = self.notification_chat(session, cx) {
             let summary = view.read(cx).summary.clone();
-            self.notify_mobile(&summary, "monoMessages", body, cx);
+            self.notify_mobile(&summary, "botMessages", body, cx);
         }
     }
 
@@ -1851,10 +1849,7 @@ impl Shell {
                         }
                     })
                     .collect();
-                let path = root.join(format!(
-                    "mobile-{}-{safe}",
-                    native_code_core::mono::new_id()
-                ));
+                let path = root.join(format!("mobile-{}-{safe}", native_code_core::bot::new_id()));
                 std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
                 paths.push(path);
             }
@@ -1874,9 +1869,7 @@ impl Shell {
             Some(conversation) => self.mobile_target(&conversation, cx).and_then(|target| {
                 let view = match &target {
                     Target::Session(id) => self.sessions.get(id).cloned(),
-                    Target::Mono(mono) => {
-                        self.monos.as_ref().and_then(|m| m.read(cx).open_chat(mono))
-                    }
+                    Target::Bot(bot) => self.bots.as_ref().and_then(|m| m.read(cx).open_chat(bot)),
                 };
                 match view {
                     Some(view) => {
@@ -1908,11 +1901,11 @@ impl Shell {
                             ))
                         }
                         // Not open here: what its saved conversation runs with.
-                        Target::Mono(mono) => {
+                        Target::Bot(bot) => {
                             let id = self
-                                .monos
+                                .bots
                                 .as_ref()
-                                .and_then(|m| m.read(cx).roster.get(&mono)?.session_id)
+                                .and_then(|m| m.read(cx).roster.get(&bot)?.session_id)
                                 .ok_or(
                                     "This conversation is still opening on desktop; try again",
                                 )?;
@@ -2041,14 +2034,14 @@ impl Shell {
 
     /// The desktop footer's usage windows for a provider's accounts, from the
     /// same cache; only an explicit refresh probes again.
-    /// A document a Mono wrote, for the phone's reader: only one a Mono's
+    /// A document a Bot wrote, for the phone's reader: only one a Bot's
     /// chat lists, read from the store when the roster has no body for it.
     fn mobile_document(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = string(&request.params, "documentId").unwrap_or_default();
-        let listed = self.monos.as_ref().and_then(|monos| {
-            monos.read(cx).roster.monos.iter().find_map(|mono| {
-                let document = mono.documents.iter().find(|d| d.id == id);
-                (document.is_some() || mono.desktop_document_ids.contains(&id))
+        let listed = self.bots.as_ref().and_then(|bots| {
+            bots.read(cx).roster.bots.iter().find_map(|bot| {
+                let document = bot.documents.iter().find(|d| d.id == id);
+                (document.is_some() || bot.desktop_document_ids.contains(&id))
                     .then(|| document.cloned())
             })
         });
@@ -2057,7 +2050,7 @@ impl Shell {
         };
         // A visual runs here and goes as its rendered tree, which the phone
         // draws with the same dither; its source stays on the desktop.
-        let reply = |document: native_code_core::mono::Document| {
+        let reply = |document: native_code_core::bot::Document| {
             let mut value =
                 json!({"title": document.title, "kind": document.kind, "body": document.body});
             if document.kind == "visual" {
@@ -2074,7 +2067,7 @@ impl Shell {
         let store = self.store.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { locked(&store)?.mono_document(&id) });
+            .spawn(async move { locked(&store)?.bot_document(&id) });
         cx.spawn(async move |_, _| {
             request.reply(work.await.and_then(|document| {
                 document
@@ -2085,25 +2078,25 @@ impl Shell {
         .detach();
     }
 
-    /// A Mono's details for the phone's profile, or a change to its look.
-    fn mobile_mono(&mut self, request: Request, cx: &mut Context<Self>) {
-        let id = string(&request.params, "monoId").unwrap_or_default();
-        let Some(monos) = self.monos.clone() else {
+    /// A Bot's details for the phone's profile, or a change to its look.
+    fn mobile_bot(&mut self, request: Request, cx: &mut Context<Self>) {
+        let id = string(&request.params, "botId").unwrap_or_default();
+        let Some(bots) = self.bots.clone() else {
             return request.reply(Err("Bot is no longer available".into()));
         };
-        let result = if request.method == "mono.create" {
-            let result = monos.update(cx, |monos, cx| monos.mobile_create(cx));
+        let result = if request.method == "bot.create" {
+            let result = bots.update(cx, |bots, cx| bots.mobile_create(cx));
             if result.is_ok() {
                 self.publish_mobile_catalog(cx);
             }
             result
-        } else if matches!(request.method.as_str(), "mono.reset" | "mono.delete") {
-            let reset = request.method == "mono.reset";
-            let result = monos.update(cx, |monos, cx| {
+        } else if matches!(request.method.as_str(), "bot.reset" | "bot.delete") {
+            let reset = request.method == "bot.reset";
+            let result = bots.update(cx, |bots, cx| {
                 if reset {
-                    monos.mobile_reset(&id, cx)
+                    bots.mobile_reset(&id, cx)
                 } else {
-                    monos.mobile_delete(&id, cx)
+                    bots.mobile_delete(&id, cx)
                 }
             });
             if result.is_ok() {
@@ -2112,7 +2105,7 @@ impl Shell {
                 self.push_mobile_watches(cx);
             }
             result
-        } else if request.method == "mono.update" {
+        } else if request.method == "bot.update" {
             // Projects come as the phone's IDs; the roster keeps paths.
             let mut params = request.params.clone();
             if let Some(add) = string(&request.params, "addProject") {
@@ -2122,12 +2115,12 @@ impl Shell {
                 }
             }
             if let Some(remove) = string(&request.params, "removeProject") {
-                let paths: Vec<String> = monos
+                let paths: Vec<String> = bots
                     .read(cx)
                     .roster
                     .get(&id)
-                    .map(|mono| {
-                        mono.projects
+                    .map(|bot| {
+                        bot.projects
                             .iter()
                             .filter(|p| project_id(p) == remove)
                             .cloned()
@@ -2136,26 +2129,26 @@ impl Shell {
                     .unwrap_or_default();
                 params["removePaths"] = json!(paths);
             }
-            let result = monos.update(cx, |monos, cx| monos.mobile_update(&id, &params, cx));
+            let result = bots.update(cx, |bots, cx| bots.mobile_update(&id, &params, cx));
             // The phone's drawer and header show the new look at once.
             if result.is_ok() {
                 self.publish_mobile_catalog(cx);
             }
             result
         } else {
-            let views = self.mono_session_views(cx);
-            monos.update(cx, |monos, cx| monos.mobile_profile(&id, &views, cx))
+            let views = self.bot_session_views(cx);
+            bots.update(cx, |bots, cx| bots.mobile_profile(&id, &views, cx))
         };
         request.reply(result);
     }
 
-    /// A Mono's soul or memory for the phone to read, or its edit to save.
-    fn mobile_mono_file(&mut self, request: Request, cx: &mut Context<Self>) {
-        let id = string(&request.params, "monoId").unwrap_or_default();
-        let Some(monos) = self.monos.clone() else {
+    /// A Bot's soul or memory for the phone to read, or its edit to save.
+    fn mobile_bot_file(&mut self, request: Request, cx: &mut Context<Self>) {
+        let id = string(&request.params, "botId").unwrap_or_default();
+        let Some(bots) = self.bots.clone() else {
             return request.reply(Err("Bot is no longer available".into()));
         };
-        let work = monos.update(cx, |monos, cx| monos.mobile_file(&id, &request.params, cx));
+        let work = bots.update(cx, |bots, cx| bots.mobile_file(&id, &request.params, cx));
         cx.spawn(async move |_, _| request.reply(work.await))
             .detach();
     }
@@ -2310,7 +2303,7 @@ fn older_page(
                 model: look.model.clone(),
                 busy: false,
                 waiting: None,
-                mono: look.mono.clone(),
+                bot: look.bot.clone(),
                 pending: Vec::new(),
                 launches: &look.launches,
                 question: Value::Null,
@@ -2367,7 +2360,7 @@ fn saved_snapshot(saved: &Saved) -> Snapshot<'_> {
         model: saved.settings.model.clone(),
         busy: false,
         waiting: None,
-        mono: saved.mono.clone(),
+        bot: saved.bot.clone(),
         pending: Vec::new(),
         launches: &saved.launches,
         question: Value::Null,
@@ -2586,7 +2579,7 @@ mod tests {
         window.update(cx, |shell, window, cx| {
             let store = locked(&shell.store).unwrap();
             let summary = shell.session_summaries[&id].clone();
-            let saved = Saved { id, settings: store.agent_settings(id).unwrap().unwrap(), rows: store.load(id).unwrap().rows, harness: summary.provider, cwd: summary.cwd, history: None, mono: None, launches: HashMap::new() };
+            let saved = Saved { id, settings: store.agent_settings(id).unwrap().unwrap(), rows: store.load(id).unwrap().rows, harness: summary.provider, cwd: summary.cwd, history: None, bot: None, launches: HashMap::new() };
             drop(store);
             let from_disk = saved_snapshot(&saved).usage_limit;
             let live = shell.with_live_snapshot(&Target::Session(id), cx, |s| s.usage_limit.clone()).unwrap();
@@ -2597,7 +2590,7 @@ mod tests {
             assert!(shell.mobile_session_command("session.resumeUsageAtReset", &params, window, cx).unwrap_err().contains("changed"));
             shell.sessions[&id].update(cx, |v, _| {
                 v.settings.usage_limit.as_mut().unwrap().resets_at = None;
-                v.settings.mono = Some(native_code_core::agent::MonoContext { mono: Default::default(), root: "/fixture".into(), executable: "/fixture/binary".into() });
+                v.settings.bot = Some(native_code_core::agent::BotRuntime { bot: Default::default(), root: "/fixture".into(), executable: "/fixture/binary".into() });
             });
             let token = shell.sessions[&id].read(cx).mobile_usage_limit(cx)["token"].clone();
             let params = json!({"conversationId":conversation, "token":token});
@@ -2625,7 +2618,7 @@ mod tests {
             harness: "codex".into(),
             cwd: "/fixture".into(),
             history: None,
-            mono: None,
+            bot: None,
             launches: HashMap::new(),
         };
         let state = saved_snapshot(&saved).usage_limit;

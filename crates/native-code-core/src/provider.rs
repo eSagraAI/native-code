@@ -652,7 +652,7 @@ impl Protocol {
                         && self.request.provider_id.is_some()
                         && lifecycle::recoverable_codex_resume(&message)
                     {
-                        if self.request.settings.mono.is_some() {
+                        if self.request.settings.bot.is_some() {
                             return Err("The saved Bot Codex context could not be resumed. Retry to keep its saved context.".into());
                         }
                         self.request.provider_id = None;
@@ -758,17 +758,17 @@ impl Protocol {
                             )
                             .into();
                         }
-                        if let Some(mono) = self
+                        if let Some(bot) = self
                             .request
                             .settings
-                            .mono
+                            .bot
                             .as_ref()
                             .filter(|_| !self.request.settings.text_only)
                         {
                             params["developerInstructions"] = format!(
                                 "{}\n\n{}",
                                 params["developerInstructions"].as_str().unwrap_or_default(),
-                                crate::mono::instructions(&mono.mono, &mono.root, &mono.executable)
+                                crate::bot::instructions(&bot.bot, &bot.root, &bot.executable)
                             )
                             .into();
                         }
@@ -1705,9 +1705,9 @@ fn launch_command(
                     &mut command,
                     &request.settings.environment,
                 );
-                crate::mono::bridge::configure_codex(
+                crate::bot::bridge::configure_codex(
                     &mut command,
-                    request.settings.mono.as_ref(),
+                    request.settings.bot.as_ref(),
                     &request.settings.environment,
                 );
                 if let Some(control) = request
@@ -1718,9 +1718,9 @@ fn launch_command(
                 {
                     crate::control::configure_codex(&mut command, &control.mcp);
                 }
-                if let Some(mono) = &request.settings.mono {
+                if let Some(bot) = &request.settings.bot {
                     if let Some(home) =
-                        crate::mono::codex_home(&mono.root, &request.settings.account.id)?
+                        crate::bot::codex_home(&bot.root, &request.settings.account.id)?
                     {
                         let sqlite_home =
                             serde_json::to_string(&home).map_err(|e| e.to_string())?;
@@ -1771,23 +1771,20 @@ fn launch_command(
                 }
                 let app_server = (!settings.text_only)
                     .then(|| {
-                        crate::mono::bridge::mcp_server(
-                            settings.mono.as_ref(),
-                            &settings.environment,
-                        )
+                        crate::bot::bridge::mcp_server(settings.bot.as_ref(), &settings.environment)
                     })
                     .flatten();
                 let mut servers = serde_json::Map::new();
                 if let Some(server) = app_server {
-                    servers.insert(crate::mono::bridge::MCP_SERVER.into(), server);
-                    allowed.push(crate::mono::bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
+                    servers.insert(crate::bot::bridge::MCP_SERVER.into(), server);
+                    allowed.push(crate::bot::bridge::CLAUDE_ALLOWED_TOOLS.to_owned());
                 }
                 let mut system = Vec::new();
-                if let Some(mono) = settings.mono.as_ref().filter(|_| !settings.text_only) {
-                    system.push(crate::mono::instructions(
-                        &mono.mono,
-                        &mono.root,
-                        &mono.executable,
+                if let Some(bot) = settings.bot.as_ref().filter(|_| !settings.text_only) {
+                    system.push(crate::bot::instructions(
+                        &bot.bot,
+                        &bot.root,
+                        &bot.executable,
                     ));
                 }
                 if let Some(server) = visual_server {
@@ -2638,14 +2635,14 @@ mod tests {
         assert_eq!(input["paths"], json!(["/repo/a.rs", "/repo/b.rs"]));
     }
     #[test]
-    fn a_monos_rules_reach_codex_as_developer_instructions() {
+    fn a_bots_rules_reach_codex_as_developer_instructions() {
         let mut p = protocol(Kind::Codex);
-        p.request.settings.mono = Some(crate::agent::MonoContext {
-            mono: crate::mono::Mono {
+        p.request.settings.bot = Some(crate::agent::BotRuntime {
+            bot: crate::bot::Bot {
                 projects: vec!["/repo".into()],
                 ..Default::default()
             },
-            root: "/monos".into(),
+            root: "/bots".into(),
             executable: "/bin/native-code".into(),
         });
         let mut out = Vec::new();

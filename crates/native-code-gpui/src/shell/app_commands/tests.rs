@@ -267,7 +267,7 @@ fn operator_children_are_visible_durable_and_do_not_navigate_by_default(cx: &mut
             assert_eq!(shell.workspace.active, Some(caller));
             assert!(shell.sidebar_session_ids(cx).contains(&child));
             assert!(!shell.sidebar_hidden_sessions.contains(&child));
-            assert!(!shell.monos.as_ref().unwrap().read(cx).hidden_session(child));
+            assert!(!shell.bots.as_ref().unwrap().read(cx).hidden_session(child));
             let view = shell.sessions[&child].read(cx);
             assert_eq!(
                 view.settings.access,
@@ -585,7 +585,7 @@ fn operator_todos_refresh_the_open_board_and_sidebar_live(cx: &mut TestAppContex
 fn operator_creates_selects_and_validates_real_worktrees(cx: &mut TestAppContext) {
     let root = std::env::temp_dir().join(format!(
         "operator-worktrees-{}",
-        native_code_core::mono::new_id()
+        native_code_core::bot::new_id()
     ));
     let project = root.join("project");
     std::fs::create_dir_all(&project).unwrap();
@@ -869,8 +869,8 @@ fn backup_operator_window(
     let other = store.create("claude", "/work/other-project").unwrap();
     store
         .save_setting(
-            "mono-roster",
-            r#"{"version":1,"monos":[{"id":"bot-1","name":"Atlas"}],"categories":[],"threadFolders":[],"hiddenSessions":[]}"#,
+            "bot-roster",
+            r#"{"version":1,"bots":[{"id":"bot-1","name":"Atlas"}],"categories":[],"threadFolders":[],"hiddenSessions":[]}"#,
         )
         .unwrap();
     let mut state = crate::workspace::Workspace {
@@ -923,8 +923,8 @@ fn backup_operator_window(
 fn operator_backup_actions_export_inspect_and_stage_a_restore(cx: &mut TestAppContext) {
     let data_root = backup_operator_dir("backup-operator-data");
     let files = backup_operator_dir("backup-operator-files");
-    std::fs::create_dir_all(data_root.join("monos/bot-1")).unwrap();
-    std::fs::write(data_root.join("monos/bot-1/SOUL.md"), "# Soul").unwrap();
+    std::fs::create_dir_all(data_root.join("bots/bot-1")).unwrap();
+    std::fs::write(data_root.join("bots/bot-1/SOUL.md"), "# Soul").unwrap();
     let (window, caller, other) = backup_operator_window(cx, &data_root);
     let archive = files.join("operator.ncbak");
     let passphrase = "operator-backup-passphrase";

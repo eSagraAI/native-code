@@ -46,11 +46,11 @@ sola vez** con un objetivo de respaldo configurado:
   guarda en la configuración persistente del hilo (`Settings.fallback`) y no
   cambia el modelo seleccionado.
 - **Bot**: en el panel del Bot (General → Model) se configuran `Fallback on
-  quota limit` y `Fallback effort`; se persisten en `Mono.fallback`, se muestran
+  quota limit` y `Fallback effort`; se persisten en `Bot.fallback`, se muestran
   en el perfil y viajan en las plantillas portables (`settings.fallback`).
 - El objetivo se normaliza y valida: harness conocido, modelo existente en el
   catálogo en caché de ese harness y effort admitido por el modelo. Las APIs de
-  Bots (`monos.create/update`, `fallback`) aplican la misma validación.
+  Bots (`bots.create/update`, `fallback`) aplican la misma validación.
 
 Detección (`usage.rs::Limit::from_error`): además de los eventos estructurados
 `usage_limit` existentes, se clasifican como cuota agotada los errores de
@@ -164,7 +164,7 @@ versionado) y reutilizan el coste estimado del ledger:
   toast discreto con «Open Usage». Al llegar al 100 % el ámbito queda pausado:
   `Budget exceeded: …` bloquea nuevos turnos/mensajes en chat, dock/móvil,
   webhooks, delegaciones/salas, acciones de app/CLI (`sessions.start`,
-  `sessions.send`, `monos.send`, `bots.send`) y evita que arranquen hábitos,
+  `sessions.send`, `bots.send`, `bots.send`) y evita que arranquen hábitos,
   heartbeats y automatizaciones del Bot (o globales). Cada aviso/pausa se emite
   una vez por periodo (`warnedPeriod`, `pausedPeriod`).
 - **Reanudar o subir el tope:** en Settings → Usage o en el perfil del Bot se
@@ -229,7 +229,7 @@ Se abre desde el botón de gráfico del popover (modal accesible por teclado,
 
 Cada escritura de la memoria de un Bot (`memory.add/replace/remove/pin/fit`,
 ediciones de temas y `memory.revert`) guarda antes una revisión inmutable en
-`<datos>/monos/<id>/memory/revisions.sqlite3` con id, timestamp, acción, origen
+`<datos>/bots/<id>/memory/revisions.sqlite3` con id, timestamp, acción, origen
 (`agent`/`user`/`api`), archivo/tema, entrada afectada, snapshots `before` y
 `after` y sus hashes. Se conservan las 200 revisiones más recientes; la rotación
 nunca pierde ni modifica `MEMORY.md` ni los temas vivos.

@@ -30,7 +30,7 @@ fn wire(token: &str, request_id: &str, action: &str, input: Value) -> String {
     .unwrap()
 }
 
-fn recv_call(rx: &async_channel::Receiver<crate::mono::bridge::Call>) -> crate::mono::bridge::Call {
+fn recv_call(rx: &async_channel::Receiver<crate::bot::bridge::Call>) -> crate::bot::bridge::Call {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
         if let Ok(call) = rx.try_recv() {
@@ -240,7 +240,7 @@ fn validate_whitelists_fields_and_types() {
     .is_ok());
     assert!(validate("sessions.notes.delete", &json!({"sessionId":7})).is_err());
     assert!(validate("bots.list", &json!({})).is_ok());
-    assert!(validate("bots.read", &json!({"id":"mono-1"})).is_ok());
+    assert!(validate("bots.read", &json!({"id":"bot-1"})).is_ok());
     assert!(validate("bots.read", &json!({"id":7})).is_err());
     assert!(
         validate(

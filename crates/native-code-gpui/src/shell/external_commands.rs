@@ -1,13 +1,13 @@
 //! User-level external app actions, reached through the MCP grant server
 //! (`native-code mcp serve`). Calls arrive as session 0, which no real thread
 //! ever has, so the shared receipt maps never collide with an Operator thread's
-//! bookkeeping. Bot actions are forwarded to `Monos`, which keeps its own
+//! bookkeeping. Bot actions are forwarded to `Bots`, which keeps its own
 //! receipts; everything here reuses the Operator dispatch's helpers and store
 //! methods rather than duplicating business logic.
 use super::app_commands::{session_id, worktree_json};
 use super::*;
 use native_code_core::{
-    agent::Settings, app_access as app, external_bridge as external, mono::bridge::Call,
+    agent::Settings, app_access as app, bot::bridge::Call, external_bridge as external,
     provider::Kind, store::Session,
 };
 use serde_json::{Value, json};
@@ -220,14 +220,14 @@ impl Shell {
             return;
         }
         if call.action.starts_with("bots.") {
-            // Bot actions keep their own receipt bookkeeping inside Monos.
-            let Some(monos) = self.monos.clone() else {
+            // Bot actions keep their own receipt bookkeeping inside Bots.
+            let Some(bots) = self.bots.clone() else {
                 let _ = call
                     .reply
                     .send(Err("Bots are unavailable in this window".into()));
                 return;
             };
-            monos.update(cx, |monos, cx| monos.external_call(call, cx));
+            bots.update(cx, |bots, cx| bots.external_call(call, cx));
             return;
         }
         if call.action == "events.wait" {
@@ -303,7 +303,7 @@ impl Shell {
     fn external_target(&mut self, input: &Value, cx: &mut Context<Self>) -> Result<i64, String> {
         let id = session_id(input, "sessionId", &self.store)?;
         if self
-            .monos
+            .bots
             .as_ref()
             .is_some_and(|m| m.read(cx).roster.of_session(id).is_some())
         {
@@ -374,25 +374,25 @@ impl Shell {
                     busy.insert(*id, self.session_metadata(*id, cx).busy);
                 }
                 let (chats, owners, hidden): (HashSet<i64>, HashMap<i64, String>, HashSet<i64>) =
-                    self.monos
+                    self.bots
                         .as_ref()
                         .map(|m| {
                             let m = m.read(cx);
                             let chats = m
                                 .roster
-                                .monos
+                                .bots
                                 .iter()
                                 .flat_map(|m| m.thread_sessions())
                                 .collect();
                             let mut owners = HashMap::new();
-                            for mono in &m.roster.monos {
-                                for id in mono
+                            for bot in &m.roster.bots {
+                                for id in bot
                                     .launches
                                     .iter()
                                     .map(|l| l.session_id)
-                                    .chain(mono.habit_sessions.iter().cloned())
+                                    .chain(bot.habit_sessions.iter().cloned())
                                 {
-                                    owners.insert(id, mono.id.clone());
+                                    owners.insert(id, bot.id.clone());
                                 }
                             }
                             let hidden = m.roster.hidden_sessions.iter().cloned().collect();
@@ -736,7 +736,7 @@ impl Shell {
                                 .collect();
                             return Ok((
                                 json!({
-                                    "automation": native_code_core::mono::automations::view(&automation),
+                                    "automation": native_code_core::bot::automations::view(&automation),
                                     "runs": runs,
                                 }),
                                 ExternalEffect::None,
@@ -751,7 +751,7 @@ impl Shell {
                                     "alreadyRunning": true,
                                     "runId": active.id,
                                     "automationId": id,
-                                    "automation": native_code_core::mono::automations::view(&automation),
+                                    "automation": native_code_core::bot::automations::view(&automation),
                                 }),
                                 ExternalEffect::None,
                             ));
@@ -763,7 +763,7 @@ impl Shell {
                             "alreadyRunning": false,
                             "runId": run.id,
                             "automationId": id,
-                            "automation": native_code_core::mono::automations::view(&updated),
+                            "automation": native_code_core::bot::automations::view(&updated),
                         });
                         Ok((
                             value,

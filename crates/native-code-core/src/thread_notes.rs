@@ -3,7 +3,7 @@
 //! They are independent of a Bot's memory: stored per session id, never mixed
 //! into `MEMORY.md`, redacted and guarded like user-trusted facts, and carried
 //! as a compact `<thread_notes>` block when the thread runs.
-use crate::mono::memory::{meta, redact, Source};
+use crate::bot::memory::{meta, redact, Source};
 use serde::{Deserialize, Serialize};
 
 /// Maximum notes kept per thread.

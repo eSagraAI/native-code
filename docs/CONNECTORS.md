@@ -416,7 +416,7 @@ respuesta por defecto incluye cuerpos y metadatos pesados, supera el límite de
 - **Capacidad Connectors en Settings → Computer Use**: se conserva el toggle
   global **Connector tools** (`connectors_enabled`, opt-in por defecto), el
   enlace **Open Marketplace** y los overrides por hilo y por Bot
-  (`capability:thread:connectors:toggle`, `mono-tool-connectors-*`). La antigua
+  (`capability:thread:connectors:toggle`, `bot-tool-connectors-*`). La antigua
   página Settings → Connectors ya no existe en la navegación.
 - La cabecera de **Apps** muestra `N connected · M available`, **Add custom**
   (abre Settings → MCP) y la acción **Connection settings**, que despliega el

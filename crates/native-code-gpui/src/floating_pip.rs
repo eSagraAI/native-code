@@ -457,7 +457,7 @@ pub(crate) struct PipFooterSpec {
     pub reduced: bool,
     pub text: String,
     /// Monospaced text for URLs; prose keeps the UI face.
-    pub mono: bool,
+    pub bot: bool,
 }
 
 /// Footer overlay pinned to the bottom of the screen frame: translucent bar,
@@ -471,7 +471,7 @@ pub(crate) fn pip_footer(spec: PipFooterSpec, actions: Vec<AnyElement>) -> AnyEl
         pulse,
         reduced,
         text,
-        mono,
+        bot,
     } = spec;
     div()
         .id(id)
@@ -519,7 +519,7 @@ pub(crate) fn pip_footer(spec: PipFooterSpec, actions: Vec<AnyElement>) -> AnyEl
                 .min_w_0()
                 .truncate()
                 .text_color(content(0.94))
-                .when(mono, |d| {
+                .when(bot, |d| {
                     d.font_family(crate::fonts::mono()).text_size(px(10.))
                 })
                 .child(text),

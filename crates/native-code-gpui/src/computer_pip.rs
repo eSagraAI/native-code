@@ -425,7 +425,7 @@ impl ComputerPip {
                     pulse: phase.2,
                     reduced: cx.reduce_motion(),
                     text: footer,
-                    mono: false,
+                    bot: false,
                 },
                 vec![],
             ))

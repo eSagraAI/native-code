@@ -16,11 +16,11 @@
 //!
 //! Threads/messages, settings, Bots roster, artifacts and To-dos come from
 //! consistent SQLite snapshots (`VACUUM INTO`) of `native-code.db` and
-//! `native-code.db.gpui.sqlite3`. Bots' `monos/<id>/` files (soul, memory,
+//! `native-code.db.gpui.sqlite3`. Bots' `bots/<id>/` files (soul, memory,
 //! diary, habits, heartbeat, memory topics/revisions) and `skills-library/`
 //! are packed directly, along with the listed preference files. Excluded:
 //! `vault/`, `provider-accounts/`, `sandbox/`, `mobile-access.json`,
-//! `external-access.json`, `monos/<id>/workspace/`, `checkpoints/`, `browser/`,
+//! `external-access.json`, `bots/<id>/workspace/`, `checkpoints/`, `browser/`,
 //! `computer/`, `runtimes/`, `control/`, `email/` and caches.
 //!
 //! Restores verify the version, decrypt, unpack into a staging directory and
@@ -61,8 +61,10 @@ pub(crate) const ALLOWED_FILES: &[&str] = &[
     "webhooks/webhooks.db",
 ];
 
-/// Directories whose regular files may be packed (recursively).
+/// Directories whose regular files may be packed (recursively). `monos` is
+/// the pre-rename name, accepted so older `.ncbak` files still restore.
 pub(crate) const ALLOWED_DIRS: &[&str] = &[
+    "bots",
     "monos",
     "skills-library",
     "backgrounds",
@@ -80,6 +82,7 @@ pub(crate) const MANAGED_TARGETS: &[&str] = &[
     "native-code.db.gpui.sqlite3-wal",
     "native-code.db.gpui.sqlite3-shm",
     "native-code.db.gpui.json",
+    "bots",
     "monos",
     "skills-library",
     "backgrounds",
@@ -136,7 +139,7 @@ pub(crate) fn is_allowed_path(path: &str) -> bool {
         return false;
     }
     // Bot workspaces are arbitrary project trees, not Bot state.
-    if parts.len() >= 3 && parts[0] == "monos" && parts[2] == "workspace" {
+    if parts.len() >= 3 && matches!(parts[0], "bots" | "monos") && parts[2] == "workspace" {
         return false;
     }
     true

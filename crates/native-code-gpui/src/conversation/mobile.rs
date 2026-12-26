@@ -582,7 +582,7 @@ mod usage_tests {
     }
 
     #[gpui::test]
-    fn mobile_controls_persist_the_desktop_preference_and_use_its_mono_resume_and_scheduler(
+    fn mobile_controls_persist_the_desktop_preference_and_use_its_bot_resume_and_scheduler(
         cx: &mut gpui::TestAppContext,
     ) {
         let store = Arc::new(std::sync::Mutex::new(
@@ -602,8 +602,8 @@ mod usage_tests {
         });
         view.update(cx, |v, cx| {
             v.loaded = true;
-            v.settings.mono = Some(native_code_core::agent::MonoContext {
-                mono: Default::default(),
+            v.settings.bot = Some(native_code_core::agent::BotRuntime {
+                bot: Default::default(),
                 root: "/fixture".into(),
                 executable: "/fixture/binary".into(),
             });

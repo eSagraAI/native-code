@@ -154,12 +154,12 @@ native-code app todos.complete --json '{"id":"app-todo-12-..."}'
   pasan por los recibos idempotentes `requestId` del puente existente.
 - `todos.create` deriva el id del `requestId`, de modo que un reintento con el
   mismo id no duplica el To-do.
-- Los prompts de `/operator` (`runtime.rs`) y de los Bots (`mono.rs`) explican
+- Los prompts de `/operator` (`runtime.rs`) y de los Bots (`bot.rs`) explican
   que el trabajo accionable va a `todos.*`, los documentos/visuales a
   Artifacts/`visual_show`, y que `notes.*` es compatibilidad heredada.
 - El tablero abierto y el contador del sidebar se refrescan en vivo: las
   acciones del hilo (`Effect::Todos` en `shell/app_commands.rs`) y de los Bots
-  (`monos/host.rs`) llaman a `Shell::todos_changed`, que recarga el contador y
+  (`bots/host.rs`) llaman a `Shell::todos_changed`, que recarga el contador y
   vuelve a leer los To-dos sin recargar la app. Guardar una respuesta del chat
   como To-do (`Save as to-do`) emite `SessionChanged` y actualiza el contador.
 
@@ -207,8 +207,8 @@ verificación son locales y no se versionan en el repositorio.
   error se comunica en la conversación.
 - Los To-dos viven en la base local (no se sincronizan con el móvil ni entre
   máquinas).
-- Esta rama toca `app_access.rs`, `mono/api.rs`, `mono/bridge.rs`,
-  `monos/host.rs`, `runtime.rs` y `shell/app_commands.rs`: al integrarse con la
+- Esta rama toca `app_access.rs`, `bot/api.rs`, `bot/bridge.rs`,
+  `bots/host.rs`, `runtime.rs` y `shell/app_commands.rs`: al integrarse con la
   línea de Computer Use/capacidades por hilo y Bot hay que conservar ambos
   conjuntos de acciones (`todos.*` y las nuevas capacidades) y sus listas de
   solo lectura/validación.

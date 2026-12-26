@@ -6,6 +6,19 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+/// Reads the current card field and the pre-rename field so conversations
+/// saved by older builds keep rendering until their next write.
+fn bot_card(block: &Value) -> Option<&Value> {
+    block
+        .get("botCard")
+        .filter(|value| value.is_object())
+        .or_else(|| block.get("monoCard").filter(|value| value.is_object()))
+}
+
+fn bot_habit(block: &Value) -> Option<&Value> {
+    block.get("botHabit").or_else(|| block.get("monoHabit"))
+}
+
 fn tool(block: &Value) -> ToolCall {
     let meta = &block["tool"];
     let preview = &meta["preview"];
@@ -152,16 +165,17 @@ fn project_content(block: &Value) -> Result<Vec<Row>, String> {
         t.rows[0].text = super::encode(&call)?;
     } else {
         if text.is_empty()
-            && (!matches!(role, "user" | "assistant" | "reasoning")
-                || block["monoCard"].is_object())
+            && (!matches!(role, "user" | "assistant" | "reasoning") || bot_card(block).is_some())
         {
             return Ok(Vec::new());
         }
         t.begin(match role {
-            "user" if block["internal"] == true => "mono-system",
-            "user" | "assistant" | "reasoning" | "error" | "mono-card" | "visual" | "artifact" => {
+            "user" if block["internal"] == true => "bot-system",
+            "user" | "assistant" | "reasoning" | "error" | "bot-card" | "visual" | "artifact" => {
                 role
             }
+            "mono-card" => "bot-card",
+            "mono-system" => "bot-system",
             "system" if block["notice"] == "error" => "error",
             "plan" | "tasks" => "assistant",
             _ => "system",
@@ -172,7 +186,7 @@ fn project_content(block: &Value) -> Result<Vec<Row>, String> {
     t.rows[0].sent_at = block["sentAt"]
         .as_u64()
         .or(block["startedAt"].as_u64())
-        .or(block["monoHabit"]["at"].as_u64());
+        .or(bot_habit(block).and_then(|habit| habit["at"].as_u64()));
     Ok(t.rows)
 }
 fn metadata_row(role: &str, value: &Value) -> Row {
@@ -199,27 +213,27 @@ fn project_block(block: &Value) -> Result<Vec<Row>, String> {
             &block["attachments"],
         ));
     }
-    for card in crate::mono::work::document_cards(block) {
-        rows.push(metadata_row("mono-document", &card));
+    for card in crate::bot::work::document_cards(block) {
+        rows.push(metadata_row("bot-document", &card));
     }
     if let Some(id) = block["noteCard"]["id"].as_str() {
-        rows.push(metadata_row("mono-note", &json!({"id":format!("note:{id}"),"type":"document","documentId":id,"title":block["noteCard"]["title"],"kind":"document","note":true})));
+        rows.push(metadata_row("bot-note", &json!({"id":format!("note:{id}"),"type":"document","documentId":id,"title":block["noteCard"]["title"],"kind":"document","note":true})));
     }
-    for launch in crate::mono::work::block_launches(std::slice::from_ref(block))
+    for launch in crate::bot::work::block_launches(std::slice::from_ref(block))
         .into_iter()
         .flatten()
     {
         let mut launch = launch;
-        launch["sessionId"] = json!(crate::mono::work::session_handle(&launch["sessionId"]));
-        rows.push(metadata_row("mono-launch", &launch));
+        launch["sessionId"] = json!(crate::bot::work::session_handle(&launch["sessionId"]));
+        rows.push(metadata_row("bot-launch", &launch));
     }
-    if block["monoCard"].is_object() {
-        let mut card = block["monoCard"].clone();
+    if let Some(card) = bot_card(block) {
+        let mut card = card.clone();
         card["id"] = block["id"].clone();
         if card["type"] == "session" {
-            card["sessionId"] = json!(crate::mono::work::session_handle(&card["sessionId"]));
+            card["sessionId"] = json!(crate::bot::work::session_handle(&card["sessionId"]));
         }
-        let mut row = metadata_row("mono-card", &card);
+        let mut row = metadata_row("bot-card", &card);
         row.sent_at = block["sentAt"].as_u64().or(block["startedAt"].as_u64());
         rows.push(row);
     }
@@ -235,7 +249,7 @@ pub(crate) fn project(blocks: &[Value]) -> Result<Vec<Row>, String> {
 fn update(old: Option<&Value>, rows: &[Row]) -> Result<Value, String> {
     let mut block = old
         .cloned()
-        .unwrap_or_else(|| json!({"id":format!("gpui-{}",crate::mono::new_id())}));
+        .unwrap_or_else(|| json!({"id":format!("gpui-{}",crate::bot::new_id())}));
     let role = rows[0].role.as_str();
     let text = rows.iter().map(|r| r.text.as_str()).collect::<String>();
     // Reuse the complete original object for unchanged display rows. In
@@ -256,12 +270,15 @@ fn update(old: Option<&Value>, rows: &[Row]) -> Result<Value, String> {
         if old.is_none() {
             block["sentAt"] = json!(rows[0].sent_at);
         }
-    } else if role == "mono-card" {
+    } else if role == "bot-card" {
         let mut card: Value = super::parse(&text)?;
         if old.is_none() && card["id"].is_string() {
             block["id"] = card["id"].clone();
         }
-        if let Some(external) = old.and_then(|old| old["monoCard"]["sessionId"].as_str()) {
+        if let Some(external) = old
+            .and_then(bot_card)
+            .and_then(|card| card["sessionId"].as_str())
+        {
             // UI handles are a projection; never write one over the desktop UUID.
             card["sessionId"] = json!(external);
         }
@@ -270,7 +287,10 @@ fn update(old: Option<&Value>, rows: &[Row]) -> Result<Value, String> {
         }
         block["role"] = json!("assistant");
         block["text"] = json!("");
-        block["monoCard"] = card;
+        if let Some(object) = block.as_object_mut() {
+            object.remove("monoCard");
+        }
+        block["botCard"] = card;
     } else if role == "tool" {
         let call: ToolCall = super::parse(&text)?;
         let previous = old.map(tool);
@@ -415,14 +435,14 @@ fn update(old: Option<&Value>, rows: &[Row]) -> Result<Value, String> {
         // Plans and task lists keep their desktop role and associated metadata.
         if old.is_none() {
             block["role"] = json!(match role {
-                "mono-system" => "user",
+                "bot-system" => "user",
                 "error" => "system",
                 _ => role,
             });
             if role == "error" {
                 block["notice"] = json!("error");
             }
-            if role == "mono-system" {
+            if role == "bot-system" {
                 block["internal"] = json!(true);
             }
         }
@@ -501,26 +521,29 @@ pub(super) fn merge(
                     .all(|(index, row)| row_at(index) == row);
             if !same {
                 let current = changed.as_ref().unwrap_or(&blocks[ix]);
-                if row_at(boundary).role == "mono-card" && current["monoCard"].is_object() {
+                if row_at(boundary).role == "bot-card" && bot_card(current).is_some() {
                     let text: String = (boundary..group_end)
                         .map(|index| row_at(index).text.as_str())
                         .collect();
                     let card: Value = super::parse(&text)?;
                     let mut next = current.clone();
-                    let external = next["monoCard"]["sessionId"].clone();
-                    next["monoCard"] = card;
-                    if external.is_string() {
-                        next["monoCard"]["sessionId"] = external;
+                    let external = bot_card(&next).map(|card| card["sessionId"].clone());
+                    if let Some(object) = next.as_object_mut() {
+                        object.remove("monoCard");
                     }
-                    if let Some(object) = next["monoCard"].as_object_mut() {
+                    next["botCard"] = card;
+                    if let Some(external) = external.filter(Value::is_string) {
+                        next["botCard"]["sessionId"] = external;
+                    }
+                    if let Some(object) = next["botCard"].as_object_mut() {
                         object.remove("id");
                     }
                     changed = Some(next);
                 } else if !matches!(
                     row_at(boundary).role.as_str(),
-                    "mono-document"
-                        | "mono-note"
-                        | "mono-launch"
+                    "bot-document"
+                        | "bot-note"
+                        | "bot-launch"
                         | crate::transcript::attachments::ROLE
                 ) {
                     let rows = rows_between(boundary, group_end);
@@ -695,20 +718,20 @@ mod card_tests {
     #[test]
     fn rich_desktop_cards_project_without_rewriting_source_when_later_reply_changes() {
         let source = vec![
-            json!({"id":"prompt","role":"user","text":"Write a report","future":"keep","noteCard":{"id":"note","slug":"read-me","title":"Reference","sourceCwd":"/repo","future":true},"artifactCards":[{"id":"report","kind":"document","title":"Report","summary":"Summary","future":7}],"monoSpawnedSessions":[{"sessionId":"app-child","cwd":"/repo","title":"Review","harness":"codex","model":"gpt-6","future":8}]}),
+            json!({"id":"prompt","role":"user","text":"Write a report","future":"keep","noteCard":{"id":"note","slug":"read-me","title":"Reference","sourceCwd":"/repo","future":true},"artifactCards":[{"id":"report","kind":"document","title":"Report","summary":"Summary","future":7}],"botSpawnedSessions":[{"sessionId":"app-child","cwd":"/repo","title":"Review","harness":"codex","model":"gpt-6","future":8}]}),
             json!({"id":"reply","role":"assistant","text":"Written","future":{"keep":true}}),
-            json!({"id":"choice","role":"assistant","text":"","monoCard":{"type":"session","sessionId":"app-child","note":"Review this"},"future":9}),
+            json!({"id":"choice","role":"assistant","text":"","botCard":{"type":"session","sessionId":"app-child","note":"Review this"},"future":9}),
         ];
         let rows = project(&source).unwrap();
         assert_eq!(
             rows.iter().map(|r| r.role.as_str()).collect::<Vec<_>>(),
             [
                 "user",
-                "mono-document",
-                "mono-note",
-                "mono-launch",
+                "bot-document",
+                "bot-note",
+                "bot-launch",
                 "assistant",
-                "mono-card"
+                "bot-card"
             ]
         );
         assert_eq!(merge(source.clone(), 0, &rows).unwrap(), source);
@@ -724,14 +747,14 @@ mod card_tests {
         value["title"] = json!("Live title");
         card.text = value.to_string();
         let patched = merge(merged, 5, &[card]).unwrap();
-        assert_eq!(patched[2]["monoCard"]["sessionId"], "app-child");
+        assert_eq!(patched[2]["botCard"]["sessionId"], "app-child");
     }
     #[test]
     fn internal_completion_prompts_keep_live_row_offsets_and_timing_after_reload() {
         let source = json!({"id":"completion","role":"user","internal":true,"text":"Monitor finished","sentAt":123,"future":true});
         let rows = project(std::slice::from_ref(&source)).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].role, "mono-system");
+        assert_eq!(rows[0].role, "bot-system");
         assert_eq!(rows[0].sent_at, Some(123));
         assert_eq!(merge(vec![source.clone()], 0, &rows).unwrap(), [source]);
         let native = merge(Vec::new(), 0, &rows).unwrap();
@@ -742,7 +765,7 @@ mod card_tests {
     #[test]
     fn new_native_cards_keep_their_identity_and_reload_as_cards() {
         let mut row = metadata_row(
-            "mono-card",
+            "bot-card",
             &json!({"id":"card-identity","type":"choices","options":["Yes","No"]}),
         );
         row.sent_at = Some(123);

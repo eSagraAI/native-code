@@ -29,9 +29,9 @@ impl DesktopPreferences {
             ("mask_emails", "maskEmails", true),
             ("claude_hooks", "claudeHooks", true),
             ("claude_entrypoint", "claudeEntrypoint", false),
-            ("monos", "monosEnabled", true),
-            ("rail_monos_pinned", "railMonosPinned", false),
-            ("mono_menu_bar_icon", "monoMenuBarIcon", true),
+            ("bots", "monosEnabled", true),
+            ("rail_bots_pinned", "railMonosPinned", false),
+            ("bot_menu_bar_icon", "monoMenuBarIcon", true),
         ] {
             reconcile_preference(
                 target,

@@ -153,9 +153,9 @@ impl Shell {
             || chat.notification_was_cancelled()
             || chat.summary.archived
             || self
-                .monos
+                .bots
                 .as_ref()
-                .is_some_and(|monos| monos.read(cx).is_mono_session(id))
+                .is_some_and(|bots| bots.read(cx).is_bot_session(id))
         {
             // Ended with no finish to send, as when stopped.
             if ended {
@@ -294,23 +294,23 @@ impl Shell {
                 cx.notify();
             },
         ));
-        if let Some(monos) = self.monos.clone() {
+        if let Some(bots) = self.bots.clone() {
             self.observations.push(cx.subscribe(
-                &monos,
-                |this, _, _: &crate::monos::NotificationChanged, cx| {
+                &bots,
+                |this, _, _: &crate::bots::NotificationChanged, cx| {
                     this.process_notification_inputs(cx);
                     cx.notify()
                 },
             ));
             self.observations.push(cx.subscribe(
-                &monos,
-                |this, _, event: &crate::monos::NotificationPosted, cx| {
+                &bots,
+                |this, _, event: &crate::bots::NotificationPosted, cx| {
                     this.notify_mobile_post(event.session, &event.body, cx)
                 },
             ));
             self.observations.push(cx.subscribe(
-                &monos,
-                |this, _, event: &crate::monos::NotificationFinished, cx| {
+                &bots,
+                |this, _, event: &crate::bots::NotificationFinished, cx| {
                     if !event.was_cancelled && !event.habit && !event.summary.archived {
                         this.deliver_session_notice(
                             &event.summary,
@@ -435,18 +435,18 @@ impl Shell {
     /// The Bot a session's notifications come from: its name, and on Windows
     /// its avatar. An ordinary thread has neither.
     fn notice_sender(&self, id: i64, cx: &App) -> Option<(String, Option<std::path::PathBuf>)> {
-        let monos = self.monos.as_ref()?.read(cx);
-        let name = monos.notification_sender(id)?;
+        let bots = self.bots.as_ref()?.read(cx);
+        let name = bots.notification_sender(id)?;
         let avatar = cfg!(target_os = "windows")
-            .then(|| monos.notification_avatar(id, &cx.svg_renderer()))
+            .then(|| bots.notification_avatar(id, &cx.svg_renderer()))
             .flatten();
         Some((name, avatar))
     }
 
     pub(super) fn notification_chats(&self, cx: &App) -> Vec<Entity<Conversation>> {
         let mut views: Vec<_> = self.sessions.values().cloned().collect();
-        if let Some(monos) = &self.monos {
-            views.extend(monos.read(cx).all_notification_chats(cx));
+        if let Some(bots) = &self.bots {
+            views.extend(bots.read(cx).all_notification_chats(cx));
         }
         let mut seen = HashSet::new();
         views.retain(|view| seen.insert(view.read(cx).summary.id));
@@ -458,7 +458,7 @@ impl Shell {
         self.sessions
             .get(&id)
             .cloned()
-            .or_else(|| self.monos.as_ref()?.read(cx).notification_entity(id, cx))
+            .or_else(|| self.bots.as_ref()?.read(cx).notification_entity(id, cx))
     }
 
     /// Advance banners and the Dock badge while an occluded window skips render.
@@ -513,9 +513,9 @@ impl Shell {
         if self.app_view_open() || self.settings.is_some() || self.search_page() {
             return false;
         }
-        if self.mono_active(cx) {
+        if self.bot_active(cx) {
             return self
-                .monos
+                .bots
                 .as_ref()
                 .and_then(|m| m.read(cx).active_notification_session(cx))
                 == Some(id);
@@ -560,9 +560,9 @@ impl Shell {
                     && !chat.summary.archived
                     && self.sessions.contains_key(&id)
                     && !self
-                        .monos
+                        .bots
                         .as_ref()
-                        .is_some_and(|monos| monos.read(cx).is_mono_session(id))
+                        .is_some_and(|bots| bots.read(cx).is_bot_session(id))
                 {
                     completed.push((chat.summary.clone(), chat.notification_reply_body(cx)));
                 } else {
@@ -571,7 +571,7 @@ impl Shell {
                 }
             }
             directories.insert(id.to_string(), chat.summary.cwd.clone());
-            let mono_visible = self.mono_active(cx) && self.notice_session_visible(id, cx);
+            let bot_visible = self.bot_active(cx) && self.notice_session_visible(id, cx);
             snapshots.push(SessionInputs {
                 session_id: id.to_string(),
                 title: chat.display_title().to_owned(),
@@ -581,7 +581,7 @@ impl Shell {
                 inbox_ask: false,
                 orchestration_worker: self.orchestration_worker(id),
                 conversation_focused: self.window_active
-                    && (self.workspace.active == Some(id) || mono_visible)
+                    && (self.workspace.active == Some(id) || bot_visible)
                     && self.notice_session_visible(id, cx)
                     && chat.composer_focused(window, cx),
             });
@@ -690,9 +690,9 @@ impl Shell {
     pub(super) fn deliver_reminder_notice(&mut self, id: i64, due_at: u64, cx: &mut Context<Self>) {
         if let Some(summary) = self.session_summaries.get(&id).cloned() {
             let body = self
-                .monos
+                .bots
                 .as_ref()
-                .and_then(|monos| monos.read(cx).notification_sender(id))
+                .and_then(|bots| bots.read(cx).notification_sender(id))
                 .unwrap_or_else(|| summary.title.clone());
             self.dispatch_notice(
                 &summary,
@@ -817,13 +817,13 @@ impl Shell {
                     this.window_visible = true;
                     crate::tray::set_shown(true);
                 }
-                if let Some(monos) = this.monos.clone()
-                    && monos.update(cx, |m, cx| m.open_notification_session(id, window, cx))
+                if let Some(bots) = this.bots.clone()
+                    && bots.update(cx, |m, cx| m.open_notification_session(id, window, cx))
                 {
                     window.activate_window();
                     return;
                 }
-                // Habit runs share their live Conversation with the Mono
+                // Habit runs share their live Conversation with the Bot
                 // manager. Adopt that entity so controls answer the running
                 // provider, rather than constructing a disconnected history.
                 if !this.sessions.contains_key(&id)
@@ -1035,12 +1035,11 @@ impl Shell {
     pub(super) fn notices_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.notification_state;
         let archive_undo = state.archive_undo.clone();
-        let mono_error = self.monos.as_ref().and_then(|monos| {
-            monos
-                .read(cx)
+        let bot_error = self.bots.as_ref().and_then(|bots| {
+            bots.read(cx)
                 .error
                 .clone()
-                .map(|message| (monos.clone(), message))
+                .map(|message| (bots.clone(), message))
         });
         let stack = div()
             .id("notification-stack")
@@ -1066,14 +1065,14 @@ impl Shell {
                         })),
                 ))
             })
-            .when_some(mono_error, |stack, (monos, message)| {
+            .when_some(bot_error, |stack, (bots, message)| {
                 stack.child(errors::card(
-                    "mono-error",
+                    "bot-error",
                     message,
-                    icon_button("mono-error-close", "Dismiss Bot error", "close")
-                        .debug_selector(|| "mono-error-close".into())
+                    icon_button("bot-error-close", "Dismiss Bot error", "close")
+                        .debug_selector(|| "bot-error-close".into())
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            monos.update(cx, |monos, cx| monos.dismiss_error(cx));
+                            bots.update(cx, |bots, cx| bots.dismiss_error(cx));
                         })),
                 ))
             })
@@ -1185,7 +1184,7 @@ impl Shell {
                         ),
                 )
             });
-        // Toasts remain actionable above dialogs, including Mono settings.
+        // Toasts remain actionable above dialogs, including Bot settings.
         gpui::deferred(stack).with_priority(110).into_any_element()
     }
 
@@ -1444,7 +1443,7 @@ impl Shell {
     }
 
     /// The pane host positions the returned card at top/right 12px, clipped to
-    /// the exact session surface, so split chats and Mono sessions stay scoped.
+    /// the exact session surface, so split chats and Bot sessions stay scoped.
     pub(super) fn linked_notice(
         &mut self,
         id: i64,
@@ -1500,10 +1499,10 @@ impl Shell {
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.close_settings(window, cx);
-                        let opened_mono = this.monos.clone().is_some_and(|monos| {
-                            monos.update(cx, |m, cx| m.open_notification_session(id, window, cx))
+                        let opened_bot = this.bots.clone().is_some_and(|bots| {
+                            bots.update(cx, |m, cx| m.open_notification_session(id, window, cx))
                         });
-                        if !opened_mono {
+                        if !opened_bot {
                             this.open(id, window, cx);
                         }
                         if let Some(view) = this.notification_chat(id, cx) {
@@ -1650,24 +1649,24 @@ mod tests {
         visual.refresh().unwrap();
         visual.run_until_parked();
         let manager = window
-            .update(visual, |shell, _, _| shell.mono_manager())
+            .update(visual, |shell, _, _| shell.bot_manager())
             .unwrap();
         window
             .update(visual, |_, window, cx| {
-                manager.update(cx, |monos, cx| monos.create(window, cx))
+                manager.update(cx, |bots, cx| bots.create(window, cx))
             })
             .unwrap();
         visual.run_until_parked();
-        let (mono_id, mut mono_summary) = manager.read_with(visual, |monos, cx| {
-            let mono = monos.current().expect("Bot created");
-            let chat = monos.open_chat(&mono.id).expect("Bot chat loaded");
-            (mono.id.clone(), chat.read(cx).summary.clone())
+        let (bot_id, mut bot_summary) = manager.read_with(visual, |bots, cx| {
+            let bot = bots.current().expect("Bot created");
+            let chat = bots.open_chat(&bot.id).expect("Bot chat loaded");
+            (bot.id.clone(), chat.read(cx).summary.clone())
         });
         // The Bot was renamed after its chat was created: the stored title
         // still carries the old label.
-        mono_summary.title = "MonoInvader".into();
-        manager.update(visual, |monos, _| {
-            monos.rename_for_test(&mono_id, "Leader - NativeCode");
+        bot_summary.title = "BotInvader".into();
+        manager.update(visual, |bots, _| {
+            bots.rename_for_test(&bot_id, "Leader - NativeCode");
         });
         let thread_summary = window
             .update(visual, |shell, _, _| {
@@ -1683,7 +1682,7 @@ mod tests {
                 shell.window_active = false;
                 shell.window_visible = false;
                 shell.deliver_session_notice(
-                    &mono_summary,
+                    &bot_summary,
                     "agentFinished",
                     "Digest ready",
                     None,
@@ -1710,10 +1709,10 @@ mod tests {
         visual.run_until_parked();
         window
             .update(visual, |shell, _, cx| {
-                assert!(shell.mono_active(cx));
+                assert!(shell.bot_active(cx));
                 assert_eq!(
-                    shell.monos.as_ref().unwrap().read(cx).active.as_deref(),
-                    Some(mono_id.as_str())
+                    shell.bots.as_ref().unwrap().read(cx).active.as_deref(),
+                    Some(bot_id.as_str())
                 );
             })
             .unwrap();
@@ -1723,7 +1722,7 @@ mod tests {
             .update(visual, |shell, _, cx| {
                 shell.window_active = true;
                 shell.deliver_session_notice(
-                    &mono_summary,
+                    &bot_summary,
                     "agentFinished",
                     "Second completion",
                     None,
@@ -1772,7 +1771,7 @@ mod tests {
             .update(visual, |shell, _, cx| {
                 assert_eq!(shell.workspace.active, Some(session));
                 assert!(
-                    !shell.mono_active(cx),
+                    !shell.bot_active(cx),
                     "clicking a thread toast leaves the Bot"
                 );
             })

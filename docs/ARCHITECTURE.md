@@ -141,7 +141,7 @@
   y `app_access::models_catalog_with_engines` exponen cada motor como harness
   `custom:<slug>` en `models.list`; `app_access::launch_settings_for` y
   `model_controls_for` validan modelos/effort sin depender de `Kind`. La UI
-  (`pickers.rs`, `conversation.rs`, `runtime.rs`, `shell/*`, `monos/host.rs`)
+  (`pickers.rs`, `conversation.rs`, `runtime.rs`, `shell/*`, `bots/host.rs`)
   usa harness ids `String` para el picker y los comandos `sessions.start`,
   resolviendo el motor en el worker de lanzamiento. La UI de Settings →
   Providers (`settings/pages/providers.rs`) mantiene `CustomEnginesState` con
@@ -175,8 +175,8 @@
   compartida con el input clásico `classic_session_search`), el botón de filtro
   y el botón New; debajo, las pestañas **All / Unread** con subrayado fino y el
   botón Sidebar options en el extremo derecho (`Workspace::sidebar_unread_only`);
-  «Unread» filtra `Monos::sidebar_rail` por Bots con respuestas sin ver
-  (`Monos::mono_unread`) y el contador es `Shell::sidebar_unread_count`.
+  «Unread» filtra `Bots::sidebar_rail` por Bots con respuestas sin ver
+  (`Bots::bot_unread`) y el contador es `Shell::sidebar_unread_count`.
 - `crates/native-code-gpui/src/shell/sidebar_list.rs` construye la navegación
   izquierda del layout Focused como una columna **solo de Bots**: Projects &
   threads ya no es una sección del sidebar, sino el destino de primer nivel
@@ -185,110 +185,113 @@
   proyecto (New thread, Open project, Switch worktree, Theme colors, Background
   image) viven en el menú de cada tarjeta de proyecto (`MenuTarget::Project {
   rail: false }`).
-- **La conversación del Bot es de primera clase** (`monos/mod.rs`,
-  `conversation/mono.rs`): abrir un Bot (`Monos::open`, desde el dock, el
+- **La conversación del Bot es de primera clase** (`bots/mod.rs`,
+  `conversation/bot.rs`): abrir un Bot (`Bots::open`, desde el dock, el
   rail, la tarjeta o el panel flotante) oculta antes el flotante si lo
   hubiera y aterriza en su chat del workspace; el historial se restaura
-  completo tras reiniciar y `Monos::chat_pending` pinta avatar + nombre,
+  completo tras reiniciar y `Bots::chat_pending` pinta avatar + nombre,
   skeletons mientras carga y «Try again» si falla, nunca un panel en blanco.
-  `Shell::dock_send_bot` encola el mensaje con `Monos::dock_send` y llama a
+  `Shell::dock_send_bot` encola el mensaje con `Bots::dock_send` y llama a
   `dock_land_bot` (trae la ventana al frente y abre la conversación) en vez
   de abrir un panel flotante sin foco. El trabajo de un Bot (chat propio,
-  runs de hábitos y sesiones lanzadas) se reconoce con `Monos::owns_session`
+  runs de hábitos y sesiones lanzadas) se reconoce con `Bots::owns_session`
   y queda fuera de `Shell::live_agents`: un Bot ocupado se lee en su estado
   (`bot_state`), nunca como «1 thread working»; la cabecera del chat añade un
-  chip de estado (`mono-chat-status`). Cada Bot nace **sin proyectos** y con
-  un **workspace propio** persistente en `<datos>/monos/<id>/workspace`
-  (`mono::workspace`), creado on-demand: es el `cwd` de los chats nuevos y el
+  chip de estado (`bot-chat-status`). Cada Bot nace **sin proyectos** y con
+  un **workspace propio** persistente en `<datos>/bots/<id>/workspace`
+  (`bot::workspace`), creado on-demand: es el `cwd` de los chats nuevos y el
   proyecto por defecto de `sessions.*`/`folders.*`/`worktrees.*` cuando no hay
-  proyectos (`Mono::project(None)`, `works_on` y `ensure_workspace`); los chats
-  existentes conservan su cwd. El popover **Perfil del Bot**
-  (`monos/profile.rs`, `mono-profile`) muestra avatar Bloub grande con estado,
-  edita nombre y rol en vivo (`Mono.role`, `monos.*` lo acepta), lista
+  proyectos (`Bot::project(None)`, `works_on` y `ensure_workspace`); los chats
+  existentes conservan su cwd. Al abrir una instalación anterior, los datos de
+  `<datos>/monos/` y las claves legacy (`mono-roster`, `monos`, `monoCard`,
+  `monoSpawnedSessions`, `monoHabit`, `monoSessionCompletion`, `monoId`) se
+  migran de forma idempotente a sus nombres actuales. El popover **Perfil del Bot**
+  (`bots/profile.rs`, `bot-profile`) muestra avatar Bloub grande con estado,
+  edita nombre y rol en vivo (`Bot.role`, `bots.*` lo acepta), lista
   proyectos con quitar, muestra la ruta del workspace con copiar/abrir
-  (`mono-profile-workspace`), modelo/harness, memoria, actividad y acciones; se
-  abre desde `mono-profile-button` en la barra superior del chat o desde el
+  (`bot-profile-workspace`), modelo/harness, memoria, actividad y acciones; se
+  abre desde `bot-profile-button` en la barra superior del chat o desde el
   menú de la tarjeta. El chat vacío ofrece chips de sugerencias generados por
   sus proyectos o su workspace (`greeting_suggestions`) que rellenan y enfocan
   el composer.
 - **Progreso, actividad en vivo y proactividad de Bots**
-  (`crates/native-code-core/src/mono/proactivity.rs`,
-  `crates/native-code-gpui/src/monos/proactive.rs`,
+  (`crates/native-code-core/src/bot/proactivity.rs`,
+  `crates/native-code-gpui/src/bots/proactive.rs`,
   `runtime.rs`, `transcript/progress.rs`,
-  `transcript/activity_panel.rs`, `monos/panels.rs`): `Mono.proactivity`
+  `transcript/activity_panel.rs`, `bots/panels.rs`): `Bot.proactivity`
   (`off`/`milestones`/`narrated`), `notes_per_turn` (1–5) y `quiet_hours`
   (`{from,to}` local, opcional) se persisten en el roster y en las plantillas
   portables y se editan en **Settings → Messages** del Bot. `chat.note`
   (app/MCP/CLI) valida la nota y la encola en el `NoteInbox` del turno, que el
   runtime escribe en el transcript (también las tardías al cerrar) como filas
-  `mono-card` tipo `progress`. `TranscriptView` agrupa las notas del turno en
+  `bot-card` tipo `progress`. `TranscriptView` agrupa las notas del turno en
   `Body::Progress` (burbujas discretas plegables «N updates», con
   reduced-motion) y añade `Body::LiveStep`, una tarjeta viva del paso actual
-  que se expande al panel de actividad. `Monos::post_note` aplica la política
+  que se expande al panel de actividad. `Bots::post_note` aplica la política
   (apagado, tope, quiet hours en turnos no pedidos, runs programados);
-  `monos/proactive.rs` añade mensajes breves con cooldown junto a las tarjetas
-  de webhooks, eventos de app y runs de automatización (`mono-announce:` en
+  `bots/proactive.rs` añade mensajes breves con cooldown junto a las tarjetas
+  de webhooks, eventos de app y runs de automatización (`bot-announce:` en
   `pending_reports`), y la app móvil presenta las notas como `notice`.
-- **Delegación visible entre Bots** (`monos/delegation.rs`,
-  `mono/delegation.rs`, `monos/cards.rs`): `monos.send {id|name, text,
+- **Delegación visible entre Bots** (`bots/delegation.rs`,
+  `bot/delegation.rs`, `bots/cards.rs`): `bots.send {id|name, text,
   threadId?}` encola en el outbox del destino un mensaje interno con
-  `MessageDelegation` y registra el hilo en la libreta `Mono.delegations` de
+  `MessageDelegation` y registra el hilo en la libreta `Bot.delegations` de
   ambos Bots (remitente/destinatario, texto, respuesta, estado
   `sent`/`working`/`replied`/`failed`, salto y timestamps). El transcript del
-  destinatario recibe una tarjeta `mono-card` tipo `delegation` (`incoming`)
+  destinatario recibe una tarjeta `bot-card` tipo `delegation` (`incoming`)
   con avatar/nombre del remitente y el remitente una tarjeta saliente con chip
   de estado y acceso para abrir el chat del otro Bot; al terminar el turno, la
   respuesta se enruta de vuelta con una tarjeta `delegation-reply` y un mensaje
-  interno que despierta al remitente (`Monos::finish_delegation_turn`). Las
+  interno que despierta al remitente (`Bots::finish_delegation_turn`). Las
   respuestas automáticas llevan `is_reply` y no se re-delegan; las cadenas se
-  acotan a `MAX_DELEGATION_HOPS = 4` y `Monos::sync_delegation_cards` reconcilia
+  acotan a `MAX_DELEGATION_HOPS = 4` y `Bots::sync_delegation_cards` reconcilia
   las tarjetas desde la libreta persistida sin entrar en bucles de dispatch
   (`dispatch_guard`).
-- **Salas de Bots (Rooms)** (`crates/native-code-core/src/mono/room.rs`,
-  `monos/rooms.rs`, `monos/mod.rs`, `monos/host.rs`, `monos/external.rs`):
-  `MonoGroup` se persiste en `Roster.groups` (id, nombre, avatar Bloub,
+- **Salas de Bots (Rooms)** (`crates/native-code-core/src/bot/room.rs`,
+  `bots/rooms.rs`, `bots/mod.rs`, `bots/host.rs`, `bots/external.rs`):
+  `BotGroup` se persiste en `Roster.groups` (id, nombre, avatar Bloub,
   `bot_ids` de 1–8 miembros no archivados, `lead_bot_id` opcional,
   `instructions` compartidas ≤4000 caracteres, `session_id` de transcript
   oculto, `created_at` y libreta `requests`). `Roster::normalize_groups`
   limpia miembros borrados/archivados y líderes huérfanos; las APIs
-  `monos.groups.list/read/create/update/delete` (alias externo `bots.groups.*`
+  `bots.groups.list/read/create/update/delete` (alias externo `bots.groups.*`
   y tools MCP `bots_groups_*`) validan y persisten con recibos idempotentes.
   `room::route_message` envía un mensaje sin `@` al líder (si no hay líder,
   aviso y el composer conserva el texto) y con `@Nombre`/`@slug`/id solo a los
   miembros mencionados, sin caer al líder ante menciones desconocidas. Cada
   destinatario recibe en su outbox un `Message` interno con `MessageRoom`
-  (sala, miembros, instrucciones, `hop`); `Conversation::mono_dispatch` inyecta
+  (sala, miembros, instrucciones, `hop`); `Conversation::bot_dispatch` inyecta
   el prefijo `[Bot room: …]` y las instrucciones compartidas como contexto del
   turno, con los permisos/capas propios del Bot y su cola. El transcript de la
-  sala vive en una sesión oculta (filas `user` + tarjetas `mono-card` tipo
+  sala vive en una sesión oculta (filas `user` + tarjetas `bot-card` tipo
   `room-message` con avatar/nombre/color del Bot, estado y respuesta);
-  `Monos::finish_room_turn` atribuye la respuesta final sin disparar a otros
+  `Bots::finish_room_turn` atribuye la respuesta final sin disparar a otros
   Bots (`MAX_ROOM_HOPS = 4` acota cualquier hop y `reject_room_hop` rechaza
   los fuera de rango), `sync_room_cards` reconcilia tarjetas tras recargas y
   `stop_room_bot` detiene solo al Bot elegido. La vista de sala
-  (`Monos::render_room`, `room-view`) comparte tokens monocromos con el chat,
+  (`Bots::render_room`, `room-view`) comparte tokens monocromos con el chat,
   muestra streaming/estado por Bot leyendo su chat vivo, Stop por Bot, estado
   vacío con chips `@`, composer «Message room» y editor modal
   (`room-editor`) para crear/editar/eliminar con confirmación. El sidebar
-  (`Monos::rooms_section`) pinta la sección **Rooms** junto a Pinned y las
+  (`Bots::rooms_section`) pinta la sección **Rooms** junto a Pinned y las
   categorías, con filas focusables y teclado (`Enter`/`Space` abre,
   `F10`/clic derecho edita).
-- La sección Bots usa `Monos::sidebar_rail` (`monos/mod.rs`), que lista el
+- La sección Bots usa `Bots::sidebar_rail` (`bots/mod.rs`), que lista el
   roster completo (no archivados) sin depender del proyecto activo; la
   asignación de proyectos de cada Bot sigue siendo dato interno de gestión.
   Acepta la query de la cabecera y el flag Unread para filtrar el roster por
   nombre, rol, categoría o respuestas sin ver. El colapso se persiste en
   `Workspace::sidebar_bots_collapsed`.
-- **Fijados y categorías de Bots** (`crates/native-code-core/src/mono.rs`,
-  `mono/api.rs`, `store/monos.rs`, `crates/native-code-gpui/src/monos/categories.rs`):
-  `Mono.pinned` y `Mono.category` (id de categoría o `None`) se persisten en
+- **Fijados y categorías de Bots** (`crates/native-code-core/src/bot.rs`,
+  `bot/api.rs`, `store/bots.rs`, `crates/native-code-gpui/src/bots/categories.rs`):
+  `Bot.pinned` y `Bot.category` (id de categoría o `None`) se persisten en
   el roster existente; `Roster.categories` guarda categorías ordenadas
   (`BotCategory { id, name, collapsed }`). `Roster::load` normaliza datos
   antiguos (Bots sin `pinned`/`category`, referencias huérfanas) sin perder
-  nada; cada Bot vive en 0 o 1 categoría. `monos.update`/`monos.create`
+  nada; cada Bot vive en 0 o 1 categoría. `bots.update`/`bots.create`
   aceptan `pinned` y `category` (id o nombre, `null` = Uncategorized),
-  `monos.list`/`monos.read` exponen ambos, y se añaden
-  `monos.categories.list/create/rename/delete/reorder` (alias `bots.*` en la
+  `bots.list`/`bots.read` exponen ambos, y se añaden
+  `bots.categories.list/create/rename/delete/reorder` (alias `bots.*` en la
   API externa). La columna muestra **Pinned** arriba (si hay), cabeceras de
   categoría colapsables con contador (colapso persistido en el roster),
   Bots sin categoría directamente cuando no hay categorías o bajo
@@ -299,14 +302,14 @@
   categoría permite renombrar, reordenar, eliminar (sus Bots pasan a
   Uncategorized) y editar el nombre en línea.
 - Los Bots son los protagonistas de la columna, al estilo Dot:
-  `Monos::rail_hero` pinta al Bot fijado en una **tarjeta hero centrada de
+  `Bots::rail_hero` pinta al Bot fijado en una **tarjeta hero centrada de
   112 px** (radio 16, fondo grafito elevado) con avatar Bloub de 64 px, nombre
-  y chip de rol; `Monos::rail_card` pinta el resto como **filas densas de
+  y chip de rol; `Bots::rail_card` pinta el resto como **filas densas de
   56 px** con avatar Bloub a **38 px** (frente a la fila de 32 px y avatar de
-  16 px del rail clásico, que sigue en `Monos::rail_row`), nombre en semibold,
-  chip de rol truncado (`mono-rail-role-*`), fecha corta como «20 dic»
-  (`Monos::short_date_label`) y una segunda línea con snippet limpio de la
-  última conversación (`Monos::rail_preview`/`rail_subtitle` y
+  16 px del rail clásico, que sigue en `Bots::rail_row`), nombre en semibold,
+  chip de rol truncado (`bot-rail-role-*`), fecha corta como «20 dic»
+  (`Bots::short_date_label`) y una segunda línea con snippet limpio de la
+  última conversación (`Bots::rail_preview`/`rail_subtitle` y
   `preview_text::plain_preview`, que quita markdown crudo y trunca con elipsis;
   los estados «Thinking…»/«Responding…»/«Needs your approval»/«Usage limit
   reached» mandan), el pin visible y la insignia de no leídos a la derecha; el
@@ -314,9 +317,9 @@
   activa lleva superficie monocroma. Un punto de estado sobre el avatar solo
   aparece cuando el Bot piensa, trabaja o espera. Los estados vacíos son «No
   bots yet» / «No bots match».
-- **Plantillas portables y biblioteca de skills** (`crates/native-code-core/src/mono/template.rs`,
-  `crates/native-code-core/src/skills/library.rs`, `monos/template.rs`,
-  `monos/skills.rs`, `settings/pages/skills.rs`): `mono::template` define un
+- **Plantillas portables y biblioteca de skills** (`crates/native-code-core/src/bot/template.rs`,
+  `crates/native-code-core/src/skills/library.rs`, `bots/template.rs`,
+  `bots/skills.rs`, `settings/pages/skills.rs`): `bot::template` define un
   esquema JSON versionado (`native-code-bot-template` v1) con validación
   estricta y sin secretos, exporta Bot/equipo (SOUL, seeds curados, skills
   embebidas/referenciadas, hábitos pausados, settings de modelo/capacidades) y
@@ -326,12 +329,12 @@
   `SKILL.md` para el descubrimiento existente (precedencia más baja, source
   `library`), importa con preview desde archivo/carpeta/catálogo, actualiza
   solo al cambiar la versión, desinstala y permite desactivar por Bot
-  (`Mono.disabledSkills`), que filtra el picker y la expansión de `/name` en
+  (`Bot.disabledSkills`), que filtra el picker y la expansión de `/name` en
   prompts. La UI vive en Settings → Skills, el perfil/Ajustes del Bot y el
-  modal de importación de plantillas; acciones `monos.export_template`,
-  `monos.import_template` y `skills.*` reutilizan el mismo servicio.
-- **Chat de Bot estilo Dot** (`conversation/mono.rs`, `monos/panels.rs`,
-  `transcript.rs`, `transcript/activity_panel.rs`, `monos/avatar.rs`,
+  modal de importación de plantillas; acciones `bots.export_template`,
+  `bots.import_template` y `skills.*` reutilizan el mismo servicio.
+- **Chat de Bot estilo Dot** (`conversation/bot.rs`, `bots/panels.rs`,
+  `transcript.rs`, `transcript/activity_panel.rs`, `bots/avatar.rs`,
   `theme.rs`): fondo plano `chat_surface` sin tarjetas de fondo y columna
   centrada; topbar minimalista con avatar/nombre del Bot (abre perfil), nuevo
   hilo, píldora de modelo, selector de effort, pin y toggle del panel de
@@ -343,7 +346,7 @@
   usan el acento del tema); composer en píldora flotante con botón «+», avatar
   vivo, emoji, envío circular blanco y toolbar de modelo/effort/access/tools/
   Environment/medidor de contexto. Los avatares Bloub de las superficies
-  principales son vivos (`monos/avatar.rs`): mapeo estado→animación
+  principales son vivos (`bots/avatar.rs`): mapeo estado→animación
   (`AvatarMotion`/`animation_for`), mirada limitada y suavizada siguiendo el
   cursor (`gaze_offset`, `smooth_gaze`), reacción hover, transiciones de
   `done`/`error`/`blocked`, anillo pulsante en trabajo/no leídos, pausa con
@@ -354,7 +357,7 @@
   `AppView::Projects` es una página completa con búsqueda local en píldora y
   filtros **All / Running / With changes / Archived** con contadores, botones
   `Open project` (fantasma) y `New thread` (primario), tarjetas por proyecto
-  (`unified_project_order`) con tile de icono/logo de 28 px, ruta mono truncada
+  (`unified_project_order`) con tile de icono/logo de 28 px, ruta monoespaciada truncada
   con tooltip (sin prefijo verbatim de Windows), contador, chips de resumen
   (`running`/`changed`/`archived`) y rejilla responsive (dos columnas con
   reparto equilibrado en ancho, apilada en estrecho). Cada hilo muestra mark de
@@ -393,10 +396,10 @@
   respeta reduced-motion y los dos temas monocromos, y se navega igual desde
   el rail Focused, el rail clásico y el menú de la app.
 - **Tarjetas vivas de hilos lanzados** (`crates/native-code-gpui/src/transcript.rs`,
-  `monos/cards.rs`, `shell/monos.rs`, `crates/native-code-core/src/mono/work.rs`):
+  `bots/cards.rs`, `shell/bots.rs`, `crates/native-code-core/src/bot/work.rs`):
   `sessions.start` (CLI `native-code app`, shell o herramienta MCP
   `native_code_app`) y `sessions.send` se reconocen con
-  `mono::work::app_session_receipts`; `transcript::run_launches` deduplica
+  `bot::work::app_session_receipts`; `transcript::run_launches` deduplica
   sesión lanzada por turno y sustituye el recibo por una tarjeta
   `Body::Launch` (`cards::launch`) con cabecera «<Bot> started a thread»,
   título, proyecto, modelo/harness, estado y tiempo. Mientras la sesión está
@@ -405,9 +408,9 @@
   muestra tick verde y duración; si falla, estado/error rojo. `LaunchView` se
   deriva de la sesión viva (`launch_view_for`/`launch_views`/
   `session_launch_views`), de su resumen persistido y de
-  `Mono::Launch { started_at, completed_at, failed, error }` para sobrevivir
-  recargas (`Monos::refresh_cards`, `apply_launch_views`,
-  `Shell::refresh_launch_cards_for` y `mono_track_sessions`, que recarga los
+  `Bot::Launch { started_at, completed_at, failed, error }` para sobrevivir
+  recargas (`Bots::refresh_cards`, `apply_launch_views`,
+  `Shell::refresh_launch_cards_for` y `bot_track_sessions`, que recarga los
   resúmenes ocultos al abrir el chat); `TranscriptView::set_launches` ignora
   actualizaciones idénticas (dedupe sin rebuild/notify). Clic o `Enter`/`Space`
   emite `CardAction { type: "session", sessionId }`: en un chat de Bot abre la
@@ -492,7 +495,7 @@
   capturas como bloques `image`.
 - `crates/native-code-core/src/capabilities.rs` define el modelo único de
   capacidades con override: Browser, Sandbox, Vault, Email y Connectors
-  (`Inherit`/`On`/`Off` por hilo en el store y por Bot en `Mono.capabilities`),
+  (`Inherit`/`On`/`Off` por hilo en el store y por Bot en `Bot.capabilities`),
   más los defaults globales (`browser_enabled`, `computer_use_enabled`, etc.).
   **Computer Use es global-only**: no tiene override por hilo ni por Bot; los
   campos `"computer"` de datos antiguos se ignoran al leer. El runtime
@@ -537,7 +540,7 @@
 - `runtime.rs` recorta `browser`, `sandbox` y `computer` según el plan antes de
   crear los bridges. Los hilos del usuario no pasan por ahí.
 - En GPUI, `desktop_view.rs` es la entidad global con el estado de Docker;
-  `monos/workplace.rs` pinta la tarjeta, el icono de la cabecera y el de la
+  `bots/workplace.rs` pinta la tarjeta, el icono de la cabecera y el de la
   lista; `settings/pages/desktops.rs` es la página global.
 - Detalle, seguridad y límites: [`BOT_DESKTOPS.md`](BOT_DESKTOPS.md).
 
@@ -860,11 +863,11 @@
   motion (sin scrim/entrada animados), foco inicial y restauración del foco
   previo; Escape, Saltar y Cerrar lo descartan.
 - **Estados vacíos accionables** (`primitives.rs` con `EmptyState` y
-  `action_button`, más `shell/sidebar_list.rs`, `monos/mod.rs`,
+  `action_button`, más `shell/sidebar_list.rs`, `bots/mod.rs`,
   `artifacts/viewer.rs`, `email/ui.rs`, `marketplace/mod.rs`, `search.rs`,
   `quick_open.rs`, `project_search.rs` y `todos/ui.rs`): paneles monocromos con
   icono, copy accionable y CTA reales. Sin hilos: Nuevo hilo / limpiar filtros;
-  sin Bots: Nuevo Bot y `Monos` emite `ClearSearch` para limpiar la búsqueda;
+  sin Bots: Nuevo Bot y `Bots` emite `ClearSearch` para limpiar la búsqueda;
   sin To-dos: foco en el alta rápida / limpiar filtros; sin Artifacts: limpiar
   búsqueda, mostrar todos, cerrar visor o volver al chat; sin Emails: abrir
   Settings → Email, limpiar búsqueda o refrescar (`Email` emite
@@ -873,7 +876,7 @@
   proyecto, email, artifacts y connectors) ofrecen limpiar la consulta.
 - **Foco y teclado en modales** (`primitives::focus_ring`, `modal.rs`,
   `settings/*`, `conversation/interaction.rs`, `shell/new_thread.rs`,
-  `monos/profile.rs`, `theme.rs`): anillo de
+  `bots/profile.rs`, `theme.rs`): anillo de
   foco visible en tema oscuro y claro (`focus_ring`). Settings guarda el foco
   previo en `settings_restore` y lo devuelve al cerrar; nav, botones, toggles,
   segmentados y selects son tab stops. Las confirmaciones (`Prompt`) tienen un
@@ -899,7 +902,7 @@
   `runtime/persistence.rs` (`record_turn_usage`) captura los tokens reales que
   ya reportan los frames de proveedor (`Event::Metrics`: input, output,
   cache read y cache creation), el modelo resuelto (`Event::Model`), harness,
-  proyecto, Bot/agente propietario (contexto `MonoContext` o `Roster:
+  proyecto, Bot/agente propietario (contexto `BotContext` o `Roster:
   owner_of_session`), día local y mensajes de usuario/asistente del turno. Se
   persiste en la tabla `usage_ledger` del SQLite sidecar nativo (nunca en el
   esquema compartido de escritorio) con clave idempotente
@@ -915,7 +918,7 @@
   sobrescribir con JSON validado en el ajuste `usage-pricing`
   (`Store::save_usage_pricing_override`).
 - **Presupuestos de gasto (`crates/native-code-core/src/usage_ledger/budget.rs`,
-  `store/usage_budget.rs`, `crates/native-code-gpui/src/{budget_ui,shell/budgets,monos/budgets,settings/pages/usage}.rs`):**
+  `store/usage_budget.rs`, `crates/native-code-gpui/src/{budget_ui,shell/budgets,bots/budgets,settings/pages/usage}.rs`):**
   el ajuste nativo `usage-budgets` (JSON versionado `version: 1`) guarda un
   `BudgetRule` global opcional y overrides por `botId` (`period` diario/semanal
   con lunes como inicio/mensual en hora local, `amountUsd` positivo y
@@ -932,7 +935,7 @@
   periodo actual; editar o quitar un tope limpia el `resumedPeriod`. La puerta
   se aplica en el chat (`conversation.rs`), dock/móvil, webhooks, delegaciones y
   salas de Bots, acciones de app/CLI de Operator y Bots (`sessions.start`,
-  `sessions.send`, `monos.send`, `bots.send`), y en el planificador de hábitos,
+  `sessions.send`, `bots.send`, `bots.send`), y en el planificador de hábitos,
   heartbeats y `launch_automation`. El Shell evalúa los presupuestos cada 30 s
   y al guardar Settings → Usage, actualiza la caché de Bots y muestra un toast
   discreto con «Open Usage»; el popover/dashboard de uso y el perfil del Bot
@@ -1027,7 +1030,7 @@ que el proveedor entrante no llegó a aceptar).
   paleta, indicador de pin, menú contextual (reacción, copiar, pin,
   ramificar), salto resaltado y overlays; `Conversation` mantiene la barra
   de fijados, integra Export/Copy en Thread tools y en la command palette
-  (`quick_open.rs`), y `Shell::branch_created` (reenviado desde `Monos` para
+  (`quick_open.rs`), y `Shell::branch_created` (reenviado desde `Bots` para
   chats de Bot) abre la nueva sesión. Los exports incluyen solo prosa de
   usuario/asistente y adjuntos; el payload de tools y metadatos internos no
   forma parte del Markdown/JSON. Ramificar conversaciones remotas queda
@@ -1040,13 +1043,13 @@ que el proveedor entrante no llegó a aceptar).
   mirada 3D→2D, los estados `FlatState`/`PlushState` con su muestreo de pose,
   los 6 personajes plush y la rampa de tinte gris→color;
   `project_appearance::resolve_mascot_id` resuelve ids heredados/Bloub y la
-  expresión opcional `~`. `crates/native-code-gpui/src/monos/avatar.rs` pinta
+  expresión opcional `~`. `crates/native-code-gpui/src/bots/avatar.rs` pinta
   el contorno vectorial y los ojos en cápsulas (plano) o las texturas WebP
   reales embebidas desde `assets/bloub/` (plush, con `image` webp+png y
   `smallvec`), con insignia de notificación, dots/Z y animaciones guiadas por
   el reloj `pulse` (respeta `reduce_motion`). Los estados del Bot (idle,
   thinking, working, waiting, blocked, done) se mapean a estados Bloub.
-  `monos/panels.rs` añade el selector con vista previa en vivo; el antiguo
+  `bots/panels.rs` añade el selector con vista previa en vivo; el antiguo
   generador `scripts/bot-avatars`/`assets/bots` y `bot_assets.rs` se retiraron.
 - **Fase P2 (UI OpenBot/MausBot-grade — delight visual)**:
   `crates/native-code-core/src/backdrop.rs` define los backdrops ambientales
@@ -1070,7 +1073,7 @@ que el proveedor entrante no llegó a aceptar).
   asistente, tarjetas multimedia de adjuntos, composer en píldora con halo de
   foco monocromo y botón de envío circular en reposo). Lo que P1 añade:
   los transcripts clásicos marcan cada día nuevo con la píldora de
-  `transcript/dates.rs` (antes solo Mono) sobre el primer prompt que lo abre;
+  `transcript/dates.rs` (antes solo Bot) sobre el primer prompt que lo abre;
   las cabeceras de fase (`Body::Phase`) llevan el conteo de pasos y muestran
   un chip «N steps» junto al resumen; las tarjetas de aprobación
   (`conversation/approvals.rs`) lideran cada decisión con su keycap (A/S/D),
@@ -1079,7 +1082,7 @@ que el proveedor entrante no llegó a aceptar).
   sobre su superficie pintada (los divs del fork GPUI no tienen transform;
   la caja de layout no se mueve); la carga de historial antiguo respira como
   skeletons en el borde superior de la columna; y la cabecera de pane de un
-  chat Mono (`Shell::split_header`) muestra la mascota plush + nombre en
+  chat Bot (`Shell::split_header`) muestra la mascota plush + nombre en
   píldora vía `pane_mark`.
 - `crates/native-code-core/src/transcript/notice.rs` interpreta los avisos
   inyectados por proveedores (`Event::Interjection`) sin modificar el texto
@@ -1107,11 +1110,11 @@ que el proveedor entrante no llegó a aceptar).
   `state_icon`, `clock` (`m:ss`/`h:mm:ss`), `duration`, `relative_time`,
   `bot_fill`/`bot_text` (tinte por Bot solo en paletas de color) y el mapeo
   desde `bot_state`, slugs de tarjeta/hilo y `NoticeStatus`. Lo consumen
-  notices, cabecera del chat Mono, sidebar/hilos, `Activity`, delegaciones y
+  notices, cabecera del chat Bot, sidebar/hilos, `Activity`, delegaciones y
   lanzamientos, rooms, shelf de background tasks, dock/floating, To-dos y
   automatizaciones.
-- **Workers / procesos** (`conversation/background_tasks.rs` + topbar Mono en
-  `monos/panels.rs`): `Conversation::workers` combina `background.tasks`
+- **Workers / procesos** (`conversation/background_tasks.rs` + topbar Bot en
+  `bots/panels.rs`): `Conversation::workers` combina `background.tasks`
   (tareas vivas con reloj desde `started_at`) y los notices recientes de
   jobs/procesos del transcript actual (estado, exit code y comando, sin
   inventar duraciones). El popover del botón Workers de la cabecera abre el
@@ -1185,7 +1188,7 @@ que el proveedor entrante no llegó a aceptar).
   de sistema/desarrollador; ACP recibe el servidor MCP (con `instructions` en
   `initialize`); Pi, omp, OpenCode, Grok y fx reciben `cli_hint` para el CLI.
   La guía indica preguntar solo ante ambigüedad real o decisión del usuario y
-  no preguntar lo obvio; `mono::instructions` aplica la misma regla a Bots.
+  no preguntar lo obvio; `bot::instructions` aplica la misma regla a Bots.
 - **Tarjetas nativas**
   (`crates/native-code-gpui/src/conversation/interaction.rs`): `Conversation`
   sondea en background las solicitudes `pending_requests()` de `AskService` y
@@ -1244,7 +1247,7 @@ persiste nada: `shell/needs_you.rs` reconstruye el tablero desde sus fuentes
 resuelve cada elemento por el mismo camino que su tarjeta en la conversación.
 `inbox.list` e `inbox.resolve` llegan desde la herramienta `app`, MCP y la CLI
 a ese mismo punto; el host de Bots los difiere porque el tablero lee la
-entidad `Monos`.
+entidad `Bots`.
 
 ## Nuevo hilo: selector de proyecto y modo
 
@@ -1255,7 +1258,7 @@ entidad `Monos`.
 - El selector ofrece modo **Thread** (hilo de coding normal) o **Bot** (con
   lista de Bots no archivados), y para Thread la lista de proyectos de
   Native Code más la opción explícita **Sin proyecto**. Un Bot elegido abre su
-  chat real con su workspace/modelo/proyectos asignados mediante `Monos::open`;
+  chat real con su workspace/modelo/proyectos asignados mediante `Bots::open`;
   no se crea un hilo de coding.
 - **Sin proyecto** crea una sesión real con `cwd = "~"` y la agrupa bajo la
   etiqueta `Sin proyecto` (`Shell::project_label`); `runtime.rs` traduce `~` al
@@ -1299,7 +1302,7 @@ entidad `Monos`.
 - **Artifacts** (`crates/native-code-core/src/artifacts.rs`, `store/artifacts.rs`
   y `crates/native-code-gpui/src/artifacts/`) siguen siendo los documentos y
   visuales versionados de los hilos. Ver [`ARTIFACTS.md`](ARTIFACTS.md).
-- Los prompts de agentes y Bots (`runtime.rs`, `mono.rs`, `mono/bridge.rs`)
+- Los prompts de agentes y Bots (`runtime.rs`, `bot.rs`, `bot/bridge.rs`)
   separan explícitamente ambos dominios: `todos.*` para trabajo accionable,
   Artifacts/`visual_show` para entregables y `notes.*` solo como legado. Las
   **notas por hilo** (`thread_notes.rs`, `store/thread_notes.rs`) son otra cosa:
@@ -1310,27 +1313,27 @@ entidad `Monos`.
 
 ## Bots
 
-- `crates/native-code-core/src/mono.rs` define `Mono` (identidad, proyectos,
+- `crates/native-code-core/src/bot.rs` define `Bot` (identidad, proyectos,
   `archived`, `maxActiveSessions`, `subsessions`, `capabilities`, launches y
-  outbox), el `Roster` persistido en el ajuste `mono-roster`, el prompt
+  outbox), el `Roster` persistido en el ajuste `bot-roster`, el prompt
   permanente (`instructions`) y el contexto por turno (`context`: alma,
   memoria con presupuesto, temas y diario). Los archivos por Bot viven en
-  `<datos>/monos/<id>/` (`SOUL.md`, `MEMORY.md`, `DIARY.md`, `habits.json`,
+  `<datos>/bots/<id>/` (`SOUL.md`, `MEMORY.md`, `DIARY.md`, `habits.json`,
   `heartbeat.json`, `memory/*.md`, `memory/revisions.sqlite3`) con escritura
-  atómica y hash-check; `mono/diary.rs` mantiene el diario acotado y redactado,
-  `mono/memory.rs` redacta secretos y archiva lo obsoleto, `mono/memory/revisions.rs`
+  atómica y hash-check; `bot/diary.rs` mantiene el diario acotado y redactado,
+  `bot/memory.rs` redacta secretos y archiva lo obsoleto, `bot/memory/revisions.rs`
   guarda el journal inmutable de cada escritura (snapshots before/after,
-  acción, origen, tema, entrada; rotación a 200) y `mono/memory.rs` añade
+  acción, origen, tema, entrada; rotación a 200) y `bot/memory.rs` añade
   `memory.history/show_revision/diff/revert` con lock de escritura de proceso y
-  revert atómico idempotente. `mono/habits.rs` programa y reclama hábitos y
-  `mono/heartbeat.rs` decide chequeos de inactividad con backoff. La UI de
-  Memoria (`monos/memory_ui.rs`) tiene pestañas Facts/History con diff y Revert
+  revert atómico idempotente. `bot/habits.rs` programa y reclama hábitos y
+  `bot/heartbeat.rs` decide chequeos de inactividad con backoff. La UI de
+  Memoria (`bots/memory_ui.rs`) tiene pestañas Facts/History con diff y Revert
   con confirmación.
-- `crates/native-code-core/src/mono/threads.rs` añade varios hilos de
+- `crates/native-code-core/src/bot/threads.rs` añade varios hilos de
   conversación por Bot (`BotThread`, `ThreadFolder`, `MAIN_THREAD`) agrupados en
-  carpetas por Bot o globales. `Mono.threads`, `active_thread`,
+  carpetas por Bot o globales. `Bot.threads`, `active_thread`,
   `threads_collapsed`/`collapsed_folders` y `Roster.thread_folders` se
-  persisten dentro del roster (`mono-roster`); los rosters anteriores se
+  persisten dentro del roster (`bot-roster`); los rosters anteriores se
   normalizan a un único hilo `main` que conserva `sessionId`, `seenRows` y
   `pendingReports`. Cada hilo tiene su propia sesión, cursor de leídos, outbox
   y preview; la clave de chat es el id del Bot (`main`) o `bot/thread`
@@ -1339,17 +1342,17 @@ entidad `Monos`.
   `Launch.thread` y `Delegation.bot_thread` dirigen los informes y tarjetas al
   hilo dueño; `apply_thread_work` reconcilia documentos y launches de todos los
   hilos.
-- `crates/native-code-core/src/mono/api.rs` valida todas las acciones antes de
-  mutar y `mono/bridge.rs` expone la tool MCP `app` / CLI `native-code app`
+- `crates/native-code-core/src/bot/api.rs` valida todas las acciones antes de
+  mutar y `bot/bridge.rs` expone la tool MCP `app` / CLI `native-code app`
   (`models.list`, `sessions.*`, `sessions.notes.*`, `worktrees.*`, `folders.*`,
   `todos.*`, `notes.*`, `artifacts.*`, `soul.*`, `memory.*` incluido
   `memory.history/show_revision/diff/revert`, `diary.*`, `habits.*`,
-  `chat.card`, `cards.*`, `monos.*` incluidos `monos.threads.*` y
-  `monos.send {..., botThread?}`). El puente del Bot
-  (`crates/native-code-gpui/src/monos/host.rs`) revalida la capability de
+  `chat.card`, `cards.*`, `bots.*` incluidos `bots.threads.*` y
+  `bots.send {..., botThread?}`). El puente del Bot
+  (`crates/native-code-gpui/src/bots/host.rs`) revalida la capability de
   sesión, el alcance de proyectos, los límites de sub-agentes concurrentes y
   la idempotencia por `requestId` con recibos persistidos.
-- `crates/native-code-gpui/src/monos/` contiene el runtime de UI: rail, chat
+- `crates/native-code-gpui/src/bots/` contiene el runtime de UI: rail, chat
   del Bot, overview/dashboard, paneles de sesiones/documentos/hábitos,
   tarjetas (`cards.rs`), scheduler de hábitos y heartbeats
   (`scheduler.rs`, hasta tres runs en paralelo, uno por Bot, sin reclamar
@@ -1357,26 +1360,26 @@ entidad `Monos`.
   de archivos (alma, memoria, reset, borrado, archivo/restauración) y la
   sincronización móvil. La actividad de cada turno se abre ahora inline en el
   chat del Bot (`transcript/activity_panel.rs`), no en una pestaña del
-  overview; `shell/monos.rs` conecta el manager con el shell (sesiones ocultas,
-  grupos, lanzamientos de la app) y `settings/pages/monos.rs` expone bots
-  activos y archivados. Los hilos de conversación viven en `monos/threads.rs`
-  (claves de chat, acciones `monos.threads.*`, metadatos de lista sin cargar el
-  chat, delegación por hilo y selección/archivado) y en `monos/thread_ui.rs`
+  overview; `shell/bots.rs` conecta el manager con el shell (sesiones ocultas,
+  grupos, lanzamientos de la app) y `settings/pages/bots.rs` expone bots
+  activos y archivados. Los hilos de conversación viven en `bots/threads.rs`
+  (claves de chat, acciones `bots.threads.*`, metadatos de lista sin cargar el
+  chat, delegación por hilo y selección/archivado) y en `bots/thread_ui.rs`
   (selector de chat en la cabecera, lista de chats y carpetas plegables en el
   sidebar, sección Chats del perfil, menús de chat/carpeta y editor inline de
   nombres). El manager carga chats por `chat_key` (`ensure_chat`), calcula
   no leídos/estado por hilo y agrega el estado del Bot en rail/dock; las
   notificaciones abren el hilo de la sesión correspondiente
-  (`monos/notifications.rs`).
-- Con hilos, `Mono::refresh_work`/`apply_thread_work` reconcilian los
+  (`bots/notifications.rs`).
+- Con hilos, `Bot::refresh_work`/`apply_thread_work` reconcilian los
   documentos y launches de todas las sesiones de hilo y conservan el hilo que
-  inició cada launch; `monos/scheduler.rs` cuenta la actividad de cualquier
+  inició cada launch; `bots/scheduler.rs` cuenta la actividad de cualquier
   hilo para el intervalo de heartbeat y comprueba si cualquier chat del Bot
-  está ocupado o en vuelo; `monos/delegation.rs` enruta `monos.send` con
+  está ocupado o en vuelo; `bots/delegation.rs` enruta `bots.send` con
   `botThread` y deduplica la cadena por hilo.
 - La orquestación de sub-agentes agrupa `Launch`s por turno de origen y emite
   un único informe combinado cuando terminan todas las sesiones del grupo;
-  `monos.archive`/`monos.restore` detienen y reanudan actividad sin perder
+  `bots.archive`/`bots.restore` detienen y reanudan actividad sin perder
   archivos ni historial. Detalle operativo y catálogo de acciones en
   [`BOTS.md`](BOTS.md).
 
@@ -1507,7 +1510,7 @@ entidad `Monos`.
   `dock_send_bot`, `dock_open_bot_chat`, `dock_set_collapsed`). El header y la
   píldora separan hilos en marcha de Bots (`dock_headline`,
   `dock_pill_title/detail`); `Shell::live_agents` excluye las sesiones propias
-  de un Bot (`Monos::is_mono_session`) para que un Bot nunca se cuente como
+  de un Bot (`Bots::is_bot_session`) para que un Bot nunca se cuente como
   hilo. La tarjeta mide su contenido con `on_children_prepainted` y ajusta la
   ventana; en Windows el fork `gpui-pre-windows` crea los `PopUp` con
   `WS_POPUP` (y `WS_THICKFRAME` si son redimensionables) y
@@ -1534,11 +1537,11 @@ entidad `Monos`.
   redimensionable, movible desde la cabecera y ofrece stop, abrir en workspace y
   cerrar; `open_thread_popup(id, false, cx)` permite aperturas automáticas sin
   robar foco.
-- **Chat flotante de Bot** (`crates/native-code-gpui/src/monos/floating.rs`):
-  `Monos::open_floating(id, focus, cx)` abre o reutiliza la ventana del Bot
+- **Chat flotante de Bot** (`crates/native-code-gpui/src/bots/floating.rs`):
+  `Bots::open_floating(id, focus, cx)` abre o reutiliza la ventana del Bot
   (rail, estado, stop, abrir en Native Code y la misma `Conversation`). El
-  composer del dock (`Monos::dock_send`) encola el mensaje y abre la ventana
-  automáticamente sin foco; **Open chat** la abre/enfoca; `Monos::mark_seen`
+  composer del dock (`Bots::dock_send`) encola el mensaje y abre la ventana
+  automáticamente sin foco; **Open chat** la abre/enfoca; `Bots::mark_seen`
   limpia los no leídos cuando la ventana está activa. La ventana es
   redimensionable/movible y usa el mismo tratamiento DWM sin marco.
 - **Atribución y no leídos**: `DockBot` expone `state` (`bot_state()` de la
@@ -1574,7 +1577,7 @@ entidad `Monos`.
   redimensionar y rehacer la región; solo la región recortada se codifica como
   PNG temporal al confirmar con `Enter` (`Esc` cancela sin enviar).
 - **Envío reutilizando adjuntos** (`conversation.rs`,
-  `monos/mod.rs`): `Conversation::ask_screen_submit` y `Monos::ask_screen_send`
+  `bots/mod.rs`): `Conversation::ask_screen_submit` y `Bots::ask_screen_send`
   adoptan el PNG temporal con `Store::adopt_attachments` (o el directorio de
   adjuntos del Bot) y lo entregan al pipeline de imágenes existente. El
   chooser ofrece el Bot/hilo activo o los recientes (máx. 6+6, excluyendo
@@ -1603,9 +1606,9 @@ entidad `Monos`.
   filtrar existencia. Las respuestas son `202` aceptado, `200` duplicado,
   `400/401/411/413/415/429/503` según el caso; el self-test firmado usa el
   receptor real.
-- **Entrega**: al Bot (`Monos::deliver_webhook`, `monos/mod.rs`) se encola un
+- **Entrega**: al Bot (`Bots::deliver_webhook`, `bots/mod.rs`) se encola un
   turno interno con envoltorio de datos no confiables, tarjeta `webhook` en el
-  chat (`monos/cards.rs`) y notificación de finalización, con los permisos ya
+  chat (`bots/cards.rs`) y notificación de finalización, con los permisos ya
   configurados en su chat; a las automations se reclama una ejecución por
   automation con trigger `{kind:"webhook", event}`
   (`automations::claim_event` + `automation_event_claims`) y el payload
@@ -1619,8 +1622,8 @@ entidad `Monos`.
   secreto enmascarado/copiar/rotar, modal crear/editar, borrar con
   confirmación, «Send test», entregas redactadas, puerto/LAN), tipo «Webhook»
   en el editor de triggers (`automations/{trigger_menu,editor}.rs`), acciones
-  `webhooks.*` con scoping en app access/CLI (`mono/api.rs`,
-  `app_access.rs`, `shell/app_commands.rs`, `monos/host.rs`) y guía
+  `webhooks.*` con scoping en app access/CLI (`bot/api.rs`,
+  `app_access.rs`, `shell/app_commands.rs`, `bots/host.rs`) y guía
   `native-code webhooks docs` (`webhooks/docs.rs`, `webhooks_bridge.rs`).
   Detalle y límites en [`WEBHOOKS.md`](WEBHOOKS.md).
 
@@ -1660,8 +1663,8 @@ entidad `Monos`.
   detalle funcional en [`AUTOMATIONS.md`](AUTOMATIONS.md).
 - **GPUI**: `shell/automation_runs.rs` añade `poll_app_events` (tick de 30 s
   con secciones cortas de mutex: sincroniza, hace polling, lanza runs y entrega
-  tarjetas), `monos/mod.rs` + `monos/cards.rs` publican la tarjeta `app_event`
-  en el chat del Bot sin iniciar otro turno y `monos/host.rs` sincroniza tras
+  tarjetas), `bots/mod.rs` + `bots/cards.rs` publican la tarjeta `app_event`
+  en el chat del Bot sin iniciar otro turno y `bots/host.rs` sincroniza tras
   acciones `automations.*` de Bots; el editor
   (`automations/{editor,trigger_menu}.rs`) añade el trigger «App event» con
   selector de app/tipo/cuenta desde el catálogo cacheado, config/filtro, estado

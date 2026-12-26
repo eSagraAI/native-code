@@ -4,7 +4,7 @@
 //! thread or Bot override, so legacy `"computer"` keys in saved overrides are
 //! ignored on read. What a Bot may do with this PC is a separate, stricter
 //! choice: see [`crate::desktops::BotWorkplace`].
-use crate::mono::Mono;
+use crate::bot::Bot;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use std::sync::{LazyLock, RwLock};
@@ -387,11 +387,11 @@ impl Store {
     pub fn resolve_session_capabilities(
         &self,
         session: i64,
-        bot: Option<&Mono>,
+        bot: Option<&Bot>,
     ) -> EffectiveCapabilities {
         let thread = self.session_capabilities(session).unwrap_or_default();
         let bot_overrides = bot.map(|m| m.capabilities).or_else(|| {
-            crate::mono::Roster::load(self)
+            crate::bot::Roster::load(self)
                 .ok()
                 .and_then(|roster| roster.owner_of_session(session).map(|m| m.capabilities))
         });
@@ -400,7 +400,7 @@ impl Store {
 
     /// Effective capabilities for a Bot's own conversation, optionally
     /// including the thread override of its saved chat session.
-    pub fn resolve_bot_capabilities(&self, bot: &Mono) -> EffectiveCapabilities {
+    pub fn resolve_bot_capabilities(&self, bot: &Bot) -> EffectiveCapabilities {
         let thread = bot
             .session_id
             .and_then(|id| self.session_capabilities(id).ok())
@@ -544,15 +544,15 @@ mod tests {
         store.save_session_capabilities(session.id, &caps).unwrap();
         assert_eq!(store.session_capabilities(session.id).unwrap(), caps);
 
-        let mut roster = crate::mono::Roster::default();
-        let mut mono = crate::mono::Mono {
-            id: "mono-a".into(),
+        let mut roster = crate::bot::Roster::default();
+        let mut bot = crate::bot::Bot {
+            id: "bot-a".into(),
             session_id: Some(session.id),
             ..Default::default()
         };
-        mono.capabilities
+        bot.capabilities
             .set(Capability::Browser, CapabilityOverride::Off);
-        roster.monos.push(mono);
+        roster.bots.push(bot);
         roster.save(&store).unwrap();
         let resolved = store.resolve_session_capabilities(session.id, None);
         // The thread override wins over the Bot override.
@@ -561,8 +561,8 @@ mod tests {
         // The Bot override still applies to Browser because the thread inherits.
         assert!(!resolved.browser);
         assert_eq!(resolved.browser_source, CapabilitySource::Bot);
-        let roster = crate::mono::Roster::load(&store).unwrap();
-        assert_eq!(roster.owner_of_session(session.id).unwrap().id, "mono-a");
+        let roster = crate::bot::Roster::load(&store).unwrap();
+        assert_eq!(roster.owner_of_session(session.id).unwrap().id, "bot-a");
     }
 
     #[test]

@@ -89,7 +89,7 @@ pub(crate) struct Completion {
     mcp_open: bool,
     disabled_paths: Vec<String>,
     /// Skills disabled for the Bot whose chat owns this composer.
-    mono_disabled: Vec<String>,
+    bot_disabled: Vec<String>,
     known: std::collections::HashSet<String>,
     files: Vec<ProjectFile>,
     /// `@name` → `@relative/path` for file names unique in the project; the
@@ -157,7 +157,7 @@ impl Completion {
             selected_mcp: Vec::new(),
             mcp_open: false,
             disabled_paths: Vec::new(),
-            mono_disabled: Vec::new(),
+            bot_disabled: Vec::new(),
             known: [
                 "/plan",
                 "/operator",
@@ -278,15 +278,15 @@ impl Completion {
     }
     /// Skills toggled off for this Bot are hidden from completion and never
     /// expand into its prompts.
-    pub(crate) fn set_mono_disabled_skills(
+    pub(crate) fn set_bot_disabled_skills(
         &mut self,
         disabled: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.mono_disabled == disabled {
+        if self.bot_disabled == disabled {
             return;
         }
-        self.mono_disabled = disabled;
+        self.bot_disabled = disabled;
         self.loaded = None;
         if self.token.is_some() && !self.loading {
             self.load(cx);
@@ -530,7 +530,7 @@ impl Completion {
         let cwd = self.cwd.clone();
         let generation = self.generation;
         let disabled = self.disabled_paths.clone();
-        let mono_disabled = self.mono_disabled.clone();
+        let bot_disabled = self.bot_disabled.clone();
         let store = self.store.clone();
         let work = cx.background_executor().spawn(async move {
             let notes = store
@@ -542,7 +542,7 @@ impl Completion {
                 .unwrap_or_default();
             let mut skills = native_code_core::skills::list_skills(cwd.clone(), Some(disabled))
                 .unwrap_or_default();
-            skills.retain(|skill| !mono_disabled.iter().any(|name| name == &skill.name));
+            skills.retain(|skill| !bot_disabled.iter().any(|name| name == &skill.name));
             let files =
                 native_code_core::files::list_project_files_sync_cancellable(&cwd, Some(&cancel));
             let mcp = native_code_core::mcp::mcp_discover(cwd).unwrap_or_default();
@@ -829,7 +829,7 @@ impl Completion {
                         | "add-to-folder"
                         | "draft"
                         | "btw"
-                        | "mono"
+                        | "bot"
                 ) {
                     continue;
                 }

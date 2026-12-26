@@ -53,7 +53,7 @@ pub fn client(args: &[String]) -> Result<Value, String> {
     let mut mapped = Vec::with_capacity(args.len() - index);
     mapped.push(full);
     mapped.extend(args.iter().skip(index + 1).cloned());
-    crate::mono::bridge::client(&mapped)
+    crate::bot::bridge::client(&mapped)
 }
 
 #[cfg(test)]

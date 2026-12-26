@@ -32,10 +32,10 @@ impl Store {
         let _guard = NOTES_LOCK.lock().map_err(|error| error.to_string())?;
         let text = clean_text(text)?;
         let notes = self.thread_notes(session)?;
-        let normalized = crate::mono::memory::meta::normalize_text(&text);
+        let normalized = crate::bot::memory::meta::normalize_text(&text);
         if let Some(existing) = notes
             .iter()
-            .find(|note| crate::mono::memory::meta::normalize_text(&note.text) == normalized)
+            .find(|note| crate::bot::memory::meta::normalize_text(&note.text) == normalized)
         {
             return Ok(existing.clone());
         }
@@ -46,7 +46,7 @@ impl Store {
         }
         let now = crate::time::now_ms();
         let note = ThreadNote {
-            id: format!("tnote-{}", &crate::mono::new_id()[..12]),
+            id: format!("tnote-{}", &crate::bot::new_id()[..12]),
             text,
             created_at: now,
             updated_at: now,

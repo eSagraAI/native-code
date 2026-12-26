@@ -107,7 +107,7 @@ impl TurnHub {
         let capability = sessions
             .entry(session)
             .or_insert_with(|| SessionCapability {
-                secret: format!("{:032x}{}", rand::random::<u128>(), crate::mono::new_id()),
+                secret: format!("{:032x}{}", rand::random::<u128>(), crate::bot::new_id()),
                 generation: 0,
                 active: false,
                 handler: handler.clone(),

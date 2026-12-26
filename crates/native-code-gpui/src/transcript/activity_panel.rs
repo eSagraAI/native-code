@@ -123,7 +123,7 @@ fn is_activate(event: &gpui::KeyDownEvent) -> bool {
 
 /// The turn's compact meta-line numbers: steps, memory events and duration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct MonoTurnMeta {
+pub(super) struct BotTurnMeta {
     pub(super) steps: usize,
     pub(super) memory_saved: usize,
     pub(super) memory_forgotten: usize,
@@ -187,7 +187,7 @@ impl TranscriptView {
         self.streaming
             && self
                 .active_turn()
-                .is_some_and(|active| self.mono_group_start(active) == turn)
+                .is_some_and(|active| self.bot_group_start(active) == turn)
     }
 
     /// Replace the child panel's rows, keeping its scroll and disclosures when
@@ -231,7 +231,7 @@ impl TranscriptView {
     pub(super) fn sync_activity_panels(&mut self, cx: &mut Context<Self>) {
         // Activity panels only exist in Bot chats; plain transcripts skip the
         // per-row scans entirely on every streaming update.
-        if !self.mono {
+        if !self.bot {
             return;
         }
         let open: Vec<usize> = self.activity_open.iter().copied().collect();
@@ -296,7 +296,7 @@ impl TranscriptView {
     }
 
     /// Steps, memory saves/forgets and elapsed time for the turn's meta line.
-    pub(super) fn mono_turn_meta(&self, turn: usize, live: bool) -> MonoTurnMeta {
+    pub(super) fn bot_turn_meta(&self, turn: usize, live: bool) -> BotTurnMeta {
         let rows = self.activity_rows_for(turn);
         let (stats, _) = ActivityStats::from_rows(&rows, live);
         let end = (turn..self.source.len())
@@ -327,7 +327,7 @@ impl TranscriptView {
             }
             at = next;
         }
-        MonoTurnMeta {
+        BotTurnMeta {
             steps: stats.steps.max(1),
             memory_saved,
             memory_forgotten,
@@ -341,12 +341,12 @@ impl TranscriptView {
         }
         let mut best = self.elapsed.get(&turn).copied();
         for (run, duration) in &self.elapsed {
-            if self.mono_group_start(*run) == turn {
+            if self.bot_group_start(*run) == turn {
                 best = Some(best.map_or(*duration, |old| old.max(*duration)));
             }
         }
         for (run, info) in &self.turns {
-            if info.duration_ms > 0 && self.mono_group_start(*run) == turn {
+            if info.duration_ms > 0 && self.bot_group_start(*run) == turn {
                 let duration = Duration::from_millis(info.duration_ms);
                 best = Some(best.map_or(duration, |old| old.max(duration)));
             }
@@ -357,7 +357,7 @@ impl TranscriptView {
     /// The running step of a live Bot turn, as a compact card that expands into
     /// the full activity panel. It reads the rows the runtime streams.
     pub(super) fn live_step_row(&mut self, turn: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some((_, label)) = self.mono_activity().filter(|(group, _)| *group == turn) else {
+        let Some((_, label)) = self.bot_activity().filter(|(group, _)| *group == turn) else {
             return div().into_any_element();
         };
         let rows = self.activity_rows_for(turn);
@@ -371,7 +371,7 @@ impl TranscriptView {
         let reduced = cx.reduce_motion();
         let indicator: AnyElement = if reduced {
             div()
-                .debug_selector(|| "mono-live-step-static".into())
+                .debug_selector(|| "bot-live-step-static".into())
                 .child(crate::status::state_icon(
                     crate::status::State::Running,
                     12.,
@@ -379,7 +379,7 @@ impl TranscriptView {
                 .into_any_element()
         } else {
             div()
-                .debug_selector(|| "mono-live-step-spinner".into())
+                .debug_selector(|| "bot-live-step-spinner".into())
                 .size(px(12.))
                 .flex()
                 .items_center()
@@ -399,8 +399,8 @@ impl TranscriptView {
             )
         };
         div()
-            .id(("mono-live-step", turn))
-            .debug_selector(move || format!("mono-live-step-{turn}"))
+            .id(("bot-live-step", turn))
+            .debug_selector(move || format!("bot-live-step-{turn}"))
             .role(Role::Button)
             .aria_label(format!("{label} · {steps}. Show activity"))
             .aria_expanded(false)
@@ -425,7 +425,7 @@ impl TranscriptView {
             .child(indicator)
             .child(
                 div()
-                    .debug_selector(|| "mono-live-step-label".into())
+                    .debug_selector(|| "bot-live-step-label".into())
                     .min_w_0()
                     .truncate()
                     .text_color(content(0.7))
@@ -496,10 +496,10 @@ impl TranscriptView {
             status_label.clone(),
             reduced,
         )
-        .debug_selector(move || format!("mono-activity-status-{turn}-{state_selector}"));
+        .debug_selector(move || format!("bot-activity-status-{turn}-{state_selector}"));
         let header = div()
-            .id(("mono-activity-header", turn))
-            .debug_selector(move || format!("mono-activity-header-{turn}"))
+            .id(("bot-activity-header", turn))
+            .debug_selector(move || format!("bot-activity-header-{turn}"))
             .role(Role::Button)
             .aria_label(format!("Hide activity · {steps_label}"))
             .aria_expanded(true)
@@ -545,7 +545,7 @@ impl TranscriptView {
             )
             .child(
                 div()
-                    .debug_selector(move || format!("mono-activity-count-{turn}"))
+                    .debug_selector(move || format!("bot-activity-count-{turn}"))
                     .flex_shrink_0()
                     .text_size(px(12.))
                     .line_height(px(18.))
@@ -557,7 +557,7 @@ impl TranscriptView {
             .when_some(duration, |d, duration| {
                 d.child(
                     div()
-                        .debug_selector(move || format!("mono-activity-duration-{turn}"))
+                        .debug_selector(move || format!("bot-activity-duration-{turn}"))
                         .flex_shrink_0()
                         .text_size(px(11.))
                         .line_height(px(16.))
@@ -591,7 +591,7 @@ impl TranscriptView {
         } else {
             let height = (((rows.len() + 1) as f32) * 28. + 14.).clamp(56., 280.);
             div()
-                .debug_selector(move || format!("mono-activity-body-{turn}"))
+                .debug_selector(move || format!("bot-activity-body-{turn}"))
                 .w_full()
                 .min_w_0()
                 .h(px(height))
@@ -602,8 +602,8 @@ impl TranscriptView {
                 .into_any_element()
         };
         div()
-            .id(("mono-activity-panel", turn))
-            .debug_selector(move || format!("mono-activity-panel-{turn}"))
+            .id(("bot-activity-panel", turn))
+            .debug_selector(move || format!("bot-activity-panel-{turn}"))
             .role(Role::Group)
             .aria_label(format!("Activity · {steps_label}"))
             .w_full()

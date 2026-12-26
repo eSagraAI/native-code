@@ -1,5 +1,5 @@
-//! Shared project actions for ordinary Operator threads and resident Monos.
-//! Visibility and Mono-only capabilities belong to the caller, not launch JSON.
+//! Shared project actions for ordinary Operator threads and resident Bots.
+//! Visibility and Bot-only capabilities belong to the caller, not launch JSON.
 use crate::{
     agent::{AccessMode, Settings},
     catalog::{Model, ModelControl},
@@ -70,7 +70,7 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
     if action.starts_with("budgets.") {
         validate_budget_action(action, input)?;
     } else {
-        crate::mono::api::validate(action, input)?;
+        crate::bot::api::validate(action, input)?;
     }
     if input["notifyOnComplete"] == true {
         return Err("Completion notifications are only available in a Bot's chat".into());
@@ -190,12 +190,12 @@ pub fn prompt(input: &Value) -> Result<String, String> {
     Ok(prompt)
 }
 pub fn fingerprint(action: &str, input: &Value) -> String {
-    crate::mono::files::content_hash(&format!("{action}:{input}"))
+    crate::bot::files::content_hash(&format!("{action}:{input}"))
 }
 pub fn receipt_key(caller: i64, request: &str) -> String {
     format!(
         "operator-app-receipt:{caller}:{}",
-        crate::mono::files::content_hash(request)
+        crate::bot::files::content_hash(request)
     )
 }
 
@@ -334,7 +334,7 @@ pub fn models_catalog_with_engines(
 }
 
 /// Account choice is supplied by the caller; transports and credentials are never
-/// inherited from a Mono or an Operator grant into its child.
+/// inherited from a Bot or an Operator grant into its child.
 pub fn launch_settings(
     input: &Value,
     source_provider: &str,
@@ -353,7 +353,7 @@ pub fn launch_settings_for(
     harness: &str,
     models: &[Model],
 ) -> Result<Settings, String> {
-    crate::mono::api::validate("sessions.start", input)?;
+    crate::bot::api::validate("sessions.start", input)?;
     let requested =
         optional_text(input, "model", 512)?.and_then(|m| crate::store::native_model(&m, harness));
     let changing = source_provider != harness
@@ -438,9 +438,9 @@ pub fn launch_settings_for(
     if input.get("worktreeCwd").is_some() && workspace == "worktree" {
         return Err("worktreeCwd requires workspaceMode current".into());
     }
-    settings.mono = None;
-    settings.mono_message_id = None;
-    settings.mono_sent_at = None;
+    settings.bot = None;
+    settings.bot_message_id = None;
+    settings.bot_sent_at = None;
     settings.operator = false;
     settings.operator_enabled = false;
     settings.orchestrator = false;
@@ -562,8 +562,10 @@ pub fn conversation_page(blocks: &[Value], input: &Value) -> Result<Value, Strin
     let limit = bounded(input, "limit", if offset > 0 { 1 } else { 3 }, 1, 3)?;
     let mut turns: Vec<(&Value, Vec<&Value>)> = Vec::new();
     for block in blocks {
+        let completion =
+            block["botSessionCompletion"].is_object() || block["monoSessionCompletion"].is_object();
         if block["role"] == "user"
-            && (block["internal"] != true || block["monoSessionCompletion"].is_object())
+            && (block["internal"] != true || completion)
             && block["draft"] != true
         {
             turns.push((block, Vec::new()));
@@ -728,7 +730,7 @@ pub fn notes_action(
     let id = current.map(|n| n.id.clone()).or(id).unwrap_or_else(|| {
         format!(
             "app-note-{caller}-{}",
-            crate::mono::files::content_hash(request)
+            crate::bot::files::content_hash(request)
         )
     });
     let note = store.upsert_note(&crate::notes::NoteUpsert {
@@ -909,7 +911,7 @@ pub fn todos_action(
                 .map(|value| serde_json::from_value(value.clone()).map_err(|e| e.to_string()))
                 .transpose()?
                 .unwrap_or_default();
-            let hash = crate::mono::files::content_hash(request);
+            let hash = crate::bot::files::content_hash(request);
             let id = format!("app-todo-{caller}-{}", &hash[..16]);
             if let Some(existing) = store.get_todo(&id)? {
                 if !allowed(&existing) {

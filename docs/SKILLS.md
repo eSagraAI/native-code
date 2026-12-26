@@ -121,7 +121,7 @@ Compatibilidad y migración:
 - Las skills instaladas se añaden al descubrimiento con `source: "library"` y
   `scope: "user"` al final de la precedencia: una skill de proyecto, personal
   o de harness con el mismo nombre sigue ganando.
-- `Mono.disabledSkills` es opcional en el roster; roster antiguos cargan con la
+- `Bot.disabledSkills` es opcional en el roster; roster antiguos cargan con la
   lista vacía.
 
 ## Activar/desactivar
@@ -129,7 +129,7 @@ Compatibilidad y migración:
 - **Global**: Settings → Skills permite ocultar cualquier skill (instalada o
   descubierta) añadiendo su ruta `SKILL.md` a `disabled_skill_paths` en las
   preferencias; sigue en disco pero desaparece del picker.
-- **Por Bot**: `Mono.disabledSkills` guarda nombres de skills desactivadas
+- **Por Bot**: `Bot.disabledSkills` guarda nombres de skills desactivadas
   para ese Bot. Se edita en el perfil del Bot (sección Skills), en Ajustes del
   Bot → Skills y con `skills.assign`. Afecta al picker `/` del chat de ese Bot
   y a la expansión de `/name` al enviar: una skill desactivada no se expande,

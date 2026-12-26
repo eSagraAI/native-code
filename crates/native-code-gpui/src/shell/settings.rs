@@ -2,7 +2,7 @@
 //! open conversations. Its breadcrumb/actions occupy the inset title bar.
 use super::*;
 use crate::settings::{
-    ArchivedSession, MonoSetting, Section, SettingsContext, SettingsEvent, SettingsView,
+    ArchivedSession, BotSetting, Section, SettingsContext, SettingsEvent, SettingsView,
 };
 use std::path::Path;
 impl Shell {
@@ -22,9 +22,9 @@ impl Shell {
         archived.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         let mut catalogs = HashMap::new();
         let active = self
-            .monos
+            .bots
             .as_ref()
-            .filter(|_| self.mono_active(cx))
+            .filter(|_| self.bot_active(cx))
             .and_then(|m| m.read(cx).chat())
             .or_else(|| {
                 self.workspace.active.and_then(|id| {
@@ -68,29 +68,25 @@ impl Shell {
         }
         let store_guard = locked(&self.store).ok();
         let store = store_guard.as_deref();
-        let monos: Vec<MonoSetting> = self
-            .monos
+        let bots: Vec<BotSetting> = self
+            .bots
             .as_ref()
             .map(|m| {
                 m.read(cx)
                     .roster
-                    .monos
+                    .bots
                     .iter()
-                    .map(|mono| MonoSetting {
-                        id: mono.id.clone(),
-                        name: mono.label(),
-                        mascot: mono.mascot.clone(),
-                        color: mono.color,
-                        projects: mono
-                            .projects
-                            .iter()
-                            .map(|p| self.project_label(p))
-                            .collect(),
-                        show: mono.show_started_sessions_in_sidebar,
-                        folders: mono.use_sidebar_folders,
-                        archived: mono.archived,
-                        heartbeat_minutes: mono.heartbeat_minutes,
-                        max_active_sessions: mono.max_active_sessions,
+                    .map(|bot| BotSetting {
+                        id: bot.id.clone(),
+                        name: bot.label(),
+                        mascot: bot.mascot.clone(),
+                        color: bot.color,
+                        projects: bot.projects.iter().map(|p| self.project_label(p)).collect(),
+                        show: bot.show_started_sessions_in_sidebar,
+                        folders: bot.use_sidebar_folders,
+                        archived: bot.archived,
+                        heartbeat_minutes: bot.heartbeat_minutes,
+                        max_active_sessions: bot.max_active_sessions,
                     })
                     .collect()
             })
@@ -125,7 +121,7 @@ impl Shell {
                     )
                 })
                 .collect(),
-            monos,
+            bots,
             catalogs,
             classic: self.workspace.classic_layout,
             new_layout_boxy: self.workspace.new_layout_boxy,
@@ -252,8 +248,8 @@ impl Shell {
                 SettingsEvent::ChooseBackground => this.choose_chat_background(cx),
                 SettingsEvent::ExportTheme => this.export_theme(cx),
                 SettingsEvent::ImportTheme => this.import_theme(cx),
-                SettingsEvent::ResetMono(id) => {
-                    if let Some(m) = this.monos.clone() {
+                SettingsEvent::ResetBot(id) => {
+                    if let Some(m) = this.bots.clone() {
                         let reset = m.update(cx, |m, cx| m.reset_defaults(id, cx));
                         cx.spawn(async move |this, cx| {
                             let result = reset.await;
@@ -267,31 +263,31 @@ impl Shell {
                         .detach();
                     }
                 }
-                SettingsEvent::MonoSidebar(id, show, folders) => {
-                    if let Some(m) = this.monos.clone() {
+                SettingsEvent::BotSidebar(id, show, folders) => {
+                    if let Some(m) = this.bots.clone() {
                         m.update(cx, |m, cx| m.sidebar_preferences(id, *show, *folders, cx));
                     }
                     this.sync_settings(cx);
                 }
-                SettingsEvent::MonoArchive(id, archived) => {
-                    if let Some(m) = this.monos.clone() {
-                        m.update(cx, |m, cx| m.archive_mono(id, *archived, cx));
+                SettingsEvent::BotArchive(id, archived) => {
+                    if let Some(m) = this.bots.clone() {
+                        m.update(cx, |m, cx| m.archive_bot(id, *archived, cx));
                     }
                     this.sync_settings(cx);
                 }
                 SettingsEvent::RetryAskScreen => this.retry_ask_screen_hotkey(cx),
-                SettingsEvent::ExportMonoTemplate(id) => {
-                    if let Some(m) = this.monos.clone() {
+                SettingsEvent::ExportBotTemplate(id) => {
+                    if let Some(m) = this.bots.clone() {
                         m.update(cx, |m, cx| m.export_template_dialog(Some(id.clone()), cx));
                     }
                 }
                 SettingsEvent::ExportTeamTemplate => {
-                    if let Some(m) = this.monos.clone() {
+                    if let Some(m) = this.bots.clone() {
                         m.update(cx, |m, cx| m.export_template_dialog(None, cx));
                     }
                 }
-                SettingsEvent::ImportMonoTemplate => {
-                    if let Some(m) = this.monos.clone() {
+                SettingsEvent::ImportBotTemplate => {
+                    if let Some(m) = this.bots.clone() {
                         m.update(cx, |m, cx| m.choose_template_import(cx));
                     }
                 }
@@ -468,9 +464,9 @@ impl Shell {
         if !self.workspace.preferences.computer_use_preview && self.pip_computer_open {
             self.close_computer_pip(cx, false);
         }
-        if let Some(monos) = &self.monos {
+        if let Some(bots) = &self.bots {
             let prefs = self.workspace.preferences.clone();
-            monos.update(cx, |m, cx| m.set_preferences(prefs, cx));
+            bots.update(cx, |m, cx| m.set_preferences(prefs, cx));
         }
         crate::settings::apply_keybindings(&self.workspace.preferences, cx);
         // After the keymap, so the menu shows rebound shortcuts.
@@ -932,7 +928,7 @@ mod tests {
             "settings-nav-sandbox",
             "settings-nav-mcp",
             "settings-nav-skills",
-            "settings-nav-monos",
+            "settings-nav-bots",
             "settings-nav-inbox",
             "settings-nav-email",
             "settings-nav-webhooks",

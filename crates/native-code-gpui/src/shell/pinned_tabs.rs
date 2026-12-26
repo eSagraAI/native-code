@@ -106,7 +106,7 @@ impl Shell {
     pub(super) fn tab_menu_target(&self, tab: &TitleTab) -> MenuTarget {
         match tab {
             TitleTab::Session(id) => MenuTarget::Tab(*id),
-            TitleTab::Mono { id, .. } => MenuTarget::MonoTab(id.clone()),
+            TitleTab::Bot { id, .. } => MenuTarget::BotTab(id.clone()),
             TitleTab::Search => MenuTarget::SearchTab,
             TitleTab::App(view) => MenuTarget::AppTab(*view),
         }
@@ -137,17 +137,17 @@ impl Shell {
                 };
                 (face, mark, copy.headline.clone().into())
             }
-            TitleTab::Mono { id, .. } => {
-                let mono = self
-                    .monos
+            TitleTab::Bot { id, .. } => {
+                let bot = self
+                    .bots
                     .as_ref()
                     .and_then(|m| m.read(cx).roster.get(id).cloned());
-                match mono {
-                    Some(mono) => (
+                match bot {
+                    Some(bot) => (
                         Face::Neutral,
-                        crate::monos::avatar::avatar(&mono.mascot, mono.color, "idle", 14., true)
+                        crate::bots::avatar::avatar(&bot.mascot, bot.color, "idle", 14., true)
                             .into_any_element(),
-                        mono.label().into(),
+                        bot.label().into(),
                     ),
                     None => (Face::Neutral, div().into_any_element(), "Bot".into()),
                 }

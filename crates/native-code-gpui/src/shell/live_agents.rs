@@ -64,7 +64,7 @@ impl Shell {
                 // Bot state, never to the working-threads list: a busy Bot
                 // reads "1 Bot working", not "1 thread working".
                 if self
-                    .monos
+                    .bots
                     .as_ref()
                     .is_some_and(|m| m.read(cx).owns_session(*id))
                 {
@@ -281,7 +281,7 @@ impl Shell {
                 .map(|at| live_elapsed(now.saturating_sub(at)))
         };
         let selected = self.selected_sessions.contains(&id)
-            || (self.workspace.active == Some(id) && !self.mono_active(cx));
+            || (self.workspace.active == Some(id) && !self.bot_active(cx));
         let status: AnyElement = if agent.needs_approval {
             icon("alert-circle", 12.)
                 .text_color(rgb(AMBER))

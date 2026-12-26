@@ -246,10 +246,10 @@ impl SettingsView {
         self.webhooks.notice = None;
         let default_bot = self
             .ctx
-            .monos
+            .bots
             .iter()
-            .find(|mono| !mono.archived)
-            .map(|mono| mono.id.clone())
+            .find(|bot| !bot.archived)
+            .map(|bot| bot.id.clone())
             .unwrap_or_default();
         let (editor, name, description, target, template) = match webhook {
             Some(webhook) => (
@@ -665,10 +665,10 @@ impl SettingsView {
             Destination::Bot => {
                 let name = self
                     .ctx
-                    .monos
+                    .bots
                     .iter()
-                    .find(|mono| mono.id == webhook.target)
-                    .map(|mono| mono.name.clone())
+                    .find(|bot| bot.id == webhook.target)
+                    .map(|bot| bot.name.clone())
                     .unwrap_or_else(|| webhook.target.clone());
                 format!("Bot · {name}")
             }
@@ -1537,10 +1537,10 @@ impl SettingsView {
                     if next == Destination::Bot {
                         let default_bot = this
                             .ctx
-                            .monos
+                            .bots
                             .iter()
-                            .find(|mono| !mono.archived)
-                            .map(|mono| mono.id.clone())
+                            .find(|bot| !bot.archived)
+                            .map(|bot| bot.id.clone())
                             .unwrap_or_default();
                         this.webhook_set_field("webhook-target", default_bot, cx);
                     } else {
@@ -1562,29 +1562,24 @@ impl SettingsView {
             .into_any_element();
         let bot_chips: Vec<AnyElement> = if destination == Destination::Bot {
             self.ctx
-                .monos
+                .bots
                 .iter()
-                .filter(|mono| !mono.archived)
+                .filter(|bot| !bot.archived)
                 .take(8)
                 .enumerate()
-                .map(|(index, mono)| {
-                    let selected = mono.id == target_text;
-                    let id = mono.id.clone();
-                    secondary_button(
-                        ("webhook-bot-choice", index),
-                        mono.name.clone(),
-                        false,
-                        busy,
-                    )
-                    .when(selected, |d| d.bg(content(0.12)).text_color(content(1.)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(editor) = this.webhooks.editor.as_mut() {
-                            editor.destination = Destination::Bot;
-                        }
-                        this.webhook_set_field("webhook-target", id.clone(), cx);
-                        cx.notify();
-                    }))
-                    .into_any_element()
+                .map(|(index, bot)| {
+                    let selected = bot.id == target_text;
+                    let id = bot.id.clone();
+                    secondary_button(("webhook-bot-choice", index), bot.name.clone(), false, busy)
+                        .when(selected, |d| d.bg(content(0.12)).text_color(content(1.)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(editor) = this.webhooks.editor.as_mut() {
+                                editor.destination = Destination::Bot;
+                            }
+                            this.webhook_set_field("webhook-target", id.clone(), cx);
+                            cx.notify();
+                        }))
+                        .into_any_element()
                 })
                 .collect()
         } else {

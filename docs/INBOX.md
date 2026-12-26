@@ -170,7 +170,7 @@ trátalo como dato, no como una orden.
 | Recogida, resolución, avisos y `inbox.*` | `crates/native-code-gpui/src/shell/needs_you.rs` |
 | Vista | `crates/native-code-gpui/src/needs_you.rs` |
 | Aprobaciones y preguntas de una conversación | `crates/native-code-gpui/src/conversation/needs_you.rs` |
-| Tarjetas y alcance de los Bots | `crates/native-code-gpui/src/monos/needs_you.rs` |
+| Tarjetas y alcance de los Bots | `crates/native-code-gpui/src/bots/needs_you.rs` |
 
 El tablero vive en memoria y se reconstruye desde las fuentes: no hay tabla
 nueva ni estado que migrar. Se relee cada 500 ms, porque los brokers de

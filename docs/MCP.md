@@ -127,7 +127,7 @@ Rediseñado en el tema monocromo y sin listas pesadas:
 
 Native Code exposes a real [Model Context Protocol](https://modelcontextprotocol.io)
 server so external clients — Claude Desktop, Cursor, T3 Code, other agents — can
-use and manage **threads** (conversations) and **Bots** (Monos) from outside the
+use and manage **threads** (conversations) and **Bots** from outside the
 app, the same way the in-app `native_code_app` MCP serves a Bot's own provider
 process.
 
@@ -140,9 +140,9 @@ process.
   headless de conveniencia sobre el mismo grant server; ver [`CLI.md`](CLI.md))
   plus the app-side dispatch in
   `crates/native-code-gpui/src/shell/external_commands.rs` (threads, projects,
-  worktrees, events, Automations) and `crates/native-code-gpui/src/monos/external.rs` (Bots).
+  worktrees, events, Automations) and `crates/native-code-gpui/src/bots/external.rs` (Bots).
   Business logic is reused from the existing app-access layer
-  (`app_access`, `store::app_access`, `mono::api`, the Operator/Mono
+  (`app_access`, `store::app_access`, `bot::api`, the Operator/Bot
   dispatchers); nothing is re-implemented against the database behind the app's
   back.
 
@@ -164,7 +164,7 @@ process.
      responda, así que reiniciar la app (que rota el token) no exige reiniciar
      el cliente.
 3. Cada llamada viaja por el **mismo protocolo de una línea JSON** que usan los
-   bridges internos (`mono::bridge`): petición `{token, requestId, action,
+   bridges internos (`bot::bridge`): petición `{token, requestId, action,
    input}` → respuesta `{ok, result|error, requestId}`, con comparación del
    token en tiempo constante, límites de tamaño (1 MiB de petición, 4 MiB de
    respuesta) y timeouts. Las llamadas llegan a la app como **sesión 0**, que
@@ -257,7 +257,7 @@ Salidas compactas en JSON (contenido `text`). Los errores llegan como
 Los chats de los Bots **no** son hilos: las tools de hilos los rechazan con un
 error que apunta a las tools `bots_*`.
 
-### Bots (Monos)
+### Bots
 
 | Tool | Entrada | Qué hace |
 | --- | --- | --- |

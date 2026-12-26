@@ -14,7 +14,29 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
- Última actualización: **2026-12-25**.
+Última actualización: **2026-12-26**.
+
+## Terminología Bot y migración de datos legacy (2026-12-26)
+
+Rama `chore/bot-terminology` sobre `dev` (`41b4b63`), worktree
+`NativeCode-worktrees/chore-bot-terminology`, Windows 11 x64 y perfil
+`native-dev` compartido. No se tocó la app ni los datos del usuario: el smoke
+real usó `NATIVE_CODE_DATA_DIR` temporal y un PID propio detenido al terminar.
+No existen archivos de locales/i18n en el repo (solo los READMEs traducidos y
+la documentación); las cadenas de UI son inglesas y se renombraron en código.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** |
+| Core completo (`--test-threads=4`; hooks globales de git desactivados para no ejecutar el hook local del usuario en los repos temporales de los tests) | **1363 passed, 0 failed, 5 ignored** |
+| Core dirigido (`--test-threads=1`): `bot::` 106, `store::shared::settings::tests` 7, `store::shared::tests` 33, `store::bots::` 3, `automations::tests` 12, `app_events::tests` 6, `app_access::tests` 19, `external_bridge::tests` 12, `mobile::` 15, `headless_cli::tests` 14, `desktop_preferences::tests` 8 (1 ignored) | **OK**, 0 fallos. Incluye 7 tests nuevos de migración: settings legacy (sidecar, `.gpui.json` y lectura read-only), roster `mono-roster`/`monos`, carpetas `monos/`/`codex-monos/` y merge, tablas `mono_transcripts`/`mono_turns`/`mono_blocks`, bloques `monoCard`/`monoSpawnedSessions`/`monoHabit`/`monoSessionCompletion`, `monoId`, rutas `cwd` de sesiones/automatizaciones, workspace legacy y DB read-only con vistas temporales. |
+| GPUI dirigido (`--test-threads=1`) | `settings::` **75 OK**; `transcript::` **187 OK**; `conversation::` **117 OK, 1 fallo** (`first_submit_moves_the_painted_composer_down_without_resizing_chat`); `bots::` **140 OK, 1 fallo** (`bot_automations_actions_respect_permissions_scope_cards_and_idempotency`). Ambos son fallos preexistentes ya documentados en la base (ver arriba). |
+| `npm run check:fast` (incluye `scripts/check-repo.mjs`, bundles del editor, fork GPUI y pruebas Node) | **OK** — 6 comprobaciones de higiene, 24 fuentes/5 artefactos, 8 fuentes/194 archivos del fork, 23 tests Node passed, 2 skipped. |
+| E2E MCP real aislado (`native-code mcp serve` contra la app real con `--dev-data`) | **OK — 13/13 checks**: tools `bots_*` (34 tools, ningún `monos_*`), `monos_list` rechazado como `Unknown tool`, `bots_list` devuelve `{count, bots, categories}` sin clave `monos`, `bots_create` idempotente por `requestId`, `bots_read`/`bots_update`, `bots_cards_list`, `bots_diary_read`, `bots_send` (`queued:true`), `bots_chat` con el mensaje enviado. |
+| UI real aislada (AX + OCR de capturas locales no versionadas) | **OK** — sidebar **Bots** con **New bot**, **New room**, Smoke Bot (pinned) y BotCat; **New bot** creó BotCat y abrió **BotCat settings** (General/Soul/Memory/Skills, «Where BotCat works», «Bot desktops», «Model for sessions it starts»); chat de BotCat con composer «Send a message to BotCat», perfil, «Chat: Main chat», «Works in: Automatic»; se escribió y pulsó **Send** con «Hello from UI smoke» y `bots_chat` lo devolvió persistido; el chat mostró también «Hello from MCP smoke»; **New room** abrió el editor (Room name, What it does, Toggle Smoke Bot/BotCat, No leader, Save room); **Inbox** mostró su grupo y filtros; Settings mostró las secciones «Bot desktops» y «Bots». Sin etiquetas «Monos» en AX/OCR. El turno del proveedor falló con `Codex CLI not found` (esperado en este entorno; solo se verificó encolado, render y lectura). |
+| Inspección de datos aislados | **OK** — el sidecar contiene `bot-roster` con clave `bots` (sin `monos`); existe `bots/` con los dos Bots y no existe `monos/`. |
+| Límite | No se ejecutó la suite GPUI completa en esta pasada (solo los módulos dirigidos arriba); los dos fallos preexistentes de esos módulos constan en la base. El turno real de un proveedor no se ejecutó (Codex CLI ausente en el entorno aislado). |
 
 ## Dónde trabaja cada Bot (2026-12-25)
 

@@ -16,19 +16,19 @@ fn bind(cx: &mut TestAppContext) {
 /// Adds a named Bot to the roster the way the section's New bot action does.
 fn add_bot(shell: &mut Shell, name: &str, cx: &mut Context<Shell>) -> String {
     let id = shell
-        .monos
+        .bots
         .as_ref()
-        .map(|monos| {
-            monos.update(cx, |monos, cx| {
-                let id = monos.roster.create(vec![]).id.clone();
-                if let Some(mono) = monos.roster.get_mut(&id) {
-                    mono.name = name.into();
+        .map(|bots| {
+            bots.update(cx, |bots, cx| {
+                let id = bots.roster.create(vec![]).id.clone();
+                if let Some(bot) = bots.roster.get_mut(&id) {
+                    bot.name = name.into();
                 }
                 cx.notify();
                 id
             })
         })
-        .expect("the Monos manager is always created");
+        .expect("the Bots manager is always created");
     shell.invalidate_chrome(cx);
     id
 }
@@ -341,7 +341,7 @@ fn unread_tab_filters_bots_and_persists_without_project_threads(cx: &mut TestApp
             assert!(shell.workspace.sidebar_unread_only);
             assert!(
                 shell
-                    .monos
+                    .bots
                     .as_ref()
                     .unwrap()
                     .read(cx)
@@ -365,7 +365,7 @@ fn unread_tab_filters_bots_and_persists_without_project_threads(cx: &mut TestApp
     window
         .read_with(visual, |shell, cx| {
             assert_eq!(
-                shell.monos.as_ref().unwrap().read(cx).rail_ids_for_test(),
+                shell.bots.as_ref().unwrap().read(cx).rail_ids_for_test(),
                 vec![bot]
             );
         })
@@ -400,7 +400,7 @@ fn column_search_field_filters_bots_not_project_threads(cx: &mut TestAppContext)
         .read_with(visual, |shell, cx| {
             assert_eq!(shell.query, "planner");
             assert_eq!(
-                shell.monos.as_ref().unwrap().read(cx).rail_ids_for_test(),
+                shell.bots.as_ref().unwrap().read(cx).rail_ids_for_test(),
                 vec![planner.clone()]
             );
         })
@@ -417,7 +417,7 @@ fn column_search_field_filters_bots_not_project_threads(cx: &mut TestAppContext)
     window
         .read_with(visual, |shell, cx| {
             assert_eq!(
-                shell.monos.as_ref().unwrap().read(cx).rail_ids_for_test(),
+                shell.bots.as_ref().unwrap().read(cx).rail_ids_for_test(),
                 vec![shepherd.clone()]
             );
         })
@@ -433,7 +433,7 @@ fn column_search_field_filters_bots_not_project_threads(cx: &mut TestAppContext)
     visual.run_until_parked();
     window
         .read_with(visual, |shell, cx| {
-            let ids = shell.monos.as_ref().unwrap().read(cx).rail_ids_for_test();
+            let ids = shell.bots.as_ref().unwrap().read(cx).rail_ids_for_test();
             assert_eq!(ids.len(), 2);
             assert!(ids.contains(&shepherd));
             assert!(ids.contains(&planner));

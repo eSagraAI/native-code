@@ -192,7 +192,7 @@ mod tests {
     fn captures_private_stack_reports_and_keeps_only_five() {
         let directory = std::env::temp_dir().join(format!(
             "native-code-watchdog-test-{}",
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ));
         std::fs::create_dir_all(&directory).unwrap();
         for i in 0..MAX_REPORTS {

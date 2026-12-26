@@ -324,9 +324,9 @@ pub(super) fn key(request: &Request) -> String {
         request.settings.environment,
         request
             .settings
-            .mono
+            .bot
             .as_ref()
-            .map(|mono| (&mono.root, &mono.mono.id)),
+            .map(|bot| (&bot.root, &bot.bot.id)),
         request.settings.disable_claude_hooks,
         crate::accounts::claude_entrypoint()
     ])
@@ -585,7 +585,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn parked_keys_separate_mono_identity_and_private_storage_from_regular_sessions() {
+    fn parked_keys_separate_bot_identity_and_private_storage_from_regular_sessions() {
         let mut request = Request {
             kind: Kind::Codex,
             binary: PathBuf::from("codex"),
@@ -596,20 +596,20 @@ mod tests {
             settings: Settings::default(),
         };
         let regular = key(&request);
-        request.settings.mono = Some(crate::agent::MonoContext {
-            mono: crate::mono::Mono {
-                id: "first-mono".into(),
+        request.settings.bot = Some(crate::agent::BotRuntime {
+            bot: crate::bot::Bot {
+                id: "first-bot".into(),
                 ..Default::default()
             },
-            root: PathBuf::from("/desktop/monos"),
+            root: PathBuf::from("/desktop/bots"),
             executable: PathBuf::from("native-code"),
         });
         let first = key(&request);
         assert_ne!(regular, first);
-        request.settings.mono.as_mut().unwrap().mono.id = "other-mono".into();
+        request.settings.bot.as_mut().unwrap().bot.id = "other-bot".into();
         assert_ne!(first, key(&request));
-        request.settings.mono.as_mut().unwrap().mono.id = "first-mono".into();
-        request.settings.mono.as_mut().unwrap().root = PathBuf::from("/isolated/monos");
+        request.settings.bot.as_mut().unwrap().bot.id = "first-bot".into();
+        request.settings.bot.as_mut().unwrap().root = PathBuf::from("/isolated/bots");
         assert_ne!(first, key(&request));
     }
 

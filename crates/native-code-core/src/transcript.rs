@@ -60,7 +60,7 @@ pub struct Row {
 }
 impl Row {
     pub fn is_prompt(&self) -> bool {
-        matches!(self.role.as_str(), "user" | "mono-system")
+        matches!(self.role.as_str(), "user" | "bot-system")
     }
 }
 

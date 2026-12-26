@@ -110,7 +110,7 @@ pub struct Settings {
     #[serde(skip)]
     pub environment: std::collections::HashMap<String, String>,
     #[serde(skip)]
-    pub mono: Option<MonoContext>,
+    pub bot: Option<BotRuntime>,
     /// Native Code's per-turn control payload (effective MCP registry servers,
     /// unified skills and instructions). Transport-only; never persisted.
     #[serde(skip)]
@@ -120,9 +120,9 @@ pub struct Settings {
     #[serde(skip)]
     pub engine: Option<std::sync::Arc<crate::engines::Engine>>,
     #[serde(skip)]
-    pub mono_message_id: Option<String>,
+    pub bot_message_id: Option<String>,
     #[serde(skip)]
-    pub mono_sent_at: Option<u64>,
+    pub bot_sent_at: Option<u64>,
     #[serde(skip)]
     pub internal_message: bool,
     /// The Bot a scheduled run works for, when the thread is not its own chat.
@@ -134,7 +134,7 @@ pub struct Settings {
     pub unattended: bool,
     /// Progress notes queued for this turn (transport-only).
     #[serde(skip)]
-    pub notes: Option<crate::mono::proactivity::NoteInbox>,
+    pub notes: Option<crate::bot::proactivity::NoteInbox>,
     #[serde(skip)]
     pub attachments: Vec<std::path::PathBuf>,
     pub revision: u64,
@@ -300,8 +300,8 @@ pub struct ProviderSwitch {
     pub provider_id: Option<String>,
 }
 #[derive(Clone, Debug)]
-pub struct MonoContext {
-    pub mono: crate::mono::Mono,
+pub struct BotRuntime {
+    pub bot: crate::bot::Bot,
     pub root: std::path::PathBuf,
     pub executable: std::path::PathBuf,
 }
@@ -396,7 +396,7 @@ pub struct TurnInfo {
     pub started_at: Option<u64>,
     pub completed_at: Option<u64>,
     pub metrics: Option<TurnMetrics>,
-    /// The user or a Mono stopped this turn. Native stops leave no transcript
+    /// The user or a Bot stopped this turn. Native stops leave no transcript
     /// row, so completion reports read this after a reload or restart.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,

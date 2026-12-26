@@ -86,8 +86,8 @@ Sigue el patrón OpenBot / OpenMausBot (`Alt+Q` por defecto).
   `ask_screen_submit` espera a la restauración del historial para usar los
   ajustes guardados del hilo, manda el turno (o follow-up/steer si está
   ocupado) y rechaza si hay un borrador sin enviar para no pisarlo.
-- **Bot:** `Monos::ask_screen_send` adopta el PNG en los adjuntos del chat del
-  Bot si ya tiene sesión, o lo mueve a `<datos>/monos/<id>/attachments/` si
+- **Bot:** `Bots::ask_screen_send` adopta el PNG en los adjuntos del chat del
+  Bot si ya tiene sesión, o lo mueve a `<datos>/bots/<id>/attachments/` si
   aún no existe; encola el mensaje con `mobile_send` y
   `Shell::dock_land_bot` abre/enfoca la conversación del Bot. El turno del Bot
   lleva la imagen por el pipeline nativo ya usado por los adjuntos de Bots.
@@ -120,7 +120,7 @@ Sigue el patrón OpenBot / OpenMausBot (`Alt+Q` por defecto).
 | `crates/native-code-gpui/src/shell/ask_screen.rs` | Registro/reintento del atajo, disparo, apertura de overlays, envío a hilo/Bot y restauración de foco. |
 | `crates/native-code-gpui/src/shell/settings.rs`, `settings/` | Preferencia `ask_screen`, keybinding `App: Ask the Screen`, error + Retry en General. |
 | `crates/native-code-gpui/src/conversation.rs` | `Conversation::ask_screen_submit`. |
-| `crates/native-code-gpui/src/monos/mod.rs` | `Monos::ask_screen_send`. |
+| `crates/native-code-gpui/src/bots/mod.rs` | `Bots::ask_screen_send`. |
 
 ## Límites conocidos
 

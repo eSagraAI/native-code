@@ -150,7 +150,7 @@ ComputerService (crates/native-code-core/src/computer/)
   (`browser_enabled`, `computer_use_enabled`, etc.).
 - Persistencia por hilo: `Store::session_capabilities/save_session_capabilities`
   (clave `session-capabilities:<id>` en `native_settings`) y por Bot:
-  `Mono.capabilities`.
+  `Bot.capabilities`.
 - Precedencia para las capacidades con override: **override de hilo → override
   de Bot (si el hilo pertenece al Bot, incluida su chat principal y sesiones
   lanzadas) → global**.
@@ -162,7 +162,7 @@ ComputerService (crates/native-code-core/src/computer/)
 - La UI de Browser usa la misma resolución (`Shell::active_capabilities`):
   - Hilos normales: el hub del sidebar derecho oculta `Open Browser` y la
     pestaña `Browser` desaparece cuando Browser está desactivado para el hilo.
-  - Bots: el panel del Bot muestra `Open Browser` (`mono-overview-Browser`) solo
+  - Bots: el panel del Bot muestra `Open Browser` (`bot-overview-Browser`) solo
     si Browser está activo para ese Bot.
   - El menú **Tools** del composer ofrece switches por hilo para Browser, Cloud
     Sandboxes, Vault, Email y Connectors (sin fila de Computer Use), mostrando

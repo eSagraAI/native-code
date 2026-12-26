@@ -42,14 +42,14 @@ fn realistic_request(cwd: &Path) -> Request {
         model: Some("selected-model".into()),
         settings: Settings {
             environment,
-            mono: Some(crate::agent::MonoContext {
-                mono: crate::mono::Mono {
-                    id: "mono-1".into(),
+            bot: Some(crate::agent::BotRuntime {
+                bot: crate::bot::Bot {
+                    id: "bot-1".into(),
                     name: "Ada".into(),
                     projects: vec!["C:\\repo\\one".into(), "C:\\repo\\two".into()],
                     ..Default::default()
                 },
-                root: cwd.join("monos"),
+                root: cwd.join("bots"),
                 executable: PathBuf::from("C:\\apps\\native-code.exe"),
             }),
             ..Default::default()
@@ -96,22 +96,22 @@ fn probe_prompt_path_cpu() {
     println!("PROBE parked::key_inestable_por_puerto_efimero: true (baseline)");
 
     // 3. Las reglas del Bot se reconstruyen y hashean en cada turno.
-    let mono = request.settings.mono.as_ref().unwrap();
-    bench("mono::instructions+hash", 2_000, || {
-        let text = crate::mono::instructions(&mono.mono, &mono.root, &mono.executable);
-        std::hint::black_box(crate::mono::files::content_hash(&text));
+    let bot = request.settings.bot.as_ref().unwrap();
+    bench("bot::instructions+hash", 2_000, || {
+        let text = crate::bot::instructions(&bot.bot, &bot.root, &bot.executable);
+        std::hint::black_box(crate::bot::files::content_hash(&text));
     });
 
     // 4. Carga de archivos del Bot + contexto (<native_code_context>) + hash.
-    let root = temp.path().join("monos");
+    let root = temp.path().join("bots");
     std::fs::create_dir_all(&root).unwrap();
-    let files = crate::mono::load_files(&root, &mono.mono).unwrap();
-    bench("mono::load_files", 200, || {
-        std::hint::black_box(crate::mono::load_files(&root, &mono.mono).unwrap());
+    let files = crate::bot::load_files(&root, &bot.bot).unwrap();
+    bench("bot::load_files", 200, || {
+        std::hint::black_box(crate::bot::load_files(&root, &bot.bot).unwrap());
     });
-    bench("mono::context+hash", 500, || {
-        let text = crate::mono::context(&mono.mono, &mono.root, &files, &mono.executable, false);
-        std::hint::black_box(crate::mono::files::content_hash(&text));
+    bench("bot::context+hash", 500, || {
+        let text = crate::bot::context(&bot.bot, &bot.root, &files, &bot.executable, false);
+        std::hint::black_box(crate::bot::files::content_hash(&text));
     });
 
     // 5. El ensamblado de lanzamiento de Claude que run_operation construye
@@ -119,10 +119,10 @@ fn probe_prompt_path_cpu() {
     // prompt, mcp-config y allowedTools.
     let env = &request.settings.environment;
     bench("claude_launch_assembly", 500, || {
-        let mut system: Vec<String> = vec![crate::mono::instructions(
-            &mono.mono,
-            &mono.root,
-            &mono.executable,
+        let mut system: Vec<String> = vec![crate::bot::instructions(
+            &bot.bot,
+            &bot.root,
+            &bot.executable,
         )];
         let mut servers = serde_json::Map::new();
         let mut allowed: Vec<&str> = Vec::new();

@@ -106,8 +106,8 @@ impl Shell {
         cx.notify();
     }
     fn active_conversation(&self, cx: &App) -> Option<Entity<Conversation>> {
-        if self.mono_active(cx) {
-            self.monos.as_ref().and_then(|monos| monos.read(cx).chat())
+        if self.bot_active(cx) {
+            self.bots.as_ref().and_then(|bots| bots.read(cx).chat())
         } else {
             self.workspace
                 .active

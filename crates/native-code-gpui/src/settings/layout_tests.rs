@@ -380,16 +380,16 @@ fn skills_document_has_its_own_full_height_pane_and_compact_actions(cx: &mut Tes
 }
 
 #[gpui::test]
-fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppContext) {
-    let window = window(Section::Monos, cx);
+fn bot_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppContext) {
+    let window = window(Section::Bots, cx);
     window
         .update(cx, |view, _, cx| {
-            view.ctx.monos = vec![MonoSetting {
-                id: "layout-mono".into(),
+            view.ctx.bots = vec![BotSetting {
+                id: "layout-bot".into(),
                 name: "Big Boss".into(),
                 mascot: "ghost".into(),
                 color: 0xee99bb,
-                projects: vec!["native-code".into(), "mono-web".into()],
+                projects: vec!["native-code".into(), "bot-web".into()],
                 show: false,
                 folders: false,
                 archived: false,
@@ -401,14 +401,14 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    let mascot = visual.debug_bounds("settings-mono-mascot").unwrap();
+    let mascot = visual.debug_bounds("settings-bot-mascot").unwrap();
     let switch = visual
-        .debug_bounds("settings-toggle-mono-sidebar-show")
+        .debug_bounds("settings-toggle-bot-sidebar-show")
         .unwrap();
-    let reset = visual.debug_bounds("settings-mono-reset").unwrap();
+    let reset = visual.debug_bounds("settings-bot-reset").unwrap();
     assert_eq!(mascot.size, size(px(16.), px(16.)));
     assert_eq!(switch.size, size(px(36.), px(20.)));
-    let name = visual.debug_bounds("settings-mono-name").unwrap();
+    let name = visual.debug_bounds("settings-bot-name").unwrap();
     assert!(mascot.right() < name.left());
     assert!(mascot.left() < px(200.));
     assert!(switch.left() > px(800.));
@@ -417,7 +417,7 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
     assert!((mascot.top() - switch.top()).abs() < px(4.));
     assert!(
         visual
-            .debug_bounds("settings-toggle-mono-sidebar-folders")
+            .debug_bounds("settings-toggle-bot-sidebar-folders")
             .is_none()
     );
     visual.simulate_click(reset.center(), Default::default());
@@ -432,7 +432,7 @@ fn mono_mascot_is_beside_name_and_sidebar_switch_stays_visible(cx: &mut TestAppC
     visual.simulate_resize(size(px(700.), px(800.)));
     visual.run_until_parked();
     let switch = visual
-        .debug_bounds("settings-toggle-mono-sidebar-show")
+        .debug_bounds("settings-toggle-bot-sidebar-show")
         .unwrap();
     assert_eq!(switch.size, size(px(36.), px(20.)));
     assert!(switch.right() <= px(700.));
@@ -534,12 +534,12 @@ fn bot_desktops_page_shows_docker_limits_and_confirms_a_removal(cx: &mut TestApp
 
 #[gpui::test]
 fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppContext) {
-    let window = window(Section::Monos, cx);
+    let window = window(Section::Bots, cx);
     window
         .update(cx, |view, _, cx| {
-            view.ctx.monos = vec![
-                MonoSetting {
-                    id: "active-mono".into(),
+            view.ctx.bots = vec![
+                BotSetting {
+                    id: "active-bot".into(),
                     name: "Atlas".into(),
                     mascot: "ghost".into(),
                     color: 0x4f8ef7,
@@ -550,8 +550,8 @@ fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppC
                     heartbeat_minutes: 30,
                     max_active_sessions: 6,
                 },
-                MonoSetting {
-                    id: "archived-mono".into(),
+                BotSetting {
+                    id: "archived-bot".into(),
                     name: "Old Atlas".into(),
                     mascot: "rocket".into(),
                     color: 0xee99bb,
@@ -568,19 +568,17 @@ fn archived_bots_list_in_their_own_settings_group_with_restore(cx: &mut TestAppC
         .unwrap();
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("settings-mono-archive").is_some());
+    assert!(visual.debug_bounds("settings-bot-archive").is_some());
     assert!(
-        visual.debug_bounds("settings-mono-restore").is_none(),
+        visual.debug_bounds("settings-bot-restore").is_none(),
         "archived bots wait inside the Advanced disclosure"
     );
     assert!(
-        visual
-            .debug_bounds("settings-mono-sidebar-switch")
-            .is_some(),
+        visual.debug_bounds("settings-bot-sidebar-switch").is_some(),
         "the active Bot keeps its sidebar switch"
     );
-    click_selector(visual, "settings-disclosure-monos-advanced");
-    assert!(visual.debug_bounds("settings-mono-restore").is_some());
+    click_selector(visual, "settings-disclosure-bots-advanced");
+    assert!(visual.debug_bounds("settings-bot-restore").is_some());
 }
 
 #[gpui::test]
@@ -1234,12 +1232,12 @@ fn backup_page_creates_previews_stages_and_clears_passphrases(cx: &mut TestAppCo
     let target = backup_temp_dir("backup-ui-target");
     let destination = backup_temp_dir("backup-ui-dest");
     let archive = destination.join("fixture.ncbak");
-    std::fs::create_dir_all(source.join("monos/bot-1")).unwrap();
-    std::fs::write(source.join("monos/bot-1/SOUL.md"), "# Soul").unwrap();
-    std::fs::write(source.join("monos/bot-1/MEMORY.md"), "- remembered").unwrap();
+    std::fs::create_dir_all(source.join("bots/bot-1")).unwrap();
+    std::fs::write(source.join("bots/bot-1/SOUL.md"), "# Soul").unwrap();
+    std::fs::write(source.join("bots/bot-1/MEMORY.md"), "- remembered").unwrap();
     std::fs::write(source.join("engines.json"), "{\"source\":true}").unwrap();
-    std::fs::create_dir_all(target.join("monos/old-bot")).unwrap();
-    std::fs::write(target.join("monos/old-bot/SOUL.md"), "# Old").unwrap();
+    std::fs::create_dir_all(target.join("bots/old-bot")).unwrap();
+    std::fs::write(target.join("bots/old-bot/SOUL.md"), "# Old").unwrap();
     std::fs::write(target.join("engines.json"), "{\"current\":true}").unwrap();
 
     let context = SettingsContext {

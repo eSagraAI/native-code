@@ -69,7 +69,7 @@ Bots (`dock_headline`, `dock_pill_title`, `dock_pill_detail`):
 - Las respuestas de Bot sin leer muestran `1 new` / `n new` en el header, en el
   chip del Bot y en la fila `TO`, y `Bot replied` en la píldora.
 - `Shell::live_agents` excluye las sesiones que pertenecen a un Bot
-  (`Monos::is_mono_session`), de modo que la conversación propia de un Bot no
+  (`Bots::is_bot_session`), de modo que la conversación propia de un Bot no
   aparece como hilo en el dock ni en la tarjeta de agentes vivos del sidebar.
 
 ## Popup de hilo
@@ -103,18 +103,18 @@ La acción de popup de una fila abre `ThreadPopupView`
   cancela el turno mediante `Shell::dock_stop_bot`; en `waiting`/`blocked` sigue
   siendo enviar, porque esos estados necesitan al usuario. El placeholder es
   `Ask <Bot>…`; el foco ilumina el borde y la sombra del composer.
-- Al enviar desde el dock, `Monos::dock_send` encola el mensaje en la
+- Al enviar desde el dock, `Bots::dock_send` encola el mensaje en la
   conversación real del Bot y **abre su ventana flotante automáticamente sin
   robar el foco** (`open_floating(id, false, cx)`), para ver el turno, el
   streaming y la respuesta.
 - **Open chat** abre o enfoca la ventana flotante del Bot seleccionado
   (`open_floating(id, true, cx)`). Se reutiliza el panel flotante de Bots
-  (`monos/floating.rs`): rail de Bots, cabecera con avatar/estado, stop, abrir
+  (`bots/floating.rs`): rail de Bots, cabecera con avatar/estado, stop, abrir
   en Native Code y cerrar; dentro se renderiza la misma entidad `Conversation`
   (historial, streaming, estado, composer y stop).
 - Hay una ventana por Bot: abrir de nuevo su chat reutiliza la existente.
   Mientras la ventana flotante está activa, las respuestas nuevas se marcan
-  como vistas (`Monos::mark_seen`) y el badge de no leídos del dock se limpia;
+  como vistas (`Bots::mark_seen`) y el badge de no leídos del dock se limpia;
   si la ventana se abrió automáticamente sin foco, el no leído permanece hasta
   que el usuario la activa o pulsa **Open chat**.
 - El estado del Bot sale de `bot_state()` de su conversación (`thinking`,
@@ -248,7 +248,7 @@ Settings → General:
   `--dock-fixture`.
 - `crates/native-code-gpui/src/shell/thread_popup.rs` — `ThreadPopupView`,
   ventana única por hilo, placeholder del workspace y limpieza al cerrar.
-- `crates/native-code-gpui/src/monos/floating.rs` y `monos/mod.rs` — ventana
+- `crates/native-code-gpui/src/bots/floating.rs` y `bots/mod.rs` — ventana
   flotante de conversación de Bot, `open_floating(id, focus)`, `mark_seen`,
   envío desde el dock y fixture de Bot.
 - `crates/native-code-gpui/src/window_style.rs` — atributos DWM para popups sin

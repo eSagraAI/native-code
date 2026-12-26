@@ -3,6 +3,7 @@ mod approvals;
 mod artifacts;
 mod attachment_drop;
 mod background_tasks;
+mod bot;
 mod btw;
 mod changes_shelf;
 mod commands;
@@ -14,7 +15,6 @@ pub(crate) mod git_actions;
 mod history;
 pub(crate) mod interaction;
 mod mobile;
-mod mono;
 mod needs_you;
 mod notifications;
 mod plan;
@@ -44,6 +44,8 @@ use crate::{
     transcript::TranscriptView,
 };
 pub(crate) use accounts::UsageResumed;
+pub(crate) use bot::QueueChanged as BotQueueChanged;
+pub(crate) use bot::Submitted as BotSubmitted;
 use gpui::{
     AnyElement, Context, CursorStyle, Entity, EventEmitter, Focusable, MouseButton, Role,
     SharedString, StyleRefinement, Subscription, Window, canvas, div, img, prelude::*, px,
@@ -51,8 +53,6 @@ use gpui::{
 pub(crate) use mobile::{
     Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
 };
-pub(crate) use mono::QueueChanged as MonoQueueChanged;
-pub(crate) use mono::Submitted as MonoSubmitted;
 use native_code_core::{
     agent::{AccessMode, Approval, Control, Decision, Settings},
     catalog::{self, Model},
@@ -126,7 +126,7 @@ enum ComposerMenu {
     Environment,
     Account,
     Workspace,
-    /// A Mono's model setting pill: 0 is effort, then each model control.
+    /// A Bot's model setting pill: 0 is effort, then each model control.
     Setting(usize),
     /// The commit pill's chevron above the composer.
     GitActions,
@@ -234,9 +234,9 @@ pub(crate) struct Conversation {
     model: Option<String>,
     resolved_model: Option<String>,
     pub(crate) settings: Settings,
-    pub(crate) mono_turn: u64,
+    pub(crate) bot_turn: u64,
     pub(crate) submission_generation: u64,
-    mono_ui: mono::ChatState,
+    bot_ui: bot::ChatState,
     project_appearance: native_code_core::project_appearance::ProjectAppearance,
     classic_layout: bool,
     catalog: Vec<Model>,
@@ -841,9 +841,9 @@ impl Conversation {
             btw_home: (AnchorSlot::default(), 1.),
             _btw_observer: None,
             store,
-            mono_turn: 0,
+            bot_turn: 0,
             submission_generation: 0,
-            mono_ui: mono::ChatState::default(),
+            bot_ui: bot::ChatState::default(),
             transcript,
             chat_meta: Default::default(),
             _chat_meta_changed: chat_meta_changed,
@@ -1010,19 +1010,19 @@ impl Conversation {
         self.refresh_catalog(cx);
         let store = self.store.clone();
         let id = self.summary.id;
-        let mono = self.settings.mono.is_some();
+        let bot = self.settings.bot.is_some();
         let bot_caps = self
             .settings
-            .mono
+            .bot
             .as_ref()
-            .map(|context| context.mono.capabilities);
+            .map(|context| context.bot.capabilities);
         let work = cx.background_executor().spawn(async move {
             let settings = locked(&store).and_then(|s| s.agent_settings(id));
             (
                 locked(&store)
                     .and_then(|s| {
                         let history = s.load(id)?;
-                        let edits = if mono {
+                        let edits = if bot {
                             Vec::new()
                         } else {
                             git_actions::restored_session_edits(&s, id, &history.rows)?
@@ -1031,7 +1031,7 @@ impl Conversation {
                     })
                     .map(|(history, edits)| {
                         (
-                            crate::transcript::PreparedHistory::new(history.rows, mono),
+                            crate::transcript::PreparedHistory::new(history.rows, bot),
                             edits,
                         )
                     }),
@@ -1119,18 +1119,18 @@ impl Conversation {
                             .unwrap_or_default();
                     }
                     this.model = settings.model.clone();
-                    let mono = this.settings.mono.take();
+                    let bot = this.settings.bot.take();
                     let environment = std::mem::take(&mut this.settings.environment);
                     this.settings = settings;
                     this.attach_account(cx);
-                    this.settings.mono = mono;
+                    this.settings.bot = bot;
                     this.settings.environment = environment;
                 }
                 match result {
                     Ok((history, edits)) => {
                         this.remember_session_edits(edits);
                         let pager = this.history_pager();
-                        let unread_from = this.mono_ui.unread_from.take();
+                        let unread_from = this.bot_ui.unread_from.take();
                         this.transcript.update(cx, |v, cx| {
                             v.install_prepared_history(history, cx);
                             v.set_history_pager(before.ok().flatten(), Some(pager));
@@ -1156,7 +1156,7 @@ impl Conversation {
                     this.git = Some(git);
                 }
                 this.load_git(cx);
-                this.mono_flush_external(cx);
+                this.bot_flush_external(cx);
                 cx.emit(SessionChanged);
                 cx.notify();
             });
@@ -1245,7 +1245,7 @@ impl Conversation {
         attachment: std::path::PathBuf,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.settings.mono.is_some() {
+        if self.settings.bot.is_some() {
             return Err("Bot chats are messaged through their Bot.".into());
         }
         if self.is_remote() {
@@ -1292,10 +1292,10 @@ impl Conversation {
         }
         let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
         let store = locked(&self.store).ok()?;
-        match self.settings.mono.as_ref() {
+        match self.settings.bot.as_ref() {
             Some(context) => store
                 .usage_budget_block(
-                    Some((context.mono.id.as_str(), context.mono.name.as_str())),
+                    Some((context.bot.id.as_str(), context.bot.name.as_str())),
                     now,
                 )
                 .ok()
@@ -1326,7 +1326,7 @@ impl Conversation {
         if self.handle_local_command(cx) {
             return;
         }
-        if self.settings.mono.is_some() {
+        if self.settings.bot.is_some() {
             if self.attaching || self.input.read(cx).is_composing() {
                 return;
             }
@@ -1340,7 +1340,7 @@ impl Conversation {
                 .unwrap_or_default();
             let attachments = std::mem::take(&mut self.attachments);
             if !text.trim().is_empty() || !attachments.is_empty() {
-                cx.emit(mono::Submitted { text, attachments });
+                cx.emit(bot::Submitted { text, attachments });
                 cx.notify();
             }
             return;
@@ -1452,7 +1452,7 @@ impl Conversation {
         cx: &gpui::App,
     ) -> Option<(&'static str, &'static str)> {
         // Stop and provider switches send the message as the next turn.
-        if self.settings.mono.is_some()
+        if self.settings.bot.is_some()
             || self.is_remote()
             || self.stopping
             || self.settings.pending_provider_switch.is_some()
@@ -1584,9 +1584,9 @@ impl Conversation {
             .is_some_and(|p| !p.claude_hooks);
         settings.model = self.model.clone();
         // A Bot's turn takes progress notes while it runs.
-        self.mono_ui.notes = (settings.mono.is_some() && !self.is_remote())
-            .then(native_code_core::mono::proactivity::NoteInbox::default);
-        settings.notes = self.mono_ui.notes.clone();
+        self.bot_ui.notes = (settings.bot.is_some() && !self.is_remote())
+            .then(native_code_core::bot::proactivity::NoteInbox::default);
+        settings.notes = self.bot_ui.notes.clone();
         settings.environment.extend(self.app_environment.clone());
         if settings.remote_action.as_ref().is_none_or(|action| {
             (action["type"] == "send"
@@ -1610,7 +1610,7 @@ impl Conversation {
             settings.worktree_base = settings.worktree_base.or(self.branch.clone());
             self.status = "Creating worktree…".into();
         }
-        if settings.mono.is_none()
+        if settings.bot.is_none()
             && settings
                 .remote_action
                 .as_ref()
@@ -1695,7 +1695,7 @@ impl Conversation {
                         let needed_approval = this.needs_approval();
                         let incoming_notification_input = !stopping
                             && (!update.approvals.is_empty() || !update.questions.is_empty());
-                        let mono_queue_changed = this.settings.mono.is_some()
+                        let bot_queue_changed = this.settings.bot.is_some()
                             && (update.turn_ready
                                 || update.delivered.is_some()
                                 || !update.follow_up_delivered.is_empty()
@@ -1805,22 +1805,22 @@ impl Conversation {
                             this.follow_ups.ready = true;
                         }
                         for id in update.follow_up_delivered {
-                            if this.settings.mono.is_some() {
-                                this.mono_message_delivered(id, cx);
+                            if this.settings.bot.is_some() {
+                                this.bot_message_delivered(id, cx);
                             } else {
                                 this.follow_up_delivered(&id, cx);
                             }
                         }
                         for (id, error) in update.follow_up_errors {
-                            if this.settings.mono.is_some() {
-                                this.mono_message_failed(id, error);
+                            if this.settings.bot.is_some() {
+                                this.bot_message_failed(id, error);
                             } else {
                                 this.fail_follow_up(&id, error, cx);
                             }
                         }
                         if let Some(id) = update.delivered {
-                            if this.settings.mono.is_some() {
-                                this.mono_message_delivered(id, cx);
+                            if this.settings.bot.is_some() {
+                                this.bot_message_delivered(id, cx);
                             } else {
                                 this.follow_up_delivered(&id, cx);
                             }
@@ -1945,10 +1945,10 @@ impl Conversation {
                             this.save_settings(cx);
                             this.refresh_git(cx);
                             this.run_history_actions(cx);
-                            this.mono_flush_external(cx);
+                            this.bot_flush_external(cx);
                             cx.emit(SessionChanged);
                         } else if incoming_notification_input
-                            || mono_queue_changed
+                            || bot_queue_changed
                             || needed_approval != this.needs_approval()
                         {
                             cx.emit(SessionChanged);
@@ -1984,8 +1984,8 @@ impl Conversation {
         self.review
             .update(cx, |review, cx| review.set_busy(true, cx));
         self.follow_ups.ready = false;
-        self.mono_turn = self
-            .mono_turn
+        self.bot_turn = self
+            .bot_turn
             .wrapping_add(1)
             .max(native_code_core::time::now_ms() & 0xffff_ffff);
         self.summary.updated_at = native_code_core::time::now_ms();
@@ -2019,13 +2019,13 @@ impl Conversation {
         if self.needs_history_restore() || self.stopping {
             self.defer_history_action(
                 move |this, cx| {
-                    // Mono callers may configure their live context immediately
+                    // Bot callers may configure their live context immediately
                     // after installing a transfer. Keep that context at replay.
-                    let mono = this.settings.mono.take();
+                    let bot = this.settings.bot.take();
                     let environment = std::mem::take(&mut this.settings.environment);
                     let mut settings = settings;
-                    if settings.mono.is_none() {
-                        settings.mono = mono;
+                    if settings.bot.is_none() {
+                        settings.bot = bot;
                     }
                     settings.environment.extend(environment);
                     match prompt {
@@ -2076,7 +2076,7 @@ impl Conversation {
             ResponseRequest::RemotePlan { id, text, build } => {
                 self.remote_plan_request(id, text, *build, cx)
             }
-            ResponseRequest::QuoteSelection { text } => self.mono_quote(text, window, cx),
+            ResponseRequest::QuoteSelection { text } => self.bot_quote(text, window, cx),
             ResponseRequest::EditLastTurn { turn } => self.begin_edit_last_turn(*turn, window, cx),
             ResponseRequest::Draft { send } => self.draft_action(*send, cx),
             ResponseRequest::SendText { text } => {
@@ -2283,7 +2283,7 @@ impl Conversation {
                     .iter()
                     .filter(|row| {
                         row.role != native_code_core::transcript::attachments::ROLE
-                            && row.role != "mono-system"
+                            && row.role != "bot-system"
                     })
                     .map(|row| row.text.as_str())
                     .collect::<Vec<_>>()
@@ -2436,7 +2436,7 @@ impl Conversation {
     /// The review card follows the checkout and rereads its recorded turn.
     pub(crate) fn sync_review(&mut self, cx: &mut Context<Self>) {
         self.sync_tool_paths(cx);
-        if self.settings.mono.is_some() || self.is_remote() {
+        if self.settings.bot.is_some() || self.is_remote() {
             return;
         }
         self.collect_session_edits(cx);
@@ -2705,9 +2705,9 @@ impl Conversation {
                     let value = if parts[2] == "toggle" {
                         let bot = self
                             .settings
-                            .mono
+                            .bot
                             .as_ref()
-                            .map(|context| context.mono.capabilities);
+                            .map(|context| context.bot.capabilities);
                         let effective =
                             resolve(native_code_core::capabilities::global(), caps, bot);
                         if effective.get(capability) {
@@ -3220,7 +3220,7 @@ impl Conversation {
             ComposerMenu::Capabilities => &self.capabilities_anchor,
             ComposerMenu::Environment => &self.environment_anchor,
             ComposerMenu::Setting(ix) => self
-                .mono_ui
+                .bot_ui
                 .setting_anchors
                 .get(ix)
                 .unwrap_or(&self.model_anchor),
@@ -3237,10 +3237,10 @@ impl Conversation {
                 .try_global::<crate::settings::Preferences>()
                 .is_some_and(|p| p.model_controls == "beside")
         {
-            self.toggle_mono_models(window, cx);
+            self.toggle_bot_models(window, cx);
             return;
         }
-        self.mono_ui.models = None;
+        self.bot_ui.models = None;
         if self.menu.as_ref().is_some_and(|open| open.kind == kind) {
             self.close_menu(window, cx);
             return;
@@ -3484,7 +3484,7 @@ impl Conversation {
                     .try_global::<crate::settings::Preferences>()
                     .is_none_or(|p| p.model_controls != "beside")
                 {
-                    self.mono_model_options()
+                    self.bot_model_options()
                 } else {
                     Vec::new()
                 };
@@ -3509,7 +3509,7 @@ impl Conversation {
                         })
                         .into(),
                 );
-                if self.settings.mono.is_none() {
+                if self.settings.bot.is_none() {
                     // Thread fallback: harness + model in the existing ModelList,
                     // effort in a submenu. Bot fallback lives on the Bot panel.
                     let fallback = self.settings.fallback.clone();
@@ -3637,14 +3637,14 @@ impl Conversation {
                 MenuStyle::Recent,
             ),
             ComposerMenu::Access => {
-                let items = self.mono_access_options();
+                let items = self.bot_access_options();
                 ("Access", items, 288., MenuStyle::Access)
             }
             ComposerMenu::Capabilities => {
                 let items = self.thread_tools_menu_items();
                 ("Thread tools", items, 280., MenuStyle::Settings)
             }
-            ComposerMenu::Setting(ix) => self.mono_setting_menu(ix),
+            ComposerMenu::Setting(ix) => self.bot_setting_menu(ix),
         }
     }
 
@@ -3682,9 +3682,9 @@ impl Conversation {
             .unwrap_or_default();
         let bot = self
             .settings
-            .mono
+            .bot
             .as_ref()
-            .map(|context| context.mono.capabilities);
+            .map(|context| context.bot.capabilities);
         self.sandbox_capable =
             resolve(native_code_core::capabilities::global(), thread, bot).get(Capability::Sandbox);
     }
@@ -3828,9 +3828,9 @@ impl Conversation {
             .unwrap_or_default();
         let bot = self
             .settings
-            .mono
+            .bot
             .as_ref()
-            .map(|context| context.mono.capabilities);
+            .map(|context| context.bot.capabilities);
         let effective = resolve(global, thread, bot);
         let mut items = vec![MenuItem::Header("This thread".into())];
         for capability in Capability::THREAD {
@@ -3912,8 +3912,8 @@ impl Conversation {
     /// The model trigger: the composer's model menu.
     #[cfg(test)]
     pub(crate) fn toggle_model_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.mono.is_some() {
-            self.toggle_mono_models(window, cx);
+        if self.settings.bot.is_some() {
+            self.toggle_bot_models(window, cx);
             return;
         }
         self.toggle_menu(ComposerMenu::Model, window, cx);
@@ -3921,7 +3921,7 @@ impl Conversation {
     /// `App: Switch Model` (Cmd+.): toggles the recent models, as ModelPicker's
     /// hotkey does.
     pub(crate) fn toggle_recent_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mono_ui.models = None;
+        self.bot_ui.models = None;
         self.toggle_menu(ComposerMenu::Recent, window, cx);
     }
     /// Right-clicking the model trigger opens the recent models over any menu.
@@ -4029,8 +4029,8 @@ impl Conversation {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<Entity<crate::composer_runner::Runner>> {
-        // A Mono already signs its turns with its own mascot.
-        if self.settings.mono.is_some()
+        // A Bot already signs its turns with its own mascot.
+        if self.settings.bot.is_some()
             || cx
                 .try_global::<crate::settings::Preferences>()
                 .is_some_and(|p| !p.composer_mascot)
@@ -4064,8 +4064,8 @@ impl Conversation {
         };
         self.input
             .update(cx, |input, cx| input.selected_command(command, cx));
-        // The classic composer keeps its generic prompt; a Mono chat signs
-        // its own `Send a message to <Bot>` placeholder in render_mono.
+        // The classic composer keeps its generic prompt; a Bot chat signs
+        // its own `Send a message to <Bot>` placeholder in render_bot.
         self.input.update(cx, |field, cx| {
             field.set_placeholder(crate::input::SESSION_PLACEHOLDER, cx)
         });
@@ -4266,7 +4266,7 @@ impl Conversation {
                                                     .unwrap_or_default()
                                             ))
                                             .child(self.model_anchor.probe())
-                                            .aria_expanded(self.menu_is(ComposerMenu::Model) || self.menu_is(ComposerMenu::Recent) || self.mono_ui.models.is_some())
+                                            .aria_expanded(self.menu_is(ComposerMenu::Model) || self.menu_is(ComposerMenu::Recent) || self.bot_ui.models.is_some())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.toggle_menu(ComposerMenu::Model, window, cx)
                                             }))
@@ -4595,7 +4595,7 @@ impl Conversation {
     }
 
     // ComposerAction: a solid submit, dimmed while empty; Stop while busy.
-    /// The composer's send/stop control. A Mono's pill keeps it a compact
+    /// The composer's send/stop control. A Bot's pill keeps it a compact
     /// circular white arrow; the session composer may grow it into a labelled
     /// pill while there is something to send.
     fn action_circle(
@@ -5318,8 +5318,8 @@ impl Render for Conversation {
         // Approval cards take the keyboard only while the composer is idle,
         // and hand it back once resolved; both chat layouts share this.
         self.sync_approval_focus(window, cx);
-        if self.settings.mono.is_some() {
-            return self.render_mono(window, cx);
+        if self.settings.bot.is_some() {
+            return self.render_bot(window, cx);
         }
         if !self.summary.has_messages {
             return self.empty(window, cx);
@@ -5706,7 +5706,7 @@ mod menu_tests {
         window
             .update(visual, |view, _, _| {
                 assert!(
-                    view.mono_ui.setting_anchors[0].get().is_some(),
+                    view.bot_ui.setting_anchors[0].get().is_some(),
                     "beside mode paints its effort control"
                 );
             })

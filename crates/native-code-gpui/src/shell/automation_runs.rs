@@ -214,11 +214,11 @@ impl Shell {
                         } = poll;
                         for outcome in outcomes {
                             if let Some(notification) = outcome.notification
-                                && let Some(monos) = &this.monos
+                                && let Some(bots) = &this.bots
                             {
-                                let _ = monos.update(cx, |monos, cx| {
-                                    monos.deliver_app_event_card(
-                                        &notification.mono_id,
+                                let _ = bots.update(cx, |bots, cx| {
+                                    bots.deliver_app_event_card(
+                                        &notification.bot_id,
                                         notification.card.clone(),
                                         cx,
                                     )
@@ -232,11 +232,11 @@ impl Shell {
                             if let Some(view) = &this.automations {
                                 view.update(cx, |view, cx| view.refresh(cx));
                             }
-                            if let Some(monos) = &this.monos {
-                                let monos = monos.clone();
+                            if let Some(bots) = &this.bots {
+                                let bots = bots.clone();
                                 cx.defer(move |cx| {
-                                    monos.update(cx, |monos, cx| {
-                                        monos.refresh_automation_cards_now(cx)
+                                    bots.update(cx, |bots, cx| {
+                                        bots.refresh_automation_cards_now(cx)
                                     });
                                 });
                             }
@@ -388,10 +388,9 @@ impl Shell {
         {
             return;
         }
-        let budget_block = if let Some(monos) = &self.monos {
-            monos
-                .read(cx)
-                .budget_block_for(due.automation.mono_id.as_deref())
+        let budget_block = if let Some(bots) = &self.bots {
+            bots.read(cx)
+                .budget_block_for(due.automation.bot_id.as_deref())
                 .map(|block| block.message)
         } else {
             let now = native_code_core::time::now_ms().min(i64::MAX as u64) as i64;
@@ -500,7 +499,7 @@ impl Shell {
         settings.orchestrator = false;
         settings.prepared_prompt = None;
         // A Bot's automation works where the Bot works, with nobody watching.
-        settings.bot_owner = automation.mono_id.clone();
+        settings.bot_owner = automation.bot_id.clone();
         settings.unattended = true;
         let store = self.store.clone();
         let launch = due.clone();
@@ -522,19 +521,19 @@ impl Shell {
             if launch.automation.on_limit == automations::ON_LIMIT_FALLBACK {
                 let bot_fallback = launch
                     .automation
-                    .mono_id
+                    .bot_id
                     .as_deref()
-                    .and_then(|mono_id| {
-                        native_code_core::mono::Roster::load(&store)
+                    .and_then(|bot_id| {
+                        native_code_core::bot::Roster::load(&store)
                             .ok()?
-                            .get(mono_id)
-                            .and_then(|mono| mono.fallback.clone())
+                            .get(bot_id)
+                            .and_then(|bot| bot.fallback.clone())
                     })
                     .or_else(|| {
                         settings
-                            .mono
+                            .bot
                             .as_ref()
-                            .and_then(|context| context.mono.fallback.clone())
+                            .and_then(|context| context.bot.fallback.clone())
                     });
                 settings.fallback = bot_fallback
                     .or_else(|| settings.fallback.clone())
@@ -755,10 +754,10 @@ impl Shell {
                 let settled = matches!(run.status.as_str(), "succeeded" | "failed");
                 let owned = match settled {
                     true => service.get(&run.automation_id)?.and_then(|automation| {
-                        let mono = automation.mono_id.clone()?;
-                        let mut card = native_code_core::mono::automations::card_view(&automation);
+                        let bot = automation.bot_id.clone()?;
+                        let mut card = native_code_core::bot::automations::card_view(&automation);
                         card["lastRunStatus"] = run.status.clone().into();
-                        Some((mono, card))
+                        Some((bot, card))
                     }),
                     false => None,
                 };
@@ -766,14 +765,14 @@ impl Shell {
             });
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
-                if let Ok(Some((mono_id, card))) = &result
-                    && let Some(monos) = &this.monos
+                if let Ok(Some((bot_id, card))) = &result
+                    && let Some(bots) = &this.bots
                 {
-                    let (monos, mono_id, card) = (monos.clone(), mono_id.clone(), card.clone());
+                    let (bots, bot_id, card) = (bots.clone(), bot_id.clone(), card.clone());
                     // Deferred like the card refresh below: posting reads the Shell.
                     cx.defer(move |cx| {
-                        monos.update(cx, |monos, cx| {
-                            monos.automation_run_finished(&mono_id, card, cx)
+                        bots.update(cx, |bots, cx| {
+                            bots.automation_run_finished(&bot_id, card, cx)
                         });
                     });
                 }
@@ -783,12 +782,12 @@ impl Shell {
                 if let Some(view) = &this.automations {
                     view.update(cx, |view, cx| view.refresh(cx));
                 }
-                if let Some(monos) = &this.monos {
-                    let monos = monos.clone();
+                if let Some(bots) = &this.bots {
+                    let bots = bots.clone();
                     // refresh_cards reads the Shell, which is leased while
                     // this update runs; defer until the lease is released.
                     cx.defer(move |cx| {
-                        monos.update(cx, |monos, cx| monos.refresh_automation_cards_now(cx));
+                        bots.update(cx, |bots, cx| bots.refresh_automation_cards_now(cx));
                     });
                 }
                 cx.notify();
@@ -822,10 +821,10 @@ impl Shell {
                 if let Some(view) = &this.automations {
                     view.update(cx, |view, cx| view.refresh(cx));
                 }
-                if let Some(monos) = &this.monos {
-                    let monos = monos.clone();
+                if let Some(bots) = &this.bots {
+                    let bots = bots.clone();
                     cx.defer(move |cx| {
-                        monos.update(cx, |monos, cx| monos.refresh_automation_cards_now(cx));
+                        bots.update(cx, |bots, cx| bots.refresh_automation_cards_now(cx));
                     });
                 }
                 cx.notify();

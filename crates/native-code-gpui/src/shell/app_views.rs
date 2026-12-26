@@ -243,8 +243,8 @@ impl Shell {
         if self.settings.is_some() {
             self.close_settings(window, cx);
         }
-        if let Some(monos) = self.monos.clone() {
-            monos.update(cx, |monos, cx| monos.close(cx));
+        if let Some(bots) = self.bots.clone() {
+            bots.update(cx, |bots, cx| bots.close(cx));
         }
         self.navigation_revision += 1;
         self.review_focused = false;
@@ -532,7 +532,7 @@ impl Shell {
                 let live = self.sessions.get(&id).map(|view| view.read(cx));
                 let saved = self.session_details.get(&id);
                 let settled_error = live
-                    .filter(|session| session.mono_history_ready())
+                    .filter(|session| session.bot_history_ready())
                     .and_then(|session| session.error_line(cx));
                 let state = if metadata.busy {
                     ThreadState::Working
@@ -549,10 +549,10 @@ impl Shell {
                     _ => None,
                 };
                 let model_id = live
-                    .and_then(|session| session.mono_model())
+                    .and_then(|session| session.bot_model())
                     .or_else(|| saved.and_then(|details| details.model.clone()));
                 let model = live
-                    .map(|session| session.mono_model_label().to_string())
+                    .map(|session| session.bot_model_label().to_string())
                     .filter(|model| !model.trim().is_empty())
                     .unwrap_or_else(|| {
                         crate::pickers::cached_model_name_for(
@@ -581,7 +581,7 @@ impl Shell {
                 let changed =
                     worktree || live.is_some_and(|session| session.has_uncommitted_changes());
                 let effort = live
-                    .and_then(|session| session.mono_effort_label())
+                    .and_then(|session| session.bot_effort_label())
                     .map(|label| label.to_string())
                     .or_else(|| {
                         saved
@@ -602,7 +602,7 @@ impl Shell {
                     worktree,
                     location,
                     updated_at: summary.updated_at,
-                    snippet: live.and_then(|session| session.mono_snippet(cx)),
+                    snippet: live.and_then(|session| session.bot_snippet(cx)),
                     archived: summary.archived,
                     pinned: summary.pinned,
                     changed,

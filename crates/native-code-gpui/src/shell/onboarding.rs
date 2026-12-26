@@ -33,9 +33,9 @@ impl Shell {
                 .values()
                 .any(|session| session.has_messages)
             || self
-                .monos
+                .bots
                 .as_ref()
-                .is_some_and(|monos| !monos.read(cx).roster.monos.is_empty());
+                .is_some_and(|bots| !bots.read(cx).roster.bots.is_empty());
         if has_usage {
             let _ = locked(&self.store).and_then(|store| store.save_setting(STORE_KEY, "1"));
             return;
@@ -100,8 +100,8 @@ impl Shell {
             }
             Event::NewBot => {
                 self.finish_onboarding(window, cx, true);
-                if let Some(monos) = self.monos.clone() {
-                    monos.update(cx, |monos, cx| monos.create(window, cx));
+                if let Some(bots) = self.bots.clone() {
+                    bots.update(cx, |bots, cx| bots.create(window, cx));
                 }
             }
             Event::ProviderChanged(id) => {

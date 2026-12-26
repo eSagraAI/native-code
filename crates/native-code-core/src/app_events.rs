@@ -623,7 +623,7 @@ pub struct PollTarget {
     pub account_id: String,
     pub filter: String,
     pub notify_bot: bool,
-    pub mono_id: Option<String>,
+    pub bot_id: Option<String>,
     pub cursor_from: i64,
 }
 
@@ -635,7 +635,7 @@ pub struct PollOutcome {
 
 #[derive(Clone, Debug)]
 pub struct AppEventNotification {
-    pub mono_id: String,
+    pub bot_id: String,
     pub card: Value,
 }
 
@@ -683,7 +683,7 @@ pub fn poll_targets(service: &mut Service) -> Result<Vec<PollTarget>, String> {
                 account_id: subscription.account_id.clone(),
                 filter: trigger.filter.clone(),
                 notify_bot: trigger.notify_bot,
-                mono_id: automation.mono_id.clone(),
+                bot_id: automation.bot_id.clone(),
                 cursor_from: subscription.last_poll_at,
             });
         }
@@ -1058,10 +1058,10 @@ pub fn apply_poll_results(
                             })?;
                             let notification = if trigger.notify_bot {
                                 automation
-                                    .mono_id
+                                    .bot_id
                                     .as_ref()
-                                    .map(|mono_id| AppEventNotification {
-                                        mono_id: mono_id.clone(),
+                                    .map(|bot_id| AppEventNotification {
+                                        bot_id: bot_id.clone(),
                                         card: app_event_card(
                                             &automation,
                                             &trigger,
@@ -1214,10 +1214,10 @@ pub fn claim_test_event(
     })?;
     let notification = if trigger.notify_bot {
         automation
-            .mono_id
+            .bot_id
             .as_ref()
-            .map(|mono_id| AppEventNotification {
-                mono_id: mono_id.clone(),
+            .map(|bot_id| AppEventNotification {
+                bot_id: bot_id.clone(),
                 card: app_event_card(&automation, &trigger, &event, &preview, Some(&run.run.id)),
             })
     } else {
@@ -1552,7 +1552,7 @@ mod tests {
         let mut automation = save_with_trigger(&mut service, "auto-poll", true, trigger);
         // Simulate a Bot owner for notification card.
         let mut draft = AutomationUpsert::from_automation(&automation);
-        draft.mono_id = Some("bot-1".into());
+        draft.bot_id = Some("bot-1".into());
         draft.sync_triggers(t0 + 1_000);
         automation = service.upsert(draft).unwrap();
         sync_service(&mut service, &backend, t0 + 1_000, false).unwrap();
@@ -1574,7 +1574,7 @@ mod tests {
         assert!(prompt.contains("BEGIN UNTRUSTED APP EVENT DATA"));
         assert!(prompt.contains("\"action\": \"opened\""));
         let notification = outcome.notification.as_ref().unwrap();
-        assert_eq!(notification.mono_id, "bot-1");
+        assert_eq!(notification.bot_id, "bot-1");
         assert_eq!(notification.card["type"], "app_event");
         assert_eq!(notification.card["trigger"], "GITHUB_COMMIT_EVENT");
 

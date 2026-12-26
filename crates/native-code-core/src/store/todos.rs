@@ -209,7 +209,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let mut imported = 0usize;
         for note in notes {
-            let hash = crate::mono::files::content_hash(&note.id);
+            let hash = crate::bot::files::content_hash(&note.id);
             let id = format!("todo-note-{}", &hash[..32]);
             let title = todos::normalize_title(&note.title).unwrap_or_else(|_| "Untitled".into());
             let body = todos::normalize_body(&note.body).unwrap_or_else(|_| {

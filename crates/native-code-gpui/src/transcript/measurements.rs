@@ -223,7 +223,7 @@ impl TranscriptView {
             &self.messages,
             &self.motions,
             &self.windowed_phases,
-            self.mono,
+            self.bot,
             self.search_match.is_some(),
         );
         let stable = retention.is_some();
@@ -309,7 +309,7 @@ impl TranscriptView {
                 u8::from(self.expanded_prompts.contains(&start))
                     | (u8::from(self.clamped_prompts.contains(&start)) << 1)
             }
-            Body::Actions { turn, complete } if self.mono => {
+            Body::Actions { turn, complete } if self.bot => {
                 u8::from(self.actions_before_user(ix))
                     | (u8::from(!complete && self.live_card == Some(*turn)) << 1)
             }
@@ -320,7 +320,7 @@ impl TranscriptView {
     /// Whether a Bot's action row sits between a reply and a stacked prompt
     /// and therefore uses its compact bottom margin.
     fn actions_before_user(&self, ix: usize) -> bool {
-        self.mono
+        self.bot
             && ix > 0
             && matches!(self.rows[ix - 1].body, Body::Markdown(_))
             && self
@@ -353,7 +353,7 @@ fn retention(
     messages: &[Message],
     motions: &HashMap<(usize, usize), Motion>,
     windowed: &HashSet<usize>,
-    mono: bool,
+    bot: bool,
     searching: bool,
 ) -> Option<Retention> {
     // Attachments and moving rows resize without a source patch. Drafts and
@@ -382,7 +382,7 @@ fn retention(
         // checked alongside the row. Search bolding can rewrap a prompt.
         Body::Plain(_) if !searching => Some(Retention::Content),
         Body::Actions { .. } => Some(Retention::Content),
-        Body::WorkLine { .. } if !mono => Some(Retention::Content),
+        Body::WorkLine { .. } if !bot => Some(Retention::Content),
         Body::Phase { group, .. } if !windowed.contains(group) => Some(Retention::Epoch),
         _ => None,
     }
@@ -578,7 +578,7 @@ mod tests {
         fixture(cx, false)
     }
 
-    fn fixture(cx: &mut TestAppContext, mono: bool) -> gpui::WindowHandle<Fixture> {
+    fn fixture(cx: &mut TestAppContext, bot: bool) -> gpui::WindowHandle<Fixture> {
         let window = cx.update(|cx| {
             cx.open_window(
                 WindowOptions {
@@ -591,8 +591,8 @@ mod tests {
                 |_, cx| {
                     let transcript = cx.new(|cx| {
                         let mut view = TranscriptView::new();
-                        if mono {
-                            view.mono_mode("cat", 0xe86b5f, "MonoCat");
+                        if bot {
+                            view.bot_mode("cat", 0xe86b5f, "BotCat");
                         }
                         view.visible = false;
                         view.streaming = true;
@@ -817,12 +817,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn mono_prompt_widths_survive_streaming_replies_and_refresh_with_attachments(
+    fn bot_prompt_widths_survive_streaming_replies_and_refresh_with_attachments(
         cx: &mut TestAppContext,
     ) {
         let window = fixture(cx, true);
         probe(window, cx, |view, window, cx| {
-            assert!(view.mono && view.chat_layout);
+            assert!(view.bot && view.chat_layout);
             view.visible = false;
             let mut transcript = native_code_core::transcript::Transcript::default();
             let prompt = transcript.begin("user");
@@ -843,7 +843,7 @@ mod tests {
                 for _ in 0..3 {
                     view.begin_measurements(window, cx);
                 }
-                // Mono rebuilds the whole group, from the prompt that opens it.
+                // Bot rebuilds the whole group, from the prompt that opens it.
                 view.patch(
                     assistant,
                     vec![row("assistant", &format!("Answer {i}"))],

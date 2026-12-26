@@ -128,8 +128,8 @@ Consta de:
 
 La matemática pura vive en `crates/native-code-core/src/bloub.rs` (port sin
 dependencias de `src/core/*.ts` de Bloub); el render GPUI (contornos SVG,
-texturas y transformaciones) en `crates/native-code-gpui/src/monos/avatar.rs`
-y los bytes embebidos en `monos/bloub_assets.rs` más
+texturas y transformaciones) en `crates/native-code-gpui/src/bots/avatar.rs`
+y los bytes embebidos en `bots/bloub_assets.rs` más
 `crates/native-code-gpui/assets/bloub/`. El selector de avatar (Settings y
 panel del Bot) ofrece las filas Bloub con vista previa en vivo; los ids
 heredados (`invader`, `robot`, `skull`, `crab`, `mushroom`, `dino`, `frog`,

@@ -170,8 +170,8 @@ fn bot_chat_turns_send_their_images_as_native_blocks() {
         "What is in this screenshot?",
         Settings {
             attachments: vec![image.clone()],
-            mono: Some(native_code_core::agent::MonoContext {
-                mono: native_code_core::mono::Mono {
+            bot: Some(native_code_core::agent::BotRuntime {
+                bot: native_code_core::bot::Bot {
                     id: "bot-1".into(),
                     ..Default::default()
                 },
