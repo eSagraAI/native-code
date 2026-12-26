@@ -99,10 +99,10 @@ convertir el log en un volcado de cada interacción.
 
 La sección **Diagnostics** de Settings muestra la carpeta de logs y ofrece:
 
-- **Open logs folder**: crea la carpeta si falta y la abre en el gestor del
+- **Log folder → Open folder**: crea la carpeta si falta y la abre en el gestor del
   sistema.
-- **Open latest log**: abre `native-code.log` o la copia más reciente.
-- **Copy diagnostic summary**: copia un texto con versión, SO/arquitectura,
+- **Latest log → Open**: abre `native-code.log` o la copia más reciente.
+- **Diagnostic summary → Copy summary**: copia un texto con versión, SO/arquitectura,
   build, PID, estado del logger (`active`/`inactive`), mensajes descartados,
   rutas, número/tamaño de archivos y las últimas 200 líneas (hasta 128 KiB de
   cola) redactadas de nuevo. No se envía a ningún servidor.

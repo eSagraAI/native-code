@@ -118,8 +118,9 @@ Sobre JSON versionado (`format: "native-code-vault"`, `version: 1`):
 
 Settings → Vault (`settings/pages/vault.rs`) queda reducido a lo esencial:
 
-- estado compacto: **Ready · DPAPI**, número de entradas y ruta del fichero;
-- toggle "Offer vault tools to agents" (`preferences.vault_enabled`);
+- grupo **Agents** con el toggle **Let agents ask for secrets**
+  (`preferences.vault_enabled`);
+- **Protection**: estado (**Ready**), cifrado y ruta del fichero;
 - búsqueda simple sobre nombre/notas/tags;
 - alta directa (nombre, tipo, valor enmascarado; notas y tags opcionales) que
   cifra el valor antes de escribirlo;

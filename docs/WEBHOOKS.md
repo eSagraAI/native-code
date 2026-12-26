@@ -74,7 +74,7 @@ Datos en disco:
   Settings → Webhooks. Si el puerto preferido está ocupado enlaza un puerto
   efímero en la misma interfaz y lo indica (`fallback`) en la UI y en la
   respuesta de la API; si no puede enlazar, la UI muestra el error claro.
-- Opción explícita **Listen on LAN (0.0.0.0)** desactivada por defecto y con
+- Opción explícita **Allow your network** (escucha en `0.0.0.0`) desactivada por defecto y con
   aviso en la UI. Todas las peticiones siguen exigiendo firma.
 - `POST /webhooks/<public_id>` únicamente. El receptor arranca al arrancar la
   app si hay al menos un webhook activo, se reinicia al cambiar
@@ -114,23 +114,22 @@ Datos en disco:
 
 ## Settings → Webhooks
 
-- **Local receiver**: estado (loopback/LAN/parado/error), dirección en
-  escucha, puerto editable + Apply y switch «Listen on LAN (0.0.0.0)» con
-  aviso. Un puerto ocupado muestra el fallback o el error.
-- **Webhooks**: botón «New webhook», lista con nombre, destino resuelto
-  (Bot · nombre / Automation event · evento), estado Active/Paused, switch,
-  URL con «Copy URL» (deshabilitado si el receptor no está corriendo), secreto
-  siempre enmascarado (`••••••••••••`), «Copy secret» (revela al Vault y copia
-  al portapapeles), «Rotate secret» con confirmación inline, «Send test»,
-  «Deliveries» (visor con detalle redactado), «Edit» y «Delete» con
-  confirmación inline.
+- **Your webhooks**: botón «New webhook» y una fila por webhook con nombre,
+  destino («Wakes …»), interruptor y «Copy URL» (deshabilitado si el receptor
+  no está corriendo). El menú **⋯** reúne «Edit…», «Send test», «Deliveries»
+  (visor con detalle redactado), «Copy secret» (revela al Vault y copia al
+  portapapeles), «Rotate secret…» y «Delete…», las dos últimas con confirmación
+  en la fila. El secreto nunca se muestra.
+- **Receiver**: estado (Running, Open to your network, Off until a webhook is
+  on, error), puerto editable + Apply y «Allow your network», con su aviso. Un
+  puerto ocupado usa otro libre y muestra cuál.
 - **Diálogo crear/editar** (modal sobre el viewport, `Role::Dialog`, scrim,
   Escape/click fuera cierra): nombre, descripción, destino segmentado
   Bot/Automation event, target (input + chips de Bots disponibles), plantilla
   multilínea y switch Enabled. Guarda vía `WebhooksChanged` para que el shell
   re-evalúe el receptor.
 - Tokens y componentes monocromos existentes (`group`, `row`, `toggle`,
-  `status_badge`, `primary_button`, `secondary_button`), foco visible y
+  `more_menu`, `primary_button`, `secondary_button`), foco visible y
   etiquetas ARIA; sin animaciones propias (compatible con reduced-motion).
 - **Automations**: el menú de triggers ofrece «Webhook → On webhook event»;
   la fila muestra `on webhook event` con un campo de evento editable; la

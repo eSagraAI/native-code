@@ -28,9 +28,9 @@ hasta configurar un proveedor en **Settings → Images**.
 
 La página se integra en el estilo monocromo actual y persiste de inmediato los
 cambios de proveedor, habilitación y límites; los campos de texto se guardan
-con **Save image settings**.
+con **Save**.
 
-- **Enable image generation**: interruptor global (apagado por defecto). Solo
+- **Image generation**: interruptor global (apagado por defecto). Solo
   cuando está activo, hay una referencia de Vault y la configuración es válida
   se inyectan las tools en los turnos.
 - **Provider**: `OpenAI Images`, `OpenRouter` o `Google Gemini`.
@@ -44,19 +44,19 @@ con **Save image settings**.
     `POST {base}/v1beta/models/{modelo}:generateContent` con
     `responseModalities: ["TEXT", "IMAGE"]` y cabecera `x-goog-api-key`.
   - Para cada proveedor, un modelo vacío usa su modelo por defecto. El campo
-    **Default model** permite cambiarlo.
-- **API key (Vault reference)**: referencia `vault:<entrada>` (id o nombre
+    **Model** permite cambiarlo.
+- **Vault key**: referencia `vault:<entrada>` (id o nombre
   único de la entrada en Settings → Vault). Las claves literales se rechazan
   al validar (`engines::vault_reference`) y nunca se escriben en
   `images.json`, logs ni errores. La entrada se resuelve en el momento de la
   tool, por lo que el Vault debe estar disponible; los errores indican la
   entrada concreta sin imprimir su valor.
-- **Base URL (optional)**: override del endpoint por defecto para proxies o
+- **Base URL**: override del endpoint por defecto para proxies o
   pruebas locales; debe ser `http(s)://`, sin credenciales embebidas.
 - **Limits**:
-  - **Max images per turn** (`1–10`, por defecto 4): presupuesto del turno en
+  - **Images per turn** (`1–10`, por defecto 4): presupuesto del turno en
     el bridge; se reinicia al terminar el turno.
-  - **Max images per call** (`1–4`, por defecto 4): tope del parámetro `n` de
+  - **Images per request** (`1–4`, por defecto 4): tope del parámetro `n` de
     `generate_image`/`edit_image`.
 
 `<datos>/images.json` usa `{"version": 1, "config": {...}}`, se escribe de

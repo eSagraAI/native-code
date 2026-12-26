@@ -13,10 +13,24 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Settings rediseñado de arriba abajo**: las 23 páginas comparten un solo
+  sistema de componentes, con la navegación en cinco grupos cortos, una línea de
+  ayuda como mucho por ajuste y más aire. El detalle pasa a tooltips, las
+  acciones secundarias a un menú **⋯** por fila y lo técnico a desplegables
+  cerrados. Todos los ajustes siguen disponibles y se guardan igual; algunos
+  nombres son más claros («Bounded» → **Limited**, «Background only» → **Stay in
+  the background**, «Full input» → **Full keyboard and mouse**, «Listen on LAN» →
+  **Allow your network**).
 - **Terminología Bot en toda la app**: la interfaz, las acciones y herramientas externas (`bots.*`, sin alias legacy `monos.*`), el protocolo de móvil, los archivos de datos y la documentación usan ahora `bot`/`bots` en lugar de `mono`/`monos`. `bots.list` devuelve la clave `bots`. Los datos existentes se migran de forma segura e idempotente al abrir: roster (`mono-roster` → `bot-roster` y clave `monos` → `bots`), ajustes y recibos, tablas SQLite `mono_transcripts`/`mono_turns`/`mono_blocks`, bloques `monoCard`/`monoSpawnedSessions`/`monoHabit`/`monoSessionCompletion`, automatizaciones (`monoId` → `botId`), workspace, rutas `cwd` de sesiones y carpetas `monos/`/`codex-monos/` → `bots/`/`codex-bots/`. Los backups con `monos/` se admiten y restauran migrados. `monocode`/`com.monocode` y los términos tipográficos (`monoespaciado`, `monocromo`) no cambian.
 
 ### Corregido
 
+- **Settings ya no va a tirones**: en cada frame se volvían a leer la red, la
+  base de datos y todos los hilos, y las listas largas construían filas que no
+  se ven. Ahora ese trabajo se hace solo cuando algo cambia. En la misma máquina
+  y con los mismos datos, cambiar de página baja de 11,4 a 5,3 ms, el scroll de
+  Skills de 33,7 a 5,3 ms y el hover de 50 a 4,5 ms por frame. La página
+  Connections deja de repintar en reposo.
 - **Settings → Usage**: la tarjeta de presupuesto global vacía ya no se estira a lo alto de la ventana. GPUI reutilizaba en sondas sin restricción una medición de texto envuelta a ancho 0 (pasada min-content); ahora una sonda sin ancho no reutiliza layouts envueltos.
 
 ## [0.8.1] - 2026-12-25

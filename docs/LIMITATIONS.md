@@ -61,10 +61,10 @@ resume el estado real; el registro de verificaciones está en
   PostMessage dirigido al HWND + cursor overlay propio + capturas por ventana),
   sin robar foco ni mover el cursor real; el input desktop-scope, `bring_to_front`
   y el fallback foreground quedan bloqueados salvo que el usuario desactive
-  «Background only» en Settings → Computer Use. Toolkits como Electron/Chromium,
+  «Stay in the background» en Settings → Computer Use. Toolkits como Electron/Chromium,
   ciertos controles UWP y algunos chords rechazan input background
   (`background_unavailable`).
-- **Bounded** solo permite Notepad (ejecutable real de WindowsApps en Win11) y
+- **Limited** (`bounded`) solo permite Notepad (ejecutable real de WindowsApps en Win11) y
   Mapa de caracteres; para el resto de apps usar Standard.
 - **Preview PiP**: el stream de ventana está limitado por la captura del driver
   (~0,3 s/frame medido con 0.76.3 y contrato sin cambios en 0.81.1; escritorio

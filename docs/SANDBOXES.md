@@ -44,10 +44,11 @@ cuando pueda validarse contra su API real.
 
 ## Configuración en la app
 
-- **Settings → Sandbox Providers**: API key de Instabox, base URL opcional,
-  template por defecto y región. Botón de validar conexión; lista de sandboxes
-  con estado y acciones (crear, parar, borrar, abrir URL). Estados
-  vacío/cargando/error en tema oscuro y claro.
+- **Settings → Sandbox Providers**: una fila por proveedor con **Connect**; el
+  formulario (API key, base URL opcional, template por defecto y región) solo se
+  abre al pulsarlo o al editar, y prueba la conexión antes de guardar. Encima,
+  la lista de sandboxes con estado y un menú **⋯** (copiar URL, parar, borrar).
+  Estados vacío/cargando/error en tema oscuro y claro.
 - Las conexiones se guardan en `<datos>/sandbox/providers.json` (atómico; `0600`
   en Unix) solo con metadatos no secretos: `enabled`, `base_url`, `data_url`,
   `region`, `template` y la referencia `key_entry_id` del Vault. La API key vive

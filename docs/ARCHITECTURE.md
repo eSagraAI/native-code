@@ -775,7 +775,7 @@
   estado validado) y el panel de detección directa con modos Auto/Direct
   MCP/Composio; los avisos accionables abren Settings → Vault o MCP.
   `settings/pages/computer.rs` conserva la capacidad global **Connector
-  tools**, el enlace **Open Marketplace** y los overrides por hilo y Bot. La
+  tools**, el enlace **Browse apps** y los overrides por hilo y Bot. La
   tarjeta premium de tool del chat muestra opcionalmente la etiqueta de cuenta
   pasada a `connectors_execute`. El detalle de APIs, fuentes, seguridad y
   límites está en [`CONNECTORS.md`](CONNECTORS.md).
@@ -817,31 +817,37 @@
 
 ## Settings
 
-- `crates/native-code-gpui/src/settings/widgets.rs` define el sistema visual
-  compacto: cabecera de página con título y caption de una línea, grupos con
-  tarjeta y cabecera corta, filas densas, toggles/segmentados/selects/sliders
-  existentes y la primitiva `disclosure` (`settings-disclosure-{id}`) con
-  `aria-expanded` para secciones **Advanced** colapsadas por defecto.
-- `settings/pages/*`: General, Chat, Agent instructions, Appearance, Computer
-  Use, Bots, Providers, Vault y demás páginas agrupan lo esencial arriba y
-  dejan opciones secundarias, experimentales o destructivas dentro de
-  **Advanced**; los textos de ayuda se reducen a captions breves, manteniendo
-  avisos de seguridad concisos y todos los controles persistidos. La página de
-  Connectors se retiró de Settings: el catálogo y la API key de Composio viven
-  en Marketplace → Apps, y la capacidad global + overrides de las capacidades
-  restantes en Computer Use.
+- `crates/native-code-gpui/src/settings/widgets.rs` es el único sistema visual
+  de Settings: `page_header` (título y una línea), `group` (rótulo + tarjeta),
+  `row`/`toggle_row`/`row_with`, `field`/`area`/`labelled`/`form`, `notice`,
+  `confirm`, `empty`, `loading` y `disclosure` (`settings-disclosure-{id}`, con
+  `aria-expanded`). Las páginas no pintan tarjetas ni botones propios.
+- Reglas de contenido: una línea de ayuda por fila como mucho; el detalle va en
+  el tooltip de `titled`/`help`. Las acciones secundarias o destructivas de una
+  fila van en su menú **⋯** (`more_menu`), y lo técnico en un desplegable
+  cerrado.
+- `settings/model.rs` agrupa la navegación (`GROUPS`: general, Agents, Bots,
+  Workspace, System) y mantiene el índice de búsqueda; `nav_scroll` conserva a
+  la vista el grupo de la sección activa. El catálogo de apps y la API key de
+  Composio viven en Marketplace → Apps.
+- **Rendimiento:** `settings_context` (hilos, proyectos, red, dispositivos) se
+  recalcula solo cuando cambia el Shell, no en cada frame; Settings es una vista
+  cacheada, así que un hover o un scroll no repinta el resto de la ventana; la
+  E/S de las páginas va al executor de fondo y las listas largas
+  (`windowed_rows`) solo construyen las filas visibles. `settings_perf.rs` y
+  `scripts/perf/settings-run.ps1` miden todo el recorrido (ver
+  `scripts/perf/README.md`).
 - **Settings → Diagnostics** (`settings/pages/diagnostics.rs`, `app_log.rs`):
   logs persistentes en `<datos>/logs/native-code.log` con rotación por tamaño
   (5 MiB × 5 archivos), redacción de secretos y hook global de pánicos; la
   página abre la carpeta/último log, copia un resumen de diagnóstico redactado
   (versión, SO, estado y últimas 200 líneas) y la acción `app logs.path {}`
   expone `{path,file}` a Operator/MCP/CLI. Detalle en [`LOGS.md`](LOGS.md).
-- **Settings → Providers (instalación gestionada):** encabezado "Agent CLIs" con
-  **Check for updates** (fuerza la comprobación upstream) y estado de la última
-  comprobación/caché diaria/offline; cada tarjeta muestra origen y versión del CLI
-  (`Managed CLI vX`, `System CLI`, `Custom path`), badges `Available/Not installed`
-  y `Update available`, y acciones **Install/Update/Retry** con barra de progreso,
-  estado de éxito o error legible. Toda la E/S (descarga, SHA-256, extracción,
+- **Settings → Providers (instalación gestionada):** el grupo **Agents** lista
+  cada CLI con su origen y versión, el interruptor del model picker e
+  **Install/Update/Retry** con progreso o error legible; el detalle del CLI y
+  los agentes no instalados quedan en desplegables, y **Check for updates**
+  fuerza la comprobación upstream. Toda la E/S (descarga, SHA-256, extracción,
   descubrimiento y check) ocurre en workers; el render solo consume el estado.
 
 ## Onboarding, estados vacíos y foco
@@ -1435,8 +1441,7 @@ entidad `Bots`.
   mismo recorrido de `mobile_session_metadata`; `blocks::merge` proyecta cada
   bloque una sola vez y no clona el historial no afectado; y
   `Store::session_capabilities_many` resuelve en una pasada los overrides de
-  hasta 50 hilos de Settings → Computer Use (antes: dos consultas y una carga
-  de roster por fila, en cada frame con Settings abierto).
+  muchos hilos (antes: dos consultas y una carga de roster por fila).
 - La CLI de bridges/MCP y el parseo de flags de escritorio viven en
   `crates/native-code-gpui/src/cli.rs` (tabla única de comandos, salida y
   códigos de error testeables); `main.rs` conserva solo el arranque de la app.

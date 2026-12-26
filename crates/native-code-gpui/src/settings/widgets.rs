@@ -992,7 +992,8 @@ impl SettingsView {
                                 .text_size(px(12.))
                                 .line_height(px(17.))
                                 .text_color(content(0.45))
-                                .line_clamp(2)
+                                .line_clamp(4)
+                                .text_ellipsis()
                                 .child(text),
                         )
                     }),
