@@ -137,6 +137,7 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
     let mut agents = 0;
     let mut failed_agents = 0;
     let mut connectors = 0;
+    let mut lookups = 0;
     let mut connector_apps: Vec<String> = Vec::new();
     let mut others = 0;
     let mut charts = 0;
@@ -156,6 +157,7 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
         let kind = match action.as_str() {
             _ if visual.is_some() => "visual",
             _ if connector.is_some() => "connector",
+            _ if tool.is_connector_lookup() => "lookup",
             "Read" | "List" | "Search" | "Find" => "research",
             "Edit" | "Write" => "edit",
             "Run" => "run",
@@ -180,6 +182,10 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
             if !connector_apps.contains(&connector.app_name) {
                 connector_apps.push(connector.app_name);
             }
+            continue;
+        }
+        if kind == "lookup" {
+            lookups += 1;
             continue;
         }
         match action.as_str() {
@@ -285,6 +291,12 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
                     };
                     format!("{} {}", if live { "Using" } else { "Used" }, app)
                 }
+                "lookup" => if live {
+                    "Checking connected apps"
+                } else {
+                    "Checked connected apps"
+                }
+                .into(),
                 "agent" => format!(
                     "{} {}",
                     if live { "Running" } else { "Ran" },
@@ -315,7 +327,7 @@ pub(crate) fn summary(tools: &[ToolCall], live: bool) -> (String, &'static str) 
         (commands, "terminal"),
         (agents, "bot"),
         (read_calls + searches, "search"),
-        (connectors, "share"),
+        (connectors + lookups, "share"),
         (others, "terminal"),
         (chart_steps, "native-code"),
     ] {

@@ -2940,6 +2940,7 @@ fn idle_compaction_markers_never_render_as_notices(cx: &mut TestAppContext) {
                 severity: None,
             })
             .unwrap();
+            view.phases.insert(1, true);
             view.patch(
                 0,
                 vec![row("interjection", &marker), row("interjection", &job)],
@@ -2949,7 +2950,9 @@ fn idle_compaction_markers_never_render_as_notices(cx: &mut TestAppContext) {
                 .rows
                 .iter()
                 .filter_map(|row| match &row.body {
-                    Body::Interjection(note) => Some(note.custom_type.clone()),
+                    Body::Interjection(note) | Body::Job { note, .. } => {
+                        Some(note.custom_type.clone())
+                    }
                     _ => None,
                 })
                 .collect();
@@ -3024,8 +3027,8 @@ fn bot_activity_opens_inline_updates_live_and_toggles_per_turn(cx: &mut TestAppC
     let body = visual.debug_bounds("bot-activity-body-1").unwrap();
     assert!(body.size.height <= px(280.), "activity body is bounded");
     assert!(
-        visual.debug_bounds("connector-card-0").is_some(),
-        "the inline panel reuses the connector card renderer"
+        visual.debug_bounds("connector-row-0").is_some(),
+        "the inline panel reuses the connector row"
     );
     window
         .update(cx, |view, _, _| {
@@ -3191,7 +3194,7 @@ fn bot_activity_setting_hides_inline_activity_but_keeps_the_ticker(cx: &mut Test
 }
 
 #[gpui::test]
-fn connector_tools_render_as_cards_with_state_duration_and_bounded_detail(cx: &mut TestAppContext) {
+fn connector_tools_render_as_rows_with_state_and_bounded_detail(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let window = chat_mode(cx, false);
     window
@@ -3213,24 +3216,23 @@ fn connector_tools_render_as_cards_with_state_duration_and_bounded_detail(cx: &m
     render(window, cx);
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("connector-card-1").is_some());
+    assert!(visual.debug_bounds("connector-row-1").is_some());
     assert!(visual.debug_bounds("connector-state-1-running").is_some());
-    assert!(visual.debug_bounds("connector-title-1").is_some());
+    assert!(visual.debug_bounds("connector-phrase-1").is_some());
     assert!(visual.debug_bounds("connector-detail-1").is_none());
-    let toggle = visual.debug_bounds("connector-detail-toggle-1").unwrap();
+    let toggle = visual.debug_bounds("connector-row-1").unwrap();
     visual.simulate_click(toggle.center(), Default::default());
     visual.run_until_parked();
     assert!(visual.debug_bounds("connector-detail-1").is_some());
-    assert!(visual.debug_bounds("connector-slug-1").is_some());
-    assert!(visual.debug_bounds("connector-arguments-1").is_some());
-    assert!(visual.debug_bounds("connector-output-1").is_some());
+    assert!(visual.debug_bounds("connector-request-1-0").is_some());
+    assert!(visual.debug_bounds("connector-result-1-0").is_some());
     assert!(
         visual
             .debug_bounds("connector-detail-1")
             .unwrap()
             .size
             .height
-            <= px(190.)
+            <= px(260.)
     );
 
     window
@@ -3250,7 +3252,6 @@ fn connector_tools_render_as_cards_with_state_duration_and_bounded_detail(cx: &m
     render(window, cx);
     visual.run_until_parked();
     assert!(visual.debug_bounds("connector-state-1-completed").is_some());
-    assert!(visual.debug_bounds("connector-duration-1").is_some());
     assert!(
         visual.debug_bounds("connector-detail-1").is_some(),
         "the disclosure stays open across live updates"

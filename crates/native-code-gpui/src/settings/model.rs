@@ -546,10 +546,10 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "streaming pacing immediate latency performance animation",
     ),
     (
-        "collapse-tool-groups",
+        "show-live-steps",
         Section::Chat,
-        "Collapse tool groups",
-        "tool calls commands steps expand closed mobile compact activity",
+        "Show steps while working",
+        "tool calls commands steps expand collapse closed compact activity live",
     ),
     (
         "fold-finished-work",

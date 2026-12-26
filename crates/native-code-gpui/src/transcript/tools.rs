@@ -1,6 +1,4 @@
 //! Compact semantic tool captions with clickable file targets.
-mod brands;
-mod connector;
 pub(super) mod image;
 use super::{TranscriptView, tasks};
 use crate::theme::*;
@@ -158,10 +156,10 @@ impl TranscriptView {
                 }))
                 .into_any_element();
         }
-        let shown = tool.presentation_in(self.file_link_base.as_deref());
-        if let Some(connector) = shown.connector.clone() {
-            return self.connector_card(&tool, &connector, start, width, cx);
-        }
+        let mut shown = tool.presentation_in(self.file_link_base.as_deref());
+        // A turn's connector work has rows of its own; this is a subagent's.
+        let app = shown.connector.take();
+        let prose = app.is_some();
         let visual = tool.visual_step().is_some();
         let failed = tool.state == ToolState::Failed;
         let cancelled = tool.state == ToolState::Cancelled;
@@ -197,6 +195,22 @@ impl TranscriptView {
                 None => line.map_or(path.clone(), |line| format!("{path}:{line}")),
             }
         };
+        // A command with a description reads as prose; the command itself waits
+        // in the same disclosure a chained one uses.
+        if shown.action == "Run"
+            && shown.steps.is_empty()
+            && shown.description.as_deref().is_some_and(|d| !d.is_empty())
+            && let Some(command) = shown.command.clone()
+        {
+            shown.steps.push(native_code_core::tool::CommandStep {
+                op: None,
+                target: command.clone(),
+                command,
+                action: "Run",
+                file_path: None,
+                start_line: None,
+            });
+        }
         let chain = shown.action == "Run" && !shown.steps.is_empty();
         let caption = match (&shown.description, chain) {
             (Some(description), true) => description.clone(),
@@ -276,6 +290,9 @@ impl TranscriptView {
             .when(visual && !tiled, |d| {
                 d.child(crate::activity::glyph("native-code", 14.))
             })
+            .when_some(app, |d, app| {
+                d.child(crate::brand_marks::mark(&app.app_id, &app.app_name, 14.))
+            })
             .when(shown.action != "Run", |d| {
                 d.child(
                     div()
@@ -299,7 +316,7 @@ impl TranscriptView {
                         .gap_1()
                         // A chain's description is prose; only its chips are
                         // code. A chart's title is prose too.
-                        .when(!chain && !visual, |d| {
+                        .when(!chain && !visual && !prose, |d| {
                             d.font_family(crate::fonts::mono()).text_size(px(12.))
                         })
                         .text_color(if failed {

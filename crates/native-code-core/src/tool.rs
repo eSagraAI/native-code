@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 mod connectors;
 mod presentation;
 pub mod tasks;
-pub use connectors::ConnectorPresentation;
+pub use connectors::{connector_app_ids, ConnectorPresentation};
 pub use presentation::{
     app_activity, app_cli_action, app_tool, image_activity, image_cli_action, image_tool,
     visual_tool, CommandStep, ImageStep, ToolPresentation, VisualStep,
@@ -130,6 +130,10 @@ impl ToolCall {
     /// reaches an external app through Composio or a direct MCP server.
     pub fn connector(&self) -> Option<ConnectorPresentation> {
         connectors::resolve(self)
+    }
+    /// Whether this call only looks up what connected apps can do.
+    pub fn is_connector_lookup(&self) -> bool {
+        connectors::is_lookup(&self.name)
     }
     /// Show the provider's actual input rather than the desktop adapter envelope.
     pub fn input_detail(&self) -> String {

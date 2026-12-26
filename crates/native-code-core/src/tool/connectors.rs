@@ -16,8 +16,8 @@ pub struct ConnectorPresentation {
     pub app_name: String,
     pub monogram: String,
     pub accent: u32,
-    /// State-aware human phrase: "Searching mails", "Searched mails",
-    /// "Failed to search mails" or "Cancelled while searching mails".
+    /// State-aware human phrase: "Searching mail", "Searched mail",
+    /// "Couldn't search mail" or "Stopped searching mail".
     pub title: String,
     /// Original Composio slug or direct MCP tool name.
     pub slug: String,
@@ -325,6 +325,26 @@ const BRANDS: &[Brand] = &[
         prefixes: &["QUICKBOOKS"],
     },
 ];
+
+/// Every app id a connector call can resolve to, for logo coverage checks.
+pub fn connector_app_ids() -> impl Iterator<Item = &'static str> {
+    BRANDS.iter().map(|brand| brand.id)
+}
+
+/// The connector tools that only find out what an app can do, under any
+/// provider's MCP naming. They prepare a connector call without making one.
+pub(super) fn is_lookup(name: &str) -> bool {
+    let leaf = name
+        .trim()
+        .rsplit("__")
+        .next()
+        .and_then(|part| part.rsplit(['.', ':']).next())
+        .unwrap_or(name);
+    matches!(
+        leaf,
+        "connectors_docs" | "connectors_list" | "connectors_search" | "connectors_test"
+    )
+}
 
 pub(super) fn resolve(call: &ToolCall) -> Option<ConnectorPresentation> {
     if let Some(slug) = connectors_execute_slug(&call.name, &call.input) {
@@ -658,14 +678,23 @@ fn action_title_filtered(
     if tokens.is_empty() {
         return state_title(state, "run", "Running", "Ran", "");
     }
+    // Most names lead with their verb; some MCP servers close with it
+    // (`issue_write`, `pull_request_read`).
+    let is_verb = |token: &String| verb_for(token).is_some();
     let verb_at = tokens
         .iter()
         .take(2)
-        .position(|token| verb_for(token).is_some());
+        .position(is_verb)
+        .or_else(|| tokens.iter().rposition(is_verb));
     let (base, ing, past, object_tokens) = match verb_at {
         Some(index) => {
             let (ing, past, base) = verb_for(&tokens[index]).unwrap_or(("Running", "Ran", "run"));
-            let rest = tokens[index + 1..]
+            // What the verb acts on follows it, unless the verb comes last.
+            let object = match &tokens[index + 1..] {
+                [] => &tokens[..index],
+                after => after,
+            };
+            let rest = object
                 .iter()
                 .map(|token| humanize_noun(token, app_id))
                 .filter(|token| !token.is_empty())
@@ -673,9 +702,9 @@ fn action_title_filtered(
             (base, ing, past, rest)
         }
         None => (
-            "run",
-            "Running",
-            "Ran",
+            "check",
+            "Checking",
+            "Checked",
             tokens
                 .iter()
                 .map(|token| humanize_noun(token, app_id))
@@ -685,7 +714,7 @@ fn action_title_filtered(
     };
     let object_tokens: Vec<String> = object_tokens.into_iter().take(4).collect();
     let object = object_tokens.join(" ");
-    // Gmail's fetch/search actions read best as "Searching mails".
+    // Gmail's fetch/search actions read best as "Searching mail".
     let (ing, past, base) = if app_id == "gmail"
         && matches!(base, "fetch" | "search")
         && object_tokens
@@ -711,7 +740,7 @@ fn state_title(state: &ToolState, base: &str, ing: &str, past: &str, object: &st
         ToolState::Running => phrase(if ing.is_empty() { "Running" } else { ing }),
         ToolState::Completed => phrase(if past.is_empty() { "Ran" } else { past }),
         ToolState::Failed => format!(
-            "Failed to {}",
+            "Couldn't {}",
             phrase(if base.is_empty() { "run" } else { base })
         ),
         ToolState::Cancelled => {
@@ -721,7 +750,7 @@ fn state_title(state: &ToolState, base: &str, ing: &str, past: &str, object: &st
                 .next()
                 .map(|first| first.to_lowercase().collect::<String>() + &ing[first.len_utf8()..])
                 .unwrap_or_default();
-            format!("Cancelled while {}", phrase(&lower))
+            format!("Stopped {}", phrase(&lower))
         }
     }
 }
@@ -736,7 +765,9 @@ fn verb_for(token: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "post" | "publish" => ("Posting", "Posted", "post"),
         "create" | "make" | "insert" | "new" => ("Creating", "Created", "create"),
         "add" => ("Adding", "Added", "add"),
-        "update" | "edit" | "modify" | "patch" | "change" => ("Updating", "Updated", "update"),
+        "update" | "edit" | "modify" | "patch" | "change" | "write" => {
+            ("Updating", "Updated", "update")
+        }
         "delete" | "remove" | "trash" | "destroy" | "clear" => ("Deleting", "Deleted", "delete"),
         "upload" => ("Uploading", "Uploaded", "upload"),
         "download" => ("Downloading", "Downloaded", "download"),
@@ -843,11 +874,7 @@ fn humanize_noun(token: &str, app_id: &str) -> String {
         "me" => "profile",
         "email" | "emails" | "mail" | "mails" => {
             if app_id == "gmail" {
-                if token.ends_with('s') {
-                    "mails"
-                } else {
-                    "mail"
-                }
+                "mail"
             } else if token.ends_with('s') {
                 "emails"
             } else {
@@ -856,11 +883,7 @@ fn humanize_noun(token: &str, app_id: &str) -> String {
         }
         "message" | "messages" | "msg" | "msgs" => {
             if app_id == "gmail" {
-                if token.ends_with('s') {
-                    "mails"
-                } else {
-                    "mail"
-                }
+                "mail"
             } else if token.ends_with('s') {
                 "messages"
             } else {
@@ -1201,6 +1224,64 @@ mod tests {
     }
 
     #[test]
+    fn verbs_at_the_end_and_nameless_actions_still_read_as_phrases() {
+        let title = |name: &str, state: ToolState| {
+            call(name, json!({}), state)
+                .presentation()
+                .connector
+                .unwrap()
+                .title
+        };
+        for (name, state, expected) in [
+            (
+                "mcp__github__issue_write",
+                ToolState::Running,
+                "Updating issue",
+            ),
+            (
+                "mcp__github__issue_write",
+                ToolState::Failed,
+                "Couldn't update issue",
+            ),
+            (
+                "mcp__github__pull_request_read",
+                ToolState::Completed,
+                "Read pull request",
+            ),
+            (
+                "mcp__github__get_file_contents",
+                ToolState::Running,
+                "Reading file contents",
+            ),
+            (
+                "mcp__slack__team_profile",
+                ToolState::Completed,
+                "Checked team profile",
+            ),
+        ] {
+            assert_eq!(title(name, state), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn looking_up_actions_is_not_connector_work() {
+        for name in [
+            "connectors_search",
+            "mcp__native_code_connectors__connectors_search",
+            "native_code_connectors.connectors_list",
+            "native_code_connectors:connectors_docs",
+        ] {
+            assert!(is_lookup(name), "{name}");
+            let lookup = call(name, json!({"query": "mail"}), ToolState::Completed);
+            assert!(lookup.is_connector_lookup() && lookup.connector().is_none());
+        }
+        assert!(!is_lookup(
+            "mcp__native_code_connectors__connectors_execute"
+        ));
+        assert!(!is_lookup("search"));
+    }
+
+    #[test]
     fn gmail_slug_reads_as_searching_mails_in_every_state() {
         let running = composio("GMAIL_FETCH_EMAILS", ToolState::Running)
             .presentation()
@@ -1209,24 +1290,24 @@ mod tests {
         assert_eq!(running.app_id, "gmail");
         assert_eq!(running.app_name, "Gmail");
         assert_eq!(running.monogram, "GM");
-        assert_eq!(running.title, "Searching mails");
+        assert_eq!(running.title, "Searching mail");
         assert_eq!(running.slug, "GMAIL_FETCH_EMAILS");
         assert!(running.arguments_summary.contains("query: from:boss"));
         let completed = composio("GMAIL_FETCH_EMAILS", ToolState::Completed)
             .presentation()
             .connector
             .unwrap();
-        assert_eq!(completed.title, "Searched mails");
+        assert_eq!(completed.title, "Searched mail");
         let failed = composio("GMAIL_FETCH_EMAILS", ToolState::Failed)
             .presentation()
             .connector
             .unwrap();
-        assert_eq!(failed.title, "Failed to search mails");
+        assert_eq!(failed.title, "Couldn't search mail");
         let cancelled = composio("GMAIL_FETCH_EMAILS", ToolState::Cancelled)
             .presentation()
             .connector
             .unwrap();
-        assert_eq!(cancelled.title, "Cancelled while searching mails");
+        assert_eq!(cancelled.title, "Stopped searching mail");
     }
 
     #[test]
@@ -1321,7 +1402,7 @@ mod tests {
                 gmail.app_name.as_str(),
                 gmail.title.as_str()
             ),
-            ("gmail", "Gmail", "Searched mails")
+            ("gmail", "Gmail", "Searched mail")
         );
         let drive = call(
             "google_workspace_search_drive_files",

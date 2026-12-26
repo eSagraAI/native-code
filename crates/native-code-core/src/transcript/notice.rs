@@ -6,6 +6,7 @@
 //! module turns those payloads into a small semantic card without touching
 //! the stored transcript. Unrecognized text is preserved verbatim.
 use super::Interjection;
+use crate::tool::{ToolCall, ToolState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeKind {
@@ -437,6 +438,28 @@ fn parse_process(inner: &str) -> Option<NoticeCard> {
 }
 
 impl NoticeCard {
+    /// Whether this notice reports work the agent sent to the background, as
+    /// opposed to a note someone wrote.
+    pub fn is_job(&self) -> bool {
+        matches!(self.kind, NoticeKind::Job | NoticeKind::Process)
+    }
+
+    /// The job as the shell call it stands for, so background work reads in
+    /// the same words as the commands beside it. Output is left out.
+    pub fn as_call(&self) -> ToolCall {
+        let mut call = ToolCall::new(self.subject.as_deref().unwrap_or("job"), "Bash");
+        if let Some(command) = &self.command {
+            call.input = serde_json::json!({ "command": command }).to_string();
+        }
+        call.state = match self.status {
+            NoticeStatus::Running => ToolState::Running,
+            NoticeStatus::Failed => ToolState::Failed,
+            NoticeStatus::Cancelled => ToolState::Cancelled,
+            _ => ToolState::Completed,
+        };
+        call
+    }
+
     /// Key lines from the output for the collapsed preview: test summaries,
     /// Cargo's `Finished` line, error/panic lines and the last meaningful
     /// line. Never dumps the full output.
@@ -922,6 +945,24 @@ mod tests {
             custom_type: custom_type.into(),
             severity: None,
         }
+    }
+
+    #[test]
+    fn a_background_search_reads_as_the_search_it_is() {
+        let card = interpret(&Interjection {
+            text: "<system-notice>\nBackground job grep-app (grep -rn \"connector_card\" src) has completed.\nsrc/a.rs:1\n\nexit=0\n</system-notice>".into(),
+            custom_type: "async-result".into(),
+            severity: None,
+        });
+        assert!(card.is_job());
+        let call = card.as_call();
+        assert_eq!(call.state, ToolState::Completed);
+        let shown = call.presentation();
+        assert_eq!(
+            (shown.action.as_str(), shown.target.as_str()),
+            ("Find", "connector_card")
+        );
+        assert!(call.output.is_empty());
     }
 
     #[test]

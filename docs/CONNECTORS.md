@@ -242,8 +242,25 @@ con binarios, entornos y directorios falsos:
 - `disconnect` mantiene el comportamiento existente: borra todas las cuentas
   conectadas del toolkit en Composio y limpia la preferencia `active_accounts`
   de la app.
-- En el chat, la tarjeta premium de conectores muestra la etiqueta de cuenta
-  pasada a `connectors_execute` como chip opcional junto al título.
+- En el chat, la fila de cada app muestra la etiqueta de cuenta pasada a
+  `connectors_execute` al final de la línea.
+
+## Actividad en el chat
+
+El trabajo en una app conectada siempre se ve, también con el turno plegado:
+logo, nombre y qué ocurre en palabras normales («Gmail Searching mail…»,
+«GitHub Couldn't update issue»). El nombre de la tool y los payloads no salen
+en la fila. Al abrirla se ve cada acción con un resumen redactado de la petición
+y la respuesta, y **Copy details** copia lo mismo con el nombre real de la tool.
+
+- Las llamadas seguidas a la misma app comparten fila. Con el turno plegado, o en
+  la respuesta de un Bot, hay una fila por app.
+- `connectors_search`, `connectors_list` y similares son pasos internos: se
+  resumen como «Checked connected apps».
+- Para añadir una app: su frase sale de `tool/connectors.rs` y su logo va en
+  `assets/connectors/`, registrado en `assets.rs` y `brand_marks.rs`. Un test
+  falla si una app del catálogo se queda sin logo. Las apps remotas que no están
+  en el catálogo usan sus iniciales.
 
 ## Triggers de apps conectadas (Composio v3.1)
 

@@ -110,6 +110,16 @@ crates/native-code-core/src/bloub.rs. License text:
 docs/licenses/LICENSE-BLOUB-MIT
 Source: https://github.com/meowsora/bloub
 
+Connected-app logos under crates/native-code-gpui/assets/connectors identify
+the apps a connector works in and remain trademarks of their respective owners.
+The vector files come from gilbarbara/logos (CC0-1.0), simple-icons 16.41.0
+(CC0-1.0) and, for outlook.svg, pheralb/svgl, Copyright (c) 2022 Pablo Hdez,
+licensed under the MIT License; docs/ATTRIBUTION.md lists each one.
+License text: docs/licenses/LICENSE-SVGL-MIT
+Source: https://github.com/gilbarbara/logos
+Source: https://github.com/simple-icons/simple-icons
+Source: https://github.com/pheralb/svgl
+
 Cuelume sound recipes
 ---------------------
 The native success, arrival and linked-activity chime cues adapt cuelume 0.2.2's synthesis recipes.
