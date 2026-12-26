@@ -14,7 +14,7 @@ use crate::theme::*;
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     Hsla, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Stateful, Subscription, Task,
-    Window, div, img, prelude::*, px, relative, rgb, svg,
+    Window, div, prelude::*, px, relative, rgb,
 };
 use native_code_core::connectors::{
     self, AppView, Backend, BackendPreference, CATEGORIES, ConnectOutcome, ConnectorsService,
@@ -203,81 +203,15 @@ fn toolkit_count(message: &str) -> Option<String> {
         .map(|pair| pair[0].to_owned())
 }
 
-fn brand_mark(app_id: &str) -> Option<(&'static str, bool)> {
-    let (path, monochrome) = match app_id {
-        "github" => ("connectors/github.svg", true),
-        "notion" => ("connectors/notion.svg", true),
-        "vercel" => ("connectors/vercel.svg", true),
-        "gmail" => ("connectors/gmail.svg", false),
-        "googlecalendar" => ("connectors/googlecalendar.svg", false),
-        "googledrive" => ("connectors/googledrive.svg", false),
-        "googledocs" => ("connectors/googledocs.svg", false),
-        "googlesheets" => ("connectors/googlesheets.svg", false),
-        "slack" => ("connectors/slack.svg", false),
-        "microsoft_365" => ("connectors/microsoft_365.svg", false),
-        "discord" => ("connectors/discord.svg", false),
-        "linear" => ("connectors/linear.svg", false),
-        "jira" => ("connectors/jira.svg", false),
-        "trello" => ("connectors/trello.svg", false),
-        "asana" => ("connectors/asana.svg", false),
-        "clickup" => ("connectors/clickup.svg", false),
-        "figma" => ("connectors/figma.svg", false),
-        "dropbox" => ("connectors/dropbox.svg", false),
-        "box" => ("connectors/box.svg", false),
-        "stripe" => ("connectors/stripe.svg", false),
-        "paypal" => ("connectors/paypal.svg", false),
-        "quickbooks" => ("connectors/quickbooks.svg", false),
-        "hubspot" => ("connectors/hubspot.svg", false),
-        "salesforce" => ("connectors/salesforce.svg", false),
-        "zendesk" => ("connectors/zendesk.svg", false),
-        "intercom" => ("connectors/intercom.svg", false),
-        "zoom" => ("connectors/zoom.svg", false),
-        "confluence" => ("connectors/confluence.svg", false),
-        "bitbucket" => ("connectors/bitbucket.svg", false),
-        "sentry" => ("connectors/sentry.svg", false),
-        "supabase" => ("connectors/supabase.svg", false),
-        "todoist" => ("connectors/todoist.svg", false),
-        "airtable" => ("connectors/airtable.svg", false),
-        "calendly" => ("connectors/calendly.svg", false),
-        _ => return None,
-    };
-    Some((path, monochrome))
-}
-
 /// The app's brand logo on a neutral tile; unknown/future apps fall back to a
 /// quiet monogram with the app's initial.
 fn app_icon(app: &AppView) -> AnyElement {
-    let mark = match brand_mark(&app.id) {
-        Some((path, true)) => svg()
-            .path(path)
-            .size(px(22.))
-            .text_color(content(0.95))
-            .flex_shrink_0()
-            .into_any_element(),
-        Some((path, false)) => img(path).size(px(22.)).flex_shrink_0().into_any_element(),
-        None => {
-            let monogram = if app.monogram.trim().is_empty() {
-                let initial = app
-                    .name
-                    .chars()
-                    .find(|c| c.is_alphanumeric())
-                    .unwrap_or('?')
-                    .to_uppercase()
-                    .next()
-                    .unwrap_or('?');
-                initial.to_string()
-            } else {
-                app.monogram.chars().take(2).collect::<String>()
-            };
-            div()
-                .text_size(px(15.))
-                .line_height(px(20.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(content(0.8))
-                .child(monogram)
-                .into_any_element()
-        }
+    let monogram = if app.monogram.trim().is_empty() {
+        &app.name
+    } else {
+        &app.monogram
     };
+    let mark = crate::brand_marks::mark(&app.id, monogram, 22.);
     div()
         .size(px(40.))
         .flex_shrink_0()
@@ -3115,12 +3049,12 @@ mod tests {
         let apps = snapshot_apps();
         for app in &apps {
             assert!(
-                brand_mark(&app.id).is_some(),
+                crate::brand_marks::asset(&app.id).is_some(),
                 "missing brand mark for {}",
                 app.id
             );
         }
-        assert!(brand_mark("future_app").is_none());
+        assert!(crate::brand_marks::asset("future_app").is_none());
     }
 
     #[test]

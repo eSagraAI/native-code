@@ -15,6 +15,7 @@ mod atmosphere;
 mod automations;
 mod backdrops;
 mod bots;
+mod brand_marks;
 mod browser;
 mod browser_pip;
 mod budget_ui;
@@ -268,6 +269,7 @@ fn main() {
     let cli::LaunchOptions {
         fixture,
         chat_fixture,
+        activity_fixture,
         visual_fixture,
         artifact_fixture,
         todo_fixture,
@@ -452,6 +454,13 @@ fn main() {
         let s = db.create("codex", &cwd).expect("create chat fixture");
         db.title(s.id, "Native chat · Markdown and tools").unwrap();
         db.write_rows(s.id, 0, &fixtures::chat().rows).unwrap();
+    }
+    if activity_fixture {
+        for (title, transcript) in fixtures::activity() {
+            let s = db.create("codex", &cwd).expect("create activity fixture");
+            db.title(s.id, title).unwrap();
+            db.write_rows(s.id, 0, &transcript.rows).unwrap();
+        }
     }
     if artifact_fixture {
         let s = db.create("codex", &cwd).expect("create artifact fixture");

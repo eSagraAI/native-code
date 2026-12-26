@@ -125,6 +125,247 @@ pub(crate) fn chat() -> Transcript {
     t
 }
 
+/// Agent activity as real turns leave it: routine searches and background jobs,
+/// connector work across several apps, failures that need attention and a turn
+/// that is still running. Each thread is `(title, transcript)`.
+pub(crate) fn activity() -> Vec<(&'static str, Transcript)> {
+    use ToolState::{Completed, Failed, Running};
+    let mut serial = 0;
+    let mut tool = |t: &mut Transcript, name: &str, input: &str, output: &str, state: ToolState| {
+        serial += 1;
+        let mut call = ToolCall::new(&format!("activity-{serial}"), name);
+        call.input = input.into();
+        call.output = output.into();
+        call.state = state;
+        t.begin("tool");
+        t.rows.last_mut().unwrap().text = serde_json::to_string(&call).unwrap();
+    };
+    let say = |t: &mut Transcript, role: &str, text: &str| {
+        t.begin(role);
+        t.append(text);
+    };
+    let job = |t: &mut Transcript, text: &str| {
+        let note = native_code_core::transcript::Interjection {
+            text: format!("<system-notice>\n{text}\n</system-notice>"),
+            custom_type: "async-result".into(),
+            severity: None,
+        };
+        t.begin("interjection");
+        t.append(&serde_json::to_string(&note).unwrap());
+    };
+
+    // Two background searches between the question and the reply.
+    let mut jobs = Transcript::default();
+    say(
+        &mut jobs,
+        "user",
+        "Where do we render the connector cards, and is anything else using them?",
+    );
+    say(
+        &mut jobs,
+        "assistant",
+        "I'll search the app and the core in parallel.",
+    );
+    job(
+        &mut jobs,
+        "Background job grep-app (grep -rn \"connector_card\" crates/native-code-gpui/src --include=*.rs) has completed.\nResume your work using the result below.\ntranscript/tools.rs:163: return self.connector_card(&tool, &connector, start, width, cx);\ntranscript/tools/connector.rs:39: pub(super) fn connector_card(\n\nexit=0",
+    );
+    job(
+        &mut jobs,
+        "Background job grep-1 (grep -rn \"ConnectorPresentation\" crates/native-code-core/src) has completed.\nResume your work using the result below.\ntool/connectors.rs:13:pub struct ConnectorPresentation {\ntool/presentation.rs:88: pub connector: Option<ConnectorPresentation>,\n\nexit=0",
+    );
+    say(
+        &mut jobs,
+        "assistant",
+        "Connector cards are drawn in one place, `transcript/tools/connector.rs`, and reached from a single call in `tools.rs`.\n\n- **App:** the transcript is the only caller.\n- **Core:** `tool/connectors.rs` builds the presentation and never draws anything.\n\nSo the card can change without touching another screen.",
+    );
+    say(
+        &mut jobs,
+        "user",
+        "Good. Run the checks and tell me if something breaks.",
+    );
+    tool(
+        &mut jobs,
+        "Read",
+        r#"{"file_path":"docs/DEVELOPMENT.md"}"#,
+        "",
+        Completed,
+    );
+    tool(
+        &mut jobs,
+        "Bash",
+        r#"{"command":"cargo fmt --all -- --check"}"#,
+        "",
+        Completed,
+    );
+    say(
+        &mut jobs,
+        "assistant",
+        "Formatting is clean. The rest is running in the background.",
+    );
+    job(
+        &mut jobs,
+        "Background job cargo-check (cargo check --locked --all-targets) has completed.\nResume your work using the result below.\n    Finished `dev` profile in 41.20s\n\nexit=0",
+    );
+    job(
+        &mut jobs,
+        "Background job cargo-test (cargo test -p native-code-gpui 2>&1) has completed.\nResume your work using the result below.\nrunning 212 tests\nerror[E0425]: cannot find value `channel` in this scope\n\nexit=101",
+    );
+    say(
+        &mut jobs,
+        "assistant",
+        "The build is fine, but the tests don't compile: `channel` is missing in `transcript.rs`. I can add it back if you want.",
+    );
+
+    // Connector work, first settled and then still running.
+    let mut apps = Transcript::default();
+    let find = r#"{"query":"mail","app":"gmail"}"#;
+    say(
+        &mut apps,
+        "user",
+        "Check whether Marta answered about the invoice and tell the team.",
+    );
+    say(
+        &mut apps,
+        "reasoning",
+        "Marta's reply should be in Gmail. Then post to Slack.",
+    );
+    tool(
+        &mut apps,
+        "mcp__native_code_connectors__connectors_search",
+        find,
+        "",
+        Completed,
+    );
+    tool(
+        &mut apps,
+        "mcp__native_code_connectors__connectors_execute",
+        r#"{"tool_slug":"GMAIL_FETCH_EMAILS","arguments":{"query":"from:marta invoice"}}"#,
+        r#"{"message":"2 mails"}"#,
+        Completed,
+    );
+    tool(
+        &mut apps,
+        "mcp__native_code_connectors__connectors_execute",
+        r#"{"tool_slug":"GMAIL_GET_ATTACHMENT","arguments":{"id":"att-2"}}"#,
+        r#"{"message":"invoice-1042.pdf"}"#,
+        Completed,
+    );
+    tool(
+        &mut apps,
+        "Bash",
+        r#"{"command":"pdftotext invoice-1042.pdf -"}"#,
+        "Total 1,240.00",
+        Completed,
+    );
+    tool(
+        &mut apps,
+        "mcp__native_code_connectors__connectors_execute",
+        r##"{"tool_slug":"SLACK_SEND_MESSAGE","arguments":{"channel":"#finance","text":"Invoice 1042 is in."}}"##,
+        r#"{"ok":true}"#,
+        Completed,
+    );
+    tool(
+        &mut apps,
+        "mcp__github__issue_write",
+        r#"{"title":"Pay invoice 1042"}"#,
+        "Resource not accessible by personal access token",
+        Failed,
+    );
+    say(
+        &mut apps,
+        "assistant",
+        "Marta replied this morning with invoice 1042, for €1,240.00. I let **#finance** know.\n\nI couldn't open the GitHub issue: the connected account isn't allowed to write to that repository.",
+    );
+    say(
+        &mut apps,
+        "user",
+        "Put the payment date on the calendar and update the tracker.",
+    );
+    tool(
+        &mut apps,
+        "Read",
+        r#"{"file_path":"notes/payments.md"}"#,
+        "",
+        Completed,
+    );
+    tool(
+        &mut apps,
+        "mcp__native_code_connectors__connectors_execute",
+        r#"{"tool_slug":"GOOGLECALENDAR_CREATE_EVENT","arguments":{"title":"Pay invoice 1042"}}"#,
+        r#"{"ok":true}"#,
+        Completed,
+    );
+    tool(
+        &mut apps,
+        "mcp__native_code_connectors__connectors_execute",
+        r#"{"tool_slug":"NOTION_UPDATE_PAGE","arguments":{"page":"Payments"}}"#,
+        "",
+        Running,
+    );
+
+    // One row per supported brand, to check every mark at its real size.
+    let mut brands = Transcript::default();
+    say(&mut brands, "user", "Check every connected app.");
+    for slug in [
+        "GITHUB_LIST_ISSUES",
+        "GMAIL_FETCH_EMAILS",
+        "GOOGLECALENDAR_FIND_EVENTS",
+        "GOOGLEDRIVE_FIND_FILE",
+        "GOOGLEDOCS_GET_DOCUMENT",
+        "GOOGLESHEETS_GET_SPREADSHEET",
+        "GOOGLE_WORKSPACE_LIST_USERS",
+        "SLACK_SEARCH_MESSAGES",
+        "MICROSOFT_365_LIST_FILES",
+        "MICROSOFT_TEAMS_LIST_CHANNELS",
+        "OUTLOOK_LIST_MESSAGES",
+        "DISCORD_LIST_CHANNELS",
+        "NOTION_SEARCH_PAGES",
+        "LINEAR_LIST_ISSUES",
+        "JIRA_SEARCH_ISSUES",
+        "TRELLO_LIST_CARDS",
+        "ASANA_LIST_TASKS",
+        "CLICKUP_LIST_TASKS",
+        "FIGMA_GET_FILE",
+        "DROPBOX_LIST_FILES",
+        "BOX_LIST_FILES",
+        "STRIPE_LIST_INVOICES",
+        "PAYPAL_LIST_PAYMENTS",
+        "QUICKBOOKS_LIST_INVOICES",
+        "HUBSPOT_LIST_CONTACTS",
+        "SALESFORCE_LIST_ACCOUNTS",
+        "ZENDESK_LIST_TICKETS",
+        "INTERCOM_LIST_CONTACTS",
+        "ZOOM_LIST_MEETINGS",
+        "CONFLUENCE_SEARCH_PAGES",
+        "BITBUCKET_LIST_REPOSITORIES",
+        "GITLAB_LIST_ISSUES",
+        "AZURE_DEVOPS_LIST_ISSUES",
+        "SENTRY_LIST_ISSUES",
+        "SUPABASE_LIST_PROJECTS",
+        "VERCEL_LIST_PROJECTS",
+        "TODOIST_LIST_TASKS",
+        "AIRTABLE_LIST_RECORDS",
+        "CALENDLY_LIST_EVENTS",
+        "ACMECRM_LIST_LEADS",
+    ] {
+        tool(
+            &mut brands,
+            "mcp__native_code_connectors__connectors_execute",
+            &serde_json::json!({"tool_slug": slug, "arguments": {}}).to_string(),
+            r#"{"ok":true}"#,
+            Completed,
+        );
+    }
+    say(&mut brands, "assistant", "Every app answered.");
+
+    vec![
+        ("Activity · Every connector", brands),
+        ("Activity · Background jobs", jobs),
+        ("Activity · Connectors", apps),
+    ]
+}
+
 /// Normal-session examples; no provider credentials or live turn are needed.
 pub(crate) fn visuals() -> Transcript {
     let mut transcript = Transcript::default();

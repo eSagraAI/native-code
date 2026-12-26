@@ -16,6 +16,34 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-26**.
 
+## Actividad del agente y conectores en el chat (2026-12-26)
+
+Rama `nc/native-7345221909101361-1798321187124` sobre `dev` (`783260c`),
+Windows 11 x64, perfil `native-dev`, `CARGO_TARGET_DIR` temporal propio. La app
+del usuario y sus datos no se tocaron.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| `cargo check --locked … --all-targets --profile native-dev` | **OK** — solo el aviso preexistente de `imap-proto` |
+| `cargo clippy --locked … -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| `npm run check:fast` (incluye `scripts/check-repo.mjs`) | **OK** — 23 passed, 2 skipped |
+| Core dirigido (`tool::`, `transcript::`, `connectors::`, `--test-threads=1`) | **88/88 OK** |
+| Suite GPUI completa en 10 lotes, cada uno con `--test-threads=1` | **1283 OK, 9 fallos**. Todos los tests de `transcript::` pasan, incluidos los 10 nuevos de `activity_tests` |
+| Los 9 fallos, sueltos, en esta rama y en `dev` (`783260c`) | Mismo resultado en ambas. **6 fallan también en `dev`**: `a_login_shell_runs_and_its_output_reaches_the_grid`, `focused_new_button_starts_a_blank_thread_in_the_current_project`, `bot_automations_actions_respect_permissions_scope_cards_and_idempotency`, `banked_cards_require_confirmation_cancel_without_claiming_and_hide_when_empty`, `first_submit_moves_the_painted_composer_down_without_resizing_chat` y `bot_chat_turns_send_their_images_as_native_blocks`. **3 pasan sueltos en ambas** y solo fallaron dentro de un lote: dos de `marketplace::gpui_tests` y `the_environment_menu_binds_a_sandbox_to_the_thread` |
+| App real aislada, antes y después | **OK** — binarios de `dev` y de esta rama con `--dev-data --activity-fixture --cwd <temp>` y `NATIVE_CODE_DATA_DIR` desechable. Capturas locales no versionadas de hilo normal, chat de Bot, tema claro y oscuro, layout Chat y Full width, y Marketplace |
+| Interacción en la app real | **OK** — plegar y desplegar turno, fase, fila de app y background job; Tab llega a las filas y pinta el anillo de foco |
+
+`--activity-fixture` añade tres hilos de muestra (conectores, background jobs y
+todas las apps con logo) a los datos de desarrollo aislados.
+
+Límites: los estados se vieron con datos de muestra; no se ejecutó un turno real
+de un proveedor ni una llamada real a Gmail, Slack o GitHub. El chat de Bot se
+vio copiando esa muestra a un Bot de los datos aislados. El paso de «en curso» a
+«terminado» y `reduce-motion` están cubiertos por tests GPUI, no por captura. No
+se midió el tiempo por frame. La app no tiene sistema de traducciones, así que
+los textos nuevos están en inglés como el resto de la interfaz.
+
 ## Coordinación y steering entre Bots e hilos (2026-12-26)
 
 Rama `feat/bot-thread-steering` sobre `dev` (`5c60942`), Windows 11 x64,

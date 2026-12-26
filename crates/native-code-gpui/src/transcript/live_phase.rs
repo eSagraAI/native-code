@@ -292,6 +292,7 @@ mod tests {
                 view.scroll_bound = true;
                 view.list
                     .set_scroll_handler(move |_, _, _| wheels.set(wheels.get() + 1));
+                view.live_steps = true;
                 view.streaming(true, cx);
                 let mut rows = vec![row("user", "Inspect the project")];
                 rows.extend((0..24).map(tool));
@@ -426,6 +427,7 @@ mod tests {
         let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         window
             .update(visual, |view, _, cx| {
+                view.live_steps = true;
                 view.streaming(true, cx);
                 view.patch(0, vec![row("user", "Check"), tool(0), tool(1)], cx);
             })

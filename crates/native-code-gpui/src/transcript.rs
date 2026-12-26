@@ -1,10 +1,14 @@
 mod activity_panel;
+mod activity_row;
 mod artifact_rows;
 pub(crate) use artifact_rows::OpenArtifact;
 mod chat_actions;
 pub(crate) use chat_actions::ChatMetaChanged;
+#[cfg(test)]
+mod activity_tests;
 pub(crate) mod attachments;
 pub(crate) mod burst;
+mod connectors;
 pub(crate) mod dates;
 mod drafts;
 #[cfg(test)]
@@ -232,9 +236,19 @@ enum Body {
         /// Steps that ended in failure or cancellation.
         failed: usize,
     },
+    /// Consecutive work in one connected app.
+    Connector(Arc<phases::ConnectorRun>),
+    /// A background job's report.
+    Job {
+        note: native_code_core::transcript::Interjection,
+        /// A later report of the same job replaced this one.
+        superseded: bool,
+    },
     WorkLine {
         turn: usize,
         expandable: bool,
+        /// Folded steps that failed, so a closed fold still says so.
+        failed: usize,
     },
     Reasoning,
     Actions {
@@ -835,8 +849,8 @@ pub(crate) struct TranscriptView {
     chat_layout: bool,
     anchor_prompts: bool,
     smooth_reveal: bool,
-    /// Tool groups open only when clicked, even while running.
-    collapse_groups: bool,
+    /// Show a running phase's steps as they happen instead of its summary.
+    live_steps: bool,
     /// Finished replies fold their work under "worked for".
     fold_work: bool,
     /// Timing of each live tool call, keyed by the call's own id.
@@ -853,7 +867,7 @@ pub(crate) struct TranscriptView {
     highlight_order: VecDeque<(u64, usize)>,
     highlight_bytes: usize,
     copied: Option<u64>,
-    copied_notice: Option<usize>,
+    copied_detail: Option<usize>,
     copied_response: Option<(usize, Instant)>,
     todo_pending: HashSet<usize>,
     todo_feedback: HashMap<usize, Result<(), String>>,
@@ -941,7 +955,6 @@ impl TranscriptView {
         view.document = true;
         view.embedded = true;
         view.inline_activity = true;
-        view.collapse_groups = false;
         view.list.set_follow_mode(FollowMode::Normal);
         view.patch(0, rows, cx);
         view.list.scroll_to(ListOffset {
@@ -3247,7 +3260,7 @@ impl TranscriptView {
             chat_layout: true,
             anchor_prompts: true,
             smooth_reveal: true,
-            collapse_groups: false,
+            live_steps: false,
             fold_work: true,
             tool_timings: HashMap::new(),
             text_scale: 1.,
@@ -3260,7 +3273,7 @@ impl TranscriptView {
             highlight_order: VecDeque::new(),
             highlight_bytes: 0,
             copied: None,
-            copied_notice: None,
+            copied_detail: None,
             copied_response: None,
             todo_pending: HashSet::new(),
             todo_feedback: HashMap::new(),
@@ -3343,7 +3356,7 @@ impl TranscriptView {
         if self.chat_layout == chat
             && self.anchor_prompts == anchor_prompts
             && self.smooth_reveal == p.paced_reveal
-            && self.collapse_groups == p.collapse_tool_groups
+            && self.live_steps == p.show_live_steps
             && self.fold_work == p.fold_finished_work
             && self.show_activity == p.show_bot_activity
             && (self.text_scale - text_scale).abs() < f32::EPSILON
@@ -3363,7 +3376,7 @@ impl TranscriptView {
             }
         }
         self.show_activity = p.show_bot_activity;
-        self.collapse_groups = p.collapse_tool_groups;
+        self.live_steps = p.show_live_steps;
         self.fold_work = p.fold_finished_work;
         self.chat_layout = chat;
         self.anchor_prompts = anchor_prompts;
@@ -4003,7 +4016,7 @@ impl TranscriptView {
         let target = candidate.filter(|&answer| {
             self.source[current_turn..answer]
                 .iter()
-                .any(|r| r.role == "tool")
+                .any(phases::is_work)
         });
         let layout_changed = self.fold_targets.get(&current_turn).copied().flatten() != target;
         let known_message = self.messages.iter().any(|m| {
@@ -4021,11 +4034,11 @@ impl TranscriptView {
         while message_ix > 0
             && matches!(
                 self.messages[message_ix].role.as_str(),
-                "tool" | "reasoning"
+                "tool" | "reasoning" | "interjection"
             )
             && matches!(
                 self.messages[message_ix - 1].role.as_str(),
-                "tool" | "reasoning"
+                "tool" | "reasoning" | "interjection"
             )
         {
             message_ix -= 1;
@@ -4037,7 +4050,7 @@ impl TranscriptView {
                 .iter()
                 .rev()
                 .take_while(|r| !r.is_prompt())
-                .any(|r| r.role == "tool")
+                .any(phases::is_work)
         {
             while message_ix > 0
                 && !matches!(
@@ -4129,11 +4142,12 @@ impl TranscriptView {
             .map(|m| (m.start, m))
             .collect();
         self.rows.truncate(display_start);
-        let activity = if self.bot {
-            phases::Phases::default()
-        } else {
-            phases::collect(&self.source, source_start, self.streaming)
-        };
+        let mut activity = phases::collect(&self.source, source_start, self.streaming);
+        if self.bot {
+            // A Bot's steps live in its activity panel; only a job that failed
+            // breaks out of it.
+            activity = activity.failed_jobs(&self.source);
+        }
         let latest_visuals = self.latest_visuals.clone();
         let mut at = source_start;
         let mut turn = 0;
@@ -4144,6 +4158,10 @@ impl TranscriptView {
         let mut ready = false;
         let mut git_card: Option<Arc<git_turns::GitCard>> = None;
         let mut git_live_shown = false;
+        let live_runs = phases::ShownRuns::new(std::mem::take(&mut activity.runs));
+        let mut turn_runs = phases::ShownRuns::default();
+        let mut turn_runs_apply = false;
+        let mut failed_work = 0;
         while at < self.source.len() {
             let mut end = at + 1;
             while end < self.source.len() && !self.source[end].first {
@@ -4200,14 +4218,48 @@ impl TranscriptView {
                 // A Bot's work stays in its activity panel, never folded inline.
                 has_work = !self.bot
                     && final_answer.is_some_and(|answer| {
-                        self.source[turn..answer].iter().any(|r| r.role == "tool")
+                        self.source[turn..answer].iter().any(phases::is_work)
                     });
                 ready = final_answer.is_some_and(|answer| self.answer_visible(answer));
                 self.fold_targets
                     .insert(turn, final_answer.filter(|_| has_work && ready));
                 git_card = self.git_card(turn, turn_end, final_answer);
                 git_live_shown = false;
+                let fold_closed = self.fold_work
+                    && has_work
+                    && ready
+                    && !self.work_folds.get(&turn).copied().unwrap_or(false);
+                turn_runs = if self.bot && !self.show_activity {
+                    // Bot activity is off; its connectors are part of it.
+                    phases::ShownRuns::default()
+                } else if self.bot || fold_closed {
+                    // With the rest of the work out of sight, one row per app
+                    // says what the turn did in it.
+                    phases::ShownRuns::new(phases::runs_by_app(
+                        phases::collect(&self.source[..turn_end], turn, false).runs,
+                    ))
+                } else {
+                    phases::ShownRuns::default()
+                };
+                turn_runs_apply = self.bot || fold_closed;
+                failed_work = if fold_closed {
+                    self.failed_steps(turn, final_answer.unwrap_or(turn_end))
+                } else {
+                    0
+                };
             }
+            let runs = if turn_runs_apply {
+                &turn_runs
+            } else {
+                &live_runs
+            };
+            let connector = runs.at(at).cloned();
+            let in_run = runs.contains(at);
+            let job = (role == "interjection")
+                .then(|| phases::job(&self.source[at]))
+                .flatten();
+            // A job's failure outlives the fold; the rest of its reports do not.
+            let bot_job_hidden = self.bot && job.is_some() && !activity.pinned.contains(&at);
             let image_card_tool = role == "tool"
                 && serde_json::from_str::<ToolCall>(&text)
                     .ok()
@@ -4218,6 +4270,7 @@ impl TranscriptView {
                 && !image_card_tool
                 && role != native_code_core::artifacts::ROLE
                 && !activity.pinned.contains(&at)
+                && (role != "interjection" || job.is_some())
                 && has_work
                 && ready
                 && final_answer.is_some_and(|answer| at < answer)
@@ -4263,6 +4316,7 @@ impl TranscriptView {
                         turn,
                         // Unfolded work is always shown; the header only labels it.
                         expandable: has_work && ready && self.fold_work,
+                        failed: failed_work,
                     },
                     message,
                     first: false,
@@ -4362,6 +4416,41 @@ impl TranscriptView {
             if git_hidden && !image_card_tool {
                 if role == "tool" {
                     self.seen_steps.insert(at);
+                }
+            } else if let Some(run) = connector {
+                self.seen_steps.insert(at);
+                self.rows.push(UiRow {
+                    key: (0, 0),
+                    body: Body::Connector(run),
+                    message,
+                    first: false,
+                    last: false,
+                    work: false,
+                    work_tail: false,
+                    thought_phase: None,
+                });
+            } else if in_run {
+                // The run's row already speaks for this step.
+                self.seen_steps.insert(at);
+            } else if job.is_some() {
+                if !folded
+                    && phase_open
+                    && !bot_job_hidden
+                    && let Ok(note) = serde_json::from_str(&text)
+                {
+                    self.rows.push(UiRow {
+                        key: (0, 0),
+                        body: Body::Job {
+                            note,
+                            superseded: activity.superseded.contains(&at),
+                        },
+                        message,
+                        first: false,
+                        last: false,
+                        work: false,
+                        work_tail: false,
+                        thought_phase: None,
+                    });
                 }
             } else if role == "interjection" {
                 if let Ok(note) =
@@ -4671,7 +4760,9 @@ impl TranscriptView {
             }
             let mut prose_ordinal = 16;
             for row in &mut self.rows[first..] {
-                if role == "reasoning" && matches!(row.body, Body::Reasoning | Body::Markdown(_)) {
+                if (role == "reasoning" && matches!(row.body, Body::Reasoning | Body::Markdown(_)))
+                    || matches!(row.body, Body::Job { .. })
+                {
                     row.thought_phase = phase
                         .filter(|_| grouped)
                         .map(|group| (group.start, group.last == at));
@@ -4680,6 +4771,7 @@ impl TranscriptView {
                     Body::WorkLine { .. } => 0,
                     Body::Phase { .. } => 1,
                     Body::Tool { .. } => 2,
+                    Body::Connector(_) | Body::Job { .. } => 3,
                     Body::Reasoning => 4,
                     _ => {
                         let key = prose_ordinal;
@@ -4694,6 +4786,8 @@ impl TranscriptView {
                     && has_work
                     && ready
                     && role != "visual"
+                    // Connector work under a closed fold stands on its own.
+                    && !(turn_runs_apply && matches!(row.body, Body::Connector(_)))
                     && !activity.pinned.contains(&at)
                     && final_answer.is_some_and(|answer| at < answer)
                     && !matches!(row.body, Body::WorkLine { .. });
@@ -5320,6 +5414,8 @@ impl TranscriptView {
                     || matches!(
                         row.body,
                         Body::Tool { .. }
+                            | Body::Connector(_)
+                            | Body::Job { .. }
                             | Body::Reasoning
                             | Body::Interjection(_)
                             | Body::Artifact(_)
@@ -5723,26 +5819,6 @@ impl TranscriptView {
             // while live; settled, opened history is virtualized normally.
             return div().h_0().into_any_element();
         }
-        if let Some((run_start, run_end)) = self.notice_job_run(ix) {
-            // Consecutive background jobs share one group card; the later rows
-            // keep their list indices while taking no height, like phases.
-            if ix != run_start {
-                return div().h_0().into_any_element();
-            }
-            let items = (run_start..run_end)
-                .filter_map(|at| {
-                    let row = &self.rows[at];
-                    let Body::Interjection(note) = &row.body else {
-                        return None;
-                    };
-                    let start = self.messages.get(row.message)?.start;
-                    let sent_at = self.source.get(start).and_then(|r| r.sent_at);
-                    Some((start, note.clone(), sent_at))
-                })
-                .collect::<Vec<_>>();
-            let anchor = items.first().map_or(0, |(start, _, _)| *start);
-            return self.notice_group_card(anchor, &items, cx);
-        }
         if let Body::Phase { group, active, .. } = self.rows[ix].body
             && self.windowed_phase(group)
         {
@@ -5801,52 +5877,90 @@ impl TranscriptView {
     fn windowed_phase(&self, group: usize) -> bool {
         self.windowed_phases.contains(&group)
     }
-    /// The contiguous run of background-job notices containing `ix`, when it
-    /// has at least two cards worth grouping.
-    fn notice_job_run(&self, ix: usize) -> Option<(usize, usize)> {
-        let is_job = |row: &UiRow| matches!(&row.body, Body::Interjection(note) if note.card().kind == native_code_core::transcript::NoticeKind::Job);
-        if !self.rows.get(ix).is_some_and(is_job) {
-            return None;
-        }
-        let mut start = ix;
-        while start > 0 && is_job(&self.rows[start - 1]) {
-            start -= 1;
-        }
-        let mut end = ix + 1;
-        while end < self.rows.len() && is_job(&self.rows[end]) {
-            end += 1;
-        }
-        (end - start >= 2).then_some((start, end))
+    /// Failed steps of a turn that its closed fold hides. Connector work and
+    /// failed jobs keep rows of their own.
+    fn failed_steps(&self, turn: usize, end: usize) -> usize {
+        self.source[turn..end]
+            .iter()
+            .filter(|row| row.role == "tool" && row.first)
+            .filter_map(|row| serde_json::from_str::<ToolCall>(&row.text).ok())
+            .filter(|call| {
+                call.state == ToolState::Failed
+                    && call.connector().is_none()
+                    && call.panel().is_none()
+            })
+            .count()
     }
-    /// Expands a notice (or its grouped job) and scrolls it into view, used by
-    /// the Workers popover to open a recent job's detail.
+    /// The row of the job reported at `source_start`, when it is on screen.
+    fn job_row_ix(&self, source_start: usize) -> Option<usize> {
+        self.rows.iter().position(|row| {
+            matches!(row.body, Body::Job { .. } | Body::Interjection(_))
+                && row.key.0 == source_start
+        })
+    }
+    /// Opens a job's detail and scrolls to it, unfolding whatever holds it.
+    /// The Workers popover uses it to open a recent job.
     pub(crate) fn open_notice_detail(&mut self, source_start: usize, cx: &mut Context<Self>) {
-        let Some(ix) = self.rows.iter().position(|row| {
-            matches!(row.body, Body::Interjection(_))
-                && self
-                    .messages
-                    .get(row.message)
-                    .is_some_and(|message| message.start == source_start)
-        }) else {
+        if source_start >= self.source.len() {
             return;
-        };
-        let (anchor_ix, anchor_start) = match self.notice_job_run(ix) {
-            Some((start, _)) => {
-                let anchor = self
-                    .messages
-                    .get(self.rows[start].message)
-                    .map_or(source_start, |message| message.start);
-                (start, anchor)
+        }
+        let turn = self.source[..source_start]
+            .iter()
+            .rposition(Row::is_prompt)
+            .map_or(0, |prompt| prompt + 1);
+        if self.job_row_ix(source_start).is_none() {
+            if self.bot {
+                self.open_bot_job(turn, source_start, cx);
+                return;
             }
-            None => (ix, source_start),
+            let end = (turn..self.source.len())
+                .find(|&at| self.source[at].is_prompt())
+                .unwrap_or(self.source.len());
+            self.work_folds.insert(turn, true);
+            if let Some(group) = phases::collect(&self.source[..end], turn, false).at(source_start)
+            {
+                self.phases.insert(group.start, true);
+            }
+            self.rebuild(turn, cx);
+        }
+        let Some(ix) = self.job_row_ix(source_start) else {
+            return;
         };
         let key = format!("notice:{source_start}");
         if !self.agent_panels.part_open(&key, false) {
-            self.toggle_agent_part(key, true, anchor_start, cx);
+            self.toggle_agent_part(key, true, source_start, cx);
         }
+        self.scroll_to_row(ix, cx);
+    }
+    /// A Bot's routine jobs are steps of its activity panel.
+    fn open_bot_job(&mut self, turn: usize, source_start: usize, cx: &mut Context<Self>) {
+        let group = self.bot_group_start(turn);
+        if !self.show_activity {
+            return;
+        }
+        if !self.activity_open.contains(&group) {
+            self.toggle_activity(group, cx);
+        }
+        let text = self.source[source_start].text.clone();
+        if let Some(panel) = self.activity_panels.get(&group).cloned() {
+            panel.update(cx, |panel, cx| {
+                if let Some(at) = panel.source.iter().position(|row| row.text == text) {
+                    panel.open_notice_detail(at, cx);
+                }
+            });
+        }
+        if let Some(ix) = self
+            .rows
+            .iter()
+            .position(|row| matches!(row.body, Body::Activity { turn } if turn == group))
+        {
+            self.scroll_to_row(ix, cx);
+        }
+    }
+    fn scroll_to_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.list.pause_following_tail();
         self.list.scroll_to(ListOffset {
-            item_ix: anchor_ix,
+            item_ix: ix,
             offset_in_item: px(0.),
         });
         cx.notify();
@@ -5942,7 +6056,7 @@ impl TranscriptView {
             || (ix > 0 && matches!(self.rows[ix - 1].body, Body::WorkLine { .. }));
         let first_prose = row.key.1 == 16;
         let nested_phase = row.in_phase();
-        let thought_header = matches!(row.body, Body::Reasoning);
+        let thought_header = matches!(row.body, Body::Reasoning | Body::Job { .. });
         let attachments = message.attachments.clone();
         // A Bot's chat shows sent images above the bubble, like photos in a
         // messaging app; only other files stay inside it.
@@ -5964,8 +6078,15 @@ impl TranscriptView {
             .map_or(1., |m| m.value(self.frame_now).1);
         let is_tool = matches!(
             row.body,
-            Body::Tool { .. } | Body::Phase { .. } | Body::Reasoning
+            Body::Tool { .. }
+                | Body::Phase { .. }
+                | Body::Reasoning
+                | Body::Connector(_)
+                | Body::Job { .. }
         );
+        // A row on a surface sets its own distance to what is around it.
+        let seat = matches!(row.body, Body::Connector(_) | Body::Job { .. })
+            .then(|| activity_row::seat(&self.rows, ix, self.inline_activity));
         // The assistant's prose reads as one rounded graphite bubble in the
         // chat layout (Bot chats included): each contiguous run of markdown
         // rows in an assistant message shares a 18px-radius surface with 15px
@@ -5993,7 +6114,15 @@ impl TranscriptView {
             Body::RemotePlan(plan) => self.remote_plan_card(&plan, cx),
             Body::Visual(document) => self.visual_row(message_start, document, cx),
             Body::Artifact(reference) => self.artifact_row(message_start, reference, cx),
-            Body::Interjection(note) => self.notice_card(&note, message_start, cx),
+            Body::Interjection(note) => self.note_card(&note, message_start, cx),
+            Body::Connector(run) => {
+                let seat = seat.expect("seated above");
+                self.connector_row(&run, seat, cx)
+            }
+            Body::Job { note, superseded } => {
+                let seat = seat.expect("seated above");
+                self.job_row(&note, message_start, seat, superseded, !nested_phase, cx)
+            }
             Body::BotCard(ref value) => {
                 let chosen = self.reply_after(row.message);
                 let delegation = matches!(
@@ -6029,7 +6158,11 @@ impl TranscriptView {
             Body::Progress { turn } => self.progress_row(turn, cx),
             Body::LiveStep { turn } => self.live_step_row(turn, cx),
             Body::WorkLine { turn, .. } if self.bot => self.bot_turn_header(turn, cx),
-            Body::WorkLine { turn, expandable } => {
+            Body::WorkLine {
+                turn,
+                expandable,
+                failed,
+            } => {
                 let live = self.streaming
                     && message_start >= self.live_start
                     && self.source[message_start..].iter().all(|r| !r.is_prompt());
@@ -6102,6 +6235,15 @@ impl TranscriptView {
                     .aria_label(label)
                     .aria_expanded(open)
                     .group("work-fold")
+                    .rounded(px(6.))
+                    .when(expandable, |d| {
+                        d.focusable()
+                            .tab_stop(true)
+                            .cursor_pointer()
+                            .focus_visible(|s| {
+                                s.shadow(vec![crate::primitives::focus_ring_shadow()])
+                            })
+                    })
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -6136,6 +6278,16 @@ impl TranscriptView {
                         },
                     ))
                     .when(expandable, |d| d.hover(|s| s.text_color(content(0.8))))
+                    .when(expandable && !open && failed > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "work-failed".into())
+                                .flex_shrink_0()
+                                .text_size(px(12.))
+                                .text_color(content(0.5))
+                                .child(format!("{failed} failed")),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if expandable {
                             this.work_folds.insert(turn, !open);
@@ -6189,6 +6341,11 @@ impl TranscriptView {
                     ))
                     .aria_expanded(open)
                     .group("activity-phase")
+                    .rounded(px(6.))
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .focus_visible(|s| s.shadow(vec![crate::primitives::focus_ring_shadow()]))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -6356,6 +6513,10 @@ impl TranscriptView {
                     ))
                     .aria_expanded(open)
                     .group("thinking-row")
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .focus_visible(|s| s.shadow(vec![crate::primitives::focus_ring_shadow()]))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -6792,7 +6953,10 @@ impl TranscriptView {
         let prose = matches!(self.rows[ix].body, Body::Markdown(..));
         let rail_branch = matches!(self.rows[ix].body, Body::Phase { .. })
             || (!nested_phase && (thought_header || (prose && first_prose)))
-            || matches!(self.rows[ix].body, Body::Tool { group: None, .. });
+            || matches!(
+                self.rows[ix].body,
+                Body::Tool { group: None, .. } | Body::Connector(_)
+            );
         // Keep a phase header the same height whether its body is present or
         // leaving. The last tool carries the group's animated bottom padding.
         let card = matches!(self.rows[ix].body, Body::BotCard(_));
@@ -6807,8 +6971,17 @@ impl TranscriptView {
         } else {
             (4., 12.)
         };
+        let (surface_top, surface_bottom) = match seat {
+            Some(activity_row::Seat::Surface { first, last }) => (
+                Some(if first { 6. } else { 0. }),
+                Some(if last { 10. } else { 0. }),
+            ),
+            _ => (None, None),
+        };
         let bottom = if card {
             card_bottom
+        } else if let Some(bottom) = surface_bottom {
+            bottom
         } else if inside_tools || matches!(self.rows[ix].body, Body::Phase { .. }) {
             0.
         } else if receipt || (last && is_tool) {
@@ -6873,6 +7046,8 @@ impl TranscriptView {
                             .px(px(COLUMN_PAD))
                             .pt(px(if card && self.bot {
                                 card_top
+                            } else if let Some(top) = surface_top {
+                                top
                             } else if first && !is_tool && !prose {
                                 if user {
                                     4.
@@ -7185,12 +7360,11 @@ impl TranscriptView {
             .map(|line| line.wrap_boundaries.len() + 1)
             .sum()
     }
-    /// How far phase `group`'s tile has morphed into its chevron, eased:
-    /// 0 is the tile, 1 the chevron.
-    /// Whether a tool group nobody has opened or closed shows its steps: a
-    /// running one does, unless groups are set to stay collapsed.
+    /// Whether a phase nobody has opened or closed shows its steps. Routine
+    /// work stays a one-line summary, even while it runs, unless the reader
+    /// asked for live steps or already opened the Bot activity it is in.
     fn phase_opens(&self, active: bool) -> bool {
-        (active || self.inline_activity) && !self.collapse_groups
+        self.inline_activity || (active && self.live_steps)
     }
     fn toggle_phase(&mut self, group: usize, open: bool, cx: &mut Context<Self>) {
         self.phase_toggle = Some(group);

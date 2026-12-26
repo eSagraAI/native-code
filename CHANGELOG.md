@@ -40,6 +40,25 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Actividad del chat rediseñada**
+  (`crates/native-code-gpui/src/transcript/{activity_row,connectors,notices,phases}.rs`):
+  la respuesta del agente manda y el trabajo interno queda en una línea discreta.
+  - Búsquedas, lecturas, comandos y background jobs se resumen juntos y se
+    despliegan al pulsar, también mientras el agente trabaja. Desaparecen las
+    tarjetas «N background jobs» con sus comandos en bruto.
+  - Lo que falla sigue a la vista: un background job con error se queda fuera
+    del resumen y dice por qué, y un turno plegado indica cuántos pasos fallaron.
+  - El trabajo en apps conectadas siempre se ve, con su logo real y una frase
+    corta («Gmail Searching mail…», «GitHub Couldn't update issue»). La petición
+    y la respuesta están al abrir la fila, con **Copy details**.
+  - En los chats de Bots, las apps usadas y los jobs fallidos aparecen junto a la
+    respuesta; el resto sigue en su panel de actividad.
+  - Las líneas plegables del chat se manejan con teclado y muestran el foco.
+  - El ajuste **Collapse tool groups** pasa a ser **Show steps while working**,
+    desactivado por defecto. El valor guardado del anterior no se conserva.
+- **Logos reales de las apps conectadas**: 39 vectores de marca sustituyen a los
+  glifos aproximados en el chat y en Marketplace, con cinco nuevos (Outlook,
+  Microsoft Teams, Google Workspace, GitLab y Azure DevOps).
 - **Entrega y steering de mensajes a conversaciones en curso**:
   `sessions.send` ya no rechaza un hilo ocupado: inyecta en el turno activo
   cuando el harness admite steering o encola en la cola durable de follow-ups
