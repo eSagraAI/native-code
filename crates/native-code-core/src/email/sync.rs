@@ -36,15 +36,52 @@ pub fn sync_account(
     username: &str,
     password: &str,
 ) -> SyncReport {
-    let mut report = SyncReport {
+    let mut report = new_report(account);
+    let result = match imap_client::login(&account.imap, username, password) {
+        Ok(mut session) => {
+            let result = sync_inner(store, account, &mut session, &mut report);
+            let _ = session.logout();
+            result
+        }
+        Err(error) => Err(error),
+    };
+    finish_report(store, account, &mut report, result);
+    report
+}
+
+/// Syncs using an already-authenticated session (the live worker's IDLE
+/// connection) and persists the same per-account status meta as
+/// [`sync_account`]. The caller owns the session: it is left selected on the
+/// last synced folder, ready to `SELECT INBOX` and re-enter IDLE.
+pub fn sync_with_session(
+    store: &EmailStore,
+    account: &EmailAccount,
+    session: &mut ImapSession,
+) -> SyncReport {
+    let mut report = new_report(account);
+    let result = sync_inner(store, account, session, &mut report);
+    finish_report(store, account, &mut report, result);
+    report
+}
+
+fn new_report(account: &EmailAccount) -> SyncReport {
+    SyncReport {
         account_id: account.id.clone(),
         folders: 0,
         new_messages: 0,
         updated_flags: 0,
         error: None,
         finished_ms: 0,
-    };
-    match sync_inner(store, account, username, password, &mut report) {
+    }
+}
+
+fn finish_report(
+    store: &EmailStore,
+    account: &EmailAccount,
+    report: &mut SyncReport,
+    result: Result<(), String>,
+) {
+    match result {
         Ok(()) => {
             let _ = store.set_meta(&format!("last_sync:{}", account.id), &now_ms().to_string());
             let _ = store.set_meta(&format!("last_error:{}", account.id), "");
@@ -55,17 +92,14 @@ pub fn sync_account(
         }
     }
     report.finished_ms = now_ms();
-    report
 }
 
 fn sync_inner(
     store: &EmailStore,
     account: &EmailAccount,
-    username: &str,
-    password: &str,
+    session: &mut ImapSession,
     report: &mut SyncReport,
 ) -> Result<(), String> {
-    let mut session = imap_client::login(&account.imap, username, password)?;
     let raw_folders = session.list_folders()?;
     let mut folders: Vec<(i64, RawFolder)> = Vec::new();
     for raw in &raw_folders {
@@ -101,7 +135,7 @@ fn sync_inner(
     for (folder_id, raw) in &folders {
         if let Err(error) = sync_folder(
             store,
-            &mut session,
+            session,
             account,
             *folder_id,
             raw,
@@ -114,7 +148,6 @@ fn sync_inner(
             }
         }
     }
-    let _ = session.logout();
     match first_error {
         Some(error) => Err(error),
         None => Ok(()),

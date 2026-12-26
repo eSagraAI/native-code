@@ -649,11 +649,23 @@ impl Shell {
                             .inbox
                             .as_ref()
                             .is_some_and(|inbox| inbox.read(cx).unread_count() > 0);
+                    let email_unread = if label == "Email" {
+                        self.email_unread_count()
+                    } else {
+                        0
+                    };
+                    let aria = if label == "Email" && email_unread > 0 {
+                        format!("Email, {email_unread} unread")
+                    } else if unread {
+                        "Inbox, new items".to_owned()
+                    } else {
+                        label.to_owned()
+                    };
                     div()
                         .id(label)
                         .debug_selector(move || format!("sidebar-navigation-{label}"))
                         .role(Role::Button)
-                        .aria_label(if unread { "Inbox, new items" } else { label })
+                        .aria_label(aria)
                         .aria_selected(selected)
                         .cursor_pointer()
                         .h(px(32.))
@@ -667,14 +679,35 @@ impl Shell {
                         .text_color(content(if selected { 1. } else { 0.5 }))
                         .when(selected, |d| d.bg(content(0.1)))
                         .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon(glyph, 16.).text_color(content(if selected {
-                            0.7
-                        } else {
-                            0.35
-                        })))
+                        .child(icon(glyph, 16.).text_color(content(
+                            if selected || email_unread > 0 {
+                                0.85
+                            } else {
+                                0.35
+                            },
+                        )))
                         .child(div().flex_1().child(label))
                         .when(unread, |d| {
                             d.child(div().size(px(8.)).rounded_full().bg(accent_color()))
+                        })
+                        .when(email_unread > 0, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(|| "sidebar-navigation-email-count".into())
+                                    .min_w(px(20.))
+                                    .h(px(18.))
+                                    .px(px(5.))
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(content(0.92))
+                                    .text_color(shell_fill())
+                                    .text_size(px(10.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(crate::email::unread_badge_label(email_unread as i64)),
+                            )
                         })
                         .when_some(waiting, |d, count| {
                             d.child(
@@ -887,6 +920,11 @@ impl Shell {
                 .filter(|(_, v)| *v)
                 .map(|(view, _)| {
                     let selected = self.app_view_label() == Some(view.label());
+                    let email_unread = if view == workspace::AppView::Email {
+                        self.email_unread_count()
+                    } else {
+                        0
+                    };
                     icon_button(
                         match view {
                             workspace::AppView::Projects => "rail-projects",
@@ -901,6 +939,11 @@ impl Shell {
                         view.label(),
                         view.icon(),
                     )
+                    .aria_label(if view == workspace::AppView::Email && email_unread > 0 {
+                        format!("Email, {email_unread} unread")
+                    } else {
+                        view.label().to_owned()
+                    })
                     .size(px(32.))
                     .relative()
                     .debug_selector(move || match view {
@@ -913,6 +956,12 @@ impl Shell {
                         view == workspace::AppView::NeedsYou && needs_you_count > 0,
                         |d| d.child(icon_rail::needs_you_badge("needs-you", needs_you_count)),
                     )
+                    .when(view == workspace::AppView::Email && email_unread > 0, |d| {
+                        d.child(icon_rail::unread_count_badge(
+                            "rail-email-count",
+                            email_unread,
+                        ))
+                    })
                     .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
                         d.child(
                             div()

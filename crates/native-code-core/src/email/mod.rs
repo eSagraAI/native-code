@@ -8,6 +8,7 @@
 mod account;
 mod avatar;
 mod imap_client;
+mod live;
 mod mime;
 mod rules;
 mod sanitize;
@@ -26,6 +27,9 @@ mod mock;
 
 pub use account::{detect_preset, generic_preset, validate_account_input, Preset};
 pub use avatar::{generated_style, gravatar_hash, gravatar_url, initials, Avatar, AvatarKind};
+pub use live::{
+    Backoff, EmailEvent, EmailEvents, EventPoll, LiveConfig, LiveMode, LiveStatus, WakeReason,
+};
 pub use service::{global, init_global, open_session, EmailService};
 pub use store::EmailStore;
 pub use sync::sync_account;

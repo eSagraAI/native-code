@@ -7,7 +7,7 @@ use super::types::{
 };
 use native_tls::TlsConnector;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -42,6 +42,50 @@ impl Write for ImapStream {
             Self::Plain(stream) => stream.flush(),
             Self::Tls(stream) => stream.flush(),
         }
+    }
+}
+
+/// Lets the `imap` crate's IDLE handle bound each wait with a socket timeout.
+impl imap::extensions::idle::SetReadTimeout for ImapStream {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> imap::Result<()> {
+        match self {
+            Self::Plain(stream) => {
+                TcpStream::set_read_timeout(stream, timeout).map_err(imap::Error::Io)
+            }
+            Self::Tls(stream) => {
+                TcpStream::set_read_timeout(stream.get_ref(), timeout).map_err(imap::Error::Io)
+            }
+        }
+    }
+}
+
+/// Why an IDLE wait ended without a mailbox update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdleError {
+    /// The connection dropped, timed out or was interrupted (for example a
+    /// wake/resume forced a fresh connection). The caller should reconnect.
+    Connection(String),
+    /// The server rejected or broke the IDLE command itself. The caller
+    /// should fall back to periodic polling.
+    Rejected(String),
+}
+
+impl IdleError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Connection(message) | Self::Rejected(message) => message,
+        }
+    }
+}
+
+fn classify_idle_error(error: imap::Error) -> IdleError {
+    let message = format!("IDLE: {error}");
+    match error {
+        imap::Error::Io(_)
+        | imap::Error::ConnectionLost
+        | imap::Error::TlsHandshake(_)
+        | imap::Error::Tls(_) => IdleError::Connection(message),
+        _ => IdleError::Rejected(message),
     }
 }
 
@@ -146,9 +190,12 @@ pub struct RawFetch {
     pub text_preview: Vec<u8>,
 }
 
-/// An authenticated IMAP session.
+/// An authenticated IMAP session. `control` is a duplicate handle of the
+/// same TCP socket so another thread can wake a blocked IDLE wait by
+/// shutting it down without touching the `imap` session.
 pub struct ImapSession {
     session: imap::Session<ImapStream>,
+    control: TcpStream,
 }
 
 fn tcp_connect(config: &ServerConfig) -> Result<TcpStream, String> {
@@ -194,17 +241,23 @@ fn read_line(stream: &mut TcpStream) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&line).trim_end().to_owned())
 }
 
-/// Connects and reads the greeting. For STARTTLS the upgrade happens here,
-/// before the imap crate takes over the stream.
-pub fn connect(config: &ServerConfig) -> Result<imap::Client<ImapStream>, String> {
+/// Connects and reads the greeting, also returning a duplicate socket handle
+/// used to interrupt a blocked IDLE wait later. For STARTTLS the upgrade
+/// happens here, before the imap crate takes over the stream.
+fn connect_with_control(
+    config: &ServerConfig,
+) -> Result<(imap::Client<ImapStream>, TcpStream), String> {
     let mut stream = tcp_connect(config)?;
+    let control = stream
+        .try_clone()
+        .map_err(|error| format!("Cannot duplicate the IMAP socket: {error}"))?;
     match config.tls {
         TlsMode::None => {
             let mut client = imap::Client::new(ImapStream::Plain(stream));
             client
                 .read_greeting()
                 .map_err(|error| format!("IMAP greeting: {error}"))?;
-            Ok(client)
+            Ok((client, control))
         }
         TlsMode::Tls => {
             let connector = tls_connector()?;
@@ -215,7 +268,7 @@ pub fn connect(config: &ServerConfig) -> Result<imap::Client<ImapStream>, String
             client
                 .read_greeting()
                 .map_err(|error| format!("IMAP greeting: {error}"))?;
-            Ok(client)
+            Ok((client, control))
         }
         TlsMode::StartTls => {
             // Greeting, STARTTLS command, then wrap. The tag is deliberate
@@ -244,18 +297,18 @@ pub fn connect(config: &ServerConfig) -> Result<imap::Client<ImapStream>, String
                 .connect(&config.host, stream)
                 .map_err(|error| format!("TLS handshake with {}: {error}", config.host))?;
             // No new greeting after STARTTLS; hand the stream over directly.
-            Ok(imap::Client::new(ImapStream::Tls(Box::new(tls))))
+            Ok((imap::Client::new(ImapStream::Tls(Box::new(tls))), control))
         }
     }
 }
 
 /// Connects and logs in. The password only travels inside the LOGIN command.
 pub fn login(config: &ServerConfig, username: &str, password: &str) -> Result<ImapSession, String> {
-    let client = connect(config)?;
+    let (client, control) = connect_with_control(config)?;
     let session = client
         .login(username, password)
         .map_err(|(error, _client)| format!("IMAP login failed: {error}"))?;
-    Ok(ImapSession { session })
+    Ok(ImapSession { session, control })
 }
 
 /// Connection test: connect, login, logout.
@@ -467,11 +520,66 @@ impl ImapSession {
             .noop()
             .map_err(|error| format!("NOOP: {error}"))
     }
+
+    /// Whether the server advertises RFC 2177 IDLE.
+    pub fn supports_idle(&mut self) -> Result<bool, String> {
+        let capabilities = self
+            .session
+            .capabilities()
+            .map_err(|error| format!("CAPABILITY: {error}"))?;
+        Ok(capabilities.has_str("IDLE"))
+    }
+
+    /// A duplicate handle of the underlying socket. Shutting it down from
+    /// another thread interrupts a blocking [`ImapSession::wait_idle`].
+    pub fn control_handle(&self) -> Result<TcpStream, String> {
+        self.control
+            .try_clone()
+            .map_err(|error| format!("Cannot duplicate the IMAP socket: {error}"))
+    }
+
+    /// Waits for an untagged mailbox change while IDLE is active. The IMAP
+    /// crate re-issues IDLE every `keepalive` (RFC 2177 advises <= 29 min).
+    /// Returns `Ok(())` when the server reported a change; connection errors
+    /// and IDLE protocol failures are separated so the caller can either
+    /// reconnect or fall back to polling without killing mail delivery.
+    pub fn wait_idle(&mut self, keepalive: Duration) -> Result<(), IdleError> {
+        // `imap`'s IDLE handle panics in `init` if a server advertises IDLE
+        // but rejects the command (`unreachable!()` in the crate). Catch it
+        // so a misbehaving server becomes a clean polling fallback instead
+        // of killing the background worker thread.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut handle = self.session.idle().map_err(classify_idle_error)?;
+            handle.set_keepalive(keepalive);
+            handle.wait_keepalive().map_err(classify_idle_error)
+        }));
+        match outcome {
+            Ok(result) => result,
+            Err(_) => Err(IdleError::Rejected(
+                "IDLE failed: the server rejected the command".into(),
+            )),
+        }
+    }
+
+    /// Closes the socket without a LOGOUT handshake. Used when an IDLE wait
+    /// was interrupted and the session state is no longer trustworthy.
+    pub fn shutdown(&self) {
+        let _ = self.control.shutdown(Shutdown::Both);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_errors_keep_connection_and_protocol_failures_apart() {
+        let connection = classify_idle_error(imap::Error::ConnectionLost);
+        assert!(matches!(connection, IdleError::Connection(_)));
+        let rejected = classify_idle_error(imap::Error::Bad("IDLE".into()));
+        assert!(matches!(rejected, IdleError::Rejected(_)));
+        assert!(connection.message().contains("Connection"));
+    }
 
     #[test]
     fn special_folder_detection() {

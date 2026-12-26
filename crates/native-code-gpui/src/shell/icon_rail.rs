@@ -127,6 +127,32 @@ pub(super) fn needs_you_badge(slug: &'static str, count: usize) -> AnyElement {
         .into_any_element()
 }
 
+/// The unread counter pill on the Email navigation icons. Painted absolutely
+/// so the destination never changes size or shifts its neighbors when mail
+/// arrives, and holds the same spot while the count changes.
+pub(super) fn unread_count_badge(selector: &'static str, count: usize) -> AnyElement {
+    let (bg, ink) = primary_action(true);
+    div()
+        .debug_selector(move || selector.to_owned())
+        .absolute()
+        .top(px(1.))
+        .right(px(1.))
+        .min_w(px(15.))
+        .h(px(15.))
+        .px(px(4.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .text_color(ink)
+        .text_size(px(9.5))
+        .line_height(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(crate::email::unread_badge_label(count as i64))
+        .into_any_element()
+}
+
 /// The rail's text tooltip, shaped like the project rail's.
 pub(crate) struct RailTooltip(pub(crate) String);
 
@@ -319,6 +345,10 @@ impl Shell {
             RailDestination::NeedsYou if self.needs_you_count() > 0 => {
                 Some(needs_you_badge(slug, self.needs_you_count()))
             }
+            RailDestination::Email if self.email_unread_count() > 0 => Some(unread_count_badge(
+                "icon-rail-email-count",
+                self.email_unread_count(),
+            )),
             RailDestination::Inbox
                 if self
                     .inbox
@@ -369,13 +399,26 @@ impl Shell {
         let slug = destination.slug();
         let label = destination.label();
         let active = self.rail_destination_active(destination);
-        let tooltip = destination.tooltip();
+        let unread = destination == RailDestination::Email && self.email_unread_count() > 0;
+        let aria_label = if unread {
+            format!("Email, {} unread", self.email_unread_count())
+        } else {
+            label.to_owned()
+        };
+        let tooltip = if unread {
+            format!(
+                "Email · {} unread",
+                crate::email::unread_badge_label(self.email_unread_count() as i64)
+            )
+        } else {
+            destination.tooltip()
+        };
         let badge = self.rail_badge(destination, cx);
         div()
             .id(SharedString::from(format!("icon-rail-{slug}")))
             .debug_selector(move || format!("icon-rail-{slug}"))
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(aria_label)
             .aria_selected(active)
             .group("icon-rail-button")
             .relative()
@@ -386,7 +429,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_color(content(if active { 1. } else { 0.5 }))
+            .text_color(content(if active || unread { 1. } else { 0.5 }))
             .when(active, |d| {
                 d.bg(content(0.1)).child(
                     div()
@@ -402,7 +445,7 @@ impl Shell {
             .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
             .child(
                 icon(destination.glyph(), 20.)
-                    .text_color(content(if active { 1. } else { 0.55 }))
+                    .text_color(content(if active || unread { 1. } else { 0.55 }))
                     .group_hover("icon-rail-button", |s| s.text_color(content(1.))),
             )
             .when_some(badge, |d, badge| d.child(badge))
