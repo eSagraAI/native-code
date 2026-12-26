@@ -48,8 +48,7 @@ struct ActivityStats {
     cancelled: usize,
 }
 
-/// What the newest running tool works on: a path, a command or a query.
-fn running_detail(rows: &[Row]) -> Option<String> {
+fn newest_running(rows: &[Row]) -> Option<ToolCall> {
     let start = rows
         .iter()
         .rposition(|row| row.first && row.role == "tool")?;
@@ -57,13 +56,29 @@ fn running_detail(rows: &[Row]) -> Option<String> {
         .chain(rows[start + 1..].iter().take_while(|row| !row.first))
         .map(|row| row.text.as_str())
         .collect();
-    let call = serde_json::from_str::<ToolCall>(&text).ok()?;
-    if call.state != ToolState::Running {
-        return None;
-    }
-    let (_, target) = call.summary();
-    let line = target.lines().next()?.trim();
-    (!line.is_empty()).then(|| line.chars().take(160).collect())
+    serde_json::from_str::<ToolCall>(&text)
+        .ok()
+        .filter(|call| call.state == ToolState::Running)
+}
+
+/// The connected app the newest tool is waiting on.
+fn running_app(rows: &[Row]) -> Option<String> {
+    let call = newest_running(rows)?;
+    call.connector().map(|connector| connector.app_name)
+}
+
+/// What the newest running tool works on, when that reads as words: the file
+/// it touches or the command's own description, never the raw command.
+fn running_detail(rows: &[Row]) -> Option<String> {
+    let call = newest_running(rows)?;
+    let shown = call.presentation();
+    let detail = match shown.action.as_str() {
+        "Read" | "Edit" | "Write" => shown.target.rsplit(['/', '\\']).next()?.to_owned(),
+        "Run" => shown.description?,
+        _ => return None,
+    };
+    let detail = detail.trim();
+    (!detail.is_empty()).then(|| detail.chars().take(160).collect())
 }
 
 impl ActivityStats {
@@ -76,7 +91,15 @@ impl ActivityStats {
                 end += 1;
             }
             stats.steps += 1;
-            if rows[at].role == "tool" {
+            if let Some(card) = super::phases::job(&rows[at]) {
+                match card.as_call().state {
+                    ToolState::Failed => stats.failed += 1,
+                    ToolState::Cancelled => stats.cancelled += 1,
+                    // A job outlives the turn, so a running one does not keep
+                    // the turn itself running.
+                    ToolState::Running | ToolState::Completed => stats.completed += 1,
+                }
+            } else if rows[at].role == "tool" {
                 let text: String = rows[at..end].iter().map(|r| r.text.as_str()).collect();
                 if let Ok(call) = serde_json::from_str::<ToolCall>(&text) {
                     match call.state {
@@ -161,7 +184,8 @@ impl TranscriptView {
         self.show_activity
     }
 
-    /// The source rows (tool calls and reasoning) that make up `turn`.
+    /// The source rows (tool calls, reasoning and background jobs) that make
+    /// up `turn`.
     pub(super) fn activity_rows_for(&self, turn: usize) -> Vec<Row> {
         if turn >= self.source.len() {
             return Vec::new();
@@ -171,7 +195,10 @@ impl TranscriptView {
             .unwrap_or(self.source.len());
         self.source[turn..end]
             .iter()
-            .filter(|row| matches!(row.role.as_str(), "tool" | "reasoning"))
+            .filter(|row| {
+                matches!(row.role.as_str(), "tool" | "reasoning")
+                    || super::phases::job(row).is_some()
+            })
             .filter(|row| {
                 row.role != "tool"
                     || !serde_json::from_str::<ToolCall>(&row.text)
@@ -361,6 +388,8 @@ impl TranscriptView {
             return div().into_any_element();
         };
         let rows = self.activity_rows_for(turn);
+        // The app's own row, right above, already says what it is doing.
+        let label = running_app(&rows).map_or(label, |app| format!("Waiting for {app}…"));
         let (stats, _) = ActivityStats::from_rows(&rows, true);
         let detail = running_detail(&rows).filter(|detail| !label.contains(detail.as_str()));
         let duration = self

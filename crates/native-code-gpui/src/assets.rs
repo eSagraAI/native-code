@@ -179,7 +179,12 @@ impl AssetSource for Assets {
    "devin.svg"=>include_bytes!("../assets/devin.svg"),
    "mistral-vibe.svg"=>include_bytes!("../assets/mistral-vibe.svg"),
    "native-code-mark-mono.svg"=>include_bytes!("../../../assets/branding/native-code-mark-mono.svg"),
-   // Connectors catalog: simplified vector brand marks for the app cards.
+   // Connected apps' logos; see `brand_marks`.
+   "connectors/azuredevops.svg"=>include_bytes!("../assets/connectors/azuredevops.svg"),
+   "connectors/gitlab.svg"=>include_bytes!("../assets/connectors/gitlab.svg"),
+   "connectors/google_workspace.svg"=>include_bytes!("../assets/connectors/google_workspace.svg"),
+   "connectors/microsoft_teams.svg"=>include_bytes!("../assets/connectors/microsoft_teams.svg"),
+   "connectors/outlook.svg"=>include_bytes!("../assets/connectors/outlook.svg"),
    "connectors/github.svg"=>include_bytes!("../assets/connectors/github.svg"),
    "connectors/gmail.svg"=>include_bytes!("../assets/connectors/gmail.svg"),
    "connectors/googlecalendar.svg"=>include_bytes!("../assets/connectors/googlecalendar.svg"),

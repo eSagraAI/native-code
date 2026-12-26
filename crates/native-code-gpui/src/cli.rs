@@ -3,7 +3,7 @@
 //! and launch parsing is unit-testable without starting GPUI.
 use std::path::PathBuf;
 
-pub(crate) const HELP: &str = "native-code [--cwd PATH] [--dev-data | --native-code-data | --native-code-db PATH | --legacy-data | --legacy-db PATH]\nDevelopment builds use a separate database; release builds use the installed Native Code database.\n--dev-data opens an isolated development database under Native Code Development.\n--native-code-data opens the installed desktop database (ai.esagra.nativecode/native-code.db).\n--native-code-db PATH opens a specific desktop database.\n--legacy-data opens the legacy desktop database from the original app.\n--legacy-db PATH opens a specific legacy-schema database.\n--fixture, --chat-fixture, --visual-fixture, --artifact-fixture and --todo-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nartifact docs prints the artifact guide; artifact publish/update publish into a live session.\nvisual-mcp runs the session visual and artifact tool server over standard input/output.\nmcp serve runs the external MCP server (threads and Bots) over standard input/output; see docs/MCP.md.\nrun <prompt>, send <session> <prompt>, wait <session>, status, stop <session>, export <session> [dir] and automations run <id> drive the running app through the same grant file (see docs/CLI.md and `<command> --help`).\ninbox list, allow, deny, dismiss, choose and answer read and resolve what waits on the user (see docs/INBOX.md).\nbot-desktop status, build, start, stop, restart and remove manage the Linux desktops Bots work in (see docs/BOT_DESKTOPS.md).\nwebhooks docs prints the incoming webhooks agent guide; webhooks <action> forwards webhooks.* app actions.\n--check-data validates and lists the selected store read-only, then exits.";
+pub(crate) const HELP: &str = "native-code [--cwd PATH] [--dev-data | --native-code-data | --native-code-db PATH | --legacy-data | --legacy-db PATH]\nDevelopment builds use a separate database; release builds use the installed Native Code database.\n--dev-data opens an isolated development database under Native Code Development.\n--native-code-data opens the installed desktop database (ai.esagra.nativecode/native-code.db).\n--native-code-db PATH opens a specific desktop database.\n--legacy-data opens the legacy desktop database from the original app.\n--legacy-db PATH opens a specific legacy-schema database.\n--fixture, --chat-fixture, --activity-fixture, --visual-fixture, --artifact-fixture and --todo-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nartifact docs prints the artifact guide; artifact publish/update publish into a live session.\nvisual-mcp runs the session visual and artifact tool server over standard input/output.\nmcp serve runs the external MCP server (threads and Bots) over standard input/output; see docs/MCP.md.\nrun <prompt>, send <session> <prompt>, wait <session>, status, stop <session>, export <session> [dir] and automations run <id> drive the running app through the same grant file (see docs/CLI.md and `<command> --help`).\ninbox list, allow, deny, dismiss, choose and answer read and resolve what waits on the user (see docs/INBOX.md).\nbot-desktop status, build, start, stop, restart and remove manage the Linux desktops Bots work in (see docs/BOT_DESKTOPS.md).\nwebhooks docs prints the incoming webhooks agent guide; webhooks <action> forwards webhooks.* app actions.\n--check-data validates and lists the selected store read-only, then exits.";
 
 /// Runs a bridge or MCP subcommand when `args[0]` names one. Returns the
 /// process exit code, or `None` when the arguments belong to the desktop app.
@@ -105,6 +105,7 @@ fn json_client(result: Result<serde_json::Value, String>) -> i32 {
 pub(crate) struct LaunchOptions {
     pub fixture: bool,
     pub chat_fixture: bool,
+    pub activity_fixture: bool,
     pub visual_fixture: bool,
     pub artifact_fixture: bool,
     pub todo_fixture: bool,
@@ -123,6 +124,7 @@ impl LaunchOptions {
         Self {
             fixture: false,
             chat_fixture: false,
+            activity_fixture: false,
             visual_fixture: false,
             artifact_fixture: false,
             todo_fixture: false,
@@ -139,6 +141,7 @@ impl LaunchOptions {
     pub(crate) fn any_fixture(&self) -> bool {
         let any = self.fixture
             || self.chat_fixture
+            || self.activity_fixture
             || self.visual_fixture
             || self.artifact_fixture
             || self.todo_fixture;
@@ -170,6 +173,7 @@ pub(crate) fn parse_launch_args(
         match arg.as_str() {
             "--fixture" => options.fixture = true,
             "--chat-fixture" => options.chat_fixture = true,
+            "--activity-fixture" => options.activity_fixture = true,
             "--visual-fixture" => options.visual_fixture = true,
             "--artifact-fixture" => options.artifact_fixture = true,
             "--todo-fixture" => options.todo_fixture = true,

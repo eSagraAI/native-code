@@ -106,13 +106,13 @@ impl SettingsView {
                 |p, on| p.paced_reveal = on,
             ),
             self.toggle_row(
-                "collapse-tool-groups",
+                "show-live-steps",
                 false,
-                "Collapse tool groups",
-                None,
-                p.collapse_tool_groups,
+                "Show steps while working",
+                Some("Lists each step as it runs instead of a summary."),
+                p.show_live_steps,
                 cx,
-                |p, on| p.collapse_tool_groups = on,
+                |p, on| p.show_live_steps = on,
             ),
             self.toggle_row(
                 "fold-finished-work",

@@ -510,7 +510,7 @@ impl TranscriptView {
             let text = match &row.body {
                 Body::Markdown(md) => crate::markdown::selection_text(md),
                 Body::Plain(text) => text.to_string(),
-                Body::Interjection(note) => note.text.clone(),
+                Body::Interjection(note) | Body::Job { note, .. } => note.text.clone(),
                 _ => continue,
             };
             let start = if row.key == a.row {

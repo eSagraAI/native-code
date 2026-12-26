@@ -434,12 +434,14 @@ fn same_row(a: &UiRow, b: &UiRow) -> bool {
                 Body::WorkLine {
                     turn: a_turn,
                     expandable: a_expandable,
+                    failed: a_failed,
                 },
                 Body::WorkLine {
                     turn: b_turn,
                     expandable: b_expandable,
+                    failed: b_failed,
                 },
-            ) => a_turn == b_turn && a_expandable == b_expandable,
+            ) => a_turn == b_turn && a_expandable == b_expandable && a_failed == b_failed,
             (Body::Reasoning, Body::Reasoning) => true,
             (
                 Body::Phase {

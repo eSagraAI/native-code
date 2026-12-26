@@ -492,12 +492,8 @@ pub(super) fn disclosure_for(setting: &str) -> Option<&'static str> {
         | "top-dock-autohide"
         | "close-to-tray"
         | "tray-finish-notifications" => Some("general-advanced"),
-        "paced-reveal"
-        | "collapse-tool-groups"
-        | "fold-finished-work"
-        | "bot-activity"
-        | "composer-mascot"
-        | "empty-session" => Some("chat-advanced"),
+        "paced-reveal" | "show-live-steps" | "fold-finished-work" | "bot-activity"
+        | "composer-mascot" | "empty-session" => Some("chat-advanced"),
         "hue" | "saturation" | "dark-lightness" | "theme-file" => Some("appearance-advanced"),
         "rail-bots-pinned" | "bot-menu-bar-icon" | "bot-archived-list" => Some("bots-advanced"),
         "claude-hooks"

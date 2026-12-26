@@ -124,6 +124,24 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
             connector: Some(connector),
         };
     }
+    if connectors::is_lookup(&call.name) {
+        let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
+        return ToolPresentation {
+            action: if call.state == ToolState::Running {
+                "Looking up"
+            } else {
+                "Looked up"
+            }
+            .into(),
+            target: string(&input, &["app", "query"]).unwrap_or_else(|| "connected apps".into()),
+            file_path: None,
+            start_line: None,
+            command: None,
+            description: None,
+            steps: Vec::new(),
+            connector: None,
+        };
+    }
     if let Some(step) = visual_tool(&call.name) {
         let running = call.state == ToolState::Running;
         let input = serde_json::from_str::<Value>(&call.input).unwrap_or(Value::Null);
@@ -394,7 +412,29 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
         });
     }
     shown.target = shown.target.lines().next().unwrap_or("").into();
+    if shown.action == call.name {
+        if let Some((server, tool)) = mcp_words(&call.name) {
+            shown.action = tool;
+            if shown.target.is_empty() {
+                shown.target = server;
+            }
+        }
+    }
     shown
+}
+/// Reads `mcp__issue-tracker__list_open` as ("issue tracker", "List open").
+fn mcp_words(name: &str) -> Option<(String, String)> {
+    let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+    let words = |text: &str| {
+        text.split(['_', '-', '.'])
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let tool = words(tool);
+    let mut chars = tool.chars();
+    let first = chars.next()?;
+    Some((words(server), first.to_uppercase().chain(chars).collect()))
 }
 /// A step of Native Code's own visual and artifact tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

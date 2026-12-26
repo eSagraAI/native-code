@@ -113,8 +113,9 @@ pub(crate) struct Preferences {
     pub transcript_layout: String,
     pub anchor_prompts: bool,
     pub paced_reveal: bool,
-    /// Tool groups stay closed, even while they run, until clicked open.
-    pub collapse_tool_groups: bool,
+    /// A running phase lists its steps as they happen; off keeps routine work
+    /// a one-line summary until it is opened.
+    pub show_live_steps: bool,
     /// A finished reply folds its work under "worked for"; off keeps the
     /// text and tool groups inline.
     pub fold_finished_work: bool,
@@ -279,7 +280,7 @@ impl Default for Preferences {
             transcript_layout: "chat".into(),
             anchor_prompts: true,
             paced_reveal: true,
-            collapse_tool_groups: false,
+            show_live_steps: false,
             fold_finished_work: true,
             show_bot_activity: true,
             follow_up: "steer".into(),

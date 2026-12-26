@@ -776,14 +776,15 @@
   MCP/Composio; los avisos accionables abren Settings → Vault o MCP.
   `settings/pages/computer.rs` conserva la capacidad global **Connector
   tools**, el enlace **Browse apps** y los overrides por hilo y Bot. La
-  tarjeta premium de tool del chat muestra opcionalmente la etiqueta de cuenta
+  fila de la app en el chat muestra opcionalmente la etiqueta de cuenta
   pasada a `connectors_execute`. El detalle de APIs, fuentes, seguridad y
   límites está en [`CONNECTORS.md`](CONNECTORS.md).
 - En el chat, las ejecuciones de conectores no se muestran como tools genéricas:
   `tool/connectors.rs` resuelve app/marca y acción humana, y
-  `transcript/tools/connector.rs` dibuja la tarjeta premium (logo/monograma,
-  estado, duración y detalle colapsable redactado) tanto en el transcript
-  normal como dentro del panel inline de actividad de un Bot.
+  `transcript/connectors.rs` las dibuja como una fila siempre visible (logo de
+  `brand_marks.rs`, frase, estado y detalle redactado al abrirla), igual en un
+  hilo que en la respuesta de un Bot. `transcript/phases.rs` junta las llamadas
+  seguidas a una app en un `ConnectorRun`; con el turno plegado, uno por app.
 
 ## Capa de control (MCP, skills e instrucciones)
 
@@ -1101,16 +1102,20 @@ que el proveedor entrante no llegó a aceptar).
   comando, detalle y `highlights()` (líneas clave del output para el preview
   colapsado). Cualquier texto no reconocido se devuelve verbatim, de modo que
   los transcripts antiguos y otros proveedores conservan su contenido.
-- `crates/native-code-gpui/src/transcript/notices.rs` dibuja esa tarjeta como
-  tarjeta de proceso con el lenguaje de estado compartido (`status.rs`): anillo
-  de estado, título humano, subtítulo de job/tiempo tabular, chip semántico,
-  comando monoespaciado con copiar al hover y exit badge, preview de líneas
-  clave (o últimas líneas y barra durante Running), y salida/comando plegable
-  con `Disclosure`, scroll acotado, resaltado sutil de errores/warnings y
-  «Showing last N lines» si se trunca. Varios background jobs consecutivos se
-  agrupan en una tarjeta-grupo con contadores y expandir/colapsar todo, dejando
-  cada job accesible; las filas siguientes del grupo se dibujan con altura cero
-  para conservar índices de lista y anclas (igual que las fases ventanadas).
+- `crates/native-code-gpui/src/transcript/activity_row.rs` es la línea común de
+  la actividad: marca, frase, estado y detalle plegable con teclado, foco y
+  reduced-motion. `Seat` decide si se apoya en una superficie (las vecinas
+  comparten una sola) o en el rail de una fase, un turno desplegado o el panel
+  de un Bot. La usan `connectors.rs` y `notices.rs`.
+- `crates/native-code-gpui/src/transcript/notices.rs` cuenta cada background job
+  como una de esas líneas, con comando y salida (últimas 80 líneas, altura
+  acotada) detrás. Los jobs rutinarios son un paso más de su fase y se pliegan
+  con ella; uno que falla se queda fuera y dice por qué. Si un aviso posterior
+  del mismo job lo reemplaza (`Phases::superseded`), el anterior deja de alarmar.
+  Las notas escritas por alguien (advisor, recordatorios) siguen legibles.
+- Las fases en marcha también son una línea hasta que se abren; el ajuste **Show
+  steps while working** (`show_live_steps`) las abre mientras trabajan. El
+  recibo de un turno plegado dice cuántos pasos fallaron.
 - `crates/native-code-gpui/src/status.rs` centraliza el lenguaje de estado:
   `State` (Running, Waiting, Needs you, Completed, Failed, Cancelled, Idle),
   tonos AA claro/oscuro, `chip_labeled`, `dot`/`pulse_dot`, `state_ring`,

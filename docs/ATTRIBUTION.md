@@ -39,6 +39,20 @@ Copyright (c) 2026 Nick, publicado bajo licencia MIT.
   expresiones y estados de animación se portaron a matemática de geometría en
   `crates/native-code-core/src/bloub.rs`; la licencia está en
   [`docs/licenses/LICENSE-BLOUB-MIT`](licenses/LICENSE-BLOUB-MIT).
+- Logos de las apps conectadas (`crates/native-code-gpui/assets/connectors/`):
+  marcas de sus dueños, usadas solo para identificar cada app. Los vectores se
+  normalizan a un lienzo cuadrado de 24×24 y proceden de:
+  - [`gilbarbara/logos`](https://github.com/gilbarbara/logos) (CC0-1.0):
+    airtable, asana, bitbucket, confluence, discord, dropbox, figma, gitlab,
+    gmail, google_workspace, googlecalendar, googledrive, jira, microsoft_365,
+    microsoft_teams, paypal, slack, supabase, todoist, trello y zoom.
+  - [`simple-icons`](https://github.com/simple-icons/simple-icons) 16.41.0
+    (CC0-1.0): azuredevops, box, calendly, clickup, github, googledocs,
+    googlesheets, hubspot, intercom, linear, notion, quickbooks, salesforce,
+    sentry, stripe, vercel y zendesk.
+  - [`pheralb/svgl`](https://github.com/pheralb/svgl) (MIT, Copyright (c) 2022
+    Pablo Hdez): outlook; la licencia está en
+    [`docs/licenses/LICENSE-SVGL-MIT`](licenses/LICENSE-SVGL-MIT).
 
 - Computer Use en Windows integra **Cua Driver 0.81.1** de
   [`trycua/cua`](https://github.com/trycua/cua/tree/main/libs/cua-driver)
