@@ -7,7 +7,9 @@ mod compose;
 mod model;
 mod ui;
 
-pub(crate) use model::{Selection, SmartFolder};
+#[cfg(test)]
+pub(crate) use model::{LIST_WIDTH, SIDEBAR_WIDTH};
+pub(crate) use model::{Selection, SmartFolder, unread_badge_label};
 
 use crate::{
     input::{self, Input},
@@ -18,8 +20,8 @@ use gpui::{
     Subscription, Window,
 };
 use native_code_core::email::{
-    self, AccountStatus, Avatar, EmailService, FLAG_FLAGGED, FLAG_SEEN, FolderView, MessageDetail,
-    MessageSummary, Rule, SpecialFolder,
+    self, AccountStatus, Avatar, EmailEvent, EmailService, EventPoll, FLAG_FLAGGED, FLAG_SEEN,
+    FolderView, LiveStatus, MessageDetail, MessageSummary, Rule, SpecialFolder,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -67,6 +69,10 @@ pub(crate) struct Email {
     avatar_loading: std::collections::HashSet<String>,
     compose: Option<compose::Compose>,
     move_menu_open: bool,
+    /// Background sync status per account, from service status events and
+    /// each refresh.
+    live_statuses: HashMap<String, LiveStatus>,
+    event_task: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -119,10 +125,76 @@ impl Email {
             avatar_loading: Default::default(),
             compose: None,
             move_menu_open: false,
+            live_statuses: HashMap::new(),
+            event_task: None,
             _subscriptions: subscriptions,
         };
+        // Live sync is independent of this view; while the view is open it
+        // listens for new mail and background status changes and refreshes
+        // reactively without making the user press Refresh.
+        if let Some(service) = this.service.clone() {
+            let mut events = service.subscribe_events();
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    match events.recv().await {
+                        EventPoll::Event(event) => {
+                            if this
+                                .update(cx, |this, cx| this.on_service_event(event, cx))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        EventPoll::Lagged => {
+                            if this
+                                .update(cx, |this, cx| {
+                                    if this.active && !this.syncing {
+                                        this.refresh(cx);
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        EventPoll::Closed => break,
+                        EventPoll::Empty => {}
+                    }
+                }
+            });
+            this.event_task = Some(task);
+        }
         this.refresh(cx);
         this
+    }
+
+    /// Applies one service event. Mailbox changes triggered by our own
+    /// manual sync are skipped because `sync()` already refreshes on
+    /// completion; background pushes refresh the open view immediately.
+    fn on_service_event(&mut self, event: EmailEvent, cx: &mut Context<Self>) {
+        match event {
+            EmailEvent::Status { account_id, status } => {
+                self.live_statuses.insert(account_id, status);
+                cx.notify();
+            }
+            EmailEvent::Mailbox { account_id, .. } => {
+                if self.active
+                    && !self.syncing
+                    && self.account_id.as_deref() == Some(account_id.as_str())
+                {
+                    self.refresh(cx);
+                }
+            }
+            EmailEvent::Accounts => {
+                if self.active && !self.acting && !self.syncing {
+                    self.refresh(cx);
+                }
+            }
+            EmailEvent::Local { .. } => {
+                // This view's own actions already reconcile their state on
+                // completion; the Shell badge uses Local independently.
+            }
+        }
     }
 
     pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -229,6 +301,7 @@ impl Email {
             let mut folders = Vec::new();
             let mut messages = Vec::new();
             let mut rules = Vec::new();
+            let mut live_status = None;
             if let Some(id) = account_id.as_deref() {
                 folders = service.folders(id)?;
                 if let Some(mut query) = selection.query(id) {
@@ -239,8 +312,9 @@ impl Email {
                     messages = service.messages(&query)?;
                 }
                 rules = service.list_rules(Some(id)).unwrap_or_default();
+                live_status = service.live_status(id);
             }
-            Ok::<_, String>((accounts, account_id, folders, messages, rules))
+            Ok::<_, String>((accounts, account_id, folders, messages, rules, live_status))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -251,12 +325,16 @@ impl Email {
                 this.loading = false;
                 this.loaded = true;
                 match result {
-                    Ok((accounts, account_id, folders, messages, rules)) => {
+                    Ok((accounts, account_id, folders, messages, rules, live_status)) => {
                         if this.account_id != account_id {
                             this.selected = None;
                             this.detail = None;
                             this.detail_error = None;
                             this.avatars.clear();
+                            this.live_statuses.clear();
+                        }
+                        if let (Some(id), Some(status)) = (account_id.as_deref(), live_status) {
+                            this.live_statuses.insert(id.to_owned(), status);
                         }
                         this.accounts = accounts;
                         this.account_id = account_id;
@@ -492,14 +570,18 @@ impl Email {
         if !message.is_unread() {
             return;
         }
+        // Local counters/row settle at once; the service persists the flag
+        // off the UI thread and broadcasts the same total for the Shell.
+        self.apply_seen(id, &message);
         let task = cx
             .background_executor()
             .spawn(async move { service.set_flags(id, Some(true), None) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if result.is_ok() {
-                    this.apply_seen(id, &message);
+                if result.is_err() {
+                    // Local write failed: reconcile with SQLite.
+                    this.refresh(cx);
                 }
                 cx.notify();
             });
@@ -563,8 +645,10 @@ impl Email {
                         if reload {
                             this.selected = None;
                             this.detail = None;
-                            this.refresh(cx);
                         }
+                        // Reconcile folders, counters, smart lists and the
+                        // selected row from SQLite after every action.
+                        this.refresh(cx);
                     }
                     Err(error) => {
                         log::error!("Email message action failed: {error}");
@@ -710,6 +794,11 @@ impl Email {
                                 report.new_messages, report.updated_flags
                             ));
                         }
+                        this.refresh(cx);
+                    }
+                    Err(error) if error.contains("already running") => {
+                        log::info!("Email sync already in flight");
+                        this.notice = Some("A sync is already in progress.".into());
                         this.refresh(cx);
                     }
                     Err(error) => {

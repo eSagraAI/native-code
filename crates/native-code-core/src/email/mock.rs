@@ -7,11 +7,29 @@
 
 use base64::Engine;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How the mock server answers RFC 2177 IDLE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleMode {
+    /// Advertise IDLE and wait for `DONE`, pushing untagged EXISTS updates.
+    Supported,
+    /// Do not advertise IDLE; the command is rejected.
+    Unsupported,
+    /// Advertise IDLE but reject the command (tests polling fallback).
+    Rejected,
+}
+
+fn is_read_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
 
 #[derive(Clone, Debug)]
 pub struct MockMessage {
@@ -116,8 +134,17 @@ fn uid_in_set(uid: u32, set: &str) -> bool {
 struct ImapState {
     folders: Vec<MockFolder>,
     username: String,
-    password: String,
+    secret: String,
     commands: Vec<String>,
+    idle_mode: IdleMode,
+    /// Reject new connections and drop existing ones while true.
+    outage: bool,
+    /// An `add_message`/`set_flags` change waiting to be pushed to IDLE.
+    idle_pending: bool,
+    /// Connections currently parked in IDLE.
+    idle_active: usize,
+    /// Duplicate handles used to unblock connections on shutdown/outage.
+    sockets: Vec<TcpStream>,
 }
 
 pub struct MockImapServer {
@@ -129,13 +156,27 @@ pub struct MockImapServer {
 
 impl MockImapServer {
     pub fn start(folders: Vec<MockFolder>, username: &str, password: &str) -> Self {
+        Self::start_with_mode(folders, username, password, IdleMode::Supported)
+    }
+
+    pub fn start_with_mode(
+        folders: Vec<MockFolder>,
+        username: &str,
+        password: &str,
+        idle_mode: IdleMode,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock imap");
         let addr = listener.local_addr().expect("addr");
         let state = Arc::new(Mutex::new(ImapState {
             folders,
             username: username.into(),
-            password: password.into(),
+            secret: password.into(),
             commands: Vec::new(),
+            idle_mode,
+            outage: false,
+            idle_pending: false,
+            idle_active: 0,
+            sockets: Vec::new(),
         }));
         let shutdown = Arc::new(AtomicBool::new(false));
         let thread_state = state.clone();
@@ -146,7 +187,16 @@ impl MockImapServer {
                     break;
                 }
                 let Ok(stream) = stream else { break };
-                handle_imap_connection(stream, &thread_state);
+                // One thread per connection so a long-lived IDLE session
+                // never blocks the pooled operations or another account.
+                if let Ok(clone) = stream.try_clone() {
+                    if let Ok(mut state) = thread_state.lock() {
+                        state.sockets.push(clone);
+                    }
+                }
+                let state = thread_state.clone();
+                let shutdown = thread_shutdown.clone();
+                std::thread::spawn(move || handle_imap_connection(stream, &state, &shutdown));
             }
         });
         Self {
@@ -163,6 +213,38 @@ impl MockImapServer {
 
     pub fn commands(&self) -> Vec<String> {
         self.state.lock().expect("state").commands.clone()
+    }
+
+    /// Waits until a client has parked in IDLE (used to make push tests
+    /// deterministic instead of sleeping).
+    pub fn wait_for_idle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.state.lock().expect("state").idle_active > 0 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Simulates a server/network outage: existing sockets are dropped and
+    /// new connections receive a BYE until `set_outage(false)`.
+    pub fn set_outage(&self, outage: bool) {
+        let sockets = {
+            let mut state = self.state.lock().expect("state");
+            state.outage = outage;
+            if outage {
+                std::mem::take(&mut state.sockets)
+            } else {
+                Vec::new()
+            }
+        };
+        for socket in sockets {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
     }
 
     pub fn folder_messages(&self, name: &str) -> Vec<MockMessage> {
@@ -185,6 +267,7 @@ impl MockImapServer {
         {
             if let Some(message) = target.messages.iter_mut().find(|m| m.uid == uid) {
                 message.flags = flags.iter().map(|f| f.to_string()).collect();
+                state.idle_pending = true;
             }
         }
     }
@@ -197,6 +280,7 @@ impl MockImapServer {
             .find(|f| f.name.eq_ignore_ascii_case(folder))
         {
             target.messages.push(message);
+            state.idle_pending = true;
         }
     }
 }
@@ -206,35 +290,63 @@ impl Drop for MockImapServer {
         self.shutdown.store(true, Ordering::SeqCst);
         // Wake the accept loop so it can observe the shutdown flag.
         let _ = TcpStream::connect(self.addr);
+        let sockets = {
+            let mut state = self.state.lock().expect("state");
+            std::mem::take(&mut state.sockets)
+        };
+        for socket in sockets {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
     }
 }
 
-fn handle_imap_connection(stream: TcpStream, state: &Arc<Mutex<ImapState>>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+fn handle_imap_connection(
+    stream: TcpStream,
+    state: &Arc<Mutex<ImapState>>,
+    shutdown: &Arc<AtomicBool>,
+) {
+    // Short read timeout so the handler notices shutdown and outage even
+    // when no command is in flight, while partial lines stay buffered.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
     let mut writer = match stream.try_clone() {
         Ok(writer) => writer,
         Err(_) => return,
     };
+    if state.lock().expect("state").outage {
+        let _ = writer.write_all(b"* BYE Mock IMAP unavailable\r\n");
+        let _ = writer.flush();
+        return;
+    }
     let mut reader = BufReader::new(stream);
     if writer.write_all(b"* OK Mock IMAP4rev1 ready\r\n").is_err() {
         return;
     }
     let _ = writer.flush();
     let mut selected: Option<String> = None;
+    let mut pending = String::new();
     loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
+        if shutdown.load(Ordering::SeqCst) {
+            break;
+        }
+        match reader.read_line(&mut pending) {
             Ok(0) => break,
             Ok(_) => {}
+            Err(error) if is_read_timeout(&error) => continue,
             Err(_) => break,
         }
-        let line = line.trim_end_matches(['\r', '\n']).to_owned();
+        let line = pending.trim_end_matches(['\r', '\n']).to_owned();
+        pending.clear();
         if line.is_empty() {
             continue;
+        }
+        if state.lock().expect("state").outage {
+            let _ = writer.write_all(b"* BYE Mock IMAP unavailable\r\n");
+            let _ = writer.flush();
+            break;
         }
         state.lock().expect("state").commands.push(line.clone());
         let mut parts = line.splitn(2, ' ');
@@ -293,12 +405,38 @@ fn handle_imap_connection(stream: TcpStream, state: &Arc<Mutex<ImapState>>) {
 
         match command.as_str() {
             "CAPABILITY" => {
+                let capabilities = match state.lock().expect("state").idle_mode {
+                    IdleMode::Supported | IdleMode::Rejected => "IMAP4rev1 UIDPLUS AUTH=PLAIN IDLE",
+                    IdleMode::Unsupported => "IMAP4rev1 UIDPLUS AUTH=PLAIN",
+                };
                 let _ = writer.write_all(
-                    format!("* CAPABILITY IMAP4rev1 UIDPLUS AUTH=PLAIN\r\n{tag} OK Capability completed\r\n").as_bytes(),
+                    format!("* CAPABILITY {capabilities}\r\n{tag} OK Capability completed\r\n")
+                        .as_bytes(),
                 );
             }
             "NOOP" => {
                 let _ = writer.write_all(format!("{tag} OK NOOP completed\r\n").as_bytes());
+            }
+            "IDLE" => {
+                let idle_mode = state.lock().expect("state").idle_mode;
+                if idle_mode != IdleMode::Supported {
+                    let _ = writer.write_all(format!("{tag} BAD IDLE not allowed\r\n").as_bytes());
+                } else {
+                    state.lock().expect("state").idle_active += 1;
+                    let _ = writer.write_all(b"+ idling\r\n");
+                    let _ = writer.flush();
+                    handle_idle(
+                        &mut reader,
+                        &mut writer,
+                        state,
+                        shutdown,
+                        &tag,
+                        selected.as_deref(),
+                        &mut pending,
+                    );
+                    state.lock().expect("state").idle_active -= 1;
+                    continue;
+                }
             }
             "LOGIN" => {
                 let credentials: Vec<String> = args.split_whitespace().map(unquote).collect();
@@ -306,7 +444,7 @@ fn handle_imap_connection(stream: TcpStream, state: &Arc<Mutex<ImapState>>) {
                     let state = state.lock().expect("state");
                     credentials.len() >= 2
                         && credentials[0] == state.username
-                        && credentials[1] == state.password
+                        && credentials[1] == state.secret
                 };
                 if ok {
                     let _ = writer.write_all(
@@ -413,6 +551,72 @@ fn handle_imap_connection(stream: TcpStream, state: &Arc<Mutex<ImapState>>) {
             }
         }
         let _ = writer.flush();
+    }
+}
+
+/// Parks a connection in IDLE until the client sends DONE or the socket
+/// closes. Server-side changes (`add_message`/`set_flags`) push an untagged
+/// EXISTS line while the client waits.
+fn handle_idle(
+    reader: &mut BufReader<TcpStream>,
+    writer: &mut TcpStream,
+    state: &Arc<Mutex<ImapState>>,
+    shutdown: &Arc<AtomicBool>,
+    tag: &str,
+    selected: Option<&str>,
+    pending: &mut String,
+) {
+    loop {
+        if shutdown.load(Ordering::SeqCst) {
+            return;
+        }
+        let notification = {
+            let mut guard = state.lock().expect("state");
+            if guard.outage {
+                None
+            } else if guard.idle_pending {
+                guard.idle_pending = false;
+                let exists = selected
+                    .and_then(|name| {
+                        guard
+                            .folders
+                            .iter()
+                            .find(|folder| folder.name.eq_ignore_ascii_case(name))
+                    })
+                    .map(|folder| folder.messages.len())
+                    .unwrap_or(0);
+                Some(Some(exists))
+            } else {
+                None
+            }
+        };
+        match notification {
+            Some(Some(exists)) => {
+                let _ = writer.write_all(format!("* {exists} EXISTS\r\n").as_bytes());
+                let _ = writer.flush();
+                continue;
+            }
+            Some(None) => {
+                let _ = writer.write_all(b"* BYE Mock IMAP unavailable\r\n");
+                let _ = writer.flush();
+                return;
+            }
+            None => {}
+        }
+        match reader.read_line(pending) {
+            Ok(0) => return,
+            Ok(_) => {
+                let line = pending.trim_end_matches(['\r', '\n']).trim().to_owned();
+                pending.clear();
+                if line.eq_ignore_ascii_case("DONE") {
+                    let _ = writer.write_all(format!("{tag} OK IDLE terminated\r\n").as_bytes());
+                    let _ = writer.flush();
+                    return;
+                }
+            }
+            Err(error) if is_read_timeout(&error) => continue,
+            Err(_) => return,
+        }
     }
 }
 
@@ -637,7 +841,7 @@ fn handle_expunge(
 
 struct SmtpState {
     username: String,
-    password: String,
+    secret: String,
     messages: Vec<Vec<u8>>,
     commands: Vec<String>,
 }
@@ -655,7 +859,7 @@ impl MockSmtpServer {
         let addr = listener.local_addr().expect("addr");
         let state = Arc::new(Mutex::new(SmtpState {
             username: username.into(),
-            password: password.into(),
+            secret: password.into(),
             messages: Vec::new(),
             commands: Vec::new(),
         }));
@@ -704,7 +908,7 @@ impl Drop for MockSmtpServer {
 
 fn check_smtp_auth(state: &Mutex<SmtpState>, username: &str, password: &str) -> bool {
     let state = state.lock().expect("state");
-    username == state.username && password == state.password
+    username == state.username && password == state.secret
 }
 
 fn handle_smtp_connection(stream: TcpStream, state: &Arc<Mutex<SmtpState>>) {
@@ -777,8 +981,8 @@ fn handle_smtp_connection(stream: TcpStream, state: &Arc<Mutex<SmtpState>>) {
             }
             let _ = writer.write_all(b"334 UGFzc3dvcmQ6\r\n");
             let _ = writer.flush();
-            let mut password = String::new();
-            if reader.read_line(&mut password).is_err() {
+            let mut pass_reply = String::new();
+            if reader.read_line(&mut pass_reply).is_err() {
                 break;
             }
             let decode = |value: &str| {
@@ -787,7 +991,7 @@ fn handle_smtp_connection(stream: TcpStream, state: &Arc<Mutex<SmtpState>>) {
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or_default()
             };
-            if check_smtp_auth(state, &decode(&user), &decode(&password)) {
+            if check_smtp_auth(state, &decode(&user), &decode(&pass_reply)) {
                 authenticated = true;
                 let _ = writer.write_all(b"235 2.7.0 Accepted\r\n");
             } else {

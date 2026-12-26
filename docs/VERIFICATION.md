@@ -44,6 +44,54 @@ filtraron los módulos afectados y el fallo preexistente de automatizaciones se
 deja fuera de este cambio. La copia temporal del target y los datos del smoke
 se eliminaron después.
 
+## Email en vivo con IDLE, icono de no leídos y cliente rediseñado (2026-12-26)
+
+Entorno: Windows 11 x64 (10.0.26300), worktree
+`NativeCode-worktrees/nc-native-4412815992359583-1798309674773`, rama
+`feat/email-premium-live` (desde `dev`, `5c60942`), Rust 1.100.1, Node 24.22.3.
+Se usó un `CARGO_TARGET_DIR` propio (`C:/tmp/nc-email-target`); el repo
+principal, la app abierta del usuario y sus datos no se tocaron.
+
+**Cambios.** El core añade `email/live.rs`: un worker por cuenta sincroniza al
+arrancar la app, mantiene INBOX en IMAP IDLE (keepalive 25 min, reconexión con
+backoff exponencial 15 s → 15 min y sonda TCP), cae a polling de 60 s si el
+servidor no anuncia IDLE o lo rechaza (capturando el panic interno de la
+librería `imap`), reintenta al volver foco/reanudar, comparte el flag `syncing`
+con el refresco manual y publica `EmailEvent` (Mailbox/Local/Accounts/Status)
+para que el Shell y la vista Email se actualicen solos. `imap_client` expone
+`supports_idle`, `wait_idle` cancelable por shutdown del socket y `sync.rs`
+reutiliza la sesión IDLE para las syncs disparadas por notificación. El Shell
+arranca los workers en segundo plano, mantiene el total no leído en el badge
+del rail Focused y de la navegación classic (99+, posición absoluta sin mover
+el layout) y despierta la sync al activar la ventana; la vista Email se
+suscribe a los eventos y se rediseñó (sidebar 232 px, lista 348 px, panel de
+lectura con toolbar/adjuntos/estados, composer como hoja centrada, foco de
+teclado visible y pie con estado real del worker).
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** — sin diferencias. |
+| `cargo check --locked --manifest-path crates/native-code-gpui/Cargo.toml --all-targets --profile native-dev` | **OK** — core + GPUI, todos los targets; solo el aviso no bloqueante preexistente de `imap-proto`. |
+| `cargo clippy --locked --manifest-path crates/native-code-gpui/Cargo.toml -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores (mismo aviso de `imap-proto`). |
+| Tests core `email::` (`cargo test --locked ... -p native-code-core --profile native-dev email:: -- --test-threads=1`) | **OK — 75 passed, 0 failed**: incluye los 12 tests nuevos de `email::live::tests` (IDLE + llegada sin refresco manual, polling sin IDLE, IDLE rechazado con fallback, backoff con outage y recuperación, wake por foco, vault bloqueado/idempotencia, alta de cuenta en caliente, evento Local al marcar leído/no leído, backoff, clasificación de errores, sonda TCP y detección de suspensión) y los 63 tests previos de email. |
+| Tests GPUI dirigidos (`... -p native-code-gpui --profile native-dev --bin native-code -- <filtro> -- --test-threads=1`) | **OK**: `shell::email_live::tests` **3** (badge en rail y classic sin cambiar geometría y dentro del botón; tres paneles + hoja de compose dentro de la ventana), `email::model::tests` **2** (badge 99+, queries de vistas inteligentes), `sidebar_email_entry_opens_the_client_and_returns` **1**, `classic_surface_tests` **18**. |
+| `npm run check:fast` | **OK** — higiene del repo, bundles del editor, fork GPUI y `node --test` (23 pass, 2 skip macOS); `node scripts/check-repo.mjs` 6/6. |
+| Smoke real aislado con mock IMAP local | **OK** — binario `native-code.exe` compilado en `C:/tmp/nc-email-target`, datos en `C:/tmp/nc-email-smoke/data` (vault DPAPI + cuenta sembrados con un example temporal ya eliminado), mock IMAP en `127.0.0.1` efímero y app lanzada con `NATIVE_CODE_DATA_DIR` aislado, `--dev-data` y `--cwd` propio. El mock registró `PUSH uid=2 after IDLE active at 20:40:38`; en `email.db` del perfil aislado quedaron `INBOX` con `unread=2`, los mensajes uid 1 «Hello» y uid 2 «Live push from mock» con flags 0, `last_sync` y `last_error` vacío, sin ningún refresco manual ni tocar la app del usuario. El proceso aislado y el mock se cerraron al terminar. |
+
+No se ejecutó la suite completa de core ni de GPUI fuera de los módulos
+afectados; no se capturó visualmente el icono en la app real (el badge y la
+geometría están cubiertos por los tests GPUI). El smoke real verifica el
+worker, IDLE, SQLite y la ausencia de intervención manual, no clics en la UI.
+
+Integración: rama rebasada sobre `dev` (`c6b1e0e`, tras #157). Los únicos
+conflictos fueron `CHANGELOG.md` y `docs/VERIFICATION.md` (resueltos
+conservando ambas entradas). Tras el rebase se repitieron `cargo fmt --check`,
+`cargo check --all-targets --profile native-dev`, tests core `email::` (75 OK),
+tests GPUI dirigidos (24 OK) y `npm run check:fast` (OK). `cargo clippy ...
+-D warnings` falla por 5 avisos preexistentes de #157 en archivos ajenos a
+Email (`delivery.rs:161`, `bots/mod.rs:1574/1766/1817`,
+`conversation/follow_up.rs:202`); el código de Email no añade avisos.
+
 ## Settings: rediseño y rendimiento (2026-12-26)
 
 Rama `feat/settings-premium` sobre `dev` (`dd36970`), Windows 11 x64, perfil

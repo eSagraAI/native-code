@@ -5,6 +5,13 @@ use chrono::Datelike;
 use native_code_core::email::{FolderView, MessageQuery, RenderBlock, RenderInline, SpecialFolder};
 use std::path::PathBuf;
 
+/// The Email view's three panes: a calm sidebar, a scannable list and the
+/// reading surface. Fixed widths keep the geometry stable across refreshes.
+pub(crate) const SIDEBAR_WIDTH: f32 = 232.;
+pub(crate) const LIST_WIDTH: f32 = 348.;
+/// The shared height of the sidebar and message-list header bars.
+pub(crate) const PANE_HEADER: f32 = 52.;
+
 /// The smart entries above the account's own folders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SmartFolder {
@@ -129,15 +136,14 @@ pub(crate) fn full_date(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// The avatar initial of a sender name or address.
-pub(crate) fn initial(name: &str, address: &str) -> String {
-    name.trim()
-        .chars()
-        .next()
-        .or_else(|| address.trim().chars().next())
-        .unwrap_or('?')
-        .to_uppercase()
-        .to_string()
+/// The compact unread counter shown on the navigation badges: counts above
+/// 99 clamp to "99+" so the pill never grows past its reserved slot.
+pub(crate) fn unread_badge_label(count: i64) -> String {
+    if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.max(0).to_string()
+    }
 }
 
 /// A byte count as a short human label ("12 KB").
@@ -184,5 +190,34 @@ pub(crate) fn patch_image_paths_block(block: &mut RenderBlock, mapping: &[(Strin
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unread_badge_clamps_to_ninety_nine_plus() {
+        assert_eq!(unread_badge_label(0), "0");
+        assert_eq!(unread_badge_label(7), "7");
+        assert_eq!(unread_badge_label(99), "99");
+        assert_eq!(unread_badge_label(100), "99+");
+        assert_eq!(unread_badge_label(-4), "0");
+    }
+
+    #[test]
+    fn smart_folder_queries_scope_the_account() {
+        let inbox = Selection::Smart(SmartFolder::Inbox)
+            .query("acc_1")
+            .expect("inbox query");
+        assert_eq!(inbox.account_id.as_deref(), Some("acc_1"));
+        assert_eq!(inbox.folder_special, Some(SpecialFolder::Inbox));
+        let unread = Selection::Smart(SmartFolder::Unread)
+            .query("acc_1")
+            .expect("unread query");
+        assert!(unread.unread_only);
+        let rules = Selection::Rules;
+        assert!(rules.query("acc_1").is_none());
     }
 }

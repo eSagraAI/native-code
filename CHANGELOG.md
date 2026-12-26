@@ -9,6 +9,23 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Añadido
 
+- **Email en vivo con IMAP IDLE** ([`docs/EMAIL.md`](docs/EMAIL.md),
+  `crates/native-code-core/src/email/live.rs`): la sincronización deja de
+  depender del botón refrescar o de abrir la vista. Un worker por cuenta
+  mantiene INBOX en IDLE (keepalive RFC 2177, reconexión con backoff
+  exponencial y sonda TCP al recuperar la red), cae a polling de 60 s si el
+  servidor no anuncia IDLE o lo rechaza, reintenta al volver la app/foco o
+  tras suspender el equipo, maneja vault bloqueado sin bucle caliente, evita
+  syncs duplicadas y se cierra limpiamente al salir. Los cambios de correo,
+  flags y estado emiten eventos reactivos que refrescan la vista Email y los
+  contadores sin pulsar Actualizar; el refresco manual sigue disponible como
+  acción opcional.
+- **Icono de Email con correo sin leer**: el icono del rail Focused y de la
+  navegación classic muestra un badge con el total de no leídos (99+ a partir
+  de 100), aclara el icono y actualiza aria/tooltip, sin mover el layout ni
+  provocar saltos. Se alimenta de los eventos de sync y de las acciones
+  locales (leído/no leído, archivar, borrar, cambiar o quitar cuentas) y se
+  reconcilia con `EmailService::total_unread()` al arrancar.
 - **Vídeo de presentación en los READMEs**: póster y acceso al launch film (43 s, 16:9, 1080p60) en los cuatro idiomas. El MP4 optimizado (<10 MB) y el póster viven en `assets/video/` y se sirven por jsDelivr.
 - **Coordinación y steering entre Bots e hilos**: `sessions.send`,
   `bots.send`, `threads_send`, `native-code send`, `run --bot --mode` y el
@@ -31,6 +48,14 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   `unattended` siguen sin prestar permisos de usuario. `bots.send` admite
   steering en la misma cadena de delegación o sala, sustituyendo el eslabón
   anterior sin cruces.
+- **Cliente Email rediseñado** (`crates/native-code-gpui/src/email/`): tres
+  paneles con sidebar de cuentas/carpetas y estado real del worker
+  (`Live`/`Polling`/`Reconnecting…`/`Vault locked`), lista más calmada con
+  avatares, búsqueda y filas sin saltos, panel de lectura con cabecera,
+  toolbar agrupada, adjuntos como tarjetas y tipografía de lectura, estados
+  vacíos/carga/error coherentes con Settings, y composer como hoja centrada.
+  Todos los controles tienen foco de teclado visible; se conserva toda la
+  funcionalidad y los atajos existentes. Textos en inglés.
 - **Settings rediseñado de arriba abajo**: las 23 páginas comparten un solo
   sistema de componentes, con la navegación en cinco grupos cortos, una línea de
   ayuda como mucho por ajuste y más aire. El detalle pasa a tooltips, las

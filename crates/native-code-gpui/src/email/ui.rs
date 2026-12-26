@@ -1,19 +1,74 @@
-//! The Email view's render: three panes (folders, message list, reading
-//! pane) that flex with the window, the rules panel, and the body renderer
-//! that draws the core's `RenderDoc` with real typography. Links open in the
-//! system browser; remote images stay blocked until the user asks for them.
+//! The Email view's render: three panes (accounts/folders, message list,
+//! reading pane) that flex with the window, the rules panel, the compose
+//! surface and the renderer that draws the core's `RenderDoc` with real
+//! typography. Links open in the system browser; remote images stay blocked
+//! until the user asks for them.
 use super::*;
 use gpui::{
-    AnyElement, Div, FontStyle, FontWeight, HighlightStyle, ImageSource, InteractiveText, Resource,
-    Role, SharedString, Stateful, StrikethroughStyle, StyledText, UnderlineStyle, div, img,
-    prelude::*, px,
+    AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Hsla, ImageSource, InteractiveText,
+    Resource, Role, SharedString, Stateful, StrikethroughStyle, StyledText, UnderlineStyle, div,
+    img, prelude::*, px,
 };
-use native_code_core::email::{AvatarKind, RenderBlock, RenderDoc, RenderInline};
+use native_code_core::email::{
+    AvatarKind, LiveMode, RenderBlock, RenderDoc, RenderInline, generated_style, initials,
+};
 use std::ops::Range;
 
+/// A small floating tooltip matching the Settings menu tooltips.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded_lg()
+            .bg(floating_fill())
+            .border_1()
+            .border_color(content(0.12))
+            .max_w(px(280.))
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(content(0.85))
+            .child(self.0.clone())
+    }
+}
+
+pub(super) fn tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+/// The generated monochrome circle used when no photo exists.
+fn monogram_fill(name: &str, address: &str, size: f32) -> AnyElement {
+    let (lightness, hue) = generated_style(address);
+    let fill = gpui::hsla(hue / 360.0, 0.05, lightness, 1.0);
+    let text_color = if lightness > 0.22 {
+        content(0.92)
+    } else {
+        content(0.8)
+    };
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(fill)
+        .border_1()
+        .border_color(content(0.12))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(size * 0.38))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(text_color)
+        .child(initials(name, address))
+        .into_any_element()
+}
+
 /// Draws a sender avatar: the cached photo when one exists, otherwise the
-/// generated initials over a deterministic monochrome fill. `size` is the
-/// circle diameter in px.
+/// generated initials over a deterministic monochrome fill.
 fn avatar_element(avatar: Option<&Avatar>, name: &str, address: &str, size: f32) -> AnyElement {
     let diameter = px(size);
     match avatar.map(|a| &a.kind) {
@@ -21,6 +76,7 @@ fn avatar_element(avatar: Option<&Avatar>, name: &str, address: &str, size: f32)
             std::path::PathBuf::from(path).into(),
         )))
         .size(diameter)
+        .flex_shrink_0()
         .rounded_full()
         .object_fit(gpui::ObjectFit::Cover)
         .into_any_element(),
@@ -32,12 +88,11 @@ fn avatar_element(avatar: Option<&Avatar>, name: &str, address: &str, size: f32)
             // Monochrome fill: the hash picks a grey step; the hue tint is
             // clamped to a barely-perceptible saturation so the dark theme
             // stays strictly black/grey/white.
-            let saturation = 0.04;
-            let fill = gpui::hsla(hue / 360.0, saturation, *lightness, 1.0);
+            let fill = gpui::hsla(hue / 360.0, 0.05, *lightness, 1.0);
             let text_color = if *lightness > 0.22 {
-                content(0.9)
+                content(0.92)
             } else {
-                content(0.75)
+                content(0.8)
             };
             div()
                 .size(diameter)
@@ -49,29 +104,264 @@ fn avatar_element(avatar: Option<&Avatar>, name: &str, address: &str, size: f32)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(size * 0.40))
+                .text_size(px(size * 0.38))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(text_color)
                 .child(initials.clone())
                 .into_any_element()
         }
-        None => {
-            // No resolved avatar yet: neutral placeholder with the initial.
+        None => monogram_fill(name, address, size),
+    }
+}
+
+/// A small secondary/primary pill button used in toolbars and banners.
+pub(super) fn small_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    glyph: Option<&'static str>,
+    primary: bool,
+) -> Stateful<Div> {
+    let (bg, ink) = primary_action(true);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .focus_visible(crate::primitives::focus_ring)
+        .h(px(30.))
+        .px(px(11.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if primary {
+            gpui::transparent_black()
+        } else {
+            content(0.09)
+        })
+        .when(primary, |d| {
+            d.bg(bg)
+                .text_color(ink)
+                .cursor_pointer()
+                .hover(move |s| s.bg(bg.opacity(0.88)))
+        })
+        .when(!primary, |d| {
+            d.bg(content(0.05))
+                .text_color(content(0.78))
+                .cursor_pointer()
+                .hover(|s| s.bg(content(0.09)).text_color(content(1.)))
+        })
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .when_some(glyph, |d, glyph| d.child(icon(glyph, 13.)))
+        .child(label)
+}
+
+/// A small toolbar button with an icon and a label.
+fn tool_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    glyph: &'static str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .focus_visible(crate::primitives::focus_ring)
+        .h(px(28.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(content(0.72))
+        .cursor_pointer()
+        .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+        .child(icon(glyph, 13.))
+        .child(label)
+}
+
+/// A square icon-only button with a tooltip.
+pub(super) fn icon_action(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    glyph: &'static str,
+    disabled: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_shrink_0()
+        .size(px(34.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(9.))
+        .border_1()
+        .border_color(content(0.08))
+        .bg(content(0.04))
+        .text_color(content(0.7))
+        .when(disabled, |d| d.opacity(0.45))
+        .when(!disabled, |d| {
+            d.tab_index(0)
+                .focus_visible(crate::primitives::focus_ring)
+                .cursor_pointer()
+                .hover(|s| s.bg(content(0.09)).text_color(content(1.)))
+        })
+        .child(icon(glyph, 15.))
+}
+
+/// A sidebar row: icon, label and an optional trailing badge. Height is
+/// fixed so badges appearing or changing never shift the list.
+fn sidebar_row(
+    id: SharedString,
+    label: String,
+    glyph: &'static str,
+    selected: bool,
+    badge: Option<String>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(match &badge {
+            Some(count) => format!("{label}, {count} unread"),
+            None => label.clone(),
+        })
+        .aria_selected(selected)
+        .tab_index(0)
+        .focus_visible(crate::primitives::focus_ring)
+        .w_full()
+        .h(px(32.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .rounded(px(9.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(content(if selected { 1. } else { 0.68 }))
+        .when(selected, |d| d.bg(content(0.09)))
+        .cursor_pointer()
+        .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
+        .child(icon(glyph, 15.).text_color(content(if selected { 0.9 } else { 0.42 })))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .when_some(badge, |d, badge| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .min_w(px(20.))
+                    .h(px(18.))
+                    .px(px(5.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(content(if selected { 0.12 } else { 0.06 }))
+                    .text_size(px(10.5))
+                    .line_height(px(18.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(if selected { 0.85 } else { 0.55 }))
+                    .child(badge),
+            )
+        })
+}
+
+fn caption(text: &'static str) -> Div {
+    div()
+        .px(px(12.))
+        .pt(px(14.))
+        .pb(px(5.))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(content(0.38))
+        .child(text)
+}
+
+/// The calm status line of the background worker, always derived from the
+/// service's real `LiveStatus` (never a decorative claim).
+fn live_status_view(status: Option<&LiveStatus>) -> (&'static str, Hsla, Option<String>) {
+    match status.map(|status| status.mode) {
+        Some(LiveMode::Idle) => (
+            "Live",
+            status_ok(),
+            Some("New mail arrives automatically.".to_owned()),
+        ),
+        Some(LiveMode::Polling) => (
+            "Polling",
+            content(0.6),
+            Some("Checking for new mail automatically.".to_owned()),
+        ),
+        Some(LiveMode::Syncing) => ("Syncing…", accent_color(), None),
+        Some(LiveMode::Connecting) => ("Connecting…", content(0.6), None),
+        Some(LiveMode::Backoff) => (
+            "Reconnecting…",
+            status_warn(),
+            status.and_then(|status| status.error.clone()),
+        ),
+        Some(LiveMode::VaultLocked) => (
+            "Vault locked",
+            status_warn(),
+            Some("Unlock the vault to check mail.".to_owned()),
+        ),
+        Some(LiveMode::Off) | None => (
+            "Manual refresh",
+            content(0.45),
+            Some("Automatic sync is off.".to_owned()),
+        ),
+    }
+}
+
+/// A skeleton row that breathes with the shared clock while the list loads.
+fn skeleton_row(index: usize) -> AnyElement {
+    let block = |slot: &str, width: f32, height: f32| {
+        crate::primitives::skeleton(
+            SharedString::from(format!("email-skeleton-{slot}-{index}")),
+            width,
+            height,
+        )
+        .into_any_element()
+    };
+    div()
+        .w_full()
+        .px(px(16.))
+        .py(px(14.))
+        .flex()
+        .items_start()
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(content(0.04))
+        .child(
             div()
-                .size(diameter)
+                .size(px(36.))
                 .flex_shrink_0()
                 .rounded_full()
-                .bg(content(0.08))
+                .overflow_hidden()
+                .child(block("avatar", 36., 36.)),
+        )
+        .child(
+            div()
+                .flex_1()
                 .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(size * 0.40))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(content(0.5))
-                .child(model::initial(name, address))
-                .into_any_element()
-        }
-    }
+                .flex_col()
+                .gap(px(7.))
+                .pt(px(3.))
+                .child(block("sender", 150., 12.))
+                .child(block("subject", 240., 11.))
+                .child(block("preview", 300., 10.)),
+        )
+        .into_any_element()
 }
 
 impl gpui::Render for Email {
@@ -91,168 +381,13 @@ impl gpui::Render for Email {
             .size_full()
             .flex()
             .flex_col()
+            .bg(pane_fill())
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 this.on_key(event, window, cx)
             }))
             .child(body)
             .when_some(compose, |d, compose| d.child(compose))
     }
-}
-
-/// A small toolbar button with an icon and a label.
-fn tool_button(
-    id: impl Into<SharedString>,
-    label: &'static str,
-    glyph: &'static str,
-) -> Stateful<Div> {
-    let id: SharedString = id.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .h(px(26.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .rounded(px(6.))
-        .text_size(px(12.))
-        .text_color(content(0.7))
-        .cursor_pointer()
-        .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
-        .child(icon(glyph, 13.))
-        .child(label)
-}
-
-/// A sidebar row: icon, label and an optional trailing badge.
-fn sidebar_row(
-    id: SharedString,
-    label: String,
-    glyph: &'static str,
-    selected: bool,
-    badge: Option<String>,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .aria_selected(selected)
-        .w_full()
-        .h(px(30.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .text_color(content(if selected { 1. } else { 0.65 }))
-        .when(selected, |d| d.bg(content(0.09)))
-        .cursor_pointer()
-        .hover(|s| s.bg(content(0.06)))
-        .child(icon(glyph, 14.).text_color(content(if selected { 0.8 } else { 0.4 })))
-        .child(div().flex_1().min_w_0().truncate().child(label))
-        .when_some(badge, |d, badge| {
-            d.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(content(0.45))
-                    .child(badge),
-            )
-        })
-}
-
-fn caption(text: &'static str) -> Div {
-    div()
-        .px(px(8.))
-        .pt(px(12.))
-        .pb(px(4.))
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(content(0.4))
-        .child(text)
-}
-
-/// A centered empty state with an icon, a title and an optional hint.
-fn empty_state(
-    icon_glyph: &'static str,
-    title: impl Into<SharedString>,
-    hint: Option<&'static str>,
-) -> AnyElement {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .p(px(24.))
-        .child(
-            div()
-                .size(px(40.))
-                .rounded_full()
-                .bg(content(0.05))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(icon_glyph, 18.).text_color(content(0.3))),
-        )
-        .child(
-            div()
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(content(0.55))
-                .child(title.into()),
-        )
-        .when_some(hint, |d, hint| {
-            d.child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(18.))
-                    .text_color(content(0.35))
-                    .text_center()
-                    .max_w(px(280.))
-                    .child(hint),
-            )
-        })
-        .into_any_element()
-}
-
-/// A skeleton row that pulses while the message list loads.
-fn skeleton_row() -> AnyElement {
-    div()
-        .w_full()
-        .px(px(12.))
-        .py(px(10.))
-        .flex()
-        .items_start()
-        .gap(px(10.))
-        .border_b_1()
-        .border_color(content(0.04))
-        .child(div().size(px(32.)).rounded_full().bg(content(0.06)))
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .pt(px(2.))
-                .child(
-                    div()
-                        .h(px(12.))
-                        .w(px(140.))
-                        .rounded(px(4.))
-                        .bg(content(0.06)),
-                )
-                .child(div().h(px(10.)).w_full().rounded(px(4.)).bg(content(0.04)))
-                .child(
-                    div()
-                        .h(px(10.))
-                        .w(px(200.))
-                        .rounded(px(4.))
-                        .bg(content(0.04)),
-                ),
-        )
-        .into_any_element()
 }
 
 impl Email {
@@ -279,6 +414,64 @@ impl Email {
                 .child(div().flex_1().min_w_0().min_h_0().child(reading))
                 .into_any_element()
         };
+        let banners: Vec<AnyElement> = self
+            .error
+            .clone()
+            .map(|error| (error, status_fail(), "alert-circle", "email-error"))
+            .into_iter()
+            .chain(
+                self.notice
+                    .clone()
+                    .map(|notice| (notice, status_ok(), "check-circle-2", "email-notice")),
+            )
+            .map(|(message, tone, glyph, selector)| {
+                let debug = selector.to_owned();
+                div()
+                    .debug_selector(move || debug.clone())
+                    .max_w(px(520.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(content(0.1))
+                    .bg(floating_fill())
+                    .px(px(14.))
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(tone)
+                    .shadow(vec![
+                        gpui::BoxShadow::new(px(0.), px(8.), black(0.28)).blur_radius(px(24.)),
+                    ])
+                    .child(icon(glyph, 14.).text_color(tone))
+                    .child(div().min_w_0().child(message))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{selector}-dismiss")))
+                            .role(Role::Button)
+                            .aria_label("Dismiss")
+                            .tab_index(0)
+                            .focus_visible(crate::primitives::focus_ring)
+                            .size(px(22.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .text_color(content(0.5))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                            .child(icon("close", 12.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.error = None;
+                                this.notice = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         div()
             .relative()
             .flex_1()
@@ -287,43 +480,167 @@ impl Email {
             .flex()
             .child(sidebar)
             .child(rest)
-            .when_some(self.error.clone(), |d, error| {
+            .when(!banners.is_empty(), |d| {
                 d.child(
                     div()
                         .absolute()
                         .left_0()
                         .right_0()
-                        .bottom_0()
-                        .px(px(12.))
-                        .py(px(6.))
-                        .bg(pane_fill())
-                        .border_t_1()
-                        .border_color(content(0.08))
-                        .text_size(px(12.))
-                        .text_color(status_fail())
-                        .child(error),
+                        .bottom(px(16.))
+                        .flex()
+                        .justify_center()
+                        .px(px(16.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(6.))
+                                .children(banners),
+                        ),
                 )
             })
-            .when_some(self.notice.clone(), |d, notice| {
+            .into_any_element()
+    }
+
+    fn account_row(&self, status: &AccountStatus, cx: &mut Context<Self>) -> AnyElement {
+        let id = status.account.id.clone();
+        let selected = self.account_id.as_deref() == Some(id.as_str());
+        let label = if status.account.name.is_empty() {
+            status.account.address.clone()
+        } else {
+            status.account.name.clone()
+        };
+        let secondary = if status.account.name.is_empty() {
+            String::new()
+        } else {
+            status.account.address.clone()
+        };
+        let aria = if status.unread_total > 0 {
+            format!("{label}, {} unread", status.unread_total)
+        } else {
+            label.clone()
+        };
+        div()
+            .id(SharedString::from(format!("email-account-{id}")))
+            .role(Role::Button)
+            .aria_label(aria)
+            .aria_selected(selected)
+            .tab_index(0)
+            .focus_visible(crate::primitives::focus_ring)
+            .w_full()
+            .h(px(46.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .rounded(px(10.))
+            .when(selected, |d| d.bg(content(0.08)))
+            .cursor_pointer()
+            .hover(|s| s.bg(content(0.055)))
+            .child(monogram_fill(
+                &status.account.name,
+                &status.account.address,
+                28.,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .line_height(px(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(if selected { 1. } else { 0.8 }))
+                            .child(label),
+                    )
+                    .when(!secondary.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .line_height(px(14.))
+                                .text_color(content(0.4))
+                                .child(secondary),
+                        )
+                    }),
+            )
+            .when(status.unread_total > 0, |d| {
                 d.child(
                     div()
-                        .id("email-notice")
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .px(px(12.))
-                        .py(px(6.))
-                        .bg(pane_fill())
-                        .border_t_1()
-                        .border_color(content(0.08))
-                        .text_size(px(12.))
-                        .text_color(status_ok())
-                        .child(notice)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.notice = None;
-                            cx.notify();
-                        })),
+                        .flex_shrink_0()
+                        .min_w(px(20.))
+                        .h(px(18.))
+                        .px(px(5.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(content(0.92))
+                        .text_color(shell_fill())
+                        .text_size(px(10.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(model::unread_badge_label(status.unread_total)),
+                )
+            })
+            .on_click(cx.listener(move |this, _, _, cx| this.select_account(id.clone(), cx)))
+            .into_any_element()
+    }
+
+    fn live_footer(&self) -> AnyElement {
+        let (label, tone, detail) = if self.accounts.is_empty() {
+            (
+                "Not connected",
+                content(0.4),
+                Some("Add an account in Settings → Email.".to_owned()),
+            )
+        } else {
+            let status = self
+                .account_id
+                .as_deref()
+                .and_then(|id| self.live_statuses.get(id));
+            live_status_view(status)
+        };
+        div()
+            .debug_selector(|| "email-live-status".into())
+            .flex_shrink_0()
+            .px(px(14.))
+            .py(px(11.))
+            .border_t_1()
+            .border_color(content(0.06))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(div().size(px(6.)).rounded_full().bg(tone))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .line_height(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(0.78))
+                            .child(label),
+                    ),
+            )
+            .when_some(detail, |d, detail| {
+                d.child(
+                    div()
+                        .pl(px(13.))
+                        .truncate()
+                        .text_size(px(10.5))
+                        .line_height(px(15.))
+                        .text_color(content(0.4))
+                        .child(detail),
                 )
             })
             .into_any_element()
@@ -331,97 +648,46 @@ impl Email {
 
     fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
-        // Account selector and the compose / refresh actions.
-        let accounts_row = div()
-            .flex()
-            .gap(px(4.))
-            .children(self.accounts.iter().map(|status| {
-                let id = status.account.id.clone();
-                let selected = self.account_id.as_deref() == Some(id.as_str());
-                let label = if status.account.name.is_empty() {
-                    status.account.address.clone()
-                } else {
-                    status.account.name.clone()
-                };
-                div()
-                    .id(SharedString::from(format!("email-account-{id}")))
-                    .role(Role::Button)
-                    .aria_label(label.clone())
-                    .aria_selected(selected)
-                    .max_w(px(120.))
-                    .h(px(24.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .rounded(px(6.))
-                    .text_size(px(11.))
-                    .text_color(content(if selected { 1. } else { 0.55 }))
-                    .when(selected, |d| d.bg(content(0.1)))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(content(0.06)))
-                    .child(div().min_w_0().truncate().child(label))
-                    .when(status.unread_total > 0, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(accent_color())
-                                .child(status.unread_total.to_string()),
-                        )
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.select_account(id.clone(), cx)),
-                    )
-            }));
-        let actions_row = div()
-            .flex()
-            .gap(px(6.))
-            .child(
-                tool_button("email-new-message", "New message", "pencil-edit")
-                    .flex_1()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| this.new_message(cx))),
-            )
-            .child(
-                div()
-                    .id("email-refresh")
-                    .role(Role::Button)
-                    .aria_label(if self.syncing {
-                        "Syncing…"
-                    } else {
-                        "Refresh"
-                    })
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .text_color(content(0.6))
-                    .when(!self.syncing, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
-                    })
-                    .when(self.syncing, |d| d.opacity(0.5))
-                    .child(icon("refresh-cw", 14.))
-                    .on_click(cx.listener(|this, _, _, cx| this.sync(cx))),
-            );
+        if !self.accounts.is_empty() {
+            rows.push(caption("Accounts").into_any_element());
+            for status in &self.accounts {
+                rows.push(self.account_row(status, cx));
+            }
+        }
+        let refresh_label = if self.syncing {
+            "Syncing mail…"
+        } else {
+            "Check for new mail"
+        };
         rows.push(
             div()
-                .px(px(8.))
+                .px(px(12.))
                 .pt(px(8.))
+                .pb(px(4.))
                 .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(accounts_row)
-                .child(actions_row)
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    small_button("email-new-message", "Compose", Some("pencil-edit"), true)
+                        .debug_selector(|| "email-new-message".into())
+                        .flex_1()
+                        .h(px(34.))
+                        .on_click(cx.listener(|this, _, _, cx| this.new_message(cx))),
+                )
+                .child(
+                    icon_action("email-refresh", refresh_label, "refresh-cw", self.syncing)
+                        .debug_selector(|| "email-refresh".into())
+                        .tooltip(tooltip(refresh_label))
+                        .on_click(cx.listener(|this, _, _, cx| this.sync(cx))),
+                )
                 .into_any_element(),
         );
         if self.accounts.is_empty() && self.loaded {
             rows.push(
                 div()
                     .debug_selector(|| "email-empty-accounts".into())
-                    .px(px(8.))
-                    .pb(px(6.))
+                    .px(px(12.))
+                    .pb(px(4.))
                     .child(
                         crate::primitives::EmptyState::new(
                             "mail",
@@ -443,54 +709,25 @@ impl Email {
                     .into_any_element(),
             );
         }
+
         // Smart entries.
-        rows.push(caption("Favorites").into_any_element());
-        for smart in SmartFolder::ALL {
-            let selection = Selection::Smart(smart);
-            let selected = self.selection == selection;
-            // Folder-backed entries show their unread counter.
-            let badge = smart.special().and_then(|special| {
-                self.folders
-                    .iter()
-                    .find(|folder| folder.special == special)
-                    .and_then(|folder| (folder.unread > 0).then(|| folder.unread.to_string()))
-            });
-            rows.push(
-                sidebar_row(
-                    SharedString::from(format!("email-folder-{}", smart.label())),
-                    smart.label().to_owned(),
-                    smart.icon(),
-                    selected,
-                    badge,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.select_folder(selection, cx)))
-                .into_any_element(),
-            );
-        }
-        // The account's own folders, without the ones the smart entries cover.
-        let custom: Vec<_> = self
-            .folders
-            .iter()
-            .filter(|folder| {
-                matches!(
-                    folder.special,
-                    native_code_core::email::SpecialFolder::Custom
-                        | native_code_core::email::SpecialFolder::Spam
-                )
-            })
-            .cloned()
-            .collect();
-        if !custom.is_empty() {
-            rows.push(caption("Folders").into_any_element());
-            for folder in custom {
-                let selection = Selection::Folder(folder.id);
+        if !self.accounts.is_empty() {
+            rows.push(caption("Favorites").into_any_element());
+            for smart in SmartFolder::ALL {
+                let selection = Selection::Smart(smart);
                 let selected = self.selection == selection;
-                let badge = (folder.unread > 0).then(|| folder.unread.to_string());
+                // Folder-backed entries show their unread counter.
+                let badge = smart.special().and_then(|special| {
+                    self.folders
+                        .iter()
+                        .find(|folder| folder.special == special)
+                        .and_then(|folder| (folder.unread > 0).then(|| folder.unread.to_string()))
+                });
                 rows.push(
                     sidebar_row(
-                        SharedString::from(format!("email-folder-{}", folder.id)),
-                        folder.name.clone(),
-                        "folder",
+                        SharedString::from(format!("email-folder-{}", smart.label())),
+                        smart.label().to_owned(),
+                        smart.icon(),
                         selected,
                         badge,
                     )
@@ -498,38 +735,109 @@ impl Email {
                     .into_any_element(),
                 );
             }
+            // The account's own folders, without the ones the smart entries cover.
+            let custom: Vec<_> = self
+                .folders
+                .iter()
+                .filter(|folder| {
+                    matches!(
+                        folder.special,
+                        native_code_core::email::SpecialFolder::Custom
+                            | native_code_core::email::SpecialFolder::Spam
+                    )
+                })
+                .cloned()
+                .collect();
+            if !custom.is_empty() {
+                rows.push(caption("Folders").into_any_element());
+                for folder in custom {
+                    let selection = Selection::Folder(folder.id);
+                    let selected = self.selection == selection;
+                    let badge = (folder.unread > 0).then(|| folder.unread.to_string());
+                    rows.push(
+                        sidebar_row(
+                            SharedString::from(format!("email-folder-{}", folder.id)),
+                            folder.name.clone(),
+                            "folder",
+                            selected,
+                            badge,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.select_folder(selection, cx)),
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+            rows.push(caption("Manage").into_any_element());
+            rows.push(
+                sidebar_row(
+                    SharedString::from("email-folder-rules"),
+                    "Rules".into(),
+                    "filter",
+                    self.selection == Selection::Rules,
+                    None,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.select_folder(Selection::Rules, cx)))
+                .into_any_element(),
+            );
         }
-        rows.push(caption("Manage").into_any_element());
-        rows.push(
-            sidebar_row(
-                SharedString::from("email-folder-rules"),
-                "Rules".into(),
-                "filter",
-                self.selection == Selection::Rules,
-                None,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.select_folder(Selection::Rules, cx)))
-            .into_any_element(),
-        );
+
+        let unread_total: i64 = self.accounts.iter().map(|status| status.unread_total).sum();
         div()
-            .w(px(208.))
+            .debug_selector(|| "email-sidebar".into())
+            .w(px(model::SIDEBAR_WIDTH))
             .flex_shrink_0()
             .h_full()
             .flex()
             .flex_col()
+            .bg(sidebar_surface())
             .border_r_1()
-            .border_color(content(0.07))
+            .border_color(content(0.06))
+            .child(
+                div()
+                    .h(px(model::PANE_HEADER))
+                    .flex_shrink_0()
+                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(0.95))
+                            .child("Email"),
+                    )
+                    .when(unread_total > 0, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(content(0.45))
+                                .child(format!(
+                                    "{} unread",
+                                    model::unread_badge_label(unread_total)
+                                )),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .id("email-sidebar-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .pb(px(8.))
+                    .pb(px(10.))
                     .flex()
                     .flex_col()
                     .children(rows),
             )
+            .child(self.live_footer())
             .into_any_element()
     }
 
@@ -537,10 +845,11 @@ impl Email {
         let title = self.selection.label(&self.folders);
         let search = self.search.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
-        if self.loading && self.messages.is_empty() {
-            for _ in 0..6 {
-                rows.push(skeleton_row());
+        let empty_body = if self.loading && self.messages.is_empty() {
+            for index in 0..7 {
+                rows.push(skeleton_row(index));
             }
+            None
         } else if self.messages.is_empty() {
             let has_query = !self.search.read(cx).content.trim().is_empty();
             let empty = if self.accounts.is_empty() {
@@ -549,7 +858,6 @@ impl Email {
                     "No email accounts yet",
                     "Connect an IMAP or SMTP account to read and send mail from Native Code.",
                 )
-                .compact()
                 .action(
                     crate::primitives::action_button(
                         "email-empty-settings",
@@ -582,91 +890,112 @@ impl Email {
                 crate::primitives::EmptyState::new(
                     "inbox",
                     "No messages here",
-                    "This folder is empty. Refresh to check for new mail.",
+                    "New mail arrives and appears automatically. You can still check now.",
                 )
                 .compact()
                 .action(
                     crate::primitives::action_button(
                         "email-empty-refresh",
-                        "Refresh",
-                        true,
-                        cx.listener(|this, _, _, cx| this.refresh(cx)),
+                        "Check now",
+                        false,
+                        cx.listener(|this, _, _, cx| this.sync(cx)),
                     )
                     .debug_selector(|| "email-empty-action".into()),
                 )
             };
-            rows.push(
+            Some(
                 div()
                     .debug_selector(|| "email-empty-list".into())
-                    .px(px(8.))
-                    .py(px(12.))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(12.))
                     .child(empty.build())
                     .into_any_element(),
-            );
+            )
         } else {
             for message in &self.messages {
                 rows.push(self.message_row(message, cx));
             }
-        }
+            None
+        };
+        let list_body = empty_body.unwrap_or_else(|| {
+            div()
+                .id("email-message-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.list_scroll)
+                .flex()
+                .flex_col()
+                .children(rows)
+                .into_any_element()
+        });
         div()
-            .w(px(320.))
+            .debug_selector(|| "email-list-pane".into())
+            .w(px(model::LIST_WIDTH))
             .flex_shrink_0()
             .h_full()
             .flex()
             .flex_col()
             .border_r_1()
-            .border_color(content(0.07))
+            .border_color(content(0.06))
             .child(
                 div()
-                    .h(px(40.))
-                    .px(px(12.))
+                    .h(px(model::PANE_HEADER))
+                    .px(px(16.))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .border_b_1()
-                    .border_color(content(0.07))
+                    .border_color(content(0.06))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(0.95))
                             .child(title),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(content(0.4))
-                            .child(self.messages.len().to_string()),
-                    ),
+                    .when(!self.messages.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .h(px(20.))
+                                .px(px(7.))
+                                .rounded_full()
+                                .bg(content(0.05))
+                                .flex()
+                                .items_center()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(content(0.45))
+                                .child(self.messages.len().to_string()),
+                        )
+                    }),
             )
             .child(
-                div().px(px(8.)).py(px(6.)).flex_shrink_0().child(
+                div().px(px(12.)).py(px(10.)).flex_shrink_0().child(
                     div()
-                        .h(px(28.))
-                        .px(px(8.))
+                        .h(px(34.))
+                        .px(px(10.))
                         .flex()
                         .items_center()
-                        .rounded(px(6.))
+                        .gap(px(7.))
+                        .rounded(px(10.))
                         .border_1()
-                        .border_color(content(0.1))
+                        .border_color(content(0.07))
                         .bg(content(0.03))
-                        .child(search),
+                        .child(icon("search", 14.).text_color(content(0.35)))
+                        .child(div().flex_1().min_w_0().child(search)),
                 ),
             )
-            .child(
-                div()
-                    .id("email-message-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.list_scroll)
-                    .flex()
-                    .flex_col()
-                    .children(rows),
-            )
+            .child(list_body)
             .into_any_element()
     }
 
@@ -690,23 +1019,38 @@ impl Email {
             .role(Role::Button)
             .aria_label(format!("{sender}: {subject}"))
             .aria_selected(selected)
+            .tab_index(0)
+            .focus_visible(crate::primitives::focus_ring)
+            .relative()
             .w_full()
-            .px(px(12.))
-            .py(px(10.))
+            .px(px(16.))
+            .py(px(12.))
             .flex()
             .items_start()
-            .gap(px(10.))
+            .gap(px(12.))
             .border_b_1()
-            .border_color(content(0.05))
-            .when(selected, |d| d.bg(content(0.08)))
+            .border_color(content(0.04))
+            .when(selected, |d| d.bg(content(0.075)))
             .cursor_pointer()
-            .hover(|s| s.bg(content(0.05)))
+            .hover(|s| s.bg(content(0.045)))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(10.))
+                        .bottom(px(10.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(accent_color()),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
             .child(avatar_element(
                 avatar.as_ref(),
                 &message.from_name,
                 &message.from_addr,
-                32.,
+                36.,
             ))
             .child(
                 div()
@@ -726,18 +1070,19 @@ impl Email {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(13.))
+                                    .line_height(px(17.))
                                     .font_weight(if unread {
                                         FontWeight::SEMIBOLD
                                     } else {
-                                        FontWeight::NORMAL
+                                        FontWeight::MEDIUM
                                     })
-                                    .text_color(content(if unread { 1. } else { 0.7 }))
+                                    .text_color(content(if unread { 1. } else { 0.72 }))
                                     .child(sender),
                             )
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .text_size(px(11.))
+                                    .text_size(px(10.5))
                                     .text_color(content(0.4))
                                     .child(model::list_date(message.date_ms)),
                             ),
@@ -746,13 +1091,14 @@ impl Email {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(px(12.5))
+                            .line_height(px(17.))
                             .font_weight(if unread {
                                 FontWeight::MEDIUM
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(content(if unread { 0.85 } else { 0.55 }))
+                            .text_color(content(if unread { 0.92 } else { 0.55 }))
                             .child(subject),
                     )
                     .when(!message.preview.is_empty(), |d| {
@@ -761,7 +1107,7 @@ impl Email {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(11.))
-                                .line_height(px(15.))
+                                .line_height(px(16.))
                                 .text_color(content(0.38))
                                 .child(message.preview.clone()),
                         )
@@ -770,20 +1116,88 @@ impl Email {
             .child(
                 div()
                     .flex_shrink_0()
+                    .w(px(16.))
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .gap(px(5.))
+                    .items_end()
+                    .gap(px(7.))
                     .pt(px(2.))
                     .when(message.is_flagged(), |d| {
                         d.child(icon("star-filled", 12.).text_color(accent_color()))
                     })
                     .when(message.has_attachments, |d| {
-                        d.child(icon("bot-attach", 12.).text_color(content(0.4)))
+                        d.child(icon("bot-attach", 12.).text_color(content(0.38)))
                     })
                     .when(unread, |d| {
                         d.child(div().size(px(7.)).rounded_full().bg(accent_color()))
                     }),
+            )
+            .into_any_element()
+    }
+
+    fn reading_empty_state() -> AnyElement {
+        let key_hint = |label: &'static str, key: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .child(crate::primitives::keycap(key, false))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(content(0.42))
+                        .child(label),
+                )
+        };
+        div()
+            .debug_selector(|| "email-empty-reading".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .p(px(24.))
+            .child(
+                div()
+                    .size(px(52.))
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(content(0.08))
+                    .bg(content(0.04))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("mail", 22.).text_color(content(0.45))),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(19.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(content(0.82))
+                    .child("Select a message to read"),
+            )
+            .child(
+                div()
+                    .max_w(px(300.))
+                    .text_center()
+                    .text_size(px(11.5))
+                    .line_height(px(17.))
+                    .text_color(content(0.42))
+                    .child("Pick a message from the list, or move through your inbox with the keyboard."),
+            )
+            .child(
+                div()
+                    .mt(px(4.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.))
+                    .child(key_hint("Navigate", "j / k"))
+                    .child(key_hint("Open", "Enter"))
+                    .child(key_hint("Reply", "r")),
             )
             .into_any_element()
     }
@@ -793,14 +1207,29 @@ impl Email {
             return self.rules_panel(cx);
         }
         if self.detail_loading && self.detail.is_none() {
-            return empty_state("mail", "Loading message…", None);
+            return div()
+                .debug_selector(|| "email-reading-pane".into())
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    crate::primitives::EmptyState::new(
+                        "mail",
+                        "Loading message…",
+                        "Fetching the selected message from your mailbox.",
+                    )
+                    .compact()
+                    .build(),
+                )
+                .into_any_element();
         }
         let Some(detail) = self.detail.clone() else {
-            return empty_state(
-                "message-square",
-                "Select a message to read.",
-                Some("Pick a message from the list, or press j/k to move."),
-            );
+            return div()
+                .debug_selector(|| "email-reading-pane".into())
+                .size_full()
+                .child(Self::reading_empty_state())
+                .into_any_element();
         };
         let id = detail.summary.id;
         let show_images = self.show_images.contains(&id);
@@ -811,26 +1240,314 @@ impl Email {
         } else {
             format!("{} <{}>", summary.from_name, summary.from_addr)
         };
+        let flag_label = if summary.is_flagged() {
+            "Unstar"
+        } else {
+            "Star"
+        };
+        let flag_glyph = if summary.is_flagged() {
+            "star-filled"
+        } else {
+            "star"
+        };
+        let unread_label = if summary.is_unread() {
+            "Mark read"
+        } else {
+            "Mark unread"
+        };
         let mut body_rows: Vec<AnyElement> = Vec::new();
         if self.body_loading {
-            body_rows.push(empty_state("refresh-cw", "Downloading the message…", None));
+            body_rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        crate::primitives::skeleton(
+                            SharedString::from("email-body-loading-a"),
+                            520.,
+                            13.,
+                        )
+                        .into_any_element(),
+                    )
+                    .child(
+                        crate::primitives::skeleton(
+                            SharedString::from("email-body-loading-b"),
+                            440.,
+                            13.,
+                        )
+                        .into_any_element(),
+                    )
+                    .child(
+                        crate::primitives::skeleton(
+                            SharedString::from("email-body-loading-c"),
+                            360.,
+                            13.,
+                        )
+                        .into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .text_size(px(11.5))
+                            .text_color(content(0.42))
+                            .child(icon("refresh-cw", 13.))
+                            .child("Downloading the message…"),
+                    )
+                    .into_any_element(),
+            );
         } else if let Some(doc) = &detail.body_doc {
             body_rows.extend(render_doc(doc, show_images, id));
         } else if let Some(text) = &detail.body_text {
             body_rows.push(
                 div()
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .text_size(px(13.5))
+                    .line_height(px(21.))
                     .text_color(content(0.85))
                     .whitespace_normal()
                     .child(text.clone())
                     .into_any_element(),
             );
         } else {
-            body_rows.push(empty_state("file", "This message has no body.", None));
+            body_rows.push(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(content(0.45))
+                    .child("This message has no body.")
+                    .into_any_element(),
+            );
         }
         let header_avatar = self.avatar_cached(&summary.from_addr);
+        let toolbar = div()
+            .relative()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(2.))
+            .child(
+                tool_button("email-reply", "Reply", "undo")
+                    .on_click(cx.listener(|this, _, _, cx| this.reply(false, cx))),
+            )
+            .child(
+                tool_button("email-reply-all", "Reply all", "message-multiple")
+                    .on_click(cx.listener(|this, _, _, cx| this.reply(true, cx))),
+            )
+            .child(
+                tool_button("email-forward", "Forward", "share")
+                    .on_click(cx.listener(|this, _, _, cx| this.forward(cx))),
+            )
+            .child(div().w(px(1.)).h(px(16.)).mx(px(4.)).bg(content(0.08)))
+            .child(
+                tool_button("email-star", flag_label, flag_glyph)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_flagged(cx))),
+            )
+            .child(
+                tool_button("email-archive", "Archive", "archive")
+                    .on_click(cx.listener(|this, _, _, cx| this.archive(cx))),
+            )
+            .child(
+                tool_button("email-trash", "Trash", "trash")
+                    .on_click(cx.listener(|this, _, _, cx| this.trash(cx))),
+            )
+            .child(
+                tool_button("email-unread", unread_label, "circle-dot")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_unread(cx))),
+            )
+            .child(
+                tool_button("email-move", "Move", "folder").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.move_menu_open = !this.move_menu_open;
+                        cx.notify();
+                    },
+                )),
+            )
+            .when(
+                self.selection == Selection::Smart(SmartFolder::Trash),
+                |d| {
+                    d.child(
+                        tool_button("email-delete", "Delete", "x")
+                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                    )
+                },
+            )
+            .when(self.move_menu_open, |d| d.child(self.move_menu(cx)));
+
+        let attachments = (!detail.attachments.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(detail.attachments.iter().map(|attachment| {
+                    let attachment_id = attachment.id;
+                    let download_label = if attachment.downloaded {
+                        "Downloaded"
+                    } else {
+                        "Download attachment"
+                    };
+                    div()
+                        .id(SharedString::from(format!(
+                            "email-attachment-{attachment_id}"
+                        )))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(44.))
+                        .pl(px(8.))
+                        .pr(px(6.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(content(0.08))
+                        .bg(content(0.03))
+                        .child(
+                            div()
+                                .size(px(28.))
+                                .flex_shrink_0()
+                                .rounded(px(7.))
+                                .bg(content(0.06))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon("file", 14.).text_color(content(0.6))),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(230.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(content(0.82))
+                                        .child(attachment.filename.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(content(0.4))
+                                        .child(model::size_label(attachment.size)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "email-attachment-download-{attachment_id}"
+                                )))
+                                .role(Role::Button)
+                                .aria_label(download_label)
+                                .tab_index(0)
+                                .focus_visible(crate::primitives::focus_ring)
+                                .size(px(28.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(7.))
+                                .text_color(if attachment.downloaded {
+                                    status_ok()
+                                } else {
+                                    content(0.55)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+                                .tooltip(tooltip(download_label))
+                                .child(icon(
+                                    if attachment.downloaded {
+                                        "check"
+                                    } else {
+                                        "browser-download"
+                                    },
+                                    14.,
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.download_attachment(attachment_id, cx)
+                                })),
+                        )
+                }))
+        });
+
+        let images_banner = if detail.has_remote_images && !show_images {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(content(0.08))
+                    .bg(content(0.03))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .child(icon("shield", 14.).text_color(content(0.5)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(150.))
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .text_color(content(0.55))
+                            .child("Remote images are blocked for your privacy."),
+                    )
+                    .child(
+                        small_button(
+                            "email-show-images",
+                            if images_loading {
+                                "Loading images…"
+                            } else {
+                                "Show images"
+                            },
+                            Some("eye"),
+                            false,
+                        )
+                        .h(px(28.))
+                        .on_click(cx.listener(|this, _, _, cx| this.show_remote_images(cx))),
+                    )
+                    .child(
+                        small_button(
+                            "email-trust-sender",
+                            "Always for this sender",
+                            Some("shield"),
+                            false,
+                        )
+                        .h(px(28.))
+                        .border_color(gpui::transparent_black())
+                        .bg(gpui::transparent_black())
+                        .text_color(content(0.48))
+                        .hover(|s| s.bg(content(0.06)).text_color(content(0.85)))
+                        .on_click(cx.listener(|this, _, _, cx| this.trust_sender_images(cx))),
+                    )
+                    .into_any_element(),
+            )
+        } else if detail.has_remote_images && show_images {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        small_button("email-hide-images", "Hide images", Some("bell-off"), false)
+                            .h(px(28.))
+                            .border_color(gpui::transparent_black())
+                            .bg(gpui::transparent_black())
+                            .text_color(content(0.48))
+                            .hover(|s| s.bg(content(0.06)).text_color(content(0.85)))
+                            .on_click(cx.listener(|this, _, _, cx| this.hide_remote_images(cx))),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
         div()
+            .debug_selector(|| "email-reading-pane".into())
             .relative()
             .size_full()
             .flex()
@@ -838,19 +1555,19 @@ impl Email {
             .child(
                 // Header: subject, sender, date and the action toolbar.
                 div()
-                    .px(px(20.))
-                    .pt(px(14.))
-                    .pb(px(10.))
+                    .px(px(28.))
+                    .pt(px(22.))
+                    .pb(px(16.))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
+                    .gap(px(14.))
                     .border_b_1()
-                    .border_color(content(0.07))
+                    .border_color(content(0.06))
                     .child(
                         div()
-                            .text_size(px(17.))
-                            .line_height(px(24.))
+                            .text_size(px(20.))
+                            .line_height(px(27.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(content(1.))
                             .child(if summary.subject.trim().is_empty() {
@@ -863,12 +1580,12 @@ impl Email {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(px(12.))
                             .child(avatar_element(
                                 header_avatar.as_ref(),
                                 &summary.from_name,
                                 &summary.from_addr,
-                                36.,
+                                40.,
                             ))
                             .child(
                                 div()
@@ -876,14 +1593,15 @@ impl Email {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(1.))
+                                    .gap(px(2.))
                                     .child(
                                         div()
                                             .min_w_0()
                                             .truncate()
                                             .text_size(px(13.))
+                                            .line_height(px(17.))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(content(0.9))
+                                            .text_color(content(0.92))
                                             .child(sender),
                                     )
                                     .child(
@@ -891,7 +1609,8 @@ impl Email {
                                             .min_w_0()
                                             .truncate()
                                             .text_size(px(11.))
-                                            .text_color(content(0.45))
+                                            .line_height(px(15.))
+                                            .text_color(content(0.42))
                                             .child(format!("To: {}", summary.to_addrs.join(", "))),
                                     ),
                             )
@@ -899,82 +1618,11 @@ impl Email {
                                 div()
                                     .flex_shrink_0()
                                     .text_size(px(11.))
-                                    .text_color(content(0.45))
+                                    .text_color(content(0.42))
                                     .child(model::full_date(summary.date_ms)),
                             ),
                     )
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(
-                                tool_button("email-reply", "Reply", "undo")
-                                    .on_click(cx.listener(|this, _, _, cx| this.reply(false, cx))),
-                            )
-                            .child(
-                                tool_button("email-reply-all", "Reply all", "message-multiple")
-                                    .on_click(cx.listener(|this, _, _, cx| this.reply(true, cx))),
-                            )
-                            .child(
-                                tool_button("email-forward", "Forward", "share")
-                                    .on_click(cx.listener(|this, _, _, cx| this.forward(cx))),
-                            )
-                            .child(div().w(px(8.)))
-                            .child(
-                                tool_button(
-                                    "email-star",
-                                    if summary.is_flagged() {
-                                        "Unstar"
-                                    } else {
-                                        "Star"
-                                    },
-                                    if summary.is_flagged() {
-                                        "star-filled"
-                                    } else {
-                                        "star"
-                                    },
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_flagged(cx))),
-                            )
-                            .child(
-                                tool_button("email-archive", "Archive", "archive")
-                                    .on_click(cx.listener(|this, _, _, cx| this.archive(cx))),
-                            )
-                            .child(
-                                tool_button("email-trash", "Trash", "trash")
-                                    .on_click(cx.listener(|this, _, _, cx| this.trash(cx))),
-                            )
-                            .child(
-                                tool_button(
-                                    "email-unread",
-                                    if summary.is_unread() {
-                                        "Mark read"
-                                    } else {
-                                        "Mark unread"
-                                    },
-                                    "circle-dot",
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_unread(cx))),
-                            )
-                            .child(tool_button("email-move", "Move", "folder").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.move_menu_open = !this.move_menu_open;
-                                    cx.notify();
-                                }),
-                            ))
-                            .when(
-                                self.selection == Selection::Smart(SmartFolder::Trash),
-                                |d| {
-                                    d.child(
-                                        tool_button("email-delete", "Delete", "x").on_click(
-                                            cx.listener(|this, _, _, cx| this.delete(cx)),
-                                        ),
-                                    )
-                                },
-                            ),
-                    ),
+                    .child(toolbar),
             )
             .child(
                 div()
@@ -985,188 +1633,63 @@ impl Email {
                     .track_scroll(&self.read_scroll)
                     .child(
                         div()
-                            .px(px(20.))
-                            .py(px(14.))
+                            .px(px(28.))
+                            .py(px(22.))
                             .flex()
                             .flex_col()
-                            .gap(px(10.))
-                            // Attachments.
-                            .when(!detail.attachments.is_empty(), |d| {
-                                d.child(div().flex().flex_wrap().gap(px(6.)).children(
-                                    detail.attachments.iter().map(|attachment| {
-                                        let attachment_id = attachment.id;
-                                        let label = format!(
-                                            "{} · {}",
-                                            attachment.filename,
-                                            model::size_label(attachment.size)
-                                        );
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "email-attachment-{attachment_id}"
-                                            )))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .rounded(px(6.))
-                                            .border_1()
-                                            .border_color(content(0.1))
-                                            .px(px(8.))
-                                            .py(px(4.))
-                                            .text_size(px(12.))
-                                            .text_color(content(0.7))
-                                            .child(icon("file", 12.))
-                                            .child(label)
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!(
-                                                        "email-attachment-download-{attachment_id}"
-                                                    )))
-                                                    .role(Role::Button)
-                                                    .aria_label("Download attachment")
-                                                    .text_color(content(0.45))
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.text_color(content(1.)))
-                                                    .child(icon(
-                                                        if attachment.downloaded {
-                                                            "check"
-                                                        } else {
-                                                            "browser-download"
-                                                        },
-                                                        12.,
-                                                    ))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.download_attachment(
-                                                                attachment_id,
-                                                                cx,
-                                                            )
-                                                        },
-                                                    )),
-                                            )
-                                    }),
-                                ))
-                            })
-                            // Remote images stay blocked until asked for.
-                            .when(detail.has_remote_images && !show_images, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .child(
-                                            div()
-                                                .id("email-show-images")
-                                                .role(Role::Button)
-                                                .aria_label("Show images")
-                                                .self_start()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .rounded(px(6.))
-                                                .border_1()
-                                                .border_color(content(0.12))
-                                                .px(px(10.))
-                                                .py(px(5.))
-                                                .text_size(px(12.))
-                                                .text_color(content(0.7))
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(content(0.06)))
-                                                .child(icon("eye", 13.))
-                                                .child(if images_loading {
-                                                    "Loading images…"
-                                                } else {
-                                                    "Show images"
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.show_remote_images(cx)
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("email-trust-sender")
-                                                .role(Role::Button)
-                                                .aria_label("Always show images from this sender")
-                                                .self_start()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .rounded(px(6.))
-                                                .px(px(10.))
-                                                .py(px(5.))
-                                                .text_size(px(12.))
-                                                .text_color(content(0.45))
-                                                .cursor_pointer()
-                                                .hover(|s| {
-                                                    s.bg(content(0.06)).text_color(content(0.8))
-                                                })
-                                                .child(icon("shield", 13.))
-                                                .child("Always for this sender")
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.trust_sender_images(cx)
-                                                })),
-                                        ),
-                                )
-                            })
-                            // When images are shown, offer a way to hide them again.
-                            .when(detail.has_remote_images && show_images, |d| {
-                                d.child(
-                                    div()
-                                        .id("email-hide-images")
-                                        .role(Role::Button)
-                                        .aria_label("Hide images")
-                                        .self_start()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .rounded(px(6.))
-                                        .px(px(10.))
-                                        .py(px(5.))
-                                        .text_size(px(12.))
-                                        .text_color(content(0.45))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(content(0.06)).text_color(content(0.8)))
-                                        .child(icon("bell-off", 13.))
-                                        .child("Hide images")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.hide_remote_images(cx)
-                                        })),
-                                )
-                            })
+                            .gap(px(14.))
+                            .when_some(attachments, |d, attachments| d.child(attachments))
+                            .when_some(images_banner, |d, banner| d.child(banner))
                             .when_some(self.detail_error.clone(), |d, error| {
                                 d.child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
+                                        .rounded(px(9.))
+                                        .border_1()
+                                        .border_color(content(0.08))
+                                        .bg(content(0.03))
+                                        .px(px(11.))
+                                        .py(px(8.))
                                         .text_size(px(12.))
                                         .text_color(status_fail())
+                                        .child(icon("alert-circle", 14.))
                                         .child(error),
                                 )
                             })
-                            .children(body_rows),
+                            .child(
+                                div()
+                                    .max_w(px(780.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.))
+                                    .children(body_rows),
+                            ),
                     ),
             )
-            // The folder picker paints last so it floats over the body.
-            .when(self.move_menu_open, |d| d.child(self.move_menu(cx)))
             .into_any_element()
     }
 
-    /// The folder picker for the open message.
+    /// The folder picker for the open message, anchored under the toolbar.
     fn move_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.detail.as_ref().map(|detail| detail.summary.folder_id);
         div()
             .id("email-move-menu")
             .absolute()
-            .top(px(150.))
-            .left(px(20.))
-            .w(px(220.))
+            .top(px(36.))
+            .left_0()
+            .w(px(224.))
             .max_h(px(320.))
             .overflow_y_scroll()
-            .rounded(px(8.))
+            .rounded(px(12.))
             .border_1()
             .border_color(content(0.12))
             .bg(floating_fill())
             .shadow(vec![
                 gpui::BoxShadow::new(px(0.), px(8.), black(0.3)).blur_radius(px(24.)),
             ])
-            .py(px(4.))
+            .p(px(4.))
             .flex()
             .flex_col()
             .children(self.folders.iter().map(|folder| {
@@ -1176,12 +1699,18 @@ impl Email {
                     .id(SharedString::from(format!("email-move-{id}")))
                     .role(Role::Button)
                     .aria_label(folder.name.clone())
-                    .px(px(10.))
-                    .py(px(6.))
-                    .text_size(px(12.))
-                    .text_color(content(if disabled { 0.35 } else { 0.8 }))
                     .when(!disabled, |d| {
-                        d.cursor_pointer().hover(|s| s.bg(content(0.07)))
+                        d.tab_index(0).focus_visible(crate::primitives::focus_ring)
+                    })
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .text_color(content(if disabled { 0.35 } else { 0.82 }))
+                    .when(!disabled, |d| {
+                        d.cursor_pointer().hover(|s| s.bg(content(0.08)))
                     })
                     .child(folder.name.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1196,36 +1725,21 @@ impl Email {
     /// The rules list; editing lives in Settings → Email.
     fn rules_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
-        rows.push(
-            div()
-                .px(px(20.))
-                .pt(px(14.))
-                .pb(px(10.))
-                .text_size(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Rules")
-                .into_any_element(),
-        );
-        rows.push(
-            div()
-                .px(px(20.))
-                .pb(px(10.))
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(content(0.5))
-                .child("Rules run on incoming mail during a sync. Create, edit and delete them in Settings → Email.")
-                .into_any_element(),
-        );
         if self.rules.is_empty() {
             rows.push(
                 div()
                     .debug_selector(|| "email-empty-rules".into())
-                    .p(px(16.))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.))
                     .child(
                         crate::primitives::EmptyState::new(
                             "filter",
                             "No rules yet",
-                            "Create rules in Settings → Email to filter incoming mail.",
+                            "Rules run on incoming mail during a sync. Create one in Settings → Email.",
                         )
                         .compact()
                         .action(
@@ -1274,15 +1788,14 @@ impl Email {
                 }
                 rows.push(
                     div()
-                        .mx(px(20.))
-                        .my(px(4.))
-                        .p(px(12.))
-                        .rounded(px(8.))
+                        .p(px(14.))
+                        .rounded(px(12.))
                         .border_1()
-                        .border_color(content(0.08))
+                        .border_color(content(0.07))
+                        .bg(content(0.03))
                         .flex()
                         .flex_col()
-                        .gap(px(4.))
+                        .gap(px(6.))
                         .child(
                             div()
                                 .flex()
@@ -1293,32 +1806,50 @@ impl Email {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(13.))
+                                        .text_size(px(13.5))
                                         .font_weight(FontWeight::MEDIUM)
+                                        .text_color(content(0.92))
                                         .child(rule.name.clone()),
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
                                         .text_size(px(11.))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(if rule.enabled {
                                             status_ok()
                                         } else {
                                             content(0.4)
                                         })
+                                        .child(div().size(px(5.)).rounded_full().bg(
+                                            if rule.enabled {
+                                                status_ok()
+                                            } else {
+                                                content(0.35)
+                                            },
+                                        ))
                                         .child(if rule.enabled { "Enabled" } else { "Disabled" }),
                                 ),
                         )
-                        .child(div().text_size(px(12.)).text_color(content(0.55)).child(
-                            if matches.is_empty() {
-                                "Matches every message".to_owned()
-                            } else {
-                                matches.join(" · ")
-                            },
-                        ))
                         .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(content(0.45))
+                                .line_height(px(17.))
+                                .text_color(content(0.58))
+                                .child(if matches.is_empty() {
+                                    "Matches every message".to_owned()
+                                } else {
+                                    matches.join(" · ")
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .line_height(px(16.))
+                                .text_color(content(0.42))
                                 .child(format!("Then: {}", actions.join(", "))),
                         )
                         .into_any_element(),
@@ -1326,19 +1857,61 @@ impl Email {
             }
         }
         div()
+            .debug_selector(|| "email-rules-pane".into())
             .size_full()
             .flex()
             .flex_col()
             .child(
                 div()
+                    .h(px(model::PANE_HEADER))
+                    .px(px(20.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(content(0.06))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(0.95))
+                            .child("Rules"),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(20.))
+                    .pt(px(16.))
+                    .pb(px(10.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(content(0.5))
+                    .child(
+                        "Rules run on incoming mail during a sync. Create, edit and delete them in Settings → Email.",
+                    ),
+            )
+            .child(if self.rules.is_empty() {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .children(rows)
+                    .into_any_element()
+            } else {
+                div()
                     .id("email-rules-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .px(px(20.))
+                    .pb(px(16.))
                     .flex()
                     .flex_col()
-                    .children(rows),
-            )
+                    .gap(px(8.))
+                    .children(rows)
+                    .into_any_element()
+            })
             .into_any_element()
     }
 }
@@ -1599,17 +2172,18 @@ fn inline_block(
                         img(ImageSource::Resource(Resource::Path(
                             std::path::PathBuf::from(path).into(),
                         )))
-                        .max_w(px(520.))
-                        .rounded(px(6.))
+                        .max_w(px(560.))
+                        .rounded(px(8.))
                         .into_any_element(),
                     );
                 } else {
                     out.push(
                         div()
                             .self_start()
-                            .rounded(px(6.))
+                            .rounded(px(8.))
                             .border_1()
                             .border_color(content(0.1))
+                            .bg(content(0.03))
                             .px(px(10.))
                             .py(px(6.))
                             .text_size(px(12.))
@@ -1636,13 +2210,13 @@ fn render_doc(doc: &RenderDoc, show_images: bool, message_id: i64) -> Vec<AnyEle
         let id = format!("email-body-{message_id}-{ix}");
         match block {
             RenderBlock::Paragraph { inlines } => {
-                out.extend(inline_block(inlines, id, show_images, 13., false));
+                out.extend(inline_block(inlines, id, show_images, 13.5, false));
             }
             RenderBlock::Heading { level, inlines } => {
                 let size = match level {
                     1 => 20.,
                     2 => 17.,
-                    _ => 15.,
+                    _ => 15.5,
                 };
                 out.extend(inline_block(inlines, id, show_images, size, true));
             }
@@ -1657,7 +2231,8 @@ fn render_doc(doc: &RenderDoc, show_images: bool, message_id: i64) -> Vec<AnyEle
                         div()
                             .w(px(20.))
                             .flex_shrink_0()
-                            .text_size(px(13.))
+                            .text_size(px(13.5))
+                            .line_height(px(20.5))
                             .text_color(content(0.5))
                             .child(marker)
                             .into_any_element(),
@@ -1666,26 +2241,26 @@ fn render_doc(doc: &RenderDoc, show_images: bool, message_id: i64) -> Vec<AnyEle
                         item,
                         format!("{id}-{item_ix}"),
                         show_images,
-                        13.,
+                        13.5,
                         false,
                     ));
                     out.push(
                         div()
                             .flex()
                             .items_start()
-                            .gap(px(6.))
+                            .gap(px(4.))
                             .children(row)
                             .into_any_element(),
                     );
                 }
             }
             RenderBlock::Quote { inlines } => {
-                let rows = inline_block(inlines, id, show_images, 13., false);
+                let rows = inline_block(inlines, id, show_images, 13.5, false);
                 out.push(
                     div()
                         .border_l_2()
-                        .border_color(content(0.15))
-                        .pl(px(12.))
+                        .border_color(content(0.18))
+                        .pl(px(14.))
                         .flex()
                         .flex_col()
                         .gap(px(4.))
@@ -1697,12 +2272,14 @@ fn render_doc(doc: &RenderDoc, show_images: bool, message_id: i64) -> Vec<AnyEle
                 out.push(
                     div()
                         .w_full()
-                        .rounded(px(6.))
-                        .bg(content(0.05))
-                        .p(px(10.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(content(0.06))
+                        .bg(content(0.04))
+                        .p(px(12.))
                         .font_family(crate::fonts::mono())
-                        .text_size(px(12.))
-                        .line_height(px(18.))
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
                         .text_color(content(0.85))
                         .child(text.clone())
                         .into_any_element(),

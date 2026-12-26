@@ -11,6 +11,7 @@ mod classic_sidebar;
 #[cfg(test)]
 mod classic_surface_tests;
 mod classic_surfaces;
+mod email_live;
 mod external_commands;
 mod file_panes;
 mod github_star;
@@ -801,6 +802,10 @@ pub(crate) struct Shell {
     needs_you: needs_you::State,
     inbox: Option<Entity<crate::inbox::Inbox>>,
     email: Option<Entity<crate::email::Email>>,
+    /// Unread total painted on the Email navigation icons, fed by the live
+    /// sync event stream.
+    email_unread_total: i64,
+    email_live_task: Option<gpui::Task<()>>,
     automations: Option<Entity<crate::automations::Automations>>,
     marketplace: Option<Entity<crate::marketplace::Marketplace>>,
     projects_view: Option<Entity<crate::projects_threads::ProjectsThreads>>,
@@ -1366,6 +1371,8 @@ impl Shell {
             needs_you: Default::default(),
             inbox: None,
             email: None,
+            email_unread_total: 0,
+            email_live_task: None,
             automations: None,
             marketplace: None,
             projects_view: None,
@@ -1512,6 +1519,7 @@ impl Shell {
             }
         })
         .detach();
+        this.init_email_live(cx);
         this.observe_accounts(cx);
         let own_changes = cx.observe_self(|this, _| this.settings_stale = true);
         this.observations.push(own_changes);
@@ -9533,6 +9541,9 @@ impl Render for Shell {
                         this.check_github_star(true, cx);
                         if let Some(center) = crate::accounts::get(cx) {
                             center.update(cx, |center, cx| center.app_reactivated(cx));
+                        }
+                        if let Some(service) = native_code_core::email::global() {
+                            service.wake(native_code_core::email::WakeReason::AppFocus);
                         }
                     }
                 }));

@@ -4,6 +4,7 @@
 //! blocking: the UI runs them on the background executor.
 use super::account::validate_account_input;
 use super::imap_client::{self, ImapSession};
+use super::live::{EmailEvent, LiveConfig, LiveSync, WakeReason};
 use super::mime::{self, ParsedMessage};
 use super::sanitize::sanitize_html;
 use super::smtp_client::{self, OutgoingAttachment, OutgoingMessage};
@@ -19,6 +20,12 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 static GLOBAL: OnceLock<Arc<EmailService>> = OnceLock::new();
+
+/// Returned when a sync for the same account is already in flight.
+pub(crate) const SYNC_BUSY_MESSAGE: &str = "A sync is already running for this account";
+
+type CredentialResolver =
+    dyn Fn(&EmailAccount) -> Result<(String, Zeroizing<String>), String> + Send + Sync;
 
 /// Installs the process-wide service (first root wins), like the vault.
 pub fn init_global(root: PathBuf) -> Result<Arc<EmailService>, String> {
@@ -66,20 +73,42 @@ pub struct EmailService {
     /// fetch_body / set_flags / move / delete skip the TCP+TLS+LOGIN
     /// handshake after the first call.
     pool: Mutex<HashMap<String, PooledSession>>,
+    credentials: Arc<CredentialResolver>,
+    events: tokio::sync::broadcast::Sender<EmailEvent>,
+    live: Mutex<Option<Arc<LiveSync>>>,
 }
 
 impl EmailService {
     /// Opens (or creates) `<root>/email.db` and the download directories.
     pub fn start(root: PathBuf) -> Result<Self, String> {
+        Self::start_with_credentials(root, |account| {
+            let secret = vault()?
+                .reveal(&account.vault_entry_id)
+                .map_err(|error| format!("Vault: {error}"))?;
+            Ok((account.username.clone(), secret))
+        })
+    }
+
+    /// Test seam: same service with a credential resolver that bypasses the
+    /// process-wide vault (so background-sync tests run against local mock
+    /// servers without touching global state).
+    pub(crate) fn start_with_credentials<F>(root: PathBuf, resolve: F) -> Result<Self, String>
+    where
+        F: Fn(&EmailAccount) -> Result<(String, Zeroizing<String>), String> + Send + Sync + 'static,
+    {
         std::fs::create_dir_all(root.join("attachments")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(root.join("image-cache")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(root.join("avatar-cache")).map_err(|e| e.to_string())?;
         let store = EmailStore::open(&root.join(DB_FILE))?;
+        let (events, _) = tokio::sync::broadcast::channel(128);
         Ok(Self {
             store: Mutex::new(store),
             root,
             syncing: Mutex::new(HashMap::new()),
             pool: Mutex::new(HashMap::new()),
+            credentials: Arc::new(resolve),
+            events,
+            live: Mutex::new(None),
         })
     }
 
@@ -87,10 +116,112 @@ impl EmailService {
         &self.root
     }
 
-    fn store(&self) -> Result<std::sync::MutexGuard<'_, EmailStore>, String> {
+    pub(crate) fn store(&self) -> Result<std::sync::MutexGuard<'_, EmailStore>, String> {
         self.store
             .lock()
             .map_err(|_| "Email store lock poisoned".to_owned())
+    }
+
+    // ---- events & live sync ----
+
+    /// A stream of cache and background-status changes. Multiple views (the
+    /// Shell badge and the Email view) may subscribe independently.
+    pub fn subscribe_events(&self) -> super::live::EmailEvents {
+        super::live::EmailEvents::new(self.events.subscribe())
+    }
+
+    pub(crate) fn publish(&self, event: EmailEvent) {
+        let _ = self.events.send(event);
+    }
+
+    /// Unread total across every account, excluding Trash, Spam and Drafts.
+    pub fn total_unread(&self) -> Result<i64, String> {
+        self.store()?.total_unread()
+    }
+
+    /// Starts the background workers (IMAP IDLE with polling fallback) once.
+    /// Idempotent; the Shell calls this at startup so mail arrives without
+    /// opening the Email view.
+    pub fn start_live_sync(self: &Arc<Self>) -> Result<(), String> {
+        self.start_live_sync_with(LiveConfig::default())
+    }
+
+    pub(crate) fn start_live_sync_with(self: &Arc<Self>, config: LiveConfig) -> Result<(), String> {
+        let mut live = self
+            .live
+            .lock()
+            .map_err(|_| "Email live lock poisoned".to_owned())?;
+        if live.is_some() {
+            return Ok(());
+        }
+        *live = Some(Arc::new(LiveSync::start(self.clone(), config)));
+        Ok(())
+    }
+
+    /// Signals every worker to stop. Non-blocking; called from app quit.
+    pub fn stop_live_sync(&self) {
+        let live = self.live.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(live) = live {
+            live.shutdown();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stop_live_sync_and_wait(&self, timeout: Duration) -> bool {
+        let live = self.live.lock().ok().and_then(|mut slot| slot.take());
+        match live {
+            Some(live) => live.shutdown_and_wait(timeout),
+            None => true,
+        }
+    }
+
+    /// Asks the background workers to check mail now (focus, resume or
+    /// account changes). No-op when live sync is not running.
+    pub fn wake(&self, reason: WakeReason) {
+        let live = self.live.lock().ok().and_then(|slot| slot.clone());
+        if let Some(live) = live {
+            live.wake(reason);
+        }
+    }
+
+    /// The background status of one account, if a worker is running.
+    pub fn live_status(&self, account_id: &str) -> Option<super::live::LiveStatus> {
+        let live = self.live.lock().ok().and_then(|slot| slot.clone())?;
+        live.status(account_id)
+    }
+
+    fn accounts_changed(&self) {
+        self.publish(EmailEvent::Accounts);
+        self.wake(WakeReason::Accounts);
+    }
+
+    fn publish_mailbox(&self, report: &SyncReport) {
+        let (account_unread, total_unread) = match self.store() {
+            Ok(store) => (
+                store.unread_total_for(&report.account_id).unwrap_or(0),
+                store.total_unread().unwrap_or(0),
+            ),
+            Err(_) => (0, 0),
+        };
+        self.publish(EmailEvent::Mailbox {
+            account_id: report.account_id.clone(),
+            new_messages: report.new_messages,
+            updated_flags: report.updated_flags,
+            account_unread,
+            total_unread,
+        });
+    }
+
+    fn publish_local(&self, account_id: &str) {
+        let total_unread = self
+            .store()
+            .ok()
+            .and_then(|store| store.total_unread().ok())
+            .unwrap_or(0);
+        self.publish(EmailEvent::Local {
+            account_id: account_id.to_owned(),
+            total_unread,
+        });
     }
 
     // ---- accounts ----
@@ -111,13 +242,13 @@ impl EmailService {
     /// cleanly when the vault is locked.
     pub fn add_account(&self, input: AccountInput) -> Result<EmailAccount, String> {
         let input = validate_account_input(&input, true)?;
-        let password = input.password.clone().unwrap_or_default();
+        let secret = input.password.clone().unwrap_or_default();
         let vault = vault()?;
         let entry = vault
             .add_entry(EntryInput {
                 name: vault_entry_name(&input.address),
                 kind: EntryKind::Password,
-                value: Some(password),
+                value: Some(secret),
                 notes: "Native Code email account credentials".into(),
                 tags: vec!["email".into()],
                 scope: Scope::Global,
@@ -136,6 +267,7 @@ impl EmailService {
             updated_ms: now,
         };
         self.store()?.upsert_account(&account)?;
+        self.accounts_changed();
         Ok(account)
     }
 
@@ -173,6 +305,8 @@ impl EmailService {
         account.smtp = input.smtp;
         account.updated_ms = now_ms();
         store.upsert_account(&account)?;
+        drop(store);
+        self.accounts_changed();
         Ok(account)
     }
 
@@ -184,11 +318,13 @@ impl EmailService {
             .ok_or_else(|| format!("No email account {id:?}"))?;
         store.delete_account(id)?;
         drop(store);
+        self.publish_local(id);
         // The vault entry goes last: local data is already gone.
         if let Ok(vault) = vault() {
             let _ = vault.delete_entry(&account.vault_entry_id);
         }
         let _ = std::fs::remove_dir_all(self.root.join("attachments").join(id));
+        self.accounts_changed();
         Ok(())
     }
 
@@ -198,14 +334,14 @@ impl EmailService {
             .store()?
             .get_account(id)?
             .ok_or_else(|| format!("No email account {id:?}"))?;
-        let (username, password) = self.credentials(&account)?;
+        let (username, password) = self.credentials_for(&account)?;
         Ok(run_connection_test(&account, &username, &password))
     }
 
     /// Tests a not-yet-saved form input (used by the account form).
     pub fn test_connection_input(&self, input: &AccountInput) -> Result<TestReport, String> {
         let input = validate_account_input(input, false)?;
-        let password = input.password.clone().unwrap_or_default();
+        let secret = input.password.clone().unwrap_or_default();
         let account = EmailAccount {
             id: String::new(),
             name: input.name,
@@ -220,15 +356,15 @@ impl EmailService {
         Ok(run_connection_test(
             &account,
             &input.username,
-            &Zeroizing::new(password),
+            &Zeroizing::new(secret),
         ))
     }
 
-    fn credentials(&self, account: &EmailAccount) -> Result<(String, Zeroizing<String>), String> {
-        let password = vault()?
-            .reveal(&account.vault_entry_id)
-            .map_err(|error| format!("Vault: {error}"))?;
-        Ok((account.username.clone(), password))
+    pub(crate) fn credentials_for(
+        &self,
+        account: &EmailAccount,
+    ) -> Result<(String, Zeroizing<String>), String> {
+        (self.credentials)(account)
     }
 
     /// Runs `f` against a pooled IMAP session for `account`. The first call
@@ -241,7 +377,7 @@ impl EmailService {
         account: &EmailAccount,
         f: impl FnOnce(&mut ImapSession) -> Result<T, String>,
     ) -> Result<T, String> {
-        let (username, password) = self.credentials(account)?;
+        let (username, password) = self.credentials_for(account)?;
         let pooled = {
             let mut pool = self
                 .pool
@@ -298,21 +434,32 @@ impl EmailService {
 
     /// Runs a full account sync. Blocking; the UI spawns it.
     pub fn sync_account(&self, id: &str) -> Result<SyncReport, String> {
-        {
-            let mut syncing = self
-                .syncing
-                .lock()
-                .map_err(|_| "Email state lock poisoned".to_owned())?;
-            if syncing.get(id).copied().unwrap_or(false) {
-                return Err("A sync is already running for this account".into());
-            }
-            syncing.insert(id.to_owned(), true);
-        }
+        self.begin_sync(id)?;
         let result = self.sync_account_inner(id);
+        self.end_sync(id);
+        let report = result?;
+        if report.error.is_none() || report.new_messages > 0 || report.updated_flags > 0 {
+            self.publish_mailbox(&report);
+        }
+        Ok(report)
+    }
+
+    pub(crate) fn begin_sync(&self, id: &str) -> Result<(), String> {
+        let mut syncing = self
+            .syncing
+            .lock()
+            .map_err(|_| "Email state lock poisoned".to_owned())?;
+        if syncing.get(id).copied().unwrap_or(false) {
+            return Err(SYNC_BUSY_MESSAGE.to_owned());
+        }
+        syncing.insert(id.to_owned(), true);
+        Ok(())
+    }
+
+    pub(crate) fn end_sync(&self, id: &str) {
         if let Ok(mut syncing) = self.syncing.lock() {
             syncing.insert(id.to_owned(), false);
         }
-        result
     }
 
     fn sync_account_inner(&self, id: &str) -> Result<SyncReport, String> {
@@ -320,9 +467,29 @@ impl EmailService {
             .store()?
             .get_account(id)?
             .ok_or_else(|| format!("No email account {id:?}"))?;
-        let (username, password) = self.credentials(&account)?;
+        let (username, password) = self.credentials_for(&account)?;
         let store = self.store()?;
         Ok(sync::sync_account(&store, &account, &username, &password))
+    }
+
+    /// Syncs using an already-authenticated session (the live worker's IDLE
+    /// connection) and shares the per-account `syncing` flag with manual
+    /// syncs so two syncs never overlap for one account.
+    pub(crate) fn sync_account_session(
+        &self,
+        account: &EmailAccount,
+        session: &mut ImapSession,
+    ) -> Result<SyncReport, String> {
+        self.begin_sync(&account.id)?;
+        let result = self
+            .store()
+            .map(|store| sync::sync_with_session(&store, account, session));
+        self.end_sync(&account.id);
+        let report = result?;
+        if report.error.is_none() || report.new_messages > 0 || report.updated_flags > 0 {
+            self.publish_mailbox(&report);
+        }
+        Ok(report)
     }
 
     // ---- body fetch ----
@@ -450,6 +617,9 @@ impl EmailService {
         if let Some(folder_id) = folder_id {
             let _ = self.store()?.refresh_folder_counters(folder_id);
         }
+        // Publish the local state before the best-effort server update so the
+        // navigation badge reacts immediately even when the server is slow.
+        self.publish_local(&account.id);
         if EmailStore::is_pending_uid(uid) {
             return Ok(());
         }
@@ -514,9 +684,11 @@ impl EmailService {
             let store = self.store()?;
             store.move_message(message_id, target_folder_id, uid)?;
             let _ = store.refresh_folder_counters(target_folder_id);
+            drop(store);
+            self.publish_local(&account.id);
             return Ok(());
         }
-        self.with_session(&account, |session| {
+        let result = self.with_session(&account, |session| {
             session.select(&source_path)?;
             session.copy(uid, &target_path)?;
             session.delete(uid)?;
@@ -525,7 +697,11 @@ impl EmailService {
             let _ = store.refresh_folder_counters(target_folder_id);
             let _ = sync::sync_one_folder(&store, session, &account, &target_path);
             Ok(())
-        })
+        });
+        if result.is_ok() {
+            self.publish_local(&account.id);
+        }
+        result
     }
 
     /// Moves a message to a special folder (archive/trash).
@@ -574,6 +750,8 @@ impl EmailService {
         let store = self.store()?;
         store.delete_message(message_id)?;
         let _ = store.refresh_folder_counters(folder_id);
+        drop(store);
+        self.publish_local(&account.id);
         Ok(())
     }
 
@@ -643,7 +821,7 @@ impl EmailService {
             .ok_or_else(|| "No such account".to_owned())?;
         let outgoing = self.outgoing(&account, input)?;
         let raw = smtp_client::build_raw(&outgoing)?;
-        let (username, password) = self.credentials(&account)?;
+        let (username, password) = self.credentials_for(&account)?;
         let drafts_path = self.special_folder_path(&account.id, SpecialFolder::Drafts);
         let mut message_id = None;
         if let Some(path) = drafts_path.clone() {
@@ -676,6 +854,7 @@ impl EmailService {
                     let _ = self.store()?.delete_message(draft_id);
                 }
             }
+            self.publish_local(&account.id);
             return Ok(id);
         }
         // Offline fallback: local-only row with a pending UID.
@@ -721,6 +900,8 @@ impl EmailService {
             }
         }
         let _ = store.refresh_folder_counters(folder.id);
+        drop(store);
+        self.publish_local(&account.id);
         Ok(id)
     }
 
@@ -732,7 +913,7 @@ impl EmailService {
             .get_account(&input.account_id)?
             .ok_or_else(|| "No such account".to_owned())?;
         let outgoing = self.outgoing(&account, input)?;
-        let (username, password) = self.credentials(&account)?;
+        let (username, password) = self.credentials_for(&account)?;
         smtp_client::send(&account.smtp, &username, &password, &outgoing)?;
         // Sent copy: APPEND + immediate folder sync; failure here never
         // fails the send itself.
@@ -750,6 +931,7 @@ impl EmailService {
         if let Some(draft_id) = input.draft_id {
             let _ = self.delete_message(draft_id);
         }
+        self.publish_local(&account.id);
         Ok(())
     }
 
@@ -1373,10 +1555,10 @@ fn resolve_image_paths(doc: &mut RenderDoc, mapping: &[(String, PathBuf)]) {
 
 /// Opens an authenticated session for one account (helper for tools).
 pub fn open_session(account: &EmailAccount) -> Result<ImapSession, String> {
-    let password = vault()?
+    let secret = vault()?
         .reveal(&account.vault_entry_id)
         .map_err(|error| format!("Vault: {error}"))?;
-    imap_client::login(&account.imap, &account.username, &password)
+    imap_client::login(&account.imap, &account.username, &secret)
 }
 
 #[cfg(test)]

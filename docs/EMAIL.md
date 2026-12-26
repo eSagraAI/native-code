@@ -8,8 +8,9 @@ envían correo sin confirmación explícita del usuario**.
 
 - Motor: `crates/native-code-core/src/email/` (tipos, cuentas y autodetección,
   cliente IMAP, cliente SMTP, MIME, sanitización HTML, store SQLite, motor de
-  sync, reglas, servicio, tools) y `crates/native-code-core/src/email_bridge.rs`
-  (capability efímera por turno, mismo patrón que vault/sandbox/browser).
+  sync, workers en segundo plano en `live.rs`, reglas, servicio, tools) y
+  `crates/native-code-core/src/email_bridge.rs` (capability efímera por turno,
+  mismo patrón que vault/sandbox/browser).
 - UI: `crates/native-code-gpui/src/email/` (vista de 3 paneles: `mod.rs`,
   `model.rs`, `ui.rs`, `compose.rs`) y
   `crates/native-code-gpui/src/settings/pages/email.rs` (Settings → Email).
@@ -60,14 +61,44 @@ envían correo sin confirmación explícita del usuario**.
 - Threading/conversaciones: por `References`/`In-Reply-To` (se adopta el thread
   del ancestro conocido más antiguo) con fallback por asunto normalizado (sin
   `Re:`/`Fwd:`).
-- Refresco manual por cuenta desde la vista (botón refrescar) y sync al abrir;
-  no se usa IDLE IMAP (polling desde la UI, ver límites).
+- **Sincronización en vivo en segundo plano** (`email/live.rs`): el Shell
+  arranca `EmailService::start_live_sync()` al iniciar la app, sin depender de
+  que la vista Email esté abierta. Hay un worker por cuenta que:
+  - abre una sesión IMAP dedicada, sincroniza y comprueba `CAPABILITY`;
+  - si el servidor anuncia `IDLE`, selecciona INBOX y espera cambios con
+    RFC 2177 (`wait_keepalive` reemite IDLE cada 25 min; los avisos del
+    servidor disparan una sync incremental reutilizando la misma sesión tras
+    un debounce corto, sin abrir otra conexión);
+  - si el servidor **no** anuncia IDLE o rechaza el comando, cae a polling
+    periódico (60 s) sin detener la entrega; un fallo de protocolo de IDLE
+    se captura (la librería `imap` puede hacer panic en `IDLE` rechazado) y
+    se degrada limpiamente a polling;
+  - ante errores de conexión/red entra en backoff exponencial (15 s → 15 min)
+    y, mientras espera, sondea TCP al host IMAP para reintentar en cuanto
+    vuelve la red; los errores de autenticación no sondean;
+  - si el vault está bloqueado o falta la credencial, informa estado
+    `VaultLocked` y reintenta con espera (30 s) sin bucle caliente ni
+    sobrescribir el error de cuenta;
+  - evita syncs duplicadas compartiendo el flag `syncing` por cuenta entre
+    worker y botón de refresco;
+  - un hilo gestor reconcilia altas/ediciones/bajas de cuentas, detecta
+    suspensión/reanudación comparando reloj de pared y monotónico y reacciona
+    a la activación de la ventana (`WakeReason::AppFocus`); al salir de la app
+    (`on_app_quit`) se cierran sockets IDLE y workers limpiamente.
+- **Eventos reactivos**: cada sync que trae correo o flags, cada acción local
+  (leído, archivar, borrar, borrador) y cada cambio de estado emiten
+  `EmailEvent` por un broadcast interno (`subscribe_events`). El Shell
+  reconcilia el contador de no leídos y la vista Email abierta recarga lista,
+  carpetas y contadores sin pulsar Actualizar. El botón **Check for new mail**
+  sigue disponible como refresco manual opcional (comparte el mismo camino de
+  sync, por lo que si ya hay una sync en curso lo indica sin duplicarla).
 - **Pool de conexiones IMAP**: `EmailService::with_session` reutiliza la sesión
   autenticada por cuenta (verificada con NOOP antes de reusar, reap a los 5
   minutos de inactividad). `fetch_body`, `set_flags`, `move_message`,
   `delete_message` y `download_attachment` evitan así el handshake
-  TCP+TLS+LOGIN en cada operación; solo la sync completa abre su propia
-  sesión dedicada.
+  TCP+TLS+LOGIN en cada operación; la sync en vivo con IDLE reutiliza su propia
+  sesión para las syncs disparadas por notificaciones, y el resto de syncs
+  completas abren su propia sesión dedicada.
 - **Lecturas optimizadas**: `account_statuses` se resuelve en 3 queries
   batched (cuentas + unread agrupado por cuenta + meta) en lugar de 3N+1;
   `get_detail` usa una sola query JOINada y cachea el `RenderDoc` parseado
@@ -170,13 +201,39 @@ las demás).
 - Entrada **Email** en el rail/sidebar izquierdo con icono `mail` (lucide),
   estado activo y visibles como las demás secciones (`sidebar_email_visible`,
   menú de opciones del sidebar y menú View → Email).
+- **Icono con correo sin leer**: cuando el total de no leídos (suma de los
+  contadores de carpeta por cuenta, excluyendo Papelera, Spam y Borradores,
+  igual que `AccountStatus.unread_total`) es mayor que 0, el icono Email del
+  rail Focused (`icon-rail-email-count`) y de la navegación classic
+  (`sidebar-navigation-email-count`, `rail-email-count`) pintan un badge con
+  contador (99+ a partir de 100) sobre una insignia de acento, aclaran el
+  icono y actualizan `aria_label`/tooltip. El badge es absoluto dentro de un
+  botón de tamaño fijo: no cambia el layout ni provoca saltos al aparecer,
+  cambiar o desaparecer. Se actualiza en vivo con los eventos de sync y de
+  acciones locales (marcar leído/no leído, archivar, borrar, cambiar de
+  cuenta, añadir/quitar cuentas) y se reconcilia al arrancar consultando
+  `EmailService::total_unread()` en segundo plano.
+- **Rediseño premium del cliente** (mismo lenguaje visual que Settings):
+  sidebar de 232 px con cabecera, cuentas con monograma y contador, compose
+  primario, refresco secundario, carpetas con badges y pie de estado real del
+  worker (`Live`, `Polling`, `Syncing…`, `Connecting…`, `Reconnecting…`,
+  `Vault locked`, `Manual refresh`); lista de 348 px con buscador, filas
+  calmas (avatar 36 px, remitente/asunto/preview, indicador de no leído,
+  destacado y adjunto) sin saltos; panel de lectura con titular de 20 px,
+  cabecera, toolbar agrupada con foco de teclado visible, adjuntos como
+  tarjetas, aviso de imágenes remotas y cuerpo tipografiado; estados vacíos,
+  de carga y de error con el componente `EmptyState`/esqueletos compartidos;
+  composer como hoja centrada con scrim, cabecera, campos etiquetados, chips
+  de adjuntos y acciones primaria/secundaria.
 - Layout de 3 paneles: (1) sidebar con selector de cuenta, contadores por
   carpeta, vistas inteligentes (Recibidos, No leídos, Destacados, Borradores,
-  Enviados, Archivo, Papelera), «Nuevo correo», refrescar y Reglas;
+  Enviados, Archivo, Papelera), «Compose», refrescar y Reglas;
   (2) lista de mensajes con avatar de inicial, remitente, asunto, preview,
   fecha e indicadores de no leído/destacado/adjunto; (3) panel de lectura con
   cabecera (asunto, remitente, fecha), toolbar de acciones, adjuntos
-  descargables, toggle «Mostrar imágenes» y cuerpo renderizado.
+  descargables, toggle «Show images» y cuerpo renderizado. Todos los controles
+  interactivos tienen `focus_visible` (anillo inset) y los badges/filas
+  mantienen geometría fija. Textos en inglés.
 - Atajos de teclado (con guard «typing» para no robar teclas al filtro):
   `j`/`k` navegar, `Enter` abrir (los borradores se abren en el compose),
   `r` responder, `a` responder a todos, `f` reenviar, `e` archivar,
@@ -214,17 +271,41 @@ las demás).
   y envío real contra el mock (multipart/mixed con adjunto), requisito del
   vault para guardar credenciales, y tools que nunca abren conexión SMTP.
 - Tests de UI (gpui): `classic_surface_tests` (apertura/cierre de la superficie
-  Email y orden de tabs), `sidebar_list` (fila y opción de sidebar) y el test
-  de navegación de Settings (`settings-nav-email`).
+  Email y orden de tabs), `sidebar_list` (fila y opción de sidebar),
+  `shell::email_live::tests` (badge de no leídos en rail y classic sin mover
+  geometría, y geometría de los tres paneles + hoja de compose) y
+  `email::model::tests` (badge 99+, queries de vistas inteligentes y
+  constantes de layout).
+- Tests de sincronización en vivo (core, con el mock TCP local):
+  `email::live::tests` cubre IDLE con llegada de correo sin refresco manual
+  (y re-entrada a IDLE), fallback a polling cuando el servidor no anuncia IDLE
+  o lo rechaza (incluido el panic interno de la librería), backoff con caída y
+  recuperación del servidor, wake por foco sin esperar el intervalo, vault
+  bloqueado/idempotencia del arranque, alta de cuenta en caliente y las
+  funciones puras de backoff, clasificación de errores de red, sonda de
+  alcanzabilidad y detección de suspensión/reanudación.
+- Tests de UI (gpui): `classic_surface_tests` (apertura/cierre de la superficie
+  Email y orden de tabs), `sidebar_list` (fila y opción de sidebar),
+  `shell::email_live::tests` (badge de no leídos en rail y classic sin mover
+  geometría, y geometría de los tres paneles + hoja de compose) y
+  `email::model::tests` (badge 99+, queries de vistas inteligentes y
+  constantes de layout).
 - Verificación completa: `npm run check` (higiene del repo, tests Node,
   `cargo fmt --check`, `clippy --all-targets -D warnings` en core y gpui, tests
   de core y tests de gpui en serie).
 
 ## Límites declarados
 
-- **Sin IDLE IMAP**: la sincronización es por refresco manual/automático desde
-  la UI (polling), no push; no hay sync periódicas en segundo plano con la app
-  en segundo plano.
+- **Sync en vivo solo con la app abierta**: los workers corren en el proceso
+  de Native Code (aunque la vista Email esté cerrada o la ventana oculta);
+  cuando la app se cierra no hay proceso residente que sincronice. IDLE
+  escucha INBOX (donde entrega el correo el servidor) y cualquier aviso
+  dispara una sync incremental de todas las carpetas; las notificaciones de
+  otras carpetas no se reciben hasta el siguiente aviso de INBOX, foco,
+  reanudación o polling.
+- **Polling de respaldo**: 60 s por cuenta cuando IDLE no está disponible o
+  fue rechazado; los reintentos tras error usan backoff exponencial
+  (15 s → 15 min) y la sonda TCP acelera la recuperación de red.
 - **Sin OAuth2**: proveedores que lo exigen (Microsoft 365 moderno, Gmail sin
   contraseña de aplicación) necesitan app-password o un relay local (p. ej.
   Proton Mail Bridge).

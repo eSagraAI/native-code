@@ -1,8 +1,8 @@
-//! The compose surface: a panel over the reading pane with To/Cc/Bcc,
+//! The compose surface: a floating sheet over the Email view with To/Cc/Bcc,
 //! subject, body and attachments. Nothing leaves the device without the
 //! explicit confirmation dialog `confirm_send` raises before `send`.
 use super::*;
-use gpui::{AnyElement, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, FontWeight, Role, SharedString, div, prelude::*, px};
 use native_code_core::email::{ComposeAttachment, ComposeInput};
 
 /// The state of one open compose panel.
@@ -36,8 +36,8 @@ fn field(
         };
         input.set_font_size(13.);
         if multiline {
-            input.set_min_height(180.);
-            input.set_max_height(420.);
+            input.set_min_height(200.);
+            input.set_max_height(460.);
         }
         if !text.is_empty() {
             input.set_text(text.to_owned(), cx);
@@ -372,23 +372,25 @@ fn form_row(label: &'static str, input: Entity<Input>) -> AnyElement {
     div()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(10.))
         .border_b_1()
-        .border_color(content(0.07))
-        .py(px(6.))
+        .border_color(content(0.06))
+        .py(px(8.))
         .child(
             div()
-                .w(px(52.))
+                .w(px(64.))
                 .flex_shrink_0()
-                .text_size(px(12.))
-                .text_color(content(0.45))
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(content(0.42))
                 .child(label),
         )
         .child(div().flex_1().min_w_0().child(input))
         .into_any_element()
 }
 
-/// The compose panel, drawn over the reading pane.
+/// The compose panel, drawn over the Email view as a focused sheet.
 pub(crate) fn compose_view(email: &mut Email, cx: &mut Context<Email>) -> AnyElement {
     let Some(compose) = email.compose.as_ref() else {
         return div().into_any_element();
@@ -416,200 +418,248 @@ pub(crate) fn compose_view(email: &mut Email, cx: &mut Context<Email>) -> AnyEle
     let sending = compose.sending;
     let saving = compose.saving;
     div()
+        .debug_selector(|| "email-compose-panel".into())
         .absolute()
         .inset_0()
-        .bg(pane_fill())
         .flex()
-        .flex_col()
+        .items_center()
+        .justify_center()
+        .bg(black(0.4))
+        .p(px(20.))
         .child(
             div()
-                .h(px(44.))
-                .px(px(16.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .border_b_1()
-                .border_color(content(0.07))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(14.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(content(0.45))
-                        .child(account_label),
-                )
-                .child(
-                    div()
-                        .id("email-compose-close")
-                        .role(gpui::Role::Button)
-                        .aria_label("Close compose")
-                        .size(px(28.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .text_color(content(0.6))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-                        .child(icon("close", 14.))
-                        .on_click(cx.listener(|this, _, _, cx| this.close_compose(cx))),
-                ),
-        )
-        .child(
-            div()
-                .id("email-compose-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(16.))
-                .py(px(10.))
+                .debug_selector(|| "email-compose-card".into())
+                .w_full()
+                .max_w(px(760.))
+                .h_full()
+                .max_h(px(720.))
+                .rounded(px(16.))
+                .border_1()
+                .border_color(content(0.1))
+                .bg(pane_fill())
+                .overflow_hidden()
                 .flex()
                 .flex_col()
-                .child(form_row("To", to))
-                .when(!show_cc, |d| {
-                    d.child(
-                        div()
-                            .id("email-compose-cc-toggle")
-                            .role(gpui::Role::Button)
-                            .aria_label("Show Cc and Bcc")
-                            .py(px(4.))
-                            .text_size(px(12.))
-                            .text_color(accent_color())
-                            .cursor_pointer()
-                            .child("Show Cc/Bcc")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(compose) = this.compose.as_mut() {
-                                    compose.show_cc = true;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
-                .when(show_cc, |d| {
-                    d.child(form_row("Cc", cc)).child(form_row("Bcc", bcc))
-                })
-                .child(form_row("Subject", subject))
-                .child(div().py(px(8.)).flex_1().child(body))
-                .when(!attachments.is_empty(), |d| {
-                    d.child(div().flex().flex_wrap().gap(px(6.)).pb(px(8.)).children(
-                        attachments.iter().enumerate().map(|(index, attachment)| {
-                            let name = attachment.filename.clone();
+                .shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(18.), black(0.38)).blur_radius(px(44.)),
+                ])
+                .child(
+                    div()
+                        .h(px(56.))
+                        .px(px(20.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .border_b_1()
+                        .border_color(content(0.07))
+                        .child(
                             div()
-                                .id(SharedString::from(format!("email-attachment-{index}")))
+                                .size(px(28.))
+                                .flex_shrink_0()
+                                .rounded(px(8.))
+                                .bg(content(0.06))
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(content(0.1))
+                                .justify_center()
+                                .child(icon("pencil-edit", 14.).text_color(content(0.7))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(content(0.95))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(240.))
+                                .truncate()
+                                .h(px(22.))
                                 .px(px(8.))
-                                .py(px(3.))
-                                .text_size(px(12.))
-                                .text_color(content(0.7))
-                                .child(icon("file", 12.))
-                                .child(name)
-                                .child(
+                                .rounded_full()
+                                .bg(content(0.04))
+                                .flex()
+                                .items_center()
+                                .text_size(px(11.))
+                                .text_color(content(0.45))
+                                .child(account_label),
+                        )
+                        .child(
+                            super::ui::icon_action(
+                                "email-compose-close",
+                                "Close compose",
+                                "close",
+                                false,
+                            )
+                            .debug_selector(|| "email-compose-close".into())
+                            .size(px(28.))
+                            .border_color(gpui::transparent_black())
+                            .bg(gpui::transparent_black())
+                            .on_click(cx.listener(|this, _, _, cx| this.close_compose(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("email-compose-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(20.))
+                        .pt(px(6.))
+                        .pb(px(10.))
+                        .flex()
+                        .flex_col()
+                        .child(form_row("To", to))
+                        .when(!show_cc, |d| {
+                            d.child(
+                                div()
+                                    .id("email-compose-cc-toggle")
+                                    .role(Role::Button)
+                                    .aria_label("Show Cc and Bcc")
+                                    .tab_index(0)
+                                    .focus_visible(crate::primitives::focus_ring)
+                                    .self_start()
+                                    .py(px(6.))
+                                    .px(px(2.))
+                                    .rounded(px(5.))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(accent_color())
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(content(1.)))
+                                    .child("Show Cc/Bcc")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(compose) = this.compose.as_mut() {
+                                            compose.show_cc = true;
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(show_cc, |d| {
+                            d.child(form_row("Cc", cc)).child(form_row("Bcc", bcc))
+                        })
+                        .child(form_row("Subject", subject))
+                        .child(div().py(px(12.)).flex_1().flex().child(body))
+                        .when(!attachments.is_empty(), |d| {
+                            d.child(div().flex().flex_wrap().gap(px(8.)).pb(px(8.)).children(
+                                attachments.iter().enumerate().map(|(index, attachment)| {
+                                    let name = attachment.filename.clone();
+                                    let remove_label = "Remove attachment";
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "email-attachment-remove-{index}"
-                                        )))
-                                        .role(gpui::Role::Button)
-                                        .aria_label("Remove attachment")
-                                        .text_color(content(0.4))
-                                        .cursor_pointer()
-                                        .hover(|s| s.text_color(content(1.)))
-                                        .child(icon("x", 12.))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.remove_attachment(index, cx)
-                                        })),
-                                )
+                                        .id(SharedString::from(format!("email-attachment-{index}")))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
+                                        .h(px(32.))
+                                        .pl(px(9.))
+                                        .pr(px(5.))
+                                        .rounded(px(9.))
+                                        .border_1()
+                                        .border_color(content(0.08))
+                                        .bg(content(0.03))
+                                        .text_size(px(12.))
+                                        .text_color(content(0.75))
+                                        .child(icon("file", 13.).text_color(content(0.5)))
+                                        .child(div().max_w(px(220.)).truncate().child(name))
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "email-attachment-remove-{index}"
+                                                )))
+                                                .role(Role::Button)
+                                                .aria_label(remove_label)
+                                                .tab_index(0)
+                                                .focus_visible(crate::primitives::focus_ring)
+                                                .size(px(22.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(6.))
+                                                .text_color(content(0.42))
+                                                .cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(content(0.08)).text_color(content(1.))
+                                                })
+                                                .tooltip(super::ui::tooltip(remove_label))
+                                                .child(icon("x", 12.))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.remove_attachment(index, cx)
+                                                })),
+                                        )
+                                }),
+                            ))
+                        })
+                        .when_some(error, |d, error| {
+                            d.child(
+                                div()
+                                    .py(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .text_size(px(12.))
+                                    .text_color(status_fail())
+                                    .child(icon("alert-circle", 13.))
+                                    .child(error),
+                            )
                         }),
-                    ))
-                })
-                .when_some(error, |d, error| {
-                    d.child(
-                        div()
-                            .py(px(6.))
-                            .text_size(px(12.))
-                            .text_color(status_fail())
-                            .child(error),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .h(px(52.))
-                .px(px(16.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .border_t_1()
-                .border_color(content(0.07))
-                .child(
-                    div()
-                        .id("email-compose-attach")
-                        .role(gpui::Role::Button)
-                        .aria_label("Attach files")
-                        .h(px(30.))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .rounded(px(6.))
-                        .text_size(px(12.))
-                        .text_color(content(0.7))
-                        .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(content(0.07))))
-                        .child(icon("bot-attach", 14.))
-                        .child("Attach")
-                        .on_click(cx.listener(|this, _, _, cx| this.attach_files(cx))),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .id("email-compose-save")
-                        .role(gpui::Role::Button)
-                        .aria_label("Save draft")
-                        .h(px(30.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(content(0.12))
-                        .text_size(px(12.))
-                        .text_color(content(0.7))
-                        .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(content(0.07))))
-                        .child(if saving { "Saving…" } else { "Save draft" })
-                        .on_click(cx.listener(|this, _, _, cx| this.save_draft(cx))),
                 )
                 .child(
                     div()
-                        .id("email-compose-send")
-                        .role(gpui::Role::Button)
-                        .aria_label("Send")
-                        .h(px(30.))
-                        .px(px(14.))
+                        .h(px(60.))
+                        .px(px(20.))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .rounded(px(6.))
-                        .bg(content(0.92))
-                        .text_size(px(12.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(shell_fill())
-                        .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(content(0.8))))
-                        .when(busy, |d| d.opacity(0.5))
-                        .child(icon("send", 13.))
-                        .child(if sending { "Sending…" } else { "Send" })
-                        .on_click(cx.listener(|this, _, window, cx| this.confirm_send(window, cx))),
+                        .gap(px(8.))
+                        .border_t_1()
+                        .border_color(content(0.07))
+                        .child(
+                            super::ui::small_button(
+                                "email-compose-attach",
+                                "Attach",
+                                Some("bot-attach"),
+                                false,
+                            )
+                            .h(px(32.))
+                            .border_color(gpui::transparent_black())
+                            .bg(content(0.06))
+                            .when(busy, |d| d.opacity(0.45))
+                            .on_click(cx.listener(|this, _, _, cx| this.attach_files(cx))),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            super::ui::small_button(
+                                "email-compose-save",
+                                if saving { "Saving…" } else { "Save draft" },
+                                None,
+                                false,
+                            )
+                            .h(px(32.))
+                            .border_color(gpui::transparent_black())
+                            .bg(content(0.06))
+                            .when(busy, |d| d.opacity(0.45))
+                            .on_click(cx.listener(|this, _, _, cx| this.save_draft(cx))),
+                        )
+                        .child(
+                            super::ui::small_button(
+                                "email-compose-send",
+                                if sending { "Sending…" } else { "Send" },
+                                Some("send"),
+                                true,
+                            )
+                            .debug_selector(|| "email-compose-send".into())
+                            .h(px(32.))
+                            .px(px(15.))
+                            .when(busy, |d| d.opacity(0.5))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.confirm_send(window, cx)),
+                            ),
+                        ),
                 ),
         )
         .into_any_element()

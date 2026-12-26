@@ -1141,6 +1141,30 @@ impl EmailStore {
         Ok(out)
     }
 
+    /// Unread total for one account, excluding Trash, Spam and Drafts like
+    /// the account status rows do.
+    pub fn unread_total_for(&self, account_id: &str) -> Result<i64, String> {
+        let total = sql(self.conn.query_row(
+            "SELECT COALESCE(SUM(unread), 0) FROM email_folders
+             WHERE account_id=?1 AND special NOT IN ('trash', 'spam', 'drafts')",
+            [account_id],
+            |row| row.get(0),
+        ))?;
+        Ok(total)
+    }
+
+    /// Unread total across every account, with the same folder exclusions as
+    /// [`EmailStore::unread_total_for`]. Used by the navigation badge.
+    pub fn total_unread(&self) -> Result<i64, String> {
+        let total = sql(self.conn.query_row(
+            "SELECT COALESCE(SUM(unread), 0) FROM email_folders
+             WHERE special NOT IN ('trash', 'spam', 'drafts')",
+            [],
+            |row| row.get(0),
+        ))?;
+        Ok(total)
+    }
+
     /// Account rows plus runtime status for the UI. Batched: one query for
     /// accounts, one for per-account unread totals, one for all meta rows —
     /// no per-account round trips.
