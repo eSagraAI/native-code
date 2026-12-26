@@ -195,6 +195,14 @@ La arquitectura detallada está en [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md
   procesos en toda la app; scroll de un hilo de 10.000 filas de
   6,41 ms a 1,92 ms por frame y CPU de ventana un 66 % menos.
 
+- **Escritorios por Bot**: cada Bot elige dónde trabaja —Automatic,
+  escritorio Linux privado o compartido en Docker, este PC, sandbox en
+  la nube, solo navegador o nada— con imagen fijada por digest y
+  SHA-256, límites de CPU/memoria, parada por inactividad y nada que se
+  descargue sin pulsar Download. Los Bots ya no usan este PC solo
+  porque Computer Use esté activado: cada uno necesita su permiso, y
+  otro aparte para turnos sin nadie delante.
+
 ## Requisitos
 
 | Herramienta | Versión | Notas |
