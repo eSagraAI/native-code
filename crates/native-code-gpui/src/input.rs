@@ -26,7 +26,7 @@ const LINE_HEIGHT: f32 = 22.;
 const MIN_HEIGHT: f32 = LINE_HEIGHT * 2.;
 const MAX_HEIGHT: f32 = 140.;
 const FONT_SIZE: f32 = 14.;
-/// The classic session composer's prompt. A Mono chat replaces it with
+/// The classic session composer's prompt. A Bot chat replaces it with
 /// `Send a message to <Bot>` while its own composer leads (fase P0/P7).
 pub(crate) const SESSION_PLACEHOLDER: &str = "Ask, build, @ for references…";
 actions!(
@@ -413,8 +413,8 @@ impl Input {
         input.height = LINE_HEIGHT;
         input
     }
-    /// The Mono chat's composer, as tall as the session composer.
-    pub(crate) fn mono_composer(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// The Bot chat's composer, as tall as the session composer.
+    pub(crate) fn bot_composer(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.min_height != LINE_HEIGHT {
             self.height = LINE_HEIGHT;
         }

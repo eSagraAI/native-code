@@ -31,10 +31,10 @@ impl Conversation {
     /// A Bot's own chat goes by the Bot's current name instead: its stored
     /// title is whatever the Bot was called when the chat was created.
     pub(crate) fn display_title(&self) -> String {
-        if let Some(context) = &self.settings.mono
-            && context.mono.session_id == Some(self.summary.id)
+        if let Some(context) = &self.settings.bot
+            && context.bot.session_id == Some(self.summary.id)
         {
-            return context.mono.label();
+            return context.bot.label();
         }
         display_title(&self.summary.title, &self.summary.provider).replace('\n', " ")
     }
@@ -51,7 +51,7 @@ impl Conversation {
     }
     pub(super) fn generate_title(&mut self, message: &str, cx: &mut Context<Self>) {
         if self.summary.has_messages
-            || self.settings.mono.is_some()
+            || self.settings.bot.is_some()
             || self.summary.title
                 != format!(
                     "New {} session",

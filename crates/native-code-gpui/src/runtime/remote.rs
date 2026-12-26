@@ -42,7 +42,7 @@ fn update(status: impl Into<String>, finished: bool) -> Update {
     }
 }
 fn command(kind: &str, session_id: Option<&str>) -> Value {
-    let mut value = json!({"type":kind,"commandId":native_code_core::mono::new_id()});
+    let mut value = json!({"type":kind,"commandId":native_code_core::bot::new_id()});
     if let Some(id) = session_id {
         value["sessionId"] = json!(id);
     }

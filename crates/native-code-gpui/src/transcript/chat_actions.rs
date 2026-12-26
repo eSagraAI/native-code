@@ -219,7 +219,7 @@ impl TranscriptView {
             .iter()
             .filter(|row| {
                 row.role != native_code_core::transcript::attachments::ROLE
-                    && row.role != "mono-system"
+                    && row.role != "bot-system"
             })
             .collect();
         let text: String = rows.iter().map(|row| row.text.as_str()).collect();
@@ -305,7 +305,7 @@ impl TranscriptView {
                 .is_some_and(|menu| menu.message == message_start)
     }
 
-    /// The circular add-reaction and pin controls revealed on hover. Mono
+    /// The circular add-reaction and pin controls revealed on hover. Bot
     /// mounts them in the message's own action strip (same band, same row) so
     /// they never draw on top of its icons; classic keeps them in the floating
     /// decorations row.
@@ -421,13 +421,13 @@ impl TranscriptView {
         let keep_open = self.controls_keep_open(message_start);
         let show_controls = self.message_hovered(message_start) || keep_open;
         let has_visible = !groups.is_empty() || pinned;
-        let stacked_prompt = user && self.mono && self.stacks_on_next(message_start);
-        // Mono mounts the hover controls inside the message's own action
+        let stacked_prompt = user && self.bot && self.stacks_on_next(message_start);
+        // Bot mounts the hover controls inside the message's own action
         // strip. The decorations row then only carries always-visible chips
         // and the pinned badge; without those it has nothing to draw. A
         // stacked prompt has no prompt actions strip, so it keeps floating
         // controls below its bubble.
-        if self.mono && !has_visible && !stacked_prompt {
+        if self.bot && !has_visible && !stacked_prompt {
             return None;
         }
         // Only mount the row when it has something to show. An empty reserved
@@ -438,7 +438,7 @@ impl TranscriptView {
         // Controls with no chips or pinned badge float below the message so
         // hovering never changes row heights or moves the chat.
         let overlay = !has_visible;
-        let carries_controls = !self.mono || stacked_prompt;
+        let carries_controls = !self.bot || stacked_prompt;
         let chips = groups
             .into_iter()
             .enumerate()
@@ -499,13 +499,13 @@ impl TranscriptView {
                 // Clear of the message's action strip that shares this band:
                 // classic replies put their actions on the left and prompts on
                 // the right, so the floating controls go on the opposite side.
-                // A stacked Mono prompt has no action strip; stay under its
+                // A stacked Bot prompt has no action strip; stay under its
                 // right-aligned bubble.
-                let mono = self.mono;
+                let bot = self.bot;
                 d.absolute()
                     .top_full()
-                    .when(mono, |d| d.right_0())
-                    .when(!mono, |d| {
+                    .when(bot, |d| d.right_0())
+                    .when(!bot, |d| {
                         d.when(user, |d| d.left_0()).when(!user, |d| d.right_0())
                     })
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

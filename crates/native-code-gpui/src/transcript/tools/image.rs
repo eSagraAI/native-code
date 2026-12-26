@@ -950,7 +950,7 @@ mod tests {
             .unwrap();
         let path = std::env::temp_dir().join(format!(
             "native-code-image-card-{}.png",
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ));
         std::fs::write(&path, png).unwrap();
         let opened = Rc::new(RefCell::new(Vec::new()));
@@ -1093,7 +1093,7 @@ mod tests {
             .unwrap();
         let path = std::env::temp_dir().join(format!(
             "native-code-bot-image-card-{}.png",
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ));
         std::fs::write(&path, png).unwrap();
         let output = image_output(&path);
@@ -1101,7 +1101,7 @@ mod tests {
             cx.open_window(Default::default(), |_, cx| {
                 cx.new(|cx| {
                     let mut view = TranscriptView::new();
-                    view.mono_mode("blob", 0x888888, "Bot");
+                    view.bot_mode("blob", 0x888888, "Bot");
                     view.patch(
                         0,
                         vec![

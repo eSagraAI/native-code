@@ -4,7 +4,7 @@
 //! preload their project or Bot but remain changeable.
 use super::*;
 use gpui::{App, EventEmitter, Hsla, KeyDownEvent};
-use native_code_core::mono::Mono;
+use native_code_core::bot::Bot;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -843,19 +843,19 @@ impl Shell {
     }
 
     fn new_thread_bots(&self, cx: &App) -> Vec<BotChoice> {
-        let Some(monos) = &self.monos else {
+        let Some(bots) = &self.bots else {
             return Vec::new();
         };
-        let mut bots: Vec<BotChoice> = monos
+        let mut bots: Vec<BotChoice> = bots
             .read(cx)
             .roster
-            .monos
+            .bots
             .iter()
-            .filter(|mono: &&Mono| !mono.archived)
-            .map(|mono| BotChoice {
-                id: mono.id.clone(),
-                name: mono.label().to_owned(),
-                role: mono.role.clone(),
+            .filter(|bot: &&Bot| !bot.archived)
+            .map(|bot| BotChoice {
+                id: bot.id.clone(),
+                name: bot.label().to_owned(),
+                role: bot.role.clone(),
             })
             .collect();
         bots.sort_by(|a, b| {
@@ -902,9 +902,9 @@ impl Shell {
         let mut projects = self.new_thread_projects();
         let bots = self.new_thread_bots(cx);
         let active_bot = self
-            .monos
+            .bots
             .as_ref()
-            .and_then(|monos| monos.read(cx).active.clone())
+            .and_then(|bots| bots.read(cx).active.clone())
             .filter(|id| bots.iter().any(|bot| &bot.id == id));
         let prefs = self.workspace.preferences.clone();
         let current_project = (self.workspace.project != "~"
@@ -1017,8 +1017,8 @@ impl Shell {
                 return;
             };
             self.leave_app_views(cx);
-            if let Some(monos) = self.monos.clone() {
-                monos.update(cx, |monos, cx| monos.open(&bot, window, cx));
+            if let Some(bots) = self.bots.clone() {
+                bots.update(cx, |bots, cx| bots.open(&bot, window, cx));
             }
             self.invalidate_chrome(cx);
             cx.notify();
@@ -1034,8 +1034,8 @@ impl Shell {
         } else {
             self.leave_app_views(cx);
             self.close_preview(cx);
-            if let Some(monos) = self.monos.clone() {
-                monos.update(cx, |monos, cx| monos.close(cx));
+            if let Some(bots) = self.bots.clone() {
+                bots.update(cx, |bots, cx| bots.close(cx));
             }
         }
         self.create_session(self.default_choice(), false, cx);
@@ -1053,8 +1053,8 @@ impl Shell {
         self.leave_app_views(cx);
         self.leave_app_search(cx);
         self.close_preview(cx);
-        if let Some(monos) = self.monos.clone() {
-            monos.update(cx, |monos, cx| monos.close(cx));
+        if let Some(bots) = self.bots.clone() {
+            bots.update(cx, |bots, cx| bots.close(cx));
         }
         self.workspace.project = path.clone();
         self.workspace.active = None;

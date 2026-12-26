@@ -101,7 +101,7 @@ const requiredFiles = [
   "scripts/editor-tools/build.mjs",
   "scripts/editor-tools/check.mjs",
   "scripts/editor-tools/README.md",
-  "crates/native-code-gpui/src/monos/bloub_assets.rs",
+  "crates/native-code-gpui/src/bots/bloub_assets.rs",
   "crates/native-code-gpui/assets/bloub/nexo-body.webp",
   "docs/GPUI_FORK.md",
   "scripts/native-installer.nsi",

@@ -11,6 +11,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 - **Vídeo de presentación en los READMEs**: póster y acceso al launch film (43 s, 16:9, 1080p60) en los cuatro idiomas. El MP4 optimizado (<10 MB) y el póster viven en `assets/video/` y se sirven por jsDelivr.
 
+### Cambiado
+
+- **Terminología Bot en toda la app**: la interfaz, las acciones y herramientas externas (`bots.*`, sin alias legacy `monos.*`), el protocolo de móvil, los archivos de datos y la documentación usan ahora `bot`/`bots` en lugar de `mono`/`monos`. `bots.list` devuelve la clave `bots`. Los datos existentes se migran de forma segura e idempotente al abrir: roster (`mono-roster` → `bot-roster` y clave `monos` → `bots`), ajustes y recibos, tablas SQLite `mono_transcripts`/`mono_turns`/`mono_blocks`, bloques `monoCard`/`monoSpawnedSessions`/`monoHabit`/`monoSessionCompletion`, automatizaciones (`monoId` → `botId`), workspace, rutas `cwd` de sesiones y carpetas `monos/`/`codex-monos/` → `bots/`/`codex-bots/`. Los backups con `monos/` se admiten y restauran migrados. `monocode`/`com.monocode` y los términos tipográficos (`monoespaciado`, `monocromo`) no cambian.
+
 ### Corregido
 
 - **Settings → Usage**: la tarjeta de presupuesto global vacía ya no se estira a lo alto de la ventana. GPUI reutilizaba en sondas sin restricción una medición de texto envuelta a ancho 0 (pasada min-content); ahora una sonda sin ancho no reutiliza layouts envueltos.

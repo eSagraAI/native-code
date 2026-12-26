@@ -118,9 +118,9 @@ impl Shell {
                 shell.open(id, window, cx);
                 shell.invalidate_chrome(cx);
             }),
-            Command::Mono(id) => self.tray_open(cx, move |shell, window, cx| {
-                if let Some(monos) = shell.monos.clone() {
-                    monos.update(cx, |monos, cx| monos.open(&id, window, cx));
+            Command::Bot(id) => self.tray_open(cx, move |shell, window, cx| {
+                if let Some(bots) = shell.bots.clone() {
+                    bots.update(cx, |bots, cx| bots.open(&id, window, cx));
                 }
             }),
         }

@@ -18,7 +18,7 @@ Consumidores:
 - `crates/native-code-gpui/build.rs` → `icon.ico` (recurso del `.exe`).
 - `crates/native-code-gpui/src/assets.rs` → usa
   `crates/native-code-gpui/assets/native-code.png` (icono embebido en la UI).
-- `crates/native-code-gpui/src/monos/status.rs` → `native-code-menubar.png`
+- `crates/native-code-gpui/src/bots/status.rs` → `native-code-menubar.png`
   (barra de menú de macOS).
 - `scripts/package-native.mjs` → `icon.png` (Linux), `icon.ico` (NSIS).
 - `scripts/bundle-native-macos.sh` → `icon.icns`, `Entitlements.plist`.

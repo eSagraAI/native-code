@@ -39,7 +39,7 @@ pub struct BackupSummary {
     pub threads: u64,
     /// Message blocks across those conversations.
     pub messages: u64,
-    /// Bots in the roster (`mono-roster`).
+    /// Bots in the roster (`bot-roster`).
     pub bots: u64,
     /// Native artifacts stored in the sidecar database.
     pub artifacts: u64,

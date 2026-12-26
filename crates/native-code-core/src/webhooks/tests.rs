@@ -267,22 +267,22 @@ fn webhook_trigger_validates_and_claims_once_across_automations() {
     .unwrap();
     assert!(none.is_empty());
     // The webhook trigger is also accepted by the Bot app action validator.
-    assert!(crate::mono::api::validate(
+    assert!(crate::bot::api::validate(
         "automations.create",
         &json!({"name": "Deploy", "prompt": "Handle it", "triggers": [{"kind": "webhook", "event": "deploy"}]})
     )
     .is_ok());
-    assert!(crate::mono::api::validate(
+    assert!(crate::bot::api::validate(
         "automations.create",
         &json!({"name": "Deploy", "prompt": "Handle it", "triggers": [{"kind": "webhook", "event": " "}]})
     )
     .is_err());
-    assert!(crate::mono::api::validate(
+    assert!(crate::bot::api::validate(
         "automations.create",
         &json!({"name": "Deploy", "prompt": "Handle it", "triggers": [{"kind": "webhook"}]})
     )
     .is_err());
-    assert!(crate::mono::api::validate(
+    assert!(crate::bot::api::validate(
         "webhooks.create",
         &json!({"name": "CI", "destination": "automation", "target": "deploy"})
     )
@@ -373,15 +373,15 @@ fn a_bot_can_declare_a_webhook_trigger_through_automations_create() {
     let project = dir.path().join("repo");
     std::fs::create_dir_all(&project).unwrap();
     let mut automations = Service::open(&dir.path().join("sessions.sqlite")).unwrap();
-    let mono = crate::mono::Mono {
+    let bot = crate::bot::Bot {
         id: "bot-webhooks".into(),
         projects: vec![project.to_string_lossy().into_owned()],
         ..Default::default()
     };
-    let root = dir.path().join("monos");
+    let root = dir.path().join("bots");
     let now = crate::time::now_ms() as i64;
-    let context = crate::mono::automations::BotContext {
-        mono: &mono,
+    let context = crate::bot::automations::BotContext {
+        bot: &bot,
         root: &root,
         access: crate::agent::AccessMode::Auto,
         default_harness: "codex",
@@ -389,7 +389,7 @@ fn a_bot_can_declare_a_webhook_trigger_through_automations_create() {
         new_id: "bot-webhook-automation-1",
         now,
     };
-    let created = crate::mono::automations::action(
+    let created = crate::bot::automations::action(
         &mut automations,
         &context,
         "automations.create",
@@ -425,7 +425,7 @@ fn a_bot_can_declare_a_webhook_trigger_through_automations_create() {
         .iter()
         .any(|t| t.kind == "webhook" && t.event == "deploy"));
     // A Bot cannot save a webhook trigger without an event name.
-    let invalid = crate::mono::automations::action(
+    let invalid = crate::bot::automations::action(
         &mut automations,
         &context,
         "automations.update",

@@ -9,7 +9,7 @@ pub(super) enum Target {
     Skill,
     Worktree,
     DeleteTree(data::Tree),
-    ResetMono(super::MonoSetting),
+    ResetBot(super::BotSetting),
 }
 pub(super) struct Editor {
     pub target: Target,
@@ -73,7 +73,7 @@ impl SettingsView {
         let previous = window.focused(cx);
         if matches!(
             target,
-            Target::Cli(_) | Target::DeleteTree(_) | Target::ResetMono(_)
+            Target::Cli(_) | Target::DeleteTree(_) | Target::ResetBot(_)
         ) {
             window.focus(&self.focus, cx);
         } else {
@@ -208,8 +208,8 @@ impl SettingsView {
         }
         editor.busy = true;
         editor.error = None;
-        if let Target::ResetMono(mono) = target {
-            cx.emit(SettingsEvent::ResetMono(mono.id));
+        if let Target::ResetBot(bot) = target {
+            cx.emit(SettingsEvent::ResetBot(bot.id));
             cx.notify();
             return;
         }
@@ -266,10 +266,10 @@ impl SettingsView {
         let inspection = e.inspection.clone();
         let mut rows = Vec::new();
         match &target {
-            Target::ResetMono(mono) => {
-                let default = native_code_core::mono::Mono {
+            Target::ResetBot(bot) => {
+                let default = native_code_core::bot::Bot {
                     name: String::new(),
-                    mascot: mono.mascot.clone(),
+                    mascot: bot.mascot.clone(),
                     ..Default::default()
                 }
                 .label();
@@ -642,7 +642,7 @@ impl SettingsView {
                 }
             }
             Target::Worktree => "Create worktree",
-            Target::ResetMono(_) => {
+            Target::ResetBot(_) => {
                 if busy {
                     "Resetting…"
                 } else {
@@ -667,7 +667,7 @@ impl SettingsView {
             )
             .child(
                 crate::modal::disabled(
-                    if matches!(target, Target::DeleteTree(_) | Target::ResetMono(_)) {
+                    if matches!(target, Target::DeleteTree(_) | Target::ResetBot(_)) {
                         crate::modal::danger_button("submit-management", label)
                     } else {
                         crate::modal::primary_button("submit-management", label)
@@ -697,7 +697,7 @@ impl SettingsView {
             Target::Cli(kind) => format!("{} CLI details", kind.label()),
             Target::Worktree => "Create worktree".into(),
             Target::DeleteTree(_) => "Delete worktree?".into(),
-            Target::ResetMono(ref mono) => format!("Reset {} to its defaults?", mono.name),
+            Target::ResetBot(ref bot) => format!("Reset {} to its defaults?", bot.name),
             _ => String::new(),
         };
         let form = self.management_form(cx);

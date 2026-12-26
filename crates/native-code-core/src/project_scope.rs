@@ -304,7 +304,7 @@ pub fn root_project(store: &Store, session_id: Option<i64>, cwd: &str) -> Option
     }
     let cwd_key = path_key(cwd);
     if let Some(session_id) = session_id {
-        if let Some(session) = store.mono_session(session_id).ok().flatten() {
+        if let Some(session) = store.bot_session(session_id).ok().flatten() {
             if let Some(settings) = store.agent_settings(session_id).ok().flatten() {
                 if let Some(worktree) = settings.worktree_cwd.as_deref() {
                     if path_is_within_key(&cwd_key, &path_key(worktree)) {

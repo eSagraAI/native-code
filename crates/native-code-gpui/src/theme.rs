@@ -435,7 +435,7 @@ pub(crate) fn user_bubble_fill() -> Hsla {
 }
 /// `var(--bot-color)` as a solid bubble surface: the Bot's identity colour
 /// darkened until white ink clears AA, whichever palette colour the Bot
-/// picked. A Mono chat signs its user turns with this instead of the theme
+/// picked. A Bot chat signs its user turns with this instead of the theme
 /// accent, leaving coloured bubbles to the conversation's protagonist.
 pub(crate) fn identity_bubble_fill(color: u32) -> Hsla {
     let c = rgb(color);
@@ -1324,17 +1324,17 @@ mod chat_surface_tests {
                     "{theme} {state}: dock chrome must not depend on the bot color"
                 );
                 assert_eq!(
-                    crate::monos::status_fill(state, 0xff0000),
-                    crate::monos::status_fill(state, 0x00ff00),
+                    crate::bots::status_fill(state, 0xff0000),
+                    crate::bots::status_fill(state, 0x00ff00),
                     "{theme} {state}: status dot must not depend on the bot color"
                 );
             }
             // Status ink carries no bot color by construction; the "needs
             // you" signal keeps its semantic amber.
-            assert_eq!(crate::monos::status_ink("working", 0.45), content(0.45));
-            assert_eq!(crate::monos::status_ink("waiting", 0.45), status_warn());
+            assert_eq!(crate::bots::status_ink("working", 0.45), content(0.45));
+            assert_eq!(crate::bots::status_ink("waiting", 0.45), status_warn());
             assert_eq!(
-                crate::monos::status_fill("waiting", 0xff0000),
+                crate::bots::status_fill("waiting", 0xff0000),
                 status_warn(),
                 "{theme}: waiting keeps the semantic warning tone"
             );
@@ -1349,8 +1349,8 @@ mod chat_surface_tests {
             "color palettes keep the per-bot tint"
         );
         assert_ne!(
-            crate::monos::status_fill("working", 0xff0000),
-            crate::monos::status_fill("working", 0x00ff00),
+            crate::bots::status_fill("working", 0xff0000),
+            crate::bots::status_fill("working", 0x00ff00),
             "color palettes keep the per-bot tint"
         );
     }

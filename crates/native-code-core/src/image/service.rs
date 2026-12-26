@@ -172,7 +172,7 @@ impl ImageService {
             .map_err(|error| format!("Cannot create {}: {error}", dir.display()))?;
         let path = dir.join(format!("{id}.{}", normalized.extension));
         if !path.is_file() {
-            let temporary = dir.join(format!(".{id}.{}.tmp", crate::mono::new_id()));
+            let temporary = dir.join(format!(".{id}.{}.tmp", crate::bot::new_id()));
             std::fs::write(&temporary, &normalized.bytes)
                 .map_err(|error| format!("Cannot write {}: {error}", temporary.display()))?;
             if std::fs::rename(&temporary, &path).is_err() && !path.is_file() {

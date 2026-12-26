@@ -236,7 +236,7 @@ mod tests {
             row("user", "Question"),
             row("assistant", ""),
             row("assistant", "## Result\n**Done**"),
-            row("mono-card", "{}"),
+            row("bot-card", "{}"),
             row("assistant", "<reaction>👍</reaction>"),
         ];
         assert_eq!(

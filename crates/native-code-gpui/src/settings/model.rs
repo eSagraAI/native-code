@@ -23,7 +23,8 @@ pub(crate) enum Section {
     Sandbox,
     Mcp,
     Skills,
-    Monos,
+    #[serde(alias = "monos")]
+    Bots,
     Inbox,
     Email,
     Webhooks,
@@ -57,7 +58,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Sandbox,
             Section::Mcp,
             Section::Skills,
-            Section::Monos,
+            Section::Bots,
         ],
     ),
     (
@@ -91,7 +92,7 @@ impl Section {
         Section::Sandbox,
         Section::Mcp,
         Section::Skills,
-        Section::Monos,
+        Section::Bots,
         Section::Inbox,
         Section::Email,
         Section::Webhooks,
@@ -117,7 +118,7 @@ impl Section {
             Section::Sandbox => "sandbox",
             Section::Mcp => "mcp",
             Section::Skills => "skills",
-            Section::Monos => "monos",
+            Section::Bots => "bots",
             Section::Inbox => "inbox",
             Section::Email => "email",
             Section::Webhooks => "webhooks",
@@ -144,7 +145,7 @@ impl Section {
             Section::Sandbox => "Sandbox Providers",
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
-            Section::Monos => "Bots",
+            Section::Bots => "Bots",
             Section::Inbox => "Inbox",
             Section::Email => "Email",
             Section::Webhooks => "Webhooks",
@@ -171,7 +172,7 @@ impl Section {
             Section::Sandbox => "Cloud sandboxes and provider keys.",
             Section::Mcp => "MCP servers and connections.",
             Section::Skills => "File skills from project, personal and harness folders.",
-            Section::Monos => "Bots beside your tabs.",
+            Section::Bots => "Bots beside your tabs.",
             Section::Inbox => "Inbox services and notifications.",
             Section::Email => "Accounts, servers and filtering rules.",
             Section::Webhooks => "Incoming URLs that wake Bots and automations.",
@@ -224,7 +225,7 @@ impl Section {
                 "tools servers connections oauth authenticate login claude codex cursor opencode"
             }
             Section::Skills => "skill instructions prompt",
-            Section::Monos => "bot resident agent avatar claim project title bar",
+            Section::Bots => "bot resident agent avatar claim project title bar",
             Section::Inbox => {
                 "github gitlab linear jira atlassian azure devops connect token integration"
             }
@@ -258,7 +259,7 @@ impl Section {
             Section::Sandbox => "cloud-upload",
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
-            Section::Monos => "bot",
+            Section::Bots => "bot",
             Section::Inbox => "inbox-hi",
             Section::Email => "mail",
             Section::Webhooks => "zap",
@@ -307,20 +308,20 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "claude tools connections oauth authenticate login add remove",
     ),
     (
-        "monos-enabled",
-        Section::Monos,
+        "bots-enabled",
+        Section::Bots,
         "Show bots",
         "bot agent rail hide",
     ),
     (
-        "rail-monos-pinned",
-        Section::Monos,
+        "rail-bots-pinned",
+        Section::Bots,
         "Pin bots to the icon rail",
         "bot rail compact collapsed icons top divider project picker",
     ),
     (
-        "mono-list",
-        Section::Monos,
+        "bot-list",
+        Section::Bots,
         "Your bots",
         "bot reset soul name projects sessions sidebar visibility hidden show",
     ),
@@ -527,7 +528,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "bot-activity",
         Section::Chat,
         "Bot activity",
-        "bots monos activity inline steps ticker show hide",
+        "bots activity inline steps ticker show hide",
     ),
     (
         "follow-up",

@@ -266,7 +266,7 @@ fn service_url(output: &str) -> Option<String> {
 }
 /// OpenCode's shared v2 service is started once, outside any thread, so its
 /// shell tools never see a thread's app credentials. Threads with app access
-/// (/operator and Monos) run their own `serve` child instead.
+/// (/operator and Bots) run their own `serve` child instead.
 pub(super) fn control_active(request: &Request) -> bool {
     !request.settings.text_only
         && request.settings.control.as_ref().is_some_and(|control| {
@@ -459,9 +459,9 @@ pub(super) fn run(
     }
     let disabled_skills = request
         .settings
-        .mono
+        .bot
         .as_ref()
-        .map(|context| context.mono.disabled_skills.as_slice())
+        .map(|context| context.bot.disabled_skills.as_slice())
         .unwrap_or(&[]);
     request.prompt = commands::prepare_prompt_for(
         Kind::OpenCode,
@@ -528,9 +528,9 @@ pub(super) fn run(
                         request.settings.attachments = message.attachments.clone();
                         let disabled_skills = request
                             .settings
-                            .mono
+                            .bot
                             .as_ref()
-                            .map(|context| context.mono.disabled_skills.clone())
+                            .map(|context| context.bot.disabled_skills.clone())
                             .unwrap_or_default();
                         let result = commands::prepare_prompt_for(
                             Kind::OpenCode,

@@ -83,8 +83,8 @@ fn source_fixture() -> (tempfile::TempDir, Store) {
         .unwrap();
     store
         .save_setting(
-            "mono-roster",
-            r#"{"version":1,"monos":[{"id":"bot-1","name":"Atlas"}],"categories":[],"threadFolders":[],"hiddenSessions":[]}"#,
+            "bot-roster",
+            r#"{"version":1,"bots":[{"id":"bot-1","name":"Atlas"}],"categories":[],"threadFolders":[],"hiddenSessions":[]}"#,
         )
         .unwrap();
     store
@@ -105,26 +105,26 @@ fn source_fixture() -> (tempfile::TempDir, Store) {
         )
         .unwrap();
 
-    write_file(root, "monos/bot-1/SOUL.md", b"# Soul\nBe concise and kind.");
-    write_file(root, "monos/bot-1/MEMORY.md", b"- remembers the fixture");
+    write_file(root, "bots/bot-1/SOUL.md", b"# Soul\nBe concise and kind.");
+    write_file(root, "bots/bot-1/MEMORY.md", b"- remembers the fixture");
     write_file(
         root,
-        "monos/bot-1/DIARY.md",
+        "bots/bot-1/DIARY.md",
         b"## 2026-12-25\n- 10:00 - backed up",
     );
     write_file(
         root,
-        "monos/bot-1/memory/topic.md",
+        "bots/bot-1/memory/topic.md",
         b"# Topic\nA memory topic",
     );
-    write_file(root, "monos/bot-1/habits.json", b"[]");
-    write_file(root, "monos/bot-1/heartbeat.json", b"{\"last\":1}");
+    write_file(root, "bots/bot-1/habits.json", b"[]");
+    write_file(root, "bots/bot-1/heartbeat.json", b"{\"last\":1}");
     write_file(
         root,
-        "monos/bot-1/workspace/repo/file.txt",
+        "bots/bot-1/workspace/repo/file.txt",
         b"workspace stays out",
     );
-    write_file(root, "monos/index.json", b"{\"agents\":[]}");
+    write_file(root, "bots/index.json", b"{\"agents\":[]}");
     write_file(
         root,
         "skills-library/index.json",
@@ -179,7 +179,7 @@ fn minimal_source() -> (tempfile::TempDir, BuiltBackup) {
         "engines.json",
         b"{\"version\":1,\"engines\":[{\"name\":\"fixture\"}]}",
     );
-    write_file(source.path(), "monos/bot-a/SOUL.md", b"# Soul\nMinimal");
+    write_file(source.path(), "bots/bot-a/SOUL.md", b"# Soul\nMinimal");
     let destination = tempfile::tempdir().unwrap();
     let archive = destination.path().join("minimal.ncbak");
     let report = export(source.path(), &archive, PASS).unwrap();
@@ -219,7 +219,7 @@ fn built_source_backup() -> (tempfile::TempDir, Store, BuiltBackup) {
 fn target_with_current_data() -> tempfile::TempDir {
     let target = tempfile::tempdir().unwrap();
     write_file(target.path(), "engines.json", b"{\"stale\":true}");
-    write_file(target.path(), "monos/stale-bot/SOUL.md", b"# Stale");
+    write_file(target.path(), "bots/stale-bot/SOUL.md", b"# Stale");
     write_file(target.path(), "native-code.db-wal", b"stale wal bytes");
     write_file(
         target.path(),
@@ -297,13 +297,13 @@ fn round_trip_restores_threads_bots_memory_settings_and_artifacts() {
     );
 
     for relative in [
-        "monos/bot-1/SOUL.md",
-        "monos/bot-1/MEMORY.md",
-        "monos/bot-1/DIARY.md",
-        "monos/bot-1/memory/topic.md",
-        "monos/bot-1/habits.json",
-        "monos/bot-1/heartbeat.json",
-        "monos/index.json",
+        "bots/bot-1/SOUL.md",
+        "bots/bot-1/MEMORY.md",
+        "bots/bot-1/DIARY.md",
+        "bots/bot-1/memory/topic.md",
+        "bots/bot-1/habits.json",
+        "bots/bot-1/heartbeat.json",
+        "bots/index.json",
         "native-code.db.gpui.json",
         "skills-library/index.json",
         "skills-library/skills/review/SKILL.md",
@@ -327,8 +327,8 @@ fn round_trip_restores_threads_bots_memory_settings_and_artifacts() {
         read_text(target.path(), "engines.json"),
         read_text(source.path(), "engines.json")
     );
-    assert!(!target.path().join("monos/stale-bot").exists());
-    assert!(!target.path().join("monos/bot-1/workspace").exists());
+    assert!(!target.path().join("bots/stale-bot").exists());
+    assert!(!target.path().join("bots/bot-1/workspace").exists());
     assert!(!target.path().join("native-code.db-wal").exists());
     assert!(!target
         .path()
@@ -368,7 +368,7 @@ fn round_trip_restores_threads_bots_memory_settings_and_artifacts() {
     assert_eq!(artifact.len(), 1);
     assert_eq!(artifact[0].title, "Restore report");
     let roster = restored_store
-        .setting("mono-roster")
+        .setting("bot-roster")
         .unwrap()
         .expect("Bot roster restored");
     assert!(roster.contains("Atlas"));
@@ -561,8 +561,8 @@ fn staging_applies_on_demand_and_can_be_discarded() {
     assert!(applied.applied);
     assert!(!applied.requires_restart);
     assert_eq!(
-        read_text(target.path(), "monos/bot-1/MEMORY.md"),
-        read_text(source.path(), "monos/bot-1/MEMORY.md")
+        read_text(target.path(), "bots/bot-1/MEMORY.md"),
+        read_text(source.path(), "bots/bot-1/MEMORY.md")
     );
     assert!(!target.path().join(".backup-pending").exists());
     assert!(pending_restore(target.path()).unwrap().is_none());
@@ -577,7 +577,7 @@ fn failed_swap_rolls_back_and_keeps_previous_data() {
     // late in the swap, after earlier targets were already moved in.
     write_file(target.path(), "connectors", b"not a directory");
     write_file(target.path(), "engines.json", b"{\"current\":true}");
-    write_file(target.path(), "monos/current-bot/SOUL.md", b"# Current");
+    write_file(target.path(), "bots/current-bot/SOUL.md", b"# Current");
     write_file(target.path(), "native-code.db", b"current db bytes");
     let before = snapshot(target.path());
 
@@ -589,8 +589,8 @@ fn failed_swap_rolls_back_and_keeps_previous_data() {
     );
     assert_eq!(snapshot(target.path()), before);
     assert!(!target.path().join(".backup-pending").exists());
-    assert!(!target.path().join("monos/bot-1").exists());
-    assert!(target.path().join("monos/current-bot/SOUL.md").is_file());
+    assert!(!target.path().join("bots/bot-1").exists());
+    assert!(target.path().join("bots/current-bot/SOUL.md").is_file());
 }
 
 #[test]
@@ -598,7 +598,7 @@ fn interrupted_swap_is_recovered_from_the_journal() {
     let (_source, _store, backup) = built_source_backup();
     let target = tempfile::tempdir().unwrap();
     write_file(target.path(), "engines.json", b"{\"old\":true}");
-    write_file(target.path(), "monos/old-bot/SOUL.md", b"# Old");
+    write_file(target.path(), "bots/old-bot/SOUL.md", b"# Old");
     let before = snapshot(target.path());
     stage_restore(target.path(), &backup.archive, PASS).unwrap();
 
@@ -609,7 +609,7 @@ fn interrupted_swap_is_recovered_from_the_journal() {
     let rollback = work.join("rollback");
     let staging = work.join("staged");
     fs::create_dir_all(&rollback).unwrap();
-    for rel in ["engines.json", "monos"] {
+    for rel in ["engines.json", "bots"] {
         fs::rename(target.path().join(rel), rollback.join(rel)).unwrap();
         fs::rename(staging.join(rel), target.path().join(rel)).unwrap();
     }
@@ -623,7 +623,7 @@ fn interrupted_swap_is_recovered_from_the_journal() {
         "version": 1,
         "targets": [
             {"path": "engines.json", "had_original": true},
-            {"path": "monos", "had_original": true},
+            {"path": "bots", "had_original": true},
             {"path": "native-code.db", "had_original": false}
         ]
     });
@@ -648,8 +648,8 @@ fn malicious_manifest_paths_are_rejected_without_writing_outside() {
         "../escape.txt",
         "/absolute/escape.txt",
         "C:/Windows/escape.txt",
-        "monos/bot/workspace/file.txt",
-        "monos/../escape.txt",
+        "bots/bot/workspace/file.txt",
+        "bots/../escape.txt",
         "vault/vault.ncv",
         "not-allowed/escape.txt",
     ] {

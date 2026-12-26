@@ -285,7 +285,7 @@ pub fn image_path(path: &Path) -> Result<Option<PathBuf>, String> {
     let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let target = dir.join(format!("{name}.png"));
     if !target.is_file() {
-        let temporary = dir.join(format!(".{}.tmp", crate::mono::new_id()));
+        let temporary = dir.join(format!(".{}.tmp", crate::bot::new_id()));
         std::fs::write(&temporary, &png).map_err(|e| e.to_string())?;
         if std::fs::rename(&temporary, &target).is_err() {
             let _ = std::fs::remove_file(&temporary);

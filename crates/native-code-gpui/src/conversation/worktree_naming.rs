@@ -90,7 +90,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "native-code-worktree-naming-{}-{}",
             std::process::id(),
-            native_code_core::mono::new_id(),
+            native_code_core::bot::new_id(),
         ));
         std::fs::create_dir_all(&root).unwrap();
         let project = root.join("project");

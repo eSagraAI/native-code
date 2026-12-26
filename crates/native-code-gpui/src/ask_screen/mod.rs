@@ -1291,7 +1291,7 @@ mod tests {
         let temp = std::env::temp_dir().join(format!(
             "native-code-ask-screen-cancel-{}-{}",
             std::process::id(),
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ));
         let staging = temp.join("staging");
         std::fs::create_dir_all(&staging).unwrap();

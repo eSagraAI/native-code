@@ -567,7 +567,7 @@ pub(crate) fn compose_view(email: &mut Email, cx: &mut Context<Email>) -> AnyEle
                         .text_size(px(12.))
                         .text_color(content(0.7))
                         .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(content(0.07))))
-                        .child(icon("mono-attach", 14.))
+                        .child(icon("bot-attach", 14.))
                         .child("Attach")
                         .on_click(cx.listener(|this, _, _, cx| this.attach_files(cx))),
                 )

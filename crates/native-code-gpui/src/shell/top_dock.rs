@@ -272,7 +272,7 @@ impl TopDockView {
         let (threads, bots, needs_you) = {
             let shell = owner.read(cx);
             let threads = shell.live_agents(cx);
-            let bots = if shell.workspace.preferences.monos {
+            let bots = if shell.workspace.preferences.bots {
                 shell.dock_bots(cx)
             } else {
                 Vec::new()
@@ -454,7 +454,7 @@ impl TopDockView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(crate::monos::avatar::avatar(
+                            .child(crate::bots::avatar::avatar(
                                 &bot.mascot,
                                 bot.color,
                                 bot.state,
@@ -1047,7 +1047,7 @@ impl TopDockView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(crate::monos::avatar::avatar(
+                            .child(crate::bots::avatar::avatar(
                                 &bot.mascot,
                                 bot.color,
                                 bot.state,
@@ -1211,7 +1211,7 @@ impl TopDockView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(crate::monos::avatar::avatar(
+                    .child(crate::bots::avatar::avatar(
                         &bot.mascot,
                         color,
                         state,
@@ -1657,8 +1657,8 @@ impl Shell {
                 });
             }
         }
-        if let Some(monos) = self.monos.clone() {
-            monos.update(cx, |monos, cx| monos.seed_fixture(cx));
+        if let Some(bots) = self.bots.clone() {
+            bots.update(cx, |bots, cx| bots.seed_fixture(cx));
         }
         self.workspace.preferences.top_dock_autohide = false;
         self.workspace.preferences.top_dock_collapsed = false;
@@ -1673,7 +1673,7 @@ impl Shell {
         }
         let prefs = self.workspace.preferences.clone();
         let threads = self.live_agents(cx);
-        let bots = if prefs.monos {
+        let bots = if prefs.bots {
             self.dock_bots(cx)
         } else {
             Vec::new()
@@ -1808,10 +1808,10 @@ impl Shell {
 
     /// Stop a Bot's running turn from the dock composer's stop button.
     pub(super) fn dock_stop_bot(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(monos) = self.monos.clone() else {
+        let Some(bots) = self.bots.clone() else {
             return;
         };
-        monos.update(cx, |monos, cx| monos.stop_bot(id, cx));
+        bots.update(cx, |bots, cx| bots.stop_bot(id, cx));
         cx.notify();
     }
 
@@ -1823,10 +1823,10 @@ impl Shell {
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let Some(monos) = self.monos.clone() else {
+        let Some(bots) = self.bots.clone() else {
             return Err("No Bot to message yet".into());
         };
-        monos.update(cx, |monos, cx| monos.dock_send(target, text, cx))?;
+        bots.update(cx, |bots, cx| bots.dock_send(target, text, cx))?;
         self.dock_land_bot(target, cx);
         Ok(())
     }
@@ -1844,8 +1844,8 @@ impl Shell {
                 #[cfg(windows)]
                 crate::tray::show(window);
                 entity.update(cx, |shell, cx| {
-                    if let Some(monos) = shell.monos.clone() {
-                        monos.update(cx, |monos, cx| monos.open(&id, window, cx));
+                    if let Some(bots) = shell.bots.clone() {
+                        bots.update(cx, |bots, cx| bots.open(&id, window, cx));
                     }
                     shell.invalidate_chrome(cx);
                     shell.window_visible = true;
@@ -1857,10 +1857,10 @@ impl Shell {
 
     /// Open (or raise) a Bot's floating conversation from the dock.
     pub(super) fn dock_open_bot_chat(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(monos) = self.monos.clone() else {
+        let Some(bots) = self.bots.clone() else {
             return;
         };
-        monos.update(cx, |monos, cx| monos.open_floating(id.to_owned(), true, cx));
+        bots.update(cx, |bots, cx| bots.open_floating(id.to_owned(), true, cx));
     }
 
     /// Collapse or open the dock, and remember it.
@@ -1875,49 +1875,43 @@ impl Shell {
     /// The Bots the dock lists: their own chat's state, upgraded when a session
     /// the Bot started is still running, as its dashboard does.
     pub(crate) fn dock_bots(&self, cx: &App) -> Vec<DockBot> {
-        let Some(monos) = &self.monos else {
+        let Some(bots) = &self.bots else {
             return Vec::new();
         };
-        let monos = monos.read(cx);
+        let bots = bots.read(cx);
         // Launch bookkeeping walks every session; skip it for Bots that never
         // started one.
-        let views = if monos
-            .roster
-            .monos
-            .iter()
-            .any(|mono| !mono.launches.is_empty())
-        {
-            self.mono_session_views(cx)
+        let views = if bots.roster.bots.iter().any(|bot| !bot.launches.is_empty()) {
+            self.bot_session_views(cx)
         } else {
             Vec::new()
         };
-        monos
-            .roster
-            .monos
+        bots.roster
+            .bots
             .iter()
-            .map(|mono| {
+            .map(|bot| {
                 // While a chat is still loading, a queued message already
                 // means the Bot is working; a failed one does not.
-                let state = if monos.bot_loaded(&mono.id) {
-                    monos.bot_state_of(&mono.id, cx)
-                } else if mono.outbox.iter().any(|message| message.error.is_none()) {
+                let state = if bots.bot_loaded(&bot.id) {
+                    bots.bot_state_of(&bot.id, cx)
+                } else if bot.outbox.iter().any(|message| message.error.is_none()) {
                     "working"
                 } else {
                     "idle"
                 };
                 let busy = views
                     .iter()
-                    .any(|view| view.busy && mono.launches.iter().any(|l| l.session_id == view.id));
+                    .any(|view| view.busy && bot.launches.iter().any(|l| l.session_id == view.id));
                 let state = match state {
                     "idle" if busy => "working",
                     state => state,
                 };
-                let unread = monos.mono_unread(mono, cx);
+                let unread = bots.bot_unread(bot, cx);
                 DockBot {
-                    id: mono.id.clone(),
-                    label: mono.label(),
-                    mascot: mono.mascot.clone(),
-                    color: mono.color,
+                    id: bot.id.clone(),
+                    label: bot.label(),
+                    mascot: bot.mascot.clone(),
+                    color: bot.color,
                     state,
                     unread,
                 }
@@ -2125,21 +2119,21 @@ mod tests {
                 assert_eq!(shell.live_agents(cx).len(), 1);
             })
             .unwrap();
-        // Register a Bot whose chat is that session and load it through Monos.
-        let mono_id = window
+        // Register a Bot whose chat is that session and load it through Bots.
+        let bot_id = window
             .update(cx, |shell, _, cx| {
                 let session = shell.sessions[&first].read(cx).summary.id;
-                let id = shell.mono_manager().update(cx, |monos, _| {
-                    let id = monos.roster.create(Vec::new()).id.clone();
-                    let mono = monos.roster.get_mut(&id).unwrap();
-                    mono.name = "Atlas".into();
-                    mono.session_id = Some(session);
-                    monos.roster.hidden_sessions.push(session);
+                let id = shell.bot_manager().update(cx, |bots, _| {
+                    let id = bots.roster.create(Vec::new()).id.clone();
+                    let bot = bots.roster.get_mut(&id).unwrap();
+                    bot.name = "Atlas".into();
+                    bot.session_id = Some(session);
+                    bots.roster.hidden_sessions.push(session);
                     id
                 });
                 let _ = shell
-                    .mono_manager()
-                    .update(cx, |monos, cx| monos.pane_chat(&id, cx));
+                    .bot_manager()
+                    .update(cx, |bots, cx| bots.pane_chat(&id, cx));
                 id
             })
             .unwrap();
@@ -2150,9 +2144,9 @@ mod tests {
                 // list, so the dock never reports it as a working thread.
                 assert!(shell.live_agents(cx).is_empty());
                 let chat = shell
-                    .mono_manager()
+                    .bot_manager()
                     .read(cx)
-                    .open_chat(&mono_id)
+                    .open_chat(&bot_id)
                     .expect("the Bot chat loaded");
                 chat.update(cx, |view, cx| {
                     view.busy = true;
@@ -2172,21 +2166,21 @@ mod tests {
     fn the_composer_stop_button_ends_the_bots_turn(cx: &mut gpui::TestAppContext) {
         use crate::shell::tests::window;
         let (window, first, _) = window(cx);
-        // Register a Bot whose chat is that session and load it through Monos.
-        let mono_id = window
+        // Register a Bot whose chat is that session and load it through Bots.
+        let bot_id = window
             .update(cx, |shell, _, cx| {
                 let session = shell.sessions[&first].read(cx).summary.id;
-                let id = shell.mono_manager().update(cx, |monos, _| {
-                    let id = monos.roster.create(Vec::new()).id.clone();
-                    let mono = monos.roster.get_mut(&id).unwrap();
-                    mono.name = "Atlas".into();
-                    mono.session_id = Some(session);
-                    monos.roster.hidden_sessions.push(session);
+                let id = shell.bot_manager().update(cx, |bots, _| {
+                    let id = bots.roster.create(Vec::new()).id.clone();
+                    let bot = bots.roster.get_mut(&id).unwrap();
+                    bot.name = "Atlas".into();
+                    bot.session_id = Some(session);
+                    bots.roster.hidden_sessions.push(session);
                     id
                 });
                 let _ = shell
-                    .mono_manager()
-                    .update(cx, |monos, cx| monos.pane_chat(&id, cx));
+                    .bot_manager()
+                    .update(cx, |bots, cx| bots.pane_chat(&id, cx));
                 id
             })
             .unwrap();
@@ -2194,9 +2188,9 @@ mod tests {
         window
             .update(cx, |shell, _, cx| {
                 let chat = shell
-                    .mono_manager()
+                    .bot_manager()
                     .read(cx)
-                    .open_chat(&mono_id)
+                    .open_chat(&bot_id)
                     .expect("the Bot chat loaded");
                 chat.update(cx, |view, cx| {
                     view.busy = true;
@@ -2205,10 +2199,10 @@ mod tests {
                 assert!(chat.read(cx).busy);
                 // The composer's circular button turns into stop while the
                 // Bot generates; the Shell hand-off ends the turn.
-                shell.dock_stop_bot(&mono_id, cx);
+                shell.dock_stop_bot(&bot_id, cx);
                 assert!(!chat.read(cx).busy, "the dock's stop ends the Bot's turn");
                 // Stopping an idle Bot is a no-op, never a panic.
-                shell.dock_stop_bot(&mono_id, cx);
+                shell.dock_stop_bot(&bot_id, cx);
                 assert!(!chat.read(cx).busy);
             })
             .unwrap();

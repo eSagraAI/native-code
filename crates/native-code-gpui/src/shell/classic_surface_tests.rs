@@ -12,7 +12,7 @@ enum Surface {
     Email,
     Marketplace,
     Search,
-    Mono,
+    Bot,
 }
 
 impl Surface {
@@ -33,15 +33,15 @@ impl Surface {
                 shell.open_automations(window, cx);
             }
             Self::Search => shell.open_app_search(window, cx),
-            Self::Mono => {
+            Self::Bot => {
                 let project = shell.workspace.project.clone();
                 let session = shell.workspace.active;
-                shell.mono_manager().update(cx, |monos, cx| {
-                    let id = monos.roster.create(vec![project]).id.clone();
-                    let mono = monos.roster.get_mut(&id).unwrap();
-                    mono.name = "Parity Mono".into();
-                    mono.session_id = session;
-                    monos.open(&id, window, cx);
+                shell.bot_manager().update(cx, |bots, cx| {
+                    let id = bots.roster.create(vec![project]).id.clone();
+                    let bot = bots.roster.get_mut(&id).unwrap();
+                    bot.name = "Parity Bot".into();
+                    bot.session_id = session;
+                    bots.open(&id, window, cx);
                 });
             }
         }
@@ -57,15 +57,15 @@ impl Surface {
             | Self::Marketplace => shell.close_app_view(window, cx),
             Self::Search => shell.close_app_search(window, cx),
             // Returning to a conversation is the same route used by the
-            // original project rail and by opening a Mono's launched session.
-            Self::Mono => shell.open(session, window, cx),
+            // original project rail and by opening a Bot's launched session.
+            Self::Bot => shell.open(session, window, cx),
         }
     }
 
     fn header(self) -> &'static str {
         match self {
             Self::Search => "app-search-header",
-            Self::Mono => "classic-mono-title",
+            Self::Bot => "classic-bot-title",
             _ => "classic-app-surface-header",
         }
     }
@@ -73,7 +73,7 @@ impl Surface {
     fn icon_left(self, visual: &mut VisualTestContext) -> Pixels {
         let (label, offset) = match self {
             Self::Search => ("app-search-field", 22.),
-            Self::Mono => ("original-mono-name", 24.),
+            Self::Bot => ("original-bot-name", 24.),
             _ => ("classic-app-surface-title", 22.),
         };
         visual.debug_bounds(label).unwrap().left() - px(offset)
@@ -109,7 +109,7 @@ fn opening_an_automation_from_a_bot_card_selects_it_in_the_automations_view(
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     let dir = std::env::temp_dir().join(format!(
         "native-code-open-automation-{}",
-        native_code_core::mono::new_id()
+        native_code_core::bot::new_id()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("automations.sqlite");
@@ -197,7 +197,7 @@ fn original_project_plus_offers_local_and_remote_folders(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn original_collapsed_picker_selects_monos_and_projects_with_search_and_keyboard(
+fn original_collapsed_picker_selects_bots_and_projects_with_search_and_keyboard(
     cx: &mut TestAppContext,
 ) {
     cx.update(crate::input::bind);
@@ -205,7 +205,7 @@ fn original_collapsed_picker_selects_monos_and_projects_with_search_and_keyboard
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     let ids = window
         .update(visual, |shell, _, cx| {
-            let ids = shell.mono_manager().update(cx, |manager, cx| {
+            let ids = shell.bot_manager().update(cx, |manager, cx| {
                 let mut ids = Vec::new();
                 for (name, project) in [
                     ("Alpha assistant", "/work/native-code"),
@@ -232,8 +232,8 @@ fn original_collapsed_picker_selects_monos_and_projects_with_search_and_keyboard
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("project-picker").is_some());
     };
-    let alpha: &'static str = Box::leak(format!("project-picker-mono-{}", ids[0]).into_boxed_str());
-    let beta: &'static str = Box::leak(format!("project-picker-mono-{}", ids[1]).into_boxed_str());
+    let alpha: &'static str = Box::leak(format!("project-picker-bot-{}", ids[0]).into_boxed_str());
+    let beta: &'static str = Box::leak(format!("project-picker-bot-{}", ids[1]).into_boxed_str());
     open(visual);
     let alpha_row = visual.debug_bounds(alpha).unwrap();
     let beta_row = visual.debug_bounds(beta).unwrap();
@@ -250,13 +250,13 @@ fn original_collapsed_picker_selects_monos_and_projects_with_search_and_keyboard
     window
         .read_with(visual, |shell, cx| {
             assert!(shell.menu.is_none());
-            assert_eq!(shell.mono_manager().read(cx).active.as_ref(), Some(&ids[1]));
+            assert_eq!(shell.bot_manager().read(cx).active.as_ref(), Some(&ids[1]));
             assert_eq!(shell.workspace.project, "/work/native-code");
             assert!(
                 shell
                     .visible_tabs(cx)
                     .iter()
-                    .all(|tab| !matches!(tab, TitleTab::Mono { .. }))
+                    .all(|tab| !matches!(tab, TitleTab::Bot { .. }))
             );
         })
         .unwrap();
@@ -266,7 +266,7 @@ fn original_collapsed_picker_selects_monos_and_projects_with_search_and_keyboard
     window
         .read_with(visual, |shell, cx| {
             assert!(shell.menu.is_none());
-            assert!(!shell.mono_active(cx));
+            assert!(!shell.bot_active(cx));
             assert_eq!(shell.workspace.active, Some(session));
             assert!(!shell.workspace.project_rail_open);
         })
@@ -277,7 +277,7 @@ fn original_collapsed_picker_selects_monos_and_projects_with_search_and_keyboard
     visual.run_until_parked();
     window
         .read_with(visual, |shell, cx| {
-            assert_eq!(shell.mono_manager().read(cx).active.as_ref(), Some(&ids[0]));
+            assert_eq!(shell.bot_manager().read(cx).active.as_ref(), Some(&ids[0]));
         })
         .unwrap();
 }
@@ -345,7 +345,7 @@ fn assert_original_surface(surface: Surface, cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("sidebar-content").is_some());
     assert!(visual.debug_bounds("title-tab-strip").is_some());
     assert!(visual.debug_bounds("classic-app-surface-header").is_none());
-    assert!(visual.debug_bounds("classic-mono-title").is_none());
+    assert!(visual.debug_bounds("classic-bot-title").is_none());
     window
         .read_with(visual, |shell, _| {
             assert!(shell.workspace.sidebar_visible);
@@ -380,60 +380,56 @@ fn original_app_surfaces_search_uses_search_field_header_and_restores_sessions(
 }
 
 #[gpui::test]
-fn original_app_surfaces_mono_uses_identity_header_and_restores_sessions(cx: &mut TestAppContext) {
-    assert_original_surface(Surface::Mono, cx);
+fn original_app_surfaces_bot_uses_identity_header_and_restores_sessions(cx: &mut TestAppContext) {
+    assert_original_surface(Surface::Bot, cx);
 }
 
 #[gpui::test]
-fn original_app_surfaces_mono_overview_and_rail_back_use_original_controls(
-    cx: &mut TestAppContext,
-) {
+fn original_app_surfaces_bot_overview_and_rail_back_use_original_controls(cx: &mut TestAppContext) {
     let (window, session) = setup(cx, true, false);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     window
         .update(visual, |shell, window, cx| {
-            Surface::Mono.open(shell, window, cx)
+            Surface::Bot.open(shell, window, cx)
         })
         .unwrap();
     visual.run_until_parked();
     visual.refresh().unwrap();
-    let overview = visual.debug_bounds("classic-mono-overview").unwrap();
+    let overview = visual.debug_bounds("classic-bot-overview").unwrap();
     visual.simulate_click(overview.center(), Default::default());
     visual.run_until_parked();
     visual.refresh().unwrap();
 
-    let header = visual
-        .debug_bounds("original-mono-overview-header")
-        .unwrap();
+    let header = visual.debug_bounds("original-bot-overview-header").unwrap();
     assert_eq!(header.top(), px(0.));
     assert_eq!(header.size.height, px(40.));
-    assert!(visual.debug_bounds("mono-overview-tabs").is_some());
-    let first_tab = visual.debug_bounds("mono-overview-Overview").unwrap();
+    assert!(visual.debug_bounds("bot-overview-tabs").is_some());
+    let first_tab = visual.debug_bounds("bot-overview-Overview").unwrap();
     assert_eq!(first_tab.left() - header.left(), px(8.));
     assert!((first_tab.center().y - header.center().y).abs() <= px(0.5));
     assert!(visual.debug_bounds("sidebar-content").is_none());
     assert!(visual.debug_bounds("title-tab-strip").is_none());
     window
         .read_with(visual, |shell, cx| {
-            assert!(shell.mono_active(cx));
+            assert!(shell.bot_active(cx));
             assert!(shell.workspace.right_panel_open);
             assert!(shell.workspace.sidebar_visible);
         })
         .unwrap();
 
-    let hide = visual.debug_bounds("original-hide-mono-overview").unwrap();
+    let hide = visual.debug_bounds("original-hide-bot-overview").unwrap();
     visual.simulate_click(hide.center(), Default::default());
     visual.run_until_parked();
     visual.refresh().unwrap();
     assert!(
         visual
-            .debug_bounds("original-mono-overview-header")
+            .debug_bounds("original-bot-overview-header")
             .is_none()
     );
     window
         .read_with(visual, |shell, cx| {
             assert!(!shell.workspace.right_panel_open);
-            assert!(shell.mono_active(cx), "hiding overview keeps the Mono open");
+            assert!(shell.bot_active(cx), "hiding overview keeps the Bot open");
         })
         .unwrap();
 
@@ -443,20 +439,20 @@ fn original_app_surfaces_mono_overview_and_rail_back_use_original_controls(
     visual.refresh().unwrap();
     window
         .read_with(visual, |shell, cx| {
-            assert!(!shell.mono_active(cx));
+            assert!(!shell.bot_active(cx));
             assert_eq!(shell.workspace.active, Some(session));
             assert!(shell.workspace.sidebar_visible);
             assert!(shell.workspace.project_rail_open);
             assert_eq!(shell.workspace.sidebar_width, 260.);
         })
         .unwrap();
-    assert!(visual.debug_bounds("classic-mono-title").is_none());
+    assert!(visual.debug_bounds("classic-bot-title").is_none());
     assert!(visual.debug_bounds("title-tab-strip").is_some());
     assert!(visual.debug_bounds("sidebar-content").is_some());
 }
 
 #[gpui::test]
-fn project_clicks_leave_monos_in_original_layout(cx: &mut TestAppContext) {
+fn project_clicks_leave_bots_in_original_layout(cx: &mut TestAppContext) {
     for boxy in [false, true] {
         let (window, _) = setup(cx, true, boxy);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -465,29 +461,29 @@ fn project_clicks_leave_monos_in_original_layout(cx: &mut TestAppContext) {
             let target = window
                 .update(visual, |shell, window, cx| {
                     shell.select_project(path.into(), window, cx);
-                    Surface::Mono.open(shell, window, cx);
+                    Surface::Bot.open(shell, window, cx);
                     let ix = shell
                         .workspace
                         .projects
                         .iter()
                         .position(|p| p == path)
                         .unwrap();
-                    let mono = shell.mono_manager().read(cx).active.clone().unwrap();
+                    let bot = shell.bot_manager().read(cx).active.clone().unwrap();
                     let project_selector = format!("rail-project-button-{ix}");
                     (
                         path,
                         Box::leak(project_selector.into_boxed_str()) as &'static str,
-                        Box::leak(format!("mono-rail-{mono}").into_boxed_str()) as &'static str,
-                        mono,
+                        Box::leak(format!("bot-rail-{bot}").into_boxed_str()) as &'static str,
+                        bot,
                     )
                 })
                 .unwrap();
             visual.run_until_parked();
             targets.push(target);
         }
-        // Visit both projects repeatedly after each has remembered a Mono.
+        // Visit both projects repeatedly after each has remembered a Bot.
         // Exercise the real rail/space buttons, including a same-project click.
-        for (path, project_selector, mono_selector, mono) in targets.iter().cycle().take(4) {
+        for (path, project_selector, bot_selector, bot) in targets.iter().cycle().take(4) {
             for reopen in [true, false] {
                 visual.refresh().unwrap();
                 let project = visual.debug_bounds(project_selector).unwrap();
@@ -498,20 +494,20 @@ fn project_clicks_leave_monos_in_original_layout(cx: &mut TestAppContext) {
                     .read_with(visual, |shell, cx| {
                         assert_eq!(&shell.workspace.project, path);
                         assert!(
-                            !shell.mono_active(cx),
-                            "original-layout project clicks leave the Mono (boxy={boxy})"
+                            !shell.bot_active(cx),
+                            "original-layout project clicks leave the Bot (boxy={boxy})"
                         );
                         let session = shell.workspace.active.expect("the project shows a session");
                         assert_eq!(shell.session_metadata(session, cx).summary.cwd, *path);
                     })
                     .unwrap();
                 if reopen {
-                    let row = visual.debug_bounds(mono_selector).unwrap();
+                    let row = visual.debug_bounds(bot_selector).unwrap();
                     visual.simulate_click(row.center(), Default::default());
                     visual.run_until_parked();
                     window
                         .read_with(visual, |shell, cx| {
-                            assert_eq!(shell.mono_manager().read(cx).active.as_ref(), Some(mono));
+                            assert_eq!(shell.bot_manager().read(cx).active.as_ref(), Some(bot));
                         })
                         .unwrap();
                 }
@@ -521,7 +517,7 @@ fn project_clicks_leave_monos_in_original_layout(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn new_layout_projects_restore_the_last_session_or_mono_tab(cx: &mut TestAppContext) {
+fn new_layout_projects_restore_the_last_session_or_bot_tab(cx: &mut TestAppContext) {
     for boxy in [false, true] {
         let (window, _) = setup(cx, false, boxy);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
@@ -532,9 +528,9 @@ fn new_layout_projects_restore_the_last_session_or_mono_tab(cx: &mut TestAppCont
                 .update(visual, |shell, window, cx| {
                     shell.select_project(path.into(), window, cx);
                     let session = shell.workspace.active.unwrap();
-                    Surface::Mono.open(shell, window, cx);
-                    let mono = shell.mono_manager().read(cx).active.clone().unwrap();
-                    (path.to_string(), session, mono)
+                    Surface::Bot.open(shell, window, cx);
+                    let bot = shell.bot_manager().read(cx).active.clone().unwrap();
+                    (path.to_string(), session, bot)
                 })
                 .unwrap();
             visual.run_until_parked();
@@ -557,63 +553,63 @@ fn new_layout_projects_restore_the_last_session_or_mono_tab(cx: &mut TestAppCont
             visual.run_until_parked();
             visual.refresh().unwrap();
         };
-        let assert_mono = |ix: usize, visual: &mut VisualTestContext| {
+        let assert_bot = |ix: usize, visual: &mut VisualTestContext| {
             window
                 .read_with(visual, |shell, cx| {
                     assert_eq!(
-                        shell.mono_manager().read(cx).active.as_ref(),
+                        shell.bot_manager().read(cx).active.as_ref(),
                         Some(&targets[ix].2)
                     );
                     assert!(
                         shell
                             .visible_tabs(cx)
-                            .contains(&shell.mono_tab(targets[ix].2.clone()))
+                            .contains(&shell.bot_tab(targets[ix].2.clone()))
                     );
                 })
                 .unwrap();
             assert!(
                 visual
-                    .debug_bounds(stable(format!("mono-title-tab-{}", targets[ix].2)))
+                    .debug_bounds(stable(format!("bot-title-tab-{}", targets[ix].2)))
                     .is_some()
             );
         };
         click_project(0, visual);
-        assert_mono(0, visual);
+        assert_bot(0, visual);
         click(stable(format!("title-tab-{}", targets[0].1)), visual);
         click_project(1, visual);
-        assert_mono(1, visual);
+        assert_bot(1, visual);
         click_project(0, visual);
         window
             .read_with(visual, |shell, cx| {
-                assert!(!shell.mono_active(cx));
+                assert!(!shell.bot_active(cx));
                 assert_eq!(shell.workspace.active, Some(targets[0].1));
             })
             .unwrap();
-        click(stable(format!("mono-rail-{}", targets[0].2)), visual);
-        assert_mono(0, visual);
+        click(stable(format!("bot-rail-{}", targets[0].2)), visual);
+        assert_bot(0, visual);
         // Both same-project selections and returning from another project
-        // restore a selected Mono in either new frame style.
+        // restore a selected Bot in either new frame style.
         click_project(0, visual);
-        assert_mono(0, visual);
+        assert_bot(0, visual);
         click_project(1, visual);
-        assert_mono(1, visual);
+        assert_bot(1, visual);
         click_project(0, visual);
-        assert_mono(0, visual);
+        assert_bot(0, visual);
     }
 }
 
 #[gpui::test]
-fn original_monos_leave_project_tabs_unchanged_and_close_as_surfaces(cx: &mut TestAppContext) {
+fn original_bots_leave_project_tabs_unchanged_and_close_as_surfaces(cx: &mut TestAppContext) {
     cx.update(super::bind_keys);
     for boxy in [false, true] {
         let (window, session) = setup(cx, true, boxy);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
-        let (order, focus, mono, project_selector) = window
+        let (order, focus, bot, project_selector) = window
             .update(visual, |shell, window, cx| {
                 let order = shell.workspace.title_order.clone();
                 let focus = shell.workspace.scope_focus.clone();
-                Surface::Mono.open(shell, window, cx);
-                let mono = shell.mono_manager().read(cx).active.clone().unwrap();
+                Surface::Bot.open(shell, window, cx);
+                let bot = shell.bot_manager().read(cx).active.clone().unwrap();
                 let ix = shell
                     .workspace
                     .projects
@@ -623,7 +619,7 @@ fn original_monos_leave_project_tabs_unchanged_and_close_as_surfaces(cx: &mut Te
                 (
                     order,
                     focus,
-                    mono,
+                    bot,
                     Box::leak(format!("rail-project-button-{ix}").into_boxed_str()) as &'static str,
                 )
             })
@@ -637,24 +633,24 @@ fn original_monos_leave_project_tabs_unchanged_and_close_as_surfaces(cx: &mut Te
                     shell
                         .visible_tabs(cx)
                         .iter()
-                        .all(|tab| !matches!(tab, TitleTab::Mono { .. }))
+                        .all(|tab| !matches!(tab, TitleTab::Bot { .. }))
                 );
             })
             .unwrap();
-        let mono_selector = Box::leak(format!("mono-title-tab-{mono}").into_boxed_str());
+        let bot_selector = Box::leak(format!("bot-title-tab-{bot}").into_boxed_str());
         visual.refresh().unwrap();
         let project = visual.debug_bounds(project_selector).unwrap();
         visual.simulate_click(project.center(), Default::default());
         visual.run_until_parked();
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("title-tab-strip").is_some());
-        assert!(visual.debug_bounds(mono_selector).is_none());
+        assert!(visual.debug_bounds(bot_selector).is_none());
 
         window
             .update(visual, |shell, window, cx| {
                 shell
-                    .mono_manager()
-                    .update(cx, |m, cx| m.open(&mono, window, cx));
+                    .bot_manager()
+                    .update(cx, |m, cx| m.open(&bot, window, cx));
             })
             .unwrap();
         visual.run_until_parked();
@@ -662,7 +658,7 @@ fn original_monos_leave_project_tabs_unchanged_and_close_as_surfaces(cx: &mut Te
         visual.run_until_parked();
         window
             .read_with(visual, |shell, cx| {
-                assert!(!shell.mono_active(cx));
+                assert!(!shell.bot_active(cx));
                 assert_eq!(shell.workspace.active, Some(session));
                 assert_eq!(shell.workspace.title_order, order);
             })
@@ -671,61 +667,61 @@ fn original_monos_leave_project_tabs_unchanged_and_close_as_surfaces(cx: &mut Te
         window
             .update(visual, |shell, window, cx| {
                 shell
-                    .mono_manager()
-                    .update(cx, |m, cx| m.open(&mono, window, cx));
+                    .bot_manager()
+                    .update(cx, |m, cx| m.open(&bot, window, cx));
                 shell.toggle_layout(cx);
             })
             .unwrap();
         visual.run_until_parked();
         visual.refresh().unwrap();
         assert!(
-            visual.debug_bounds(mono_selector).is_some(),
-            "switching to either new layout gives the open Mono a tab"
+            visual.debug_bounds(bot_selector).is_some(),
+            "switching to either new layout gives the open Bot a tab"
         );
     }
 }
 
 #[gpui::test]
-fn original_layout_hides_saved_mono_tabs_until_returning_to_new_layout(cx: &mut TestAppContext) {
+fn original_layout_hides_saved_bot_tabs_until_returning_to_new_layout(cx: &mut TestAppContext) {
     for boxy in [false, true] {
         let (window, session) = setup(cx, false, boxy);
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         window
             .update(visual, |shell, window, cx| {
-                Surface::Mono.open(shell, window, cx)
+                Surface::Bot.open(shell, window, cx)
             })
             .unwrap();
         visual.run_until_parked();
-        let (mono_tab, mono_selector) = window
+        let (bot_tab, bot_selector) = window
             .update(visual, |shell, _, cx| {
-                let id = shell.mono_manager().read(cx).active.clone().unwrap();
-                let tab = shell.mono_tab(id.clone());
+                let id = shell.bot_manager().read(cx).active.clone().unwrap();
+                let tab = shell.bot_tab(id.clone());
                 assert!(shell.visible_tabs(cx).contains(&tab));
                 shell.toggle_layout(cx);
                 (
                     tab,
-                    Box::leak(format!("mono-title-tab-{id}").into_boxed_str()) as &'static str,
+                    Box::leak(format!("bot-title-tab-{id}").into_boxed_str()) as &'static str,
                 )
             })
             .unwrap();
         visual.run_until_parked();
         window
             .update(visual, |shell, window, cx| {
-                assert!(shell.workspace.title_order.contains(&mono_tab));
-                assert!(!shell.visible_tabs(cx).contains(&mono_tab));
+                assert!(shell.workspace.title_order.contains(&bot_tab));
+                assert!(!shell.visible_tabs(cx).contains(&bot_tab));
                 shell.open(session, window, cx);
             })
             .unwrap();
         visual.run_until_parked();
         visual.refresh().unwrap();
         assert!(visual.debug_bounds("title-tab-strip").is_some());
-        assert!(visual.debug_bounds(mono_selector).is_none());
+        assert!(visual.debug_bounds(bot_selector).is_none());
         window
             .update(visual, |shell, _, cx| shell.toggle_layout(cx))
             .unwrap();
         visual.run_until_parked();
         visual.refresh().unwrap();
-        assert!(visual.debug_bounds(mono_selector).is_some());
+        assert!(visual.debug_bounds(bot_selector).is_some());
     }
 }
 
@@ -760,7 +756,7 @@ fn original_app_surfaces_keep_icon_rail_and_remember_closed_sessions(cx: &mut Te
         Surface::Email,
         Surface::Marketplace,
         Surface::Search,
-        Surface::Mono,
+        Surface::Bot,
     ] {
         window
             .update(visual, |shell, window, cx| surface.open(shell, window, cx))
@@ -887,7 +883,7 @@ fn original_app_surfaces_leave_both_new_layout_styles_tabbed(cx: &mut TestAppCon
             Surface::Email,
             Surface::Marketplace,
             Surface::Search,
-            Surface::Mono,
+            Surface::Bot,
         ] {
             window
                 .update(visual, |shell, window, cx| surface.open(shell, window, cx))
@@ -925,7 +921,7 @@ fn original_app_surfaces_leave_both_new_layout_styles_tabbed(cx: &mut TestAppCon
                     .unwrap();
             }
             assert!(visual.debug_bounds("classic-app-surface-header").is_none());
-            assert!(visual.debug_bounds("classic-mono-title").is_none());
+            assert!(visual.debug_bounds("classic-bot-title").is_none());
             assert!(visual.debug_bounds("project-rail-frame").is_none());
             window
                 .read_with(visual, |shell, _| {

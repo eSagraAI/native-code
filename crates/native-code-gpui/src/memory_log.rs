@@ -33,7 +33,7 @@ fn sample() -> String {
     let mb = |bytes: u64| bytes as f64 / (1024. * 1024.);
     format!(
         "{} footprint={:.1}MB gpu={:.1}MB instance_buffer={:.1}MB effect_textures={:.1}MB \
-         windows={} drawables={:.1}MP atlas_mono={:.1}MB atlas_poly={:.1}MB atlas_textures={} \
+         windows={} drawables={:.1}MP atlas_bot={:.1}MB atlas_poly={:.1}MB atlas_textures={} \
          glyphs={:.1}MB svgs={:.1}MB images={:.1}MB trims={}",
         chrono::Local::now().format("%H:%M:%S"),
         mb(footprint()),

@@ -145,7 +145,7 @@ impl Render for Runner {
                     let snap = |v: f32| (v * scale).round() / scale;
                     let left = snap(frame.x - side / 2.);
                     let top = snap(64. - frame.y - side);
-                    crate::monos::avatar::paint(
+                    crate::bots::avatar::paint(
                         gpui::Bounds::new(
                             bounds.origin + point(px(left), px(top)),
                             size(px(side), px(side)),

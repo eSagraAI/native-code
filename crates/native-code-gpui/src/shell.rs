@@ -4,6 +4,8 @@ mod app_commands;
 mod app_views;
 mod ask_screen;
 mod automation_runs;
+mod bot_panes;
+pub(crate) mod bots;
 mod budgets;
 mod classic_sidebar;
 #[cfg(test)]
@@ -23,8 +25,6 @@ mod image_lightbox_tests;
 mod layout;
 mod live_agents;
 mod mobile_host;
-mod mono_panes;
-pub(crate) mod monos;
 mod needs_you;
 #[cfg(test)]
 mod needs_you_tests;
@@ -404,7 +404,7 @@ fn adjacent<T: PartialEq + Clone>(items: &[T], current: Option<&T>, step: isize)
 #[derive(Clone, PartialEq)]
 pub(crate) enum MenuTarget {
     Tab(i64),
-    MonoTab(String),
+    BotTab(String),
     SearchTab,
     AppTab(app_views::AppView),
     Session(i64),
@@ -516,8 +516,8 @@ enum DragSource {
     Review(i64),
     Tab(i64),
     Session(i64),
-    /// A Mono tab pulled down out of the strip; it has no pane yet.
-    MonoTab,
+    /// A Bot tab pulled down out of the strip; it has no pane yet.
+    BotTab,
     /// A dock terminal pulled off the dock's strip; it has no pane yet.
     DockTerminal(usize),
 }
@@ -528,7 +528,7 @@ impl DragSource {
             | DragSource::Review(id)
             | DragSource::Tab(id)
             | DragSource::Session(id) => id,
-            DragSource::MonoTab | DragSource::DockTerminal(_) => i64::MIN,
+            DragSource::BotTab | DragSource::DockTerminal(_) => i64::MIN,
         }
     }
 }
@@ -601,8 +601,8 @@ enum PaneMark {
     Session(String, Option<i64>),
     /// A file's name, or `None` for changes and commits.
     File(Option<String>),
-    /// A Mono's mascot and colour.
-    Mono(String, u32),
+    /// A Bot's mascot and colour.
+    Bot(String, u32),
     /// A terminal pulled out of its dock.
     Terminal,
 }
@@ -658,10 +658,10 @@ enum PipTarget {
 }
 
 pub(crate) struct Shell {
-    monos: Option<Entity<crate::monos::Monos>>,
+    bots: Option<Entity<crate::bots::Bots>>,
     quick_open: Option<quick_open::Open>,
     image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
-    app_bridge: Option<native_code_core::mono::bridge::Server>,
+    app_bridge: Option<native_code_core::bot::bridge::Server>,
     external_bridge: Option<native_code_core::external_bridge::Server>,
     /// Incoming webhooks: shared service, receiver handle, event loop task and
     /// the last applied (port, bind_lan, any_enabled) settings.
@@ -910,8 +910,8 @@ pub(crate) struct Shell {
     review_drag: bool,
     split_bounds: HashMap<i64, AnchorSlot>,
     pane_bounds: AnchorSlot,
-    /// The visible Mono's view, a drop target for tabs and panes.
-    mono_bounds: AnchorSlot,
+    /// The visible Bot's view, a drop target for tabs and panes.
+    bot_bounds: AnchorSlot,
     pane_drag: Option<PaneDrag>,
     pane_sash: Option<SashDrag>,
     pane_motion: Option<PaneMotion>,
@@ -1235,7 +1235,7 @@ impl Shell {
         let resource_stops = cx.subscribe(&resources, |this, _, StopSession(id), cx| {
             if let Some(session) = this.sessions.get(id) {
                 session.update(cx, |session, cx| session.stop_if_busy(cx));
-            } else if let Some(m) = this.monos.clone() {
+            } else if let Some(m) = this.bots.clone() {
                 m.update(cx, |m, cx| m.stop_session(*id, cx));
             }
         });
@@ -1251,7 +1251,7 @@ impl Shell {
             .map(|id| classic_sidebar::ClassicSidebarTab::from_id(id))
             .unwrap_or_default();
         let mut this = Self {
-            monos: None,
+            bots: None,
             quick_open: None,
             image_lightbox: None,
             app_bridge: None,
@@ -1445,7 +1445,7 @@ impl Shell {
             review_drag: false,
             split_bounds: HashMap::new(),
             pane_bounds: AnchorSlot::default(),
-            mono_bounds: AnchorSlot::default(),
+            bot_bounds: AnchorSlot::default(),
             pane_drag: None,
             pane_sash: None,
             pane_motion: None,
@@ -1527,54 +1527,53 @@ impl Shell {
                 });
             });
         }));
-        let mono_owner = cx.weak_entity();
-        let mono_active =
+        let bot_owner = cx.weak_entity();
+        let bot_active =
             this.workspace
                 .scope_focus
                 .get(&this.tab_scope())
                 .and_then(|tab| match tab {
-                    TitleTab::Mono { id, .. } => Some(id.clone()),
+                    TitleTab::Bot { id, .. } => Some(id.clone()),
                     _ => None,
                 });
-        let monos = cx.new(|cx| {
-            crate::monos::Monos::new(
+        let bots = cx.new(|cx| {
+            crate::bots::Bots::new(
                 this.store.clone(),
-                mono_owner,
+                bot_owner,
                 this.workspace.preferences.clone(),
-                mono_active,
+                bot_active,
                 this.browser_service.clone(),
                 this.notification_state.region.clone(),
                 cx,
             )
         });
         this.observations.push(
-            cx.subscribe(&monos, |this, _, _: &crate::monos::Changed, cx| {
-                this.sync_mono_search(cx);
+            cx.subscribe(&bots, |this, _, _: &crate::bots::Changed, cx| {
+                this.sync_bot_search(cx);
                 this.update_usage_provider(cx);
                 this.invalidate_chrome(cx);
                 cx.notify();
             }),
         );
         this.observations.push(cx.subscribe(
-            &monos,
-            |this, _, opened: &crate::monos::TabOpened, cx| {
-                this.mono_opened(opened.0.clone(), cx);
+            &bots,
+            |this, _, opened: &crate::bots::TabOpened, cx| {
+                this.bot_opened(opened.0.clone(), cx);
             },
         ));
-        this.observations.push(cx.subscribe(
-            &monos,
-            |this, _, _: &crate::monos::ClearSearch, cx| {
+        this.observations.push(
+            cx.subscribe(&bots, |this, _, _: &crate::bots::ClearSearch, cx| {
                 this.clear_sidebar_search(cx);
-            },
-        ));
+            }),
+        );
         this.observations.push(cx.subscribe(
-            &monos,
-            |_, _, request: &crate::monos::ShowDetails, cx| {
+            &bots,
+            |_, _, request: &crate::bots::ShowDetails, cx| {
                 let id = request.0.clone();
                 cx.spawn(async move |this, cx| {
                     let _ = this.update_in(cx, |this, window, cx| {
                         if this
-                            .monos
+                            .bots
                             .as_ref()
                             .is_some_and(|m| m.read(cx).active.as_ref() == Some(&id))
                         {
@@ -1585,38 +1584,38 @@ impl Shell {
                 .detach();
             },
         ));
-        let mut mono_chrome = monos.read(cx).overview_chrome();
-        let mut mono_error = monos.read(cx).error.clone();
-        let mut mono_session = monos.read(cx).routed_session();
+        let mut bot_chrome = bots.read(cx).overview_chrome();
+        let mut bot_error = bots.read(cx).error.clone();
+        let mut bot_session = bots.read(cx).routed_session();
         this.observations
-            .push(cx.observe(&monos, move |this, monos, cx| {
-                let session = monos.read(cx).routed_session();
-                if session != mono_session {
-                    mono_session = session;
+            .push(cx.observe(&bots, move |this, bots, cx| {
+                let session = bots.read(cx).routed_session();
+                if session != bot_session {
+                    bot_session = session;
                     this.update_chat_visibility(cx);
                 }
-                let chrome = monos.read(cx).overview_chrome();
-                if chrome != mono_chrome {
-                    mono_chrome = chrome;
+                let chrome = bots.read(cx).overview_chrome();
+                if chrome != bot_chrome {
+                    bot_chrome = chrome;
                     this.invalidate_chrome(cx);
                     cx.notify();
                 }
-                let error = &monos.read(cx).error;
-                if *error != mono_error {
-                    mono_error = error.clone();
+                let error = &bots.read(cx).error;
+                if *error != bot_error {
+                    bot_error = error.clone();
                     cx.notify();
                 }
             }));
-        this.monos = Some(monos);
+        this.bots = Some(bots);
         this.bind_notices(cx);
         this.init_app_bridge(cx);
         this.init_external_bridge(cx);
         this.init_tray(cx);
         for summary in summaries {
             if this
-                .monos
+                .bots
                 .as_ref()
-                .is_some_and(|m| m.read(cx).is_mono_session(summary.id))
+                .is_some_and(|m| m.read(cx).is_bot_session(summary.id))
             {
                 continue;
             }
@@ -1692,25 +1691,21 @@ impl Shell {
                 if !self.app_view_open()
                     && self.settings.is_none()
                     && !self.search_page()
-                    && !self.mono_active(cx) =>
+                    && !self.bot_active(cx) =>
             {
                 self.workspace.layout(tab).leaf_ids().into_iter().collect()
             }
             _ => HashSet::new(),
         };
-        // A session opened in the Mono details panel is on screen too. Left
+        // A session opened in the Bot details panel is on screen too. Left
         // out, it was trimmed as inactive and the panel showed it empty.
-        if self.mono_active(cx)
+        if self.bot_active(cx)
             && self.workspace.right_panel_open
             && !self.app_view_open()
             && self.settings.is_none()
             && !self.search_page()
         {
-            shown.extend(
-                self.monos
-                    .as_ref()
-                    .and_then(|m| m.read(cx).routed_session()),
-            );
+            shown.extend(self.bots.as_ref().and_then(|m| m.read(cx).routed_session()));
         }
         // Hidden tabs keep their prepared image and any in-flight load. Only
         // closing a tab/pane should discard its background.
@@ -2100,11 +2095,11 @@ impl Shell {
     /// project, and not covered by an app view.
     fn right_panel_shown(&self, cx: &App) -> bool {
         (self.workspace.right_panel_open || self.right_slide.is_some())
-            && (!self.workspace.classic_layout || self.mono_active(cx))
+            && (!self.workspace.classic_layout || self.bot_active(cx))
             && !self.app_view_open()
             && self.settings.is_none()
             && !self.search_page()
-            && (self.mono_active(cx) || self.git.read(cx).available())
+            && (self.bot_active(cx) || self.git.read(cx).available())
     }
     /// Browser and Computer Use capabilities for whichever thread or Bot is
     /// currently in front. Used to gate UI surfaces (hub Browser row, Browser
@@ -2113,18 +2108,18 @@ impl Shell {
         &self,
         cx: &App,
     ) -> native_code_core::capabilities::EffectiveCapabilities {
-        if self.mono_active(cx)
-            && let Some(monos) = self.monos.as_ref()
+        if self.bot_active(cx)
+            && let Some(bots) = self.bots.as_ref()
         {
-            let manager = monos.read(cx);
-            if let Some(mono) = manager.current() {
+            let manager = bots.read(cx);
+            if let Some(bot) = manager.current() {
                 if let Ok(store) = locked(&self.store) {
-                    return store.resolve_bot_capabilities(mono);
+                    return store.resolve_bot_capabilities(bot);
                 }
                 return native_code_core::capabilities::resolve(
                     native_code_core::capabilities::global(),
                     Default::default(),
-                    Some(mono.capabilities),
+                    Some(bot.capabilities),
                 );
             }
         }
@@ -2143,7 +2138,7 @@ impl Shell {
     fn sync_right_panel(&mut self, cx: &mut Context<Self>) {
         let opening = self.right_slide.as_ref().is_some_and(PaneSlide::opening);
         let browser_available = self.active_capabilities(cx).browser;
-        let shown = !self.mono_active(cx)
+        let shown = !self.bot_active(cx)
             && !self.workspace.classic_layout
             && self.workspace.right_panel_open
             && !self.app_view_open()
@@ -2180,8 +2175,8 @@ impl Shell {
         self.ensure_right_panel(window, cx);
         self.leave_app_views(cx);
         self.close_app_search(window, cx);
-        if let Some(monos) = self.monos.clone() {
-            monos.update(cx, |monos, cx| monos.close(cx));
+        if let Some(bots) = self.bots.clone() {
+            bots.update(cx, |bots, cx| bots.close(cx));
         }
         self.classic_sidebar_tab = tab;
         self.workspace
@@ -2217,7 +2212,7 @@ impl Shell {
     pub(crate) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.workspace.right_panel_open
             && !self.workspace.classic_layout
-            && !self.mono_active(cx)
+            && !self.bot_active(cx)
             && let Some(panel) = &self.right_panel
         {
             // Opening the tools sidebar lands on the hub; explicit deep links
@@ -2487,7 +2482,7 @@ impl Shell {
 
     /// Opens the floating live browser preview from the Bot details Browser
     /// view, keeping the same shared browser surface.
-    pub(crate) fn open_browser_floating_from_mono(
+    pub(crate) fn open_browser_floating_from_bot(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2747,14 +2742,14 @@ impl Shell {
 
     fn set_right_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.app_view_open()
-            || (!self.mono_active(cx) && !self.git.read(cx).available())
+            || (!self.bot_active(cx) && !self.git.read(cx).available())
             || self.workspace.right_panel_open == open
         {
             return;
         }
         let details_focus =
-            if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).showing_view()) {
-                Some(monos.read(cx).details.focus_handle(cx))
+            if let Some(bots) = self.bots.as_ref().filter(|m| m.read(cx).showing_view()) {
+                Some(bots.read(cx).details.focus_handle(cx))
             } else {
                 self.right_panel.as_ref().map(|p| p.focus_handle(cx))
             };
@@ -2775,7 +2770,7 @@ impl Shell {
         });
         self.sync_right_panel(cx);
         if open
-            && !self.mono_active(cx)
+            && !self.bot_active(cx)
             && let Some(panel) = self.right_panel.clone()
         {
             panel.update(cx, |p, cx| p.focus_pane(window, cx));
@@ -3319,7 +3314,7 @@ impl Shell {
             .sessions
             .get(&id)
             .map(|s| s.read(cx).display_title())
-            .or_else(|| self.mono_pane_title(id, cx))
+            .or_else(|| self.bot_pane_title(id, cx))
             .or_else(|| self.terminal_pane_title(id, cx))
             .unwrap_or_default();
         let focused = self.workspace.active == Some(id) && !self.review_focused;
@@ -3379,10 +3374,10 @@ impl Shell {
                     .when(focused, |d| d.bg(accent_color())),
             )
             .child({
-                // A Mono pane wears its Bot as a pill: the plush mascot and
+                // A Bot pane wears its Bot as a pill: the plush mascot and
                 // its name, the same mark the title tabs paint.
                 use crate::tokens::space;
-                match self.mono_pane_mark(id, cx) {
+                match self.bot_pane_mark(id, cx) {
                     Some(mark) => div()
                         .min_w_0()
                         .flex_1()
@@ -3453,7 +3448,7 @@ impl Shell {
                             this.review_focused = false;
                             this.focus_pane(id, window, cx);
                             // A terminal splits off a fresh shell; a chat or a
-                            // Mono, a new session with its provider.
+                            // Bot, a new session with its provider.
                             if this.workspace.terminal_panes.contains_key(&id) {
                                 this.split_title_terminal_toward(dir, window, cx);
                             } else {
@@ -3795,8 +3790,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.workspace.mono_panes.contains_key(&id) {
-            return self.mono_pane_surface(id, split, cx);
+        if self.workspace.bot_panes.contains_key(&id) {
+            return self.bot_pane_surface(id, split, cx);
         }
         if self.workspace.terminal_panes.contains_key(&id) {
             return self.terminal_pane_surface(id, split, cx);
@@ -4025,7 +4020,7 @@ impl Shell {
         if self.right_panel_shown(cx) {
             main -= self.right_panel_width();
         }
-        if self.mono_active(cx) {
+        if self.bot_active(cx) {
             return main;
         }
         if let Some(dock) = self.workspace.docks.get(&self.workspace.project)
@@ -4571,9 +4566,9 @@ impl Shell {
             self.open_file_pane(id, window, cx);
             return;
         }
-        if self.workspace.mono_panes.contains_key(&id) {
+        if self.workspace.bot_panes.contains_key(&id) {
             if self.workspace.active != Some(id) {
-                self.open_mono_pane(id, window, cx);
+                self.open_bot_pane(id, window, cx);
             }
             return;
         }
@@ -4627,9 +4622,9 @@ impl Shell {
         self.navigation_revision += 1;
         self.begin_pane_motion(before, cx);
         self.fit_sidebar(cx);
-        // A Mono left alone becomes its tab again, and shows when focused.
-        self.settle_mono_panes(window, cx);
-        if self.mono_active(cx) {
+        // A Bot left alone becomes its tab again, and shows when focused.
+        self.settle_bot_panes(window, cx);
+        if self.bot_active(cx) {
             return;
         }
         if self.workspace.active != active {
@@ -4792,9 +4787,9 @@ impl Shell {
         if self.app_view_open() {
             return None;
         }
-        // The visible Mono hides the tab's panes and stands in for them.
-        if self.mono_active(cx) {
-            return self.mono_view_hit(position, cx);
+        // The visible Bot hides the tab's panes and stands in for them.
+        if self.bot_active(cx) {
+            return self.bot_view_hit(position, cx);
         }
         let bounds = self.pane_bounds.get()?;
         if !bounds.contains(&position) {
@@ -4924,8 +4919,8 @@ impl Shell {
             self.apply_sidebar_drop(drag.source.session(), target, window, cx);
             return;
         }
-        let mono = match drag.source {
-            DragSource::Pane(pane) => self.workspace.mono_panes.get(&pane).cloned(),
+        let bot = match drag.source {
+            DragSource::Pane(pane) => self.workspace.bot_panes.get(&pane).cloned(),
             _ => None,
         };
         if let DragSource::DockTerminal(ix) = drag.source {
@@ -4934,7 +4929,7 @@ impl Shell {
         }
         let mut over = drag
             .over
-            .map(|(target, edge)| (self.resolve_mono_target(target, cx), edge));
+            .map(|(target, edge)| (self.resolve_bot_target(target, cx), edge));
         let mut before = self.active_leaves();
         let id = drag.source.session();
         if matches!(drag.source, DragSource::Pane(_))
@@ -4991,14 +4986,14 @@ impl Shell {
         self.history
             .prune(&self.workspace.open_sessions(), self.workspace.active);
         self.fit_sidebar(cx);
-        // A Mono pulled out of its split onto the strip is its tab again.
-        self.settle_mono_panes(window, cx);
-        if let (Some(mono), Some(to)) = (mono, drag.insert)
-            && self.workspace.title_order.contains(&mono)
+        // A Bot pulled out of its split onto the strip is its tab again.
+        self.settle_bot_panes(window, cx);
+        if let (Some(bot), Some(to)) = (bot, drag.insert)
+            && self.workspace.title_order.contains(&bot)
         {
-            self.reorder_title_tab(&mono, to, cx);
+            self.reorder_title_tab(&bot, to, cx);
         }
-        if self.mono_active(cx) {
+        if self.bot_active(cx) {
             self.persist(cx);
             return;
         }
@@ -5214,9 +5209,9 @@ impl Shell {
     }
     fn update_usage_provider(&self, cx: &mut Context<Self>) {
         let view = self
-            .monos
+            .bots
             .as_ref()
-            .filter(|_| self.mono_active(cx))
+            .filter(|_| self.bot_active(cx))
             .and_then(|m| m.read(cx).chat())
             .or_else(|| {
                 self.workspace.active.and_then(|id| {
@@ -5246,11 +5241,11 @@ impl Shell {
         if self.focus_app_view(window, cx) {
             return;
         }
-        if let Some(monos) = self.monos.clone().filter(|m| m.read(cx).showing_view()) {
-            monos.update(cx, |m, cx| m.focus_active(window, cx));
+        if let Some(bots) = self.bots.clone().filter(|m| m.read(cx).showing_view()) {
+            bots.update(cx, |m, cx| m.focus_active(window, cx));
             return;
         }
-        if self.focus_mono_pane(window, cx) || self.focus_terminal_pane(window, cx) {
+        if self.focus_bot_pane(window, cx) || self.focus_terminal_pane(window, cx) {
             return;
         }
         if let Some(review) = self
@@ -5272,8 +5267,8 @@ impl Shell {
             self.open_file_pane(id, window, cx);
             return;
         }
-        if self.workspace.mono_panes.contains_key(&id) {
-            self.open_mono_pane(id, window, cx);
+        if self.workspace.bot_panes.contains_key(&id) {
+            self.open_bot_pane(id, window, cx);
             return;
         }
         if self.workspace.terminal_panes.contains_key(&id) {
@@ -5335,16 +5330,16 @@ impl Shell {
             self.open_file_pane(id, window, cx);
             return;
         }
-        if self.workspace.mono_panes.contains_key(&id) {
-            self.open_mono_pane(id, window, cx);
+        if self.workspace.bot_panes.contains_key(&id) {
+            self.open_bot_pane(id, window, cx);
             return;
         }
         if self.workspace.terminal_panes.contains_key(&id) {
             self.open_terminal_pane(id, window, cx);
             return;
         }
-        if let Some(monos) = &self.monos {
-            monos.update(cx, |m, cx| m.close(cx));
+        if let Some(bots) = &self.bots {
+            bots.update(cx, |m, cx| m.close(cx));
         }
         self.leave_app_views(cx);
         self.leave_app_search(cx);
@@ -5490,11 +5485,11 @@ impl Shell {
         if self.settings.is_some() || self.app_view_open() || self.app_search.is_some() {
             return;
         }
-        if let Some(monos) = self.monos.as_ref().filter(|_| self.mono_active(cx)) {
-            monos.update(cx, |monos, cx| monos.focus_active(window, cx));
+        if let Some(bots) = self.bots.as_ref().filter(|_| self.bot_active(cx)) {
+            bots.update(cx, |bots, cx| bots.focus_active(window, cx));
             return;
         }
-        if self.focus_mono_pane(window, cx)
+        if self.focus_bot_pane(window, cx)
             || self
                 .active_review(cx)
                 .is_some_and(|review| review.read(cx).state.chat_hidden)
@@ -5524,14 +5519,14 @@ impl Shell {
         self.leave_app_views(cx);
         self.leave_app_search(cx);
         self.close_preview(cx);
-        if let Some(monos) = self.monos.clone() {
-            monos.update(cx, |m, cx| m.close(cx));
+        if let Some(bots) = self.bots.clone() {
+            bots.update(cx, |m, cx| m.close(cx));
         }
         self.workspace.project = path.clone();
         self.workspace.active = None;
         self.workspace.collapsed.remove(&path);
-        // Original-layout project buttons leave the standalone Mono/app view.
-        // The new layout restores each project's selected tab, including Monos.
+        // Original-layout project buttons leave the standalone Bot/app view.
+        // The new layout restores each project's selected tab, including Bots.
         let remembered_session = self
             .workspace
             .scope_focus
@@ -5592,7 +5587,7 @@ impl Shell {
         cx.notify();
     }
     fn ensure_project_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.active.is_some() || self.mono_active(cx) {
+        if self.workspace.active.is_some() || self.bot_active(cx) {
             return;
         }
         if let Some(id) = self.order.iter().copied().find(|id| {
@@ -5725,7 +5720,7 @@ impl Shell {
                                 != focus.as_ref().map(|f| &f.path)
                             || if only_if_empty {
                                 this.workspace.active.is_some()
-                                    || this.mono_active(cx)
+                                    || this.bot_active(cx)
                                     || this.app_view_open()
                                     || this.settings.is_some()
                             } else {
@@ -5818,7 +5813,7 @@ impl Shell {
                     BACK_LABEL,
                     "chevron-left",
                     self.settings.is_some()
-                        || (self.workspace.classic_layout && self.mono_active(cx))
+                        || (self.workspace.classic_layout && self.bot_active(cx))
                         || !self.history.back.is_empty(),
                 )
                 .debug_selector(|| "visit-back".into())
@@ -5876,9 +5871,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let content = if let Some(monos) = self.monos.as_ref().filter(|m| m.read(cx).showing_view())
-        {
-            let manager = monos.read(cx);
+        let content = if let Some(bots) = self.bots.as_ref().filter(|m| m.read(cx).showing_view()) {
+            let manager = bots.read(cx);
             let details = manager.details.clone();
             let html = manager.native_detail_content(cx);
             // Native artifact views must update their frames and clipping
@@ -5974,7 +5968,7 @@ impl Shell {
                 }
             }))
     }
-    /// Mono detail layers occlude the shell's ordinary mouse handlers. An
+    /// Bot detail layers occlude the shell's ordinary mouse handlers. An
     /// active resize must keep receiving moves and release over those layers.
     fn right_panel_resize_watch(&self, cx: &Context<Self>) -> AnyElement {
         let shell = cx.entity().downgrade();
@@ -6024,7 +6018,7 @@ impl Shell {
     /// Client-decorated Linux: the bar ends left of the window controls.
     /// The panel's width as drawn: the user's width, widened while Windows'
     /// controls need room beside the corner's tools. The stored width stays
-    /// as the user set it, so closing a Mono gives it back.
+    /// as the user set it, so closing a Bot gives it back.
     pub(super) fn right_panel_width(&self) -> f32 {
         self.workspace.right_panel_width.max(self.right_panel_min)
     }
@@ -6122,19 +6116,19 @@ impl Shell {
 
     /// TitleBar.tsx's right panel toggle, `pl-1.5 pr-3` clear of the edge.
     fn panel_toggle(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mono = self.mono_active(cx);
-        if self.workspace.classic_layout && !mono {
+        let bot = self.bot_active(cx);
+        if self.workspace.classic_layout && !bot {
             return div().into_any_element();
         }
-        if self.workspace.boxy_layout() && !mono {
+        if self.workspace.boxy_layout() && !bot {
             return self.classic_corner(window, cx);
         }
-        let toggle = mono || self.git.read(cx).available();
+        let toggle = bot || self.git.read(cx).available();
         let panel_off = self.app_view_open();
-        let dot = !mono && !panel_off && self.git.read(cx).has_changes();
+        let dot = !bot && !panel_off && self.git.read(cx).has_changes();
         let panel_active = self.workspace.right_panel_open && !panel_off;
-        let tabs = if mono && panel_active {
-            self.monos.clone().map(|m| {
+        let tabs = if bot && panel_active {
+            self.bots.clone().map(|m| {
                 m.update(cx, |m, cx| {
                     m.overview_controls(
                         self.right_panel_width() >= 312. + self.window_controls,
@@ -6146,7 +6140,7 @@ impl Shell {
         } else {
             self.right_panel
                 .as_ref()
-                .filter(|_| panel_active && !mono)
+                .filter(|_| panel_active && !bot)
                 .map(|panel| {
                     panel
                         .read(cx)
@@ -6197,7 +6191,7 @@ impl Shell {
                         .pr(px(12. + self.window_controls))
                         .when_some(tabs, |d, tabs| {
                             d.child(tabs)
-                                .when(!mono, |d| d.child(titlebar_drag_area().flex_1().min_w_0()))
+                                .when(!bot, |d| d.child(titlebar_drag_area().flex_1().min_w_0()))
                         })
                         .children(self.project_diff_stat(cx))
                         .child(self.file_search_button(cx).mx(px(CORNER_CONTROL_GAP)))
@@ -6336,7 +6330,7 @@ impl Shell {
             .on_click(cx.listener(|this, _, window, cx| this.open_quick_open(false, window, cx)))
     }
     fn diff_stat_room(&self, cx: &App) -> f32 {
-        if self.mono_active(cx) || !self.git.read(cx).available() {
+        if self.bot_active(cx) || !self.git.read(cx).available() {
             return 0.;
         }
         let natural = crate::right_panel::diff_stat_width(self.git.read(cx).stats.as_ref());
@@ -6385,9 +6379,9 @@ impl Shell {
         }
         // Client-drawn window controls hold the corner's right end.
         let controls = self.window_controls;
-        if self.mono_active(cx) || self.git.read(cx).available() {
+        if self.bot_active(cx) || self.git.read(cx).available() {
             if self.workspace.right_panel_open && !self.app_view_open() {
-                if self.mono_active(cx) {
+                if self.bot_active(cx) {
                     let minimum = if self.right_panel_width() >= 312. + controls {
                         312.
                     } else {
@@ -6538,12 +6532,12 @@ impl Shell {
                 MenuStyle::Explorer,
             ),
             MenuTarget::Tab(_)
-            | MenuTarget::MonoTab(_)
+            | MenuTarget::BotTab(_)
             | MenuTarget::SearchTab
             | MenuTarget::AppTab(_) => {
                 let tab = match target {
                     MenuTarget::Tab(id) => TitleTab::Session(*id),
-                    MenuTarget::MonoTab(id) => self.mono_tab(id.clone()),
+                    MenuTarget::BotTab(id) => self.bot_tab(id.clone()),
                     MenuTarget::SearchTab => TitleTab::Search,
                     MenuTarget::AppTab(view) => TitleTab::App(*view),
                     _ => unreachable!(),
@@ -6610,8 +6604,8 @@ impl Shell {
                             TitleTab::Session(id) => title(id),
                             TitleTab::Search => "Search".into(),
                             TitleTab::App(view) => view.label().into(),
-                            TitleTab::Mono { id, .. } => self
-                                .monos
+                            TitleTab::Bot { id, .. } => self
+                                .bots
                                 .as_ref()
                                 .and_then(|m| m.read(cx).roster.get(id))
                                 .map(|m| m.label())
@@ -6689,31 +6683,31 @@ impl Shell {
                 MenuStyle::Explorer,
             ),
             MenuTarget::CompactProjectPicker => {
-                let (monos, active) = self
-                    .monos
+                let (bots, active) = self
+                    .bots
                     .as_ref()
-                    .filter(|_| self.workspace.classic_layout && self.workspace.preferences.monos)
+                    .filter(|_| self.workspace.classic_layout && self.workspace.preferences.bots)
                     .map(|manager| {
                         let manager = manager.read(cx);
-                        let monos = manager
+                        let bots = manager
                             .roster
-                            .monos
+                            .bots
                             .iter()
-                            .map(|mono| crate::pickers::PickerMono {
-                                id: mono.id.clone(),
-                                name: mono.label(),
-                                mascot: mono.mascot.clone(),
-                                color: mono.color,
+                            .map(|bot| crate::pickers::PickerBot {
+                                id: bot.id.clone(),
+                                name: bot.label(),
+                                mascot: bot.mascot.clone(),
+                                color: bot.color,
                             })
                             .collect();
-                        (monos, manager.active.clone())
+                        (bots, manager.active.clone())
                     })
                     .unwrap_or_default();
                 let picker = cx.new(|cx| {
                     ProjectPicker::new(&self.workspace.projects, &self.workspace.project, cx)
                         .appearance(self.workspace.project_appearance.clone())
                         .allow_remote()
-                        .monos(monos, active, cx)
+                        .bots(bots, active, cx)
                 });
                 events.push(cx.subscribe_in(
                     &picker,
@@ -6724,9 +6718,9 @@ impl Shell {
                             ProjectPicked::Project(path) => {
                                 this.select_project(path.clone(), window, cx)
                             }
-                            ProjectPicked::Mono(id) => {
-                                if let Some(monos) = this.monos.clone() {
-                                    monos.update(cx, |m, cx| m.open(id, window, cx));
+                            ProjectPicked::Bot(id) => {
+                                if let Some(bots) = this.bots.clone() {
+                                    bots.update(cx, |m, cx| m.open(id, window, cx));
                                 }
                             }
                             ProjectPicked::New => this.open_project(cx),
@@ -6949,9 +6943,7 @@ impl Shell {
             MenuTarget::Tab(id) => {
                 self.run_title_tab_menu(TitleTab::Session(id), action, window, cx)
             }
-            MenuTarget::MonoTab(id) => {
-                self.run_title_tab_menu(self.mono_tab(id), action, window, cx)
-            }
+            MenuTarget::BotTab(id) => self.run_title_tab_menu(self.bot_tab(id), action, window, cx),
             MenuTarget::SearchTab => self.run_title_tab_menu(TitleTab::Search, action, window, cx),
             MenuTarget::AppTab(view) => {
                 self.run_title_tab_menu(TitleTab::App(view), action, window, cx)
@@ -7240,7 +7232,7 @@ impl Shell {
             Some((rails::Rail::Started(children), _)) => children.iter().any(|c| {
                 self.selected_sessions.contains(c)
                     || (self.workspace.active == Some(*c)
-                        && !self.mono_active(cx)
+                        && !self.bot_active(cx)
                         && !self.app_view_open())
             }),
             _ => false,
@@ -7256,9 +7248,7 @@ impl Shell {
             || self.automation_state.session_automations.contains_key(&id);
         let session = self.session_metadata(id, cx);
         let active = self.selected_sessions.contains(&id)
-            || (self.workspace.active == Some(id)
-                && !self.mono_active(cx)
-                && !self.app_view_open());
+            || (self.workspace.active == Some(id) && !self.bot_active(cx) && !self.app_view_open());
         let anchor = self
             .session_row_bounds
             .get(&id)
@@ -7739,7 +7729,7 @@ impl Shell {
         let listable = |id: i64| {
             let s = self.session_metadata(id, cx);
             !self
-                .monos
+                .bots
                 .as_ref()
                 .is_some_and(|m| m.read(cx).hidden_session(id))
                 && s.summary.cwd == project
@@ -7775,9 +7765,9 @@ impl Shell {
     /// Bots with unseen replies: the unified column's Unread badge. Threads
     /// from projects live in the Projects & threads destination.
     fn sidebar_unread_count(&self, cx: &App) -> usize {
-        self.monos
+        self.bots
             .as_ref()
-            .map_or(0, |monos| monos.read(cx).unread_count(cx))
+            .map_or(0, |bots| bots.read(cx).unread_count(cx))
     }
     /// `Session: Previous/Next` opens the sidebar's neighbour of the active
     /// session; `in_tab` swaps it into the current tab instead.
@@ -8010,14 +8000,14 @@ impl Shell {
             }
         }
         let file_panes = leaves.iter().filter(|id| review(id).is_some()).count();
-        let mono_panes = leaves
+        let bot_panes = leaves
             .iter()
             .filter(|id| {
-                self.workspace.mono_panes.contains_key(id)
+                self.workspace.bot_panes.contains_key(id)
                     || self.workspace.terminal_panes.contains_key(id)
             })
             .count();
-        let multi_pane = sessions.len() + file_panes + mono_panes > 1;
+        let multi_pane = sessions.len() + file_panes + bot_panes > 1;
         let session_focused = sessions.first() == Some(&focus);
         let file_focused =
             !session_focused || (self.tab_review_focused(tab, cx) && review(&focus).is_some());
@@ -8032,11 +8022,11 @@ impl Shell {
         let conversation = sessions.first().map(title).unwrap_or_default();
         let file = files.first().cloned().unwrap_or_default();
         let untitled = "New session".to_owned();
-        let mono = self
-            .mono_pane_title(focus, cx)
+        let bot = self
+            .bot_pane_title(focus, cx)
             .or_else(|| self.terminal_pane_title(focus, cx));
-        let headline = if let Some(mono) = mono {
-            mono
+        let headline = if let Some(bot) = bot {
+            bot
         } else if multi_pane && file_focused && !file.is_empty() {
             file
         } else {
@@ -8050,9 +8040,9 @@ impl Shell {
         let mut panes = Vec::new();
         for id in self.workspace.layout(tab).leaf_ids() {
             if let (Some(title), Some(mark)) = (
-                self.mono_pane_title(id, cx)
+                self.bot_pane_title(id, cx)
                     .or_else(|| self.terminal_pane_title(id, cx)),
-                self.mono_pane_mark(id, cx).or_else(|| {
+                self.bot_pane_mark(id, cx).or_else(|| {
                     self.workspace
                         .terminal_panes
                         .contains_key(&id)
@@ -8120,9 +8110,9 @@ impl Shell {
             }
             PaneMark::File(None) => icon("git-compare", 14.).text_color(ink).into_any_element(),
             PaneMark::Terminal => icon("terminal", 14.).text_color(ink).into_any_element(),
-            PaneMark::Mono(mascot, color) => div()
+            PaneMark::Bot(mascot, color) => div()
                 .opacity(if active { 1. } else { 0.55 })
-                .child(crate::monos::avatar::avatar(
+                .child(crate::bots::avatar::avatar(
                     mascot, *color, "idle", 14., true,
                 ))
                 .into_any_element(),
@@ -8279,7 +8269,7 @@ impl Shell {
     }
     /// A pane's tile: a session on its provider's colour with a white mark,
     /// or, while it works or waits to be seen, its live mark on a neutral
-    /// tile; files and Monos neutral.
+    /// tile; files and Bots neutral.
     fn pane_tile(&self, mark: &PaneMark, live: bool) -> (Face, AnyElement) {
         match mark {
             PaneMark::Session(provider, lit) => {
@@ -8309,7 +8299,7 @@ impl Shell {
                     .text_color(crate::tab_tile::tile_ink())
                     .into_any_element(),
             ),
-            // A Mono keeps its mascot's own colours.
+            // A Bot keeps its mascot's own colours.
             mark => (Face::Neutral, self.pane_mark(mark, true)),
         }
     }
@@ -8479,7 +8469,7 @@ impl Shell {
         let own = self.active_title_tab(cx).as_ref() == Some(&id);
         let source = match &id {
             TitleTab::Session(tab) => Some(DragSource::Tab(*tab)),
-            TitleTab::Mono { .. } => Some(DragSource::MonoTab),
+            TitleTab::Bot { .. } => Some(DragSource::BotTab),
             TitleTab::Search | TitleTab::App(_) => None,
         };
         let was = self.pane_drag.is_some();
@@ -8506,14 +8496,14 @@ impl Shell {
                 d.over.is_some()
                     && match d.source {
                         DragSource::Tab(tab) => drag.id.session() == Some(tab),
-                        DragSource::MonoTab => matches!(drag.id, TitleTab::Mono { .. }),
+                        DragSource::BotTab => matches!(drag.id, TitleTab::Bot { .. }),
                         _ => false,
                     }
             });
             if onto_pane {
                 self.skip_tab_click = true;
-                if matches!(drag.id, TitleTab::Mono { .. }) {
-                    self.drop_mono_tab(drag.id, window, cx);
+                if matches!(drag.id, TitleTab::Bot { .. }) {
+                    self.drop_bot_tab(drag.id, window, cx);
                 } else {
                     self.finish_pane_drag(window, cx);
                 }
@@ -8832,7 +8822,7 @@ impl Shell {
                 let (copy, ((leaving, dir, progress), shuffle)) = copies.remove(&id)?;
                 let active = self.workspace.active_tab() == Some(id)
                     && !self.app_view_open()
-                    && !self.mono_active(cx)
+                    && !self.bot_active(cx)
                     && !self.search_page();
                 // The press itself redraws the strip to arm tab dragging.
                 // Keep its ink stable until that press is released, even if
@@ -9049,15 +9039,15 @@ impl Shell {
                         element.into_any_element()
                     })
                 }
-                TitleTab::Mono { id, .. } => {
-                    let manager = self.monos.clone()?;
+                TitleTab::Bot { id, .. } => {
+                    let manager = self.bots.clone()?;
                     let w = tab_width(tab);
                     let element = manager.update(cx, |m, cx| m.title_tab(id, w, cx))?;
                     let drag_id = tab.clone();
                     let menu_id = id.clone();
                     let dragging = dragged.as_ref() == Some(tab);
                     let element = div()
-                        .id(SharedString::from(format!("mono-tab-slot-{id}")))
+                        .id(SharedString::from(format!("bot-tab-slot-{id}")))
                         .h(px(TITLE_BAR_HEIGHT))
                         .w(px(w))
                         .flex_shrink_0()
@@ -9073,7 +9063,7 @@ impl Shell {
                             MouseButton::Right,
                             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                 this.open_menu(
-                                    MenuTarget::MonoTab(menu_id.clone()),
+                                    MenuTarget::BotTab(menu_id.clone()),
                                     Anchor::Point(event.position),
                                     window,
                                     cx,
@@ -9331,10 +9321,10 @@ impl Render for Shell {
         gpui::frame_stats::count("render:shell");
         self.keep_visible_idle_agents(cx);
         self.sync_ui_scale(window, cx);
-        if self.mono_panes_unsettled(cx) {
+        if self.bot_panes_unsettled(cx) {
             let this = cx.entity();
             window.defer(cx, move |window, cx| {
-                this.update(cx, |this, cx| this.settle_mono_panes(window, cx));
+                this.update(cx, |this, cx| this.settle_bot_panes(window, cx));
             });
         }
         if let Some(id) = self.pending_composer_focus.take()
@@ -9348,7 +9338,7 @@ impl Render for Shell {
             self.review_focused = false;
             window.focus(&view.read(cx).input.focus_handle(cx), cx);
         }
-        if let Some(m) = &self.monos {
+        if let Some(m) = &self.bots {
             m.read(cx).hide_html(cx);
             m.update(cx, |m, cx| m.bind_window(window, cx));
         }
@@ -9363,9 +9353,9 @@ impl Render for Shell {
         self.fullscreen = window.is_fullscreen();
         self.window_controls = corner_controls_width(window);
         // The corner's tools share the panel's header with client-drawn
-        // window controls, so the panel keeps room for both. A Mono's icon
+        // window controls, so the panel keeps room for both. A Bot's icon
         // tabs need 252px (`corner_room`).
-        let tools = if self.window_controls > 0. && self.mono_active(cx) {
+        let tools = if self.window_controls > 0. && self.bot_active(cx) {
             252.
         } else {
             crate::right_panel::WIDTH_MIN
@@ -9487,11 +9477,11 @@ impl Render for Shell {
                         shell.save_window_state(window, cx);
                         #[cfg(all(target_os = "macos", not(test)))]
                         if shell.workspace.preferences.close_to_tray
-                            && shell.workspace.preferences.mono_menu_bar_icon
+                            && shell.workspace.preferences.bot_menu_bar_icon
                             && shell
-                                .monos
+                                .bots
                                 .as_ref()
-                                .is_some_and(|m| !m.read(cx).roster.monos.is_empty())
+                                .is_some_and(|m| !m.read(cx).roster.bots.is_empty())
                             && !shell.unsaved_files(cx)
                         {
                             crate::traffic_lights::hide(window);
@@ -9540,7 +9530,7 @@ impl Render for Shell {
                     self.right_slide = None;
                     self.sync_right_panel(cx);
                     if self.workspace.right_panel_open
-                        && !self.mono_active(cx)
+                        && !self.bot_active(cx)
                         && let Some(panel) = self.right_panel.clone()
                     {
                         panel.update(cx, |p, cx| p.finish_opening(window, cx));
@@ -9554,7 +9544,7 @@ impl Render for Shell {
         };
         let right_shown = self.right_panel_shown(cx);
         self.right_drawn = if right_shown { right_width } else { 0. };
-        let poll_git = self.window_active && !self.mono_active(cx);
+        let poll_git = self.window_active && !self.bot_active(cx);
         self.git.update(cx, |git, cx| {
             git.set_polling(poll_git && git.available(), cx)
         });
@@ -9579,11 +9569,11 @@ impl Render for Shell {
                 .view
                 .update(cx, |search, cx| search.set_original_header(original, cx));
         }
-        if let Some(monos) = &self.monos {
-            monos.update(cx, |monos, cx| {
-                monos.set_original_chrome(self.workspace.classic_layout, cx)
+        if let Some(bots) = &self.bots {
+            bots.update(cx, |bots, cx| {
+                bots.set_original_chrome(self.workspace.classic_layout, cx)
             });
-            let details = monos.read(cx).details.clone();
+            let details = bots.read(cx).details.clone();
             let inset = if self.workspace.boxy_layout() && !self.workspace.classic_layout {
                 TITLE_BAR_HEIGHT
             } else {
@@ -9640,10 +9630,10 @@ impl Render for Shell {
                     let cwd = this.git.read(cx).project().to_owned();
                     let (path, location) = crate::file_editor::file_location(&event.0, &cwd);
                     this.open_review(crate::review::ReviewTab::File { cwd, path }, window, cx);
-                    // Monos render above the session pane tree. Give its file
+                    // Bots render above the session pane tree. Give its file
                     // an independent visible tab using the normal navigation
-                    // path, which retains the Mono tab and live conversation.
-                    if this.mono_active(cx)
+                    // path, which retains the Bot tab and live conversation.
+                    if this.bot_active(cx)
                         && let Some(owner) = this.workspace.active
                         && let Some(pane) = this.independent_file_pane(owner, cx)
                     {
@@ -9755,8 +9745,8 @@ impl Render for Shell {
                     this.close_app_search(window, cx);
                     return;
                 }
-                if let Some(TitleTab::Mono { id, .. }) = this.active_title_tab(cx) {
-                    this.close_mono_tab(&id, window, cx);
+                if let Some(TitleTab::Bot { id, .. }) = this.active_title_tab(cx) {
+                    this.close_bot_tab(&id, window, cx);
                     return;
                 }
                 // ⌘W in the focused dock closes its terminal.
@@ -9793,7 +9783,7 @@ impl Render for Shell {
                 this.navigation_revision += 1;
                 // Pins survive the bulk closes, as in the tab menu.
                 this.close_title_tabs(&this.strip_tabs(cx), None, window, cx);
-                if !this.mono_active(cx) {
+                if !this.bot_active(cx) {
                     this.ensure_project_session(window, cx);
                 }
             }))
@@ -9872,8 +9862,8 @@ impl Render for Shell {
                     }
                     return;
                 }
-                if let Some(monos) = this.monos.clone()
-                    && monos.update(cx, |m, cx| m.dismiss_settings(window, cx))
+                if let Some(bots) = this.bots.clone()
+                    && bots.update(cx, |m, cx| m.dismiss_settings(window, cx))
                 {
                     return;
                 }
@@ -9891,7 +9881,7 @@ impl Render for Shell {
                 }
                 if this.menu.is_none()
                     && this.right_panel_shown(cx)
-                    && !this.mono_active(cx)
+                    && !this.bot_active(cx)
                     && let Some(panel) = &this.right_panel
                     && !panel.read(cx).hub_active()
                     && panel.read(cx).tab() == crate::right_panel::RightTab::Files
@@ -9930,7 +9920,7 @@ impl Render for Shell {
                 this.toggle_floating_browser(window, cx)
             }))
             .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
-                if this.app_view_open() || this.settings.is_some() || this.mono_active(cx) {
+                if this.app_view_open() || this.settings.is_some() || this.bot_active(cx) {
                     return;
                 }
                 this.close_app_search(window, cx);
@@ -10007,8 +9997,8 @@ impl Render for Shell {
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if let Some(monos) = &this.monos {
-                    monos.update(cx, |m, cx| m.move_rail_drag(event, cx));
+                if let Some(bots) = &this.bots {
+                    bots.update(cx, |m, cx| m.move_rail_drag(event, cx));
                 }
                 this.move_tab_drag(event, cx);
                 this.move_dock_drag(event, cx);
@@ -10048,7 +10038,7 @@ impl Render for Shell {
                     this.finish_folder_drag(cx);
                     this.finish_project_rail_drag(cx);
                     this.end_classic_sidebar_tab(cx);
-                    if let Some(m) = this.monos.clone() {
+                    if let Some(m) = this.bots.clone() {
                         m.update(cx, |m, cx| m.finish_reorder(cx));
                     }
                     this.release_resizes(cx);
@@ -11606,20 +11596,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn monos_and_session_title_tabs_share_width_spacing_and_scroll_slots(cx: &mut TestAppContext) {
+    fn bots_and_session_title_tabs_share_width_spacing_and_scroll_slots(cx: &mut TestAppContext) {
         let (window, a, b) = same_project_window(cx);
         cx.update(|cx| cx.set_reduce_motion(true));
-        let mono = window
+        let bot = window
             .update(cx, |shell, w, cx| {
-                let manager = shell.mono_manager();
+                let manager = shell.bot_manager();
                 manager.update(cx, |m, cx| m.create(w, cx));
                 manager.read(cx).active.clone().unwrap()
             })
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let mono = cx
-            .debug_bounds(Box::leak(format!("mono-title-tab-{mono}").into_boxed_str()))
+        let bot = cx
+            .debug_bounds(Box::leak(format!("bot-title-tab-{bot}").into_boxed_str()))
             .unwrap();
         let first = cx
             .debug_bounds(Box::leak(format!("title-tab-{a}").into_boxed_str()))
@@ -11627,13 +11617,13 @@ mod tests {
         let second = cx
             .debug_bounds(Box::leak(format!("title-tab-{b}").into_boxed_str()))
             .unwrap();
-        assert_eq!(mono.left() - second.right(), px(2.));
+        assert_eq!(bot.left() - second.right(), px(2.));
         assert_eq!(second.left() - first.right(), px(2.));
-        assert_eq!(mono.size, first.size);
+        assert_eq!(bot.size, first.size);
         window
             .update(cx, |shell, _, cx| {
                 assert_eq!(shell.visible_tabs(cx).len(), 3);
-                assert_eq!(shell.tab_scroll.bounds_for_item(2), Some(mono));
+                assert_eq!(shell.tab_scroll.bounds_for_item(2), Some(bot));
                 assert_eq!(shell.tab_scroll.bounds_for_item(0), Some(first));
             })
             .unwrap();
@@ -12379,9 +12369,7 @@ mod tests {
                 });
                 // An active Bot card is the selected row in the Focused
                 // column; its 56px card background follows the sidebar fade.
-                shell
-                    .mono_manager()
-                    .update(cx, |m, cx| m.create(window, cx));
+                shell.bot_manager().update(cx, |m, cx| m.create(window, cx));
                 shell.invalidate_chrome(cx);
                 cx.notify();
             })

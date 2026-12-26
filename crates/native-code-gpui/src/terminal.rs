@@ -1684,7 +1684,7 @@ mod tests {
         let sender = spawned.sender.expect("the shell started");
         assert!(spawned.shell_pid > 1);
         #[cfg(unix)]
-        let _ = sender.send(Msg::Input(Cow::Borrowed(b"printf 'mono%scode\\n' -\r")));
+        let _ = sender.send(Msg::Input(Cow::Borrowed(b"printf 'bot%scode\\n' -\r")));
         #[cfg(windows)]
         {
             let (program, _) = default_shell(&native_code_core::scm::terminal_search_path());
@@ -1696,10 +1696,10 @@ mod tests {
             if stem == "cmd" {
                 let _ = sender.send(Msg::Input(Cow::Borrowed(b"set \"x=-\"\r")));
                 std::thread::sleep(Duration::from_millis(100));
-                let _ = sender.send(Msg::Input(Cow::Borrowed(b"echo mono%x%code\r")));
+                let _ = sender.send(Msg::Input(Cow::Borrowed(b"echo bot%x%code\r")));
             } else {
                 let _ = sender.send(Msg::Input(Cow::Borrowed(
-                    b"$x='-'; Write-Output \"mono${x}code\"\r",
+                    b"$x='-'; Write-Output \"bot${x}code\"\r",
                 )));
             }
         }
@@ -1718,7 +1718,7 @@ mod tests {
         let mut seen = false;
         for _ in 0..250 {
             std::thread::sleep(Duration::from_millis(20));
-            if screen().contains("mono-code") {
+            if screen().contains("bot-code") {
                 seen = true;
                 break;
             }

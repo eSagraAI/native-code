@@ -205,7 +205,7 @@ suelto, para no repartir la clave maestra fuera de la app).
 - **OMP, Pi, OpenCode y ACP reanudados sin `mcpServers`**: `cli_hint` antepuesto
   al prompt con la referencia al CLI.
 - **Bots**: los chats de Bot son sesiones foreground con el mismo bridge; sus
-  instrucciones (`mono::instructions`) dirigen los secretos a `vault_request` o
+  instrucciones (`bot::instructions`) dirigen los secretos a `vault_request` o
   a una pregunta `type: "secret"` y nunca a texto plano.
 - El bridge solo arranca si la capacidad efectiva `vault` está activa y no es
   un turno `text_only`/`raw_native_command` (`runtime.rs`).

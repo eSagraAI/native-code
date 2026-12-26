@@ -12,7 +12,7 @@ const ICON_RAIL_WIDTH: f32 = 48.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ProjectRailRow {
-    Monos,
+    Bots,
     Heading(&'static str),
     Group(String),
     Project { path: String, grouped: bool },
@@ -81,9 +81,9 @@ impl ProjectRailList {
             );
             self.rows = rows;
         }
-        // The global Mono roster is one naturally sized item, not a project
+        // The global Bot roster is one naturally sized item, not a project
         // card. Its row count can change without the project list changing.
-        if self.rows.first() == Some(&ProjectRailRow::Monos) {
+        if self.rows.first() == Some(&ProjectRailRow::Bots) {
             self.state.remeasure_items(0..1);
         }
     }
@@ -333,8 +333,8 @@ impl Shell {
     }
     fn prepare_project_rail(&mut self, compact: bool) {
         let mut rows = Vec::new();
-        if self.workspace.preferences.monos {
-            rows.push(ProjectRailRow::Monos);
+        if self.workspace.preferences.bots {
+            rows.push(ProjectRailRow::Bots);
         }
         let projects = &self.workspace.projects;
         let pinned: Vec<_> = projects
@@ -418,8 +418,8 @@ impl Shell {
             Some(ProjectRailRow::Project { .. })
         );
         match row {
-            ProjectRailRow::Monos => self
-                .monos
+            ProjectRailRow::Bots => self
+                .bots
                 .clone()
                 .map(|m| m.update(cx, |m, cx| m.project_navigation_rail(compact, cx)))
                 .unwrap_or_else(|| div().into_any()),
@@ -702,7 +702,7 @@ impl Shell {
     }
     fn project_rail_compact_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
         use classic_sidebar::ClassicSidebarTab;
-        let workspace_active = !self.app_view_open() && !self.mono_active(cx);
+        let workspace_active = !self.app_view_open() && !self.bot_active(cx);
         let inbox_unread = self
             .inbox
             .as_ref()
@@ -721,32 +721,32 @@ impl Shell {
                 tabs.push(tab);
             }
         }
-        let mono_rail =
-            if self.workspace.project_rail_monos_pinned && self.workspace.preferences.monos {
-                self.monos
-                    .clone()
-                    .filter(|m| !m.read(cx).roster.monos.is_empty())
-                    .map(|m| m.update(cx, |m, cx| m.project_navigation_rail(true, cx)))
-            } else {
-                None
-            };
-        let active_mono = self
-            .monos
+        let bot_rail = if self.workspace.project_rail_bots_pinned && self.workspace.preferences.bots
+        {
+            self.bots
+                .clone()
+                .filter(|m| !m.read(cx).roster.bots.is_empty())
+                .map(|m| m.update(cx, |m, cx| m.project_navigation_rail(true, cx)))
+        } else {
+            None
+        };
+        let active_bot = self
+            .bots
             .as_ref()
-            .filter(|_| self.workspace.preferences.monos)
+            .filter(|_| self.workspace.preferences.bots)
             .and_then(|manager| {
                 let manager = manager.read(cx);
-                manager.current().map(|mono| {
+                manager.current().map(|bot| {
                     let status = manager
                         .chat()
                         .map_or("idle", |chat| chat.read(cx).bot_state());
                     (
-                        mono.label(),
-                        crate::monos::avatar::avatar(&mono.mascot, mono.color, status, 16., true),
+                        bot.label(),
+                        crate::bots::avatar::avatar(&bot.mascot, bot.color, status, 16., true),
                     )
                 })
             });
-        let (picker_label, picker_mark) = active_mono.map_or_else(
+        let (picker_label, picker_mark) = active_bot.map_or_else(
             || {
                 (
                     format!(
@@ -765,8 +765,8 @@ impl Shell {
             .flex_col()
             .items_center()
             .gap(px(6.))
-            .when_some(mono_rail, |d, monos| {
-                d.child(monos)
+            .when_some(bot_rail, |d, bots| {
+                d.child(bots)
                     .child(div().w(px(24.)).h(px(1.)).bg(content(0.07)))
             })
             .child(
@@ -841,7 +841,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.leave_app_views(cx);
                     this.leave_app_search(cx);
-                    if let Some(m) = &this.monos {
+                    if let Some(m) = &this.bots {
                         m.update(cx, |m, cx| m.close(cx));
                     }
                     this.select_classic_sidebar_tab(tab, w, cx);
@@ -1207,7 +1207,7 @@ impl Shell {
             .position(|p| p == &path)
             .unwrap_or(ix);
         let selected =
-            self.workspace.project == path && !self.app_view_open() && !self.mono_active(cx);
+            self.workspace.project == path && !self.app_view_open() && !self.bot_active(cx);
         let label = self.project_label(&path);
         let tooltip = label.clone();
         let menu_path = path.clone();
@@ -1939,7 +1939,7 @@ mod tests {
             .update(visual, |shell, _, cx| {
                 shell.workspace.classic_layout = true;
                 shell.workspace.project_rail_open = true;
-                shell.workspace.preferences.monos = false;
+                shell.workspace.preferences.bots = false;
                 shell.workspace.project = "/rail/a".into();
                 shell.workspace.projects = ["/rail/a", "/rail/b", "/rail/c", "/rail/d"]
                     .into_iter()

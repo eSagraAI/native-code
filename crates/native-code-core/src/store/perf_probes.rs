@@ -134,7 +134,7 @@ fn probe_capability_refresh_per_frame() {
     });
     bench("capabilities::batch_refresh(50)", 20, || {
         let overrides = store.session_capabilities_many(&ids);
-        let roster = crate::mono::Roster::load(&store).ok();
+        let roster = crate::bot::Roster::load(&store).ok();
         for &id in &ids {
             let thread = overrides.get(&id).copied().unwrap_or_default();
             let effective = crate::capabilities::resolve(
@@ -143,7 +143,7 @@ fn probe_capability_refresh_per_frame() {
                 roster
                     .as_ref()
                     .and_then(|roster| roster.owner_of_session(id))
-                    .map(|mono| mono.capabilities),
+                    .map(|bot| bot.capabilities),
             );
             std::hint::black_box(effective);
         }

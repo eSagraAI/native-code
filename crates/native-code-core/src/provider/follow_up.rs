@@ -43,9 +43,9 @@ impl Protocol {
         request.settings.attachments = message.attachments.clone();
         let disabled_skills = request
             .settings
-            .mono
+            .bot
             .as_ref()
-            .map(|context| context.mono.disabled_skills.as_slice())
+            .map(|context| context.bot.disabled_skills.as_slice())
             .unwrap_or(&[]);
         request.prompt = super::commands::prepare_prompt_for(
             request.kind,

@@ -46,7 +46,7 @@ impl Store {
     /// Build a self-contained export from persisted rows and annotations.
     pub fn export_conversation(&self, session: i64) -> Result<ConversationExport, String> {
         let summary = self
-            .mono_session(session)?
+            .bot_session(session)?
             .ok_or("The conversation to export is no longer available.")?;
         let rows = self.load(session)?.rows;
         let settings = self.agent_settings(session)?.unwrap_or_default();
@@ -81,7 +81,7 @@ impl Store {
         through: usize,
     ) -> Result<Branch, String> {
         let source_summary = self
-            .mono_session(source)?
+            .bot_session(source)?
             .ok_or("The conversation to branch is no longer available.")?;
         if source_summary.cwd.starts_with("remote://") {
             return Err("Branching remote conversations is not supported yet.".into());
@@ -117,9 +117,9 @@ impl Store {
         settings.turn_model = None;
         settings.control = None;
         settings.engine = None;
-        settings.mono = None;
-        settings.mono_message_id = None;
-        settings.mono_sent_at = None;
+        settings.bot = None;
+        settings.bot_message_id = None;
+        settings.bot_sent_at = None;
         settings.internal_message = false;
         settings.environment.clear();
 

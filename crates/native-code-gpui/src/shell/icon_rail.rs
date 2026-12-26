@@ -470,14 +470,12 @@ impl Shell {
     /// so the content starts below it, like the sidebar's own header does.
     pub(super) fn icon_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let boxy = self.workspace.boxy_layout();
-        let active_mono = self
-            .monos
+        let active_bot = self
+            .bots
             .as_ref()
-            .and_then(|monos| monos.read(cx).current().cloned());
-        let brand = match &active_mono {
-            Some(mono) => {
-                crate::monos::avatar::avatar(&mono.mascot, mono.color, "idle", 26., false)
-            }
+            .and_then(|bots| bots.read(cx).current().cloned());
+        let brand = match &active_bot {
+            Some(bot) => crate::bots::avatar::avatar(&bot.mascot, bot.color, "idle", 26., false),
             None => svg()
                 .path("native-code-mark-mono.svg")
                 .size(px(22.))
@@ -485,10 +483,8 @@ impl Shell {
                 .flex_shrink_0()
                 .into_any_element(),
         };
-        let foot = match &active_mono {
-            Some(mono) => {
-                crate::monos::avatar::avatar(&mono.mascot, mono.color, "idle", 24., false)
-            }
+        let foot = match &active_bot {
+            Some(bot) => crate::bots::avatar::avatar(&bot.mascot, bot.color, "idle", 24., false),
             None => icon("account-user", 18.)
                 .text_color(content(0.55))
                 .into_any_element(),
@@ -593,7 +589,7 @@ impl Shell {
                     })
                     .child(foot)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(crate::settings::Section::Monos, window, cx)
+                        this.open_settings(crate::settings::Section::Bots, window, cx)
                     })),
             )
             .into_any_element()

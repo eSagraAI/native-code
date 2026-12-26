@@ -82,8 +82,8 @@ impl Shell {
             return;
         };
         self.workspace.project = session.read(cx).summary.cwd.clone();
-        if let Some(monos) = &self.monos {
-            monos.update(cx, |m, cx| m.close(cx));
+        if let Some(bots) = &self.bots {
+            bots.update(cx, |m, cx| m.close(cx));
         }
         self.navigation_revision += 1;
         self.leave_app_views(cx);
@@ -112,36 +112,36 @@ mod tests {
     use gpui::{EntityInputHandler, TestAppContext, VisualTestContext, point};
 
     #[gpui::test]
-    fn mono_file_link_opens_visible_editor_and_preserves_its_chat(cx: &mut TestAppContext) {
+    fn bot_file_link_opens_visible_editor_and_preserves_its_chat(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (window, _, session) = window(cx);
         let folder =
-            std::env::temp_dir().join(format!("native-code-mono-file-link-{}", std::process::id()));
+            std::env::temp_dir().join(format!("native-code-bot-file-link-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join("README.md").to_string_lossy().into_owned();
         std::fs::write(&path, "# Heading\nsecond line\nthird line\n").unwrap();
         window
             .update(cx, |shell, w, cx| {
-                shell.mono_manager().update(cx, |m, cx| m.create(w, cx));
+                shell.bot_manager().update(cx, |m, cx| m.create(w, cx));
             })
             .unwrap();
         cx.run_until_parked();
-        let (mono, chat) = window
+        let (bot, chat) = window
             .update(cx, |shell, _, cx| {
-                assert!(shell.mono_active(cx));
-                let mono = shell.active_title_tab(cx).unwrap();
-                let chat = shell.mono_manager().read(cx).chat().unwrap();
+                assert!(shell.bot_active(cx));
+                let bot = shell.active_title_tab(cx).unwrap();
+                let chat = shell.bot_manager().read(cx).chat().unwrap();
                 chat.read(cx).input.clone().update(cx, |input, cx| {
                     input.set_text("Keep my Bot draft".into(), cx)
                 });
-                (mono, chat)
+                (bot, chat)
             })
             .unwrap();
         let visual = &mut VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
         assert!(
-            visual.debug_bounds("mono-composer").is_some(),
-            "the action starts in the visible Mono"
+            visual.debug_bounds("bot-composer").is_some(),
+            "the action starts in the visible Bot"
         );
         window
             .update(visual, |_, w, cx| {
@@ -156,14 +156,14 @@ mod tests {
             visual.debug_bounds("review-tab-strip").is_some(),
             "the file pane is rendered"
         );
-        assert!(visual.debug_bounds("mono-composer").is_none());
+        assert!(visual.debug_bounds("bot-composer").is_none());
         let (pane, editor) = window
             .update(visual, |shell, w, cx| {
-                assert!(!shell.mono_active(cx));
+                assert!(!shell.bot_active(cx));
                 let pane = shell.workspace.active.unwrap();
                 assert_ne!(pane, session, "the file has its own title tab");
                 assert_eq!(shell.workspace.session_for_pane(pane), session);
-                assert!(shell.visible_tabs(cx).contains(&mono));
+                assert!(shell.visible_tabs(cx).contains(&bot));
                 assert!(shell.visible_tabs(cx).contains(&TitleTab::Session(session)));
                 let review = shell.active_review(cx).unwrap();
                 assert!(review.read(cx).state.chat_hidden);
@@ -184,19 +184,19 @@ mod tests {
                 editor.read(cx).input.clone().update(cx, |input, cx| {
                     input.replace_text_in_range(None, "unsaved", w, cx)
                 });
-                shell.open_title_tab(&mono, w, cx);
+                shell.open_title_tab(&bot, w, cx);
                 (pane, editor)
             })
             .unwrap();
         visual.run_until_parked();
-        assert!(visual.debug_bounds("mono-composer").is_some());
+        assert!(visual.debug_bounds("bot-composer").is_some());
         window
             .update(visual, |shell, w, cx| {
-                assert_eq!(shell.active_title_tab(cx), Some(mono.clone()));
-                let restored = shell.mono_manager().read(cx).chat().unwrap();
+                assert_eq!(shell.active_title_tab(cx), Some(bot.clone()));
+                let restored = shell.bot_manager().read(cx).chat().unwrap();
                 assert_eq!(
                     restored, chat,
-                    "the original live Mono conversation is retained"
+                    "the original live Bot conversation is retained"
                 );
                 assert_eq!(
                     restored.read(cx).input.read(cx).content.as_ref(),
@@ -222,7 +222,7 @@ mod tests {
                 );
                 assert!(reopened.read(cx).dirty);
                 assert!(reopened.read(cx).focus_handle(cx).contains_focused(w, cx));
-                assert!(shell.visible_tabs(cx).contains(&mono));
+                assert!(shell.visible_tabs(cx).contains(&bot));
             })
             .unwrap();
         std::fs::remove_dir_all(folder).unwrap();

@@ -5,20 +5,20 @@ use super::{
 };
 use crate::{
     agent::Settings,
+    bot::{Bot, Roster},
     capabilities::EffectiveCapabilities,
-    mono::{Mono, Roster},
 };
 
 /// The Bot behind a turn. Its own chats carry it; scheduled runs name it; the
 /// roster knows the threads it started.
-pub fn owner(session: i64, settings: &Settings, roster: Option<&Roster>) -> Option<Mono> {
-    if let Some(context) = &settings.mono {
-        return Some(context.mono.clone());
+pub fn owner(session: i64, settings: &Settings, roster: Option<&Roster>) -> Option<Bot> {
+    if let Some(context) = &settings.bot {
+        return Some(context.bot.clone());
     }
     if let Some(id) = &settings.bot_owner {
         let saved = roster.and_then(|roster| roster.get(id)).cloned();
         // A Bot that cannot be read still gets a Bot's limits, not the user's.
-        return Some(saved.unwrap_or_else(|| Mono {
+        return Some(saved.unwrap_or_else(|| Bot {
             id: id.clone(),
             ..Default::default()
         }));
@@ -29,12 +29,12 @@ pub fn owner(session: i64, settings: &Settings, roster: Option<&Roster>) -> Opti
 /// Somebody is in front of a turn only when it answers a message the user wrote
 /// in the Bot's own chat.
 pub fn unattended(settings: &Settings) -> bool {
-    settings.mono.is_none() || settings.internal_message || settings.unattended
+    settings.bot.is_none() || settings.internal_message || settings.unattended
 }
 
 pub fn policy(
     session: i64,
-    bot: &Mono,
+    bot: &Bot,
     settings: &Settings,
     capabilities: EffectiveCapabilities,
     default: Workplace,
@@ -61,10 +61,10 @@ pub fn policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::MonoContext;
+    use crate::agent::BotRuntime;
 
-    fn bot(id: &str) -> Mono {
-        Mono {
+    fn bot(id: &str) -> Bot {
+        Bot {
             id: id.into(),
             name: id.into(),
             ..Default::default()
@@ -74,8 +74,8 @@ mod tests {
     #[test]
     fn only_the_users_own_message_in_the_bots_chat_is_attended() {
         let mut settings = Settings {
-            mono: Some(MonoContext {
-                mono: bot("ada"),
+            bot: Some(BotRuntime {
+                bot: bot("ada"),
                 root: Default::default(),
                 executable: Default::default(),
             }),
@@ -88,7 +88,7 @@ mod tests {
         settings.unattended = true;
         assert!(unattended(&settings), "messages from other apps");
         settings.unattended = false;
-        settings.mono = None;
+        settings.bot = None;
         assert!(unattended(&settings), "threads the Bot starts, automations");
     }
 
@@ -97,7 +97,7 @@ mod tests {
         let mut roster = Roster::default();
         let mut ada = bot("ada");
         ada.habit_sessions.push(7);
-        roster.monos.push(ada);
+        roster.bots.push(ada);
         let mut settings = Settings::default();
         assert_eq!(owner(7, &settings, Some(&roster)).unwrap().id, "ada");
         assert!(owner(8, &settings, Some(&roster)).is_none());

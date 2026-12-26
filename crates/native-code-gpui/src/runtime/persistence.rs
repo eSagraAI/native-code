@@ -153,7 +153,7 @@ pub(super) fn record_turn_usage(
     } else {
         info.provider.trim().to_owned()
     };
-    let roster = native_code_core::mono::Roster::load(&store).ok();
+    let roster = native_code_core::bot::Roster::load(&store).ok();
     let explicit = bot_name
         .map(str::trim)
         .filter(|name| !name.is_empty())
@@ -165,7 +165,7 @@ pub(super) fn record_turn_usage(
         .clone()
         .or_else(|| {
             owner
-                .map(|mono| mono.name.trim().to_owned())
+                .map(|bot| bot.name.trim().to_owned())
                 .filter(|name| !name.is_empty())
         })
         .unwrap_or_else(|| "Main".into());
@@ -175,12 +175,12 @@ pub(super) fn record_turn_usage(
         .map(str::to_owned)
         .or_else(|| {
             explicit.as_ref().and_then(|name| {
-                roster.as_ref()?.monos.iter().find_map(|mono| {
-                    (mono.name.trim() == name || mono.label() == *name).then(|| mono.id.clone())
+                roster.as_ref()?.bots.iter().find_map(|bot| {
+                    (bot.name.trim() == name || bot.label() == *name).then(|| bot.id.clone())
                 })
             })
         })
-        .or_else(|| owner.map(|mono| mono.id.clone()))
+        .or_else(|| owner.map(|bot| bot.id.clone()))
         .unwrap_or_default();
     let completed = info
         .completed_at
@@ -307,7 +307,7 @@ mod tests {
         assert!(store.follow_ups(id).unwrap().messages.is_empty());
         assert_eq!(
             store
-                .setting(&format!("mono-delivered:{id}:queued"))
+                .setting(&format!("bot-delivered:{id}:queued"))
                 .unwrap(),
             Some("1".into())
         );
@@ -475,13 +475,13 @@ mod tests {
         );
 
         // Without an explicit Bot context, a Bot's own chat resolves from the roster.
-        let mut roster = native_code_core::mono::Roster::default();
-        let mono = roster.create(Vec::new());
-        let mono_id = mono.id.clone();
+        let mut roster = native_code_core::bot::Roster::default();
+        let bot = roster.create(Vec::new());
+        let bot_id = bot.id.clone();
         {
-            let mono = roster.get_mut(&mono_id).unwrap();
-            mono.name = "Developer".into();
-            mono.session_id = Some(session.id);
+            let bot = roster.get_mut(&bot_id).unwrap();
+            bot.name = "Developer".into();
+            bot.session_id = Some(session.id);
         }
         roster.save(&locked(&store).unwrap()).unwrap();
         let mut bot_turn = info.clone();
@@ -547,7 +547,7 @@ mod tests {
             "Unsent".into(),
             Settings {
                 worktree_removed: true,
-                mono_message_id: Some("not-accepted".into()),
+                bot_message_id: Some("not-accepted".into()),
                 ..Default::default()
             },
             controls,
@@ -573,7 +573,7 @@ mod tests {
     fn worktree_creation_follows_message_acceptance_and_reports_the_checkout_in_the_final_update() {
         let root = std::env::temp_dir().join(format!(
             "native-code-optimistic-worktree-{}",
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ));
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();

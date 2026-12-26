@@ -146,7 +146,7 @@ fn operator_thread_access_survives_reopen_without_enabling_other_sessions() {
 }
 
 #[test]
-fn operator_rejects_unknown_fields_and_mono_only_capabilities() {
+fn operator_rejects_unknown_fields_and_bot_only_capabilities() {
     for (action, input) in [
         ("sessions.start", json!({"prompt":"x","sidebarHidden":true})),
         ("sessions.start", json!({"prompt":"x","reveal":"false"})),
@@ -283,12 +283,11 @@ fn conversation_pages_read_a_long_message_through_char_offsets() {
     );
     assert_eq!(joined, long);
     assert!(
-        crate::mono::api::validate("sessions.read", &json!({"sessionId":1,"charOffset":"x"}))
+        crate::bot::api::validate("sessions.read", &json!({"sessionId":1,"charOffset":"x"}))
             .is_err()
     );
     assert!(
-        crate::mono::api::validate("sessions.read", &json!({"sessionId":1,"charOffset":10}))
-            .is_ok()
+        crate::bot::api::validate("sessions.read", &json!({"sessionId":1,"charOffset":10})).is_ok()
     );
 }
 
@@ -345,11 +344,11 @@ fn char_offsets_without_a_limit_read_on_in_the_latest_message() {
 #[test]
 fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
     use crate::response::{completion_report, read_call, TurnEnd};
-    let mono = crate::mono::Mono {
+    let bot = crate::bot::Bot {
         projects: vec!["/work/other".into(), "/work/repo".into()],
         ..Default::default()
     };
-    let root = Path::new("/data/monos");
+    let root = Path::new("/data/bots");
     let answer = format!(
         "Findings:\r\n{}THE CONCLUSION",
         "line of detail\r\n".repeat(1500)
@@ -382,7 +381,7 @@ fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
         let rows = store.load(session.id).unwrap().rows;
         let call = read_call(
             session.id,
-            mono.session_project(root, &session.cwd).as_deref(),
+            bot.session_project(root, &session.cwd).as_deref(),
         );
         let report = completion_report(&rows, TurnEnd::Unknown, call.as_ref(), 12000);
         assert!(report.chars().count() <= 12000);
@@ -395,9 +394,9 @@ fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
         )));
         let json = &marker[marker.find('{').unwrap()..=marker.find('}').unwrap()];
         let mut input: Value = serde_json::from_str(json).unwrap();
-        // The host's path: validate, resolve the Mono project, filter by cwd.
-        crate::mono::api::validate("sessions.read", &input).unwrap();
-        let project = mono.project(root, input["project"].as_str()).unwrap();
+        // The host's path: validate, resolve the Bot project, filter by cwd.
+        crate::bot::api::validate("sessions.read", &input).unwrap();
+        let project = bot.project(root, input["project"].as_str()).unwrap();
         assert!(store
             .sessions()
             .unwrap()
@@ -411,15 +410,15 @@ fn completion_report_read_calls_reach_the_cut_text_in_both_stores() {
             let message = &page["turns"][0]["assistant"];
             read.push_str(message["text"].as_str().unwrap());
             input["charOffset"] = message["nextCharOffset"].clone();
-            crate::mono::api::validate("sessions.read", &input).unwrap();
+            crate::bot::api::validate("sessions.read", &input).unwrap();
         }
         let cut: String = read.chars().take(omitted).collect();
         assert_eq!(format!("{cut}{tail}"), expected, "shared store: {shared}");
     }
-    // A session outside the Mono's projects can't be read, so no call is offered.
-    assert_eq!(mono.session_project(root, "/elsewhere"), None);
+    // A session outside the Bot's projects can't be read, so no call is offered.
+    assert_eq!(bot.session_project(root, "/elsewhere"), None);
     assert_eq!(
-        mono.session_project(root, "repo"),
+        bot.session_project(root, "repo"),
         None,
         "a name match isn't the session's cwd"
     );

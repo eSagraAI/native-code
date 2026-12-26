@@ -779,7 +779,7 @@ impl Email {
                         d.child(icon("star-filled", 12.).text_color(accent_color()))
                     })
                     .when(message.has_attachments, |d| {
-                        d.child(icon("mono-attach", 12.).text_color(content(0.4)))
+                        d.child(icon("bot-attach", 12.).text_color(content(0.4)))
                     })
                     .when(unread, |d| {
                         d.child(div().size(px(7.)).rounded_full().bg(accent_color()))

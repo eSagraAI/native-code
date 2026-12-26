@@ -15,8 +15,8 @@ idempotencia, límite de tasa y registro de entregas redactado.
 | `crates/native-code-gpui/src/shell/webhooks.rs` | Ciclo de vida del receptor (arranca con el primer webhook activo, se reinicia al cambiar puerto/LAN, se para con la app) y despacho de eventos verificados al chat del Bot o a las automations. |
 | `crates/native-code-gpui/src/settings/pages/` | Sección `Section::Webhooks` en Ajustes. |
 | `crates/native-code-core/src/automations.rs` | Nuevo `trigger_kind: "webhook"` con `event`; reutiliza `claim_event` y `automation_event_claims` (dedupe durable). |
-| `crates/native-code-core/src/mono/automations.rs`, `mono/api.rs` | Los Bots pueden declarar `{kind:"webhook", event:"…"}` en `automations.create/update` y gestionar `webhooks.*` con scoping. |
-| `crates/native-code-gpui/src/monos/{mod,cards,profile}.rs` | `Monos::deliver_webhook` encola un turno interno con envoltorio de datos no confiables, tarjeta `webhook` en el chat y notificación de finalización; el perfil del Bot lista los webhooks que lo despiertan. |
+| `crates/native-code-core/src/bot/automations.rs`, `bot/api.rs` | Los Bots pueden declarar `{kind:"webhook", event:"…"}` en `automations.create/update` y gestionar `webhooks.*` con scoping. |
+| `crates/native-code-gpui/src/bots/{mod,cards,profile}.rs` | `Bots::deliver_webhook` encola un turno interno con envoltorio de datos no confiables, tarjeta `webhook` en el chat y notificación de finalización; el perfil del Bot lista los webhooks que lo despiertan. |
 | `crates/native-code-gpui/src/automations/{trigger_menu,editor}.rs` | Tipo «Webhook» en el selector de triggers y campo de evento editable en el editor. |
 
 Datos en disco:

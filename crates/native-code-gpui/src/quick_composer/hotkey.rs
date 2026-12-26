@@ -73,7 +73,7 @@ impl Registration {
                 code,
                 mods,
                 HotKeyId {
-                    signature: u32::from_be_bytes(*b"Mono"),
+                    signature: u32::from_be_bytes(*b"Bot"),
                     id: 1,
                 },
                 target,

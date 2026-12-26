@@ -55,7 +55,7 @@ pub(crate) struct SettingsContext {
     pub store: Option<crate::runtime::Database>,
     /// The shared incoming-webhooks service, when the app initialized it.
     pub webhooks: Option<std::sync::Arc<native_code_core::webhooks::WebhookService>>,
-    pub monos: Vec<MonoSetting>,
+    pub bots: Vec<BotSetting>,
     pub classic: bool,
     pub new_layout_boxy: bool,
     /// The selected project, or empty outside one.
@@ -94,7 +94,7 @@ impl PartialEq for SettingsContext {
             _ => {}
         }
         self.data_dir == other.data_dir
-            && self.monos == other.monos
+            && self.bots == other.bots
             && self.classic == other.classic
             && self.new_layout_boxy == other.new_layout_boxy
             && self.cwd == other.cwd
@@ -112,7 +112,7 @@ impl PartialEq for SettingsContext {
     }
 }
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct MonoSetting {
+pub(crate) struct BotSetting {
     pub id: String,
     pub name: String,
     pub mascot: String,
@@ -152,14 +152,14 @@ pub(crate) enum SettingsEvent {
         path: String,
         delete_sessions: bool,
     },
-    ResetMono(String),
-    MonoSidebar(String, bool, bool),
-    MonoArchive(String, bool),
+    ResetBot(String),
+    BotSidebar(String, bool, bool),
+    BotArchive(String, bool),
     /// Portable Bot/team templates: save one Bot or the whole roster, or open
     /// the native picker to preview and import a template.
-    ExportMonoTemplate(String),
+    ExportBotTemplate(String),
     ExportTeamTemplate,
-    ImportMonoTemplate,
+    ImportBotTemplate,
     /// Read mobile access again: the router and pairing change on their own.
     MobileRefresh,
     MobileConfigure {

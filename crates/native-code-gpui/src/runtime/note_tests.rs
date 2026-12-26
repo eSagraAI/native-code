@@ -1,5 +1,5 @@
 use super::*;
-use native_code_core::mono::proactivity::{self, NoteInbox, Refusal};
+use native_code_core::bot::proactivity::{self, NoteInbox, Refusal};
 
 /// The turn's runtime is the only writer of its rows, so a queued note has to
 /// reach the saved chat even when the provider never answers.
@@ -7,7 +7,7 @@ use native_code_core::mono::proactivity::{self, NoteInbox, Refusal};
 fn notes_queued_for_a_turn_are_saved_with_it_and_the_turn_then_refuses_more() {
     let dir = std::env::temp_dir().join(format!(
         "native-code-runtime-notes-{}",
-        native_code_core::mono::new_id()
+        native_code_core::bot::new_id()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let store = Store::open_desktop(&dir.join("sessions.db")).unwrap();

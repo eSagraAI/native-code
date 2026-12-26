@@ -37,7 +37,7 @@ pub(crate) type Database = Arc<Mutex<Store>>;
 /// which leaves the Bot without a desktop rather than on the user's.
 fn bot_desktop_router(
     session: i64,
-    bot: &native_code_core::mono::Mono,
+    bot: &native_code_core::bot::Bot,
     settings: &Settings,
     capabilities: native_code_core::capabilities::EffectiveCapabilities,
 ) -> Option<Arc<native_code_core::desktops::TurnRouter>> {
@@ -116,7 +116,7 @@ pub(crate) struct Update {
 }
 /// A progress note is one card row, like the other cards a Bot posts.
 fn append_note(transcript: &mut Transcript, note: &serde_json::Value) -> usize {
-    let at = transcript.begin("mono-card");
+    let at = transcript.begin("bot-card");
     transcript.rows[at].text = note.to_string();
     at
 }
@@ -237,7 +237,7 @@ fn run_turn_using(
     let mut provider_id = summary.provider_id.clone();
     let mut turn_start = 0;
     let mut turn_receipt: Option<(usize, native_code_core::agent::TurnInfo)> = None;
-    let mut mono_fingerprint = None;
+    let mut bot_fingerprint = None;
     let mut visual_introduction = None;
     let mut final_turn_identity: Option<(String, String, Option<String>)> = None;
     let mut prepared_handoff = None;
@@ -248,14 +248,14 @@ fn run_turn_using(
     let mut created_worktree = None;
     // Captured before `settings` moves into the provider request.
     let turn_bot = settings
-        .mono
+        .bot
         .as_ref()
-        .map(|context| context.mono.name.trim().to_owned())
+        .map(|context| context.bot.name.trim().to_owned())
         .filter(|name| !name.is_empty());
     let turn_bot_id = settings
-        .mono
+        .bot
         .as_ref()
-        .map(|context| context.mono.id.clone())
+        .map(|context| context.bot.id.clone())
         .filter(|id| !id.is_empty());
     let turn_project = summary.cwd.clone();
     let mut context = locked(&store)
@@ -293,7 +293,7 @@ fn run_turn_using(
         persisted.operator = false;
         persisted.orchestrator = false;
         let start = transcript.begin(if settings.internal_message {
-            "mono-system"
+            "bot-system"
         } else {
             "user"
         });
@@ -304,8 +304,8 @@ fn run_turn_using(
         {
             transcript.rows[start].sent_at = Some(at);
         }
-        if settings.mono.is_some()
-            && let Some(at) = settings.mono_sent_at
+        if settings.bot.is_some()
+            && let Some(at) = settings.bot_sent_at
         {
             transcript.rows[start].sent_at = Some(at);
         }
@@ -321,7 +321,7 @@ fn run_turn_using(
             summary.id,
             start,
             &transcript.rows[start..],
-            settings.mono_message_id.as_deref(),
+            settings.bot_message_id.as_deref(),
         )?;
         let mut info =
             settings
@@ -341,7 +341,7 @@ fn run_turn_using(
             .map_or(0, |at| at + 1);
         persistence::save_turn_receipt(&store, summary.id, turn, info.clone())?;
         turn_receipt = Some((turn, info));
-        initial_delivery = settings.mono_message_id.clone();
+        initial_delivery = settings.bot_message_id.clone();
         let creating_worktree = settings.new_worktree && settings.worktree_cwd.is_none();
         publish(
             &tx,
@@ -353,7 +353,7 @@ fn run_turn_using(
                 turn_ready: false,
                 follow_up_delivered: Vec::new(),
                 follow_up_errors: Vec::new(),
-                delivered: settings.mono_message_id.clone(),
+                delivered: settings.bot_message_id.clone(),
                 start,
                 rows: transcript.rows[start..].to_vec(),
                 provider_id: None,
@@ -549,9 +549,9 @@ fn run_turn_using(
             .clone()
             .or_else(|| {
                 settings
-                    .mono
+                    .bot
                     .as_ref()
-                    .and_then(|context| context.mono.fallback.clone())
+                    .and_then(|context| context.bot.fallback.clone())
             })
             .and_then(native_code_core::agent::FallbackTarget::normalized);
         let mut fallback_settings: Option<Settings> = None;
@@ -619,8 +619,8 @@ fn run_turn_using(
                     .starts_with('/');
             let prompt = if raw_native_command {
                 prompt
-            } else if let Some(mono) = &settings.mono {
-                let files = native_code_core::mono::load_files(&mono.root, &mono.mono)?;
+            } else if let Some(bot) = &settings.bot {
+                let files = native_code_core::bot::load_files(&bot.root, &bot.bot)?;
                 let rotated =
                     attempt_provider_id.is_some() && context.ratio().is_some_and(|r| r >= 0.8);
                 if rotated {
@@ -630,28 +630,28 @@ fn run_turn_using(
                         locked(&store)?.reset_provider_id(summary.id)?;
                     }
                 }
-                let receipt = locked(&store)?.setting(&format!("mono-context:{}", summary.id))?;
-                let rules = native_code_core::mono::files::content_hash(
-                    &native_code_core::mono::instructions(&mono.mono, &mono.root, &mono.executable),
+                let receipt = locked(&store)?.setting(&format!("bot-context:{}", summary.id))?;
+                let rules = native_code_core::bot::files::content_hash(
+                    &native_code_core::bot::instructions(&bot.bot, &bot.root, &bot.executable),
                 );
                 let held_rules = receipt
                     .as_deref()
                     .and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok())
                     .and_then(|r| r["rules"].as_str().map(str::to_owned));
-                let added = native_code_core::mono::context(
-                    &mono.mono,
-                    &mono.root,
+                let added = native_code_core::bot::context(
+                    &bot.bot,
+                    &bot.root,
                     &files,
-                    &mono.executable,
-                    native_code_core::mono::rules_in_system(
+                    &bot.executable,
+                    native_code_core::bot::rules_in_system(
                         kind,
                         attempt_provider_id.is_some(),
                         held_rules.as_deref(),
                         &rules,
                     ),
                 );
-                let fingerprint = native_code_core::mono::files::content_hash(&added);
-                mono_fingerprint = Some((fingerprint.clone(), rules.clone()));
+                let fingerprint = native_code_core::bot::files::content_hash(&added);
+                bot_fingerprint = Some((fingerprint.clone(), rules.clone()));
                 let expected = serde_json::json!({"provider":attempt_provider_id,"hash":fingerprint,"rules":rules})
                     .to_string();
                 let intro =
@@ -661,7 +661,7 @@ fn run_turn_using(
                         String::new()
                     };
                 let brief = if attempt_provider_id.is_none() && turn_start > 0 {
-                    native_code_core::mono::rotation_brief(&transcript.rows[..turn_start])
+                    native_code_core::bot::rotation_brief(&transcript.rows[..turn_start])
                 } else {
                     String::new()
                 };
@@ -719,7 +719,7 @@ fn run_turn_using(
             };
             let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
             if attempt == 0
-                && settings.mono.is_none()
+                && settings.bot.is_none()
                 && cwd != "~"
                 && let Some(store) = native_code_core::checkpoint::store()
             {
@@ -734,9 +734,9 @@ fn run_turn_using(
                 checkpoint = Some((cwd.to_owned(), id));
             }
             let disabled_skills = settings
-                .mono
+                .bot
                 .as_ref()
-                .map(|context| context.mono.disabled_skills.as_slice())
+                .map(|context| context.bot.disabled_skills.as_slice())
                 .unwrap_or(&[]);
             // Native Code's control layer (MCP registry, unified skills and
             // instructions) is prepared per turn for every harness, normal threads
@@ -831,7 +831,7 @@ fn run_turn_using(
                 let locked = locked(&store).ok();
                 let roster = locked
                     .as_deref()
-                    .and_then(|store| native_code_core::mono::Roster::load(store).ok());
+                    .and_then(|store| native_code_core::bot::Roster::load(store).ok());
                 let bot =
                     native_code_core::desktops::turn_owner(summary.id, &settings, roster.as_ref());
                 let capabilities = match &locked {
@@ -839,7 +839,7 @@ fn run_turn_using(
                     None => native_code_core::capabilities::resolve(
                         native_code_core::capabilities::global(),
                         Default::default(),
-                        bot.as_ref().map(|mono| mono.capabilities),
+                        bot.as_ref().map(|bot| bot.capabilities),
                     ),
                 };
                 (bot, capabilities)
@@ -1640,10 +1640,10 @@ fn run_turn_using(
         }
         if result.is_ok()
             && !used_fallback
-            && let Some((fingerprint, rules)) = &mono_fingerprint
+            && let Some((fingerprint, rules)) = &bot_fingerprint
         {
             locked(&store)?.save_setting(
-                &format!("mono-context:{}", summary.id),
+                &format!("bot-context:{}", summary.id),
                 &serde_json::json!({"provider":provider_id,"hash":fingerprint,"rules":rules})
                     .to_string(),
             )?;

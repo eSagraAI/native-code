@@ -2,6 +2,7 @@
 mod appearance;
 mod archive;
 mod backup;
+mod bots;
 mod chat;
 mod computer;
 mod connections;
@@ -15,7 +16,6 @@ mod instructions;
 mod keybindings;
 mod mcp;
 mod mobile;
-mod monos;
 mod providers;
 mod sandbox;
 mod skills;
@@ -70,7 +70,7 @@ impl SettingsView {
             Section::Sandbox => self.sandbox_page(cx),
             Section::Mcp => self.mcp_page(cx),
             Section::Skills => self.skills_page(cx),
-            Section::Monos => self.monos_page(cx),
+            Section::Bots => self.bots_page(cx),
             Section::Inbox => self.inbox_page(cx),
             Section::Email => self.email_page(cx),
             Section::Webhooks => self.webhooks_page(window, cx),

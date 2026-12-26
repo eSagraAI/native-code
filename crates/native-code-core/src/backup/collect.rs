@@ -27,7 +27,7 @@ const ROOT_FILES: &[&str] = &[
 ];
 
 const ROOT_DIRS: &[&str] = &[
-    "monos",
+    "bots",
     "skills-library",
     "backgrounds",
     "project-images",
@@ -199,7 +199,7 @@ impl Collector {
             if file_type.is_dir() {
                 if skip_workspace
                     && name == "workspace"
-                    && rel.starts_with("monos/")
+                    && rel.starts_with("bots/")
                     && rel.matches('/').count() == 1
                 {
                     continue;
@@ -305,40 +305,45 @@ fn count_threads_and_messages(database: &Path) -> (u64, u64) {
 fn roster_count(raw: &str) -> Option<u64> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     value
-        .get("monos")
+        .get("bots")
+        .or_else(|| value.get("monos"))
         .and_then(|value| value.as_array())
-        .map(|monos| monos.len() as u64)
+        .map(|bots| bots.len() as u64)
 }
 
 fn count_bots(sidecar: &Path, legacy: &Path, data_dir: &Path) -> u64 {
     if let Some(connection) = open_read_only(sidecar) {
-        if let Ok(Some(raw)) = connection
-            .query_row(
-                "SELECT value FROM settings WHERE key='mono-roster'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-        {
-            if let Some(count) = roster_count(&raw) {
-                return count;
+        for key in ["bot-roster", "mono-roster"] {
+            if let Ok(Some(raw)) = connection
+                .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+            {
+                if let Some(count) = roster_count(&raw) {
+                    return count;
+                }
             }
         }
     }
     if let Ok(raw) = fs::read_to_string(legacy) {
         if let Ok(values) = serde_json::from_str::<BTreeMap<String, String>>(&raw) {
-            if let Some(count) = values.get("mono-roster").and_then(|raw| roster_count(raw)) {
-                return count;
+            for key in ["bot-roster", "mono-roster"] {
+                if let Some(count) = values.get(key).and_then(|raw| roster_count(raw)) {
+                    return count;
+                }
             }
         }
     }
     let mut ids = BTreeSet::new();
-    if let Ok(entries) = fs::read_dir(data_dir.join("monos")) {
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                if let Some(name) = entry.file_name().to_str() {
-                    if !name.starts_with('.') && name != "workspace" {
-                        ids.insert(name.to_owned());
+    for folder in ["bots", "monos"] {
+        if let Ok(entries) = fs::read_dir(data_dir.join(folder)) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    if let Some(name) = entry.file_name().to_str() {
+                        if !name.starts_with('.') && name != "workspace" {
+                            ids.insert(name.to_owned());
+                        }
                     }
                 }
             }
@@ -370,6 +375,10 @@ fn count_artifacts(sidecar: &Path) -> u64 {
 }
 
 pub(crate) fn collect(data_dir: &Path) -> Result<Collected, String> {
+    // Move pre-rename `monos/` data before snapshotting so the backup always
+    // contains the current `bots/` tree.
+    crate::bot::migrate_data_dir(data_dir)
+        .map_err(|error| format!("Cannot migrate Bot data before backup: {error}"))?;
     let workspace = tempfile::Builder::new()
         .prefix("ncbak-")
         .tempdir()
@@ -404,7 +413,7 @@ pub(crate) fn collect(data_dir: &Path) -> Result<Collected, String> {
     );
 
     for dir in ROOT_DIRS {
-        collector.walk_dir(dir, *dir == "monos")?;
+        collector.walk_dir(dir, *dir == "bots")?;
     }
     for file in ROOT_FILES {
         collector.add_file(file, &data_dir.join(file))?;

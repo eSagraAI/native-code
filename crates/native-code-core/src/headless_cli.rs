@@ -90,7 +90,7 @@ struct ClientAccess {
 
 impl Access for ClientAccess {
     fn call(&self, action: &str, input: Value) -> Result<Value, String> {
-        self.client.call(action, input, &crate::mono::new_id())
+        self.client.call(action, input, &crate::bot::new_id())
     }
 }
 
@@ -1232,18 +1232,18 @@ fn run_thread(
 
 fn resolve_bot(access: &dyn Access, target: &str) -> Result<(String, String, Value), Failure> {
     let listed = call(access, "bots.list", json!({}))?;
-    let monos = listed["monos"].as_array().cloned().unwrap_or_default();
-    let by_id = monos
+    let bots = listed["bots"].as_array().cloned().unwrap_or_default();
+    let by_id = bots
         .iter()
-        .find(|mono| mono["id"].as_str() == Some(target))
+        .find(|bot| bot["id"].as_str() == Some(target))
         .cloned();
     let bot = match by_id {
         Some(bot) => bot,
         None => {
-            let named: Vec<Value> = monos
+            let named: Vec<Value> = bots
                 .into_iter()
-                .filter(|mono| {
-                    mono["name"]
+                .filter(|bot| {
+                    bot["name"]
                         .as_str()
                         .is_some_and(|name| name.eq_ignore_ascii_case(target))
                 })
@@ -1424,7 +1424,7 @@ fn execute_status(
     let listed = call(access, "sessions.list", input)?;
     let sessions = listed["sessions"].as_array().cloned().unwrap_or_default();
     let bots_listed = call(access, "bots.list", json!({}))?;
-    let monos = bots_listed["monos"].as_array().cloned().unwrap_or_default();
+    let bots = bots_listed["bots"].as_array().cloned().unwrap_or_default();
     let threads: Vec<Value> = sessions
         .into_iter()
         .filter(|session| options.all || session["busy"].as_bool().unwrap_or(false))
@@ -1442,22 +1442,22 @@ fn execute_status(
             })
         })
         .collect();
-    let bots: Vec<Value> = monos
+    let bots: Vec<Value> = bots
         .into_iter()
-        .filter(|mono| {
-            !mono["archived"].as_bool().unwrap_or(false)
-                && (options.all || mono["busy"].as_bool().unwrap_or(false))
+        .filter(|bot| {
+            !bot["archived"].as_bool().unwrap_or(false)
+                && (options.all || bot["busy"].as_bool().unwrap_or(false))
         })
-        .map(|mono| {
+        .map(|bot| {
             json!({
-                "id": mono["id"].clone(),
-                "name": mono["name"].clone(),
-                "sessionId": mono["sessionId"].clone(),
-                "busy": mono["busy"].as_bool().unwrap_or(false),
-                "archived": mono["archived"].as_bool().unwrap_or(false),
-                "heartbeatMinutes": mono["heartbeatMinutes"].clone(),
-                "launches": mono["launches"].clone(),
-                "projects": mono["projects"].clone(),
+                "id": bot["id"].clone(),
+                "name": bot["name"].clone(),
+                "sessionId": bot["sessionId"].clone(),
+                "busy": bot["busy"].as_bool().unwrap_or(false),
+                "archived": bot["archived"].as_bool().unwrap_or(false),
+                "heartbeatMinutes": bot["heartbeatMinutes"].clone(),
+                "launches": bot["launches"].clone(),
+                "projects": bot["projects"].clone(),
             })
         })
         .collect();
@@ -2478,8 +2478,8 @@ mod tests {
         let mock = MockAccess::sequence(vec![
             Ok(json!({
                 "count": 1,
-                "monos": [{
-                    "id": "mono-1",
+                "bots": [{
+                    "id": "bot-1",
                     "name": "Helper",
                     "sessionId": 10,
                     "busy": false,
@@ -2494,7 +2494,7 @@ mod tests {
                 "busy": false,
                 "turns": [{"turnId":"u1","user":{"text":"old"},"assistant":{"text":"old answer"}}],
             })),
-            Ok(json!({"id": "mono-1", "queued": true})),
+            Ok(json!({"id": "bot-1", "queued": true})),
             Ok(json!({
                 "sessionId": 10,
                 "title": "Helper chat",
@@ -2511,7 +2511,7 @@ mod tests {
         let value = parse_json(&runner.stdout);
         assert_eq!(value["ok"], true);
         assert_eq!(value["kind"], "bot");
-        assert_eq!(value["botId"], "mono-1");
+        assert_eq!(value["botId"], "bot-1");
         assert_eq!(value["name"], "Helper");
         assert_eq!(value["sessionId"], 10);
         assert_eq!(value["title"], "Helper chat");
@@ -2525,12 +2525,12 @@ mod tests {
             actions,
             ["bots.list", "bots.chat", "bots.send", "bots.chat"]
         );
-        assert_eq!(calls[2].1, json!({"id":"mono-1","text":"Hello"}));
+        assert_eq!(calls[2].1, json!({"id":"bot-1","text":"Hello"}));
         assert_eq!(calls[1].1["maxChars"], 200);
         assert_eq!(calls[3].1["maxChars"], 6000);
 
         let empty = MockAccess::handler(|action, _| match action {
-            "bots.list" => Ok(json!({"count": 0, "monos": []})),
+            "bots.list" => Ok(json!({"count": 0, "bots": []})),
             _ => Err(format!("unexpected bridge call: {action}")),
         });
         let runner = run_mock(empty, "run", &["Hello", "--bot", "Missing"]);
@@ -2548,7 +2548,7 @@ mod tests {
         });
         let bots = json!({
             "count": 2,
-            "monos": [
+            "bots": [
                 {"id":"b1","name":"BusyBot","sessionId":11,"busy":true,"archived":false,"heartbeatMinutes":5,"launches":1,"projects":["/a"]},
                 {"id":"b2","name":"IdleBot","sessionId":null,"busy":false,"archived":false,"heartbeatMinutes":0,"launches":0,"projects":[]},
             ],
@@ -2712,7 +2712,7 @@ mod tests {
         });
         let responses = vec![Ok(page_newest), Ok(page_rest), Ok(page_oldest)];
         let mock = MockAccess::sequence(responses);
-        let dir = std::env::temp_dir().join(format!("native-cli-export-{}", crate::mono::new_id()));
+        let dir = std::env::temp_dir().join(format!("native-cli-export-{}", crate::bot::new_id()));
         let dir_arg = dir.to_string_lossy().into_owned();
         let runner = run_mock(
             mock.clone(),

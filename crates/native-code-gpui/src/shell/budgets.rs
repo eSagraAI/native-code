@@ -13,15 +13,14 @@ impl Shell {
         }
         self.notification_state.budget_polling = true;
         let bots: Vec<(String, String)> = self
-            .monos
+            .bots
             .as_ref()
-            .map(|monos| {
-                monos
-                    .read(cx)
+            .map(|bots| {
+                bots.read(cx)
                     .roster
-                    .monos
+                    .bots
                     .iter()
-                    .map(|mono| (mono.id.clone(), mono.label()))
+                    .map(|bot| (bot.id.clone(), bot.label()))
                     .collect()
             })
             .unwrap_or_default();
@@ -38,11 +37,11 @@ impl Shell {
                 match result {
                     Ok(evaluation) => {
                         let mut changed = false;
-                        if let Some(monos) = &this.monos {
+                        if let Some(bots) = &this.bots {
                             let overview = evaluation.overview;
-                            monos.update(cx, |monos, cx| {
-                                if monos.budget_overview != overview {
-                                    monos.budget_overview = overview;
+                            bots.update(cx, |bots, cx| {
+                                if bots.budget_overview != overview {
+                                    bots.budget_overview = overview;
                                     cx.notify();
                                 }
                             });
@@ -68,8 +67,8 @@ impl Shell {
     }
 
     pub(super) fn global_budget_block(&self, cx: &App) -> Option<String> {
-        if let Some(monos) = &self.monos {
-            return monos
+        if let Some(bots) = &self.bots {
+            return bots
                 .read(cx)
                 .budget_block_for(None)
                 .map(|block| block.message);
@@ -83,8 +82,8 @@ impl Shell {
 
     /// Settings saved/removed a budget or resumed a scope.
     pub(super) fn budgets_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(monos) = &self.monos {
-            monos.update(cx, |monos, cx| monos.refresh_budgets(cx));
+        if let Some(bots) = &self.bots {
+            bots.update(cx, |bots, cx| bots.refresh_budgets(cx));
         }
         self.usage_footer
             .update(cx, |footer, cx| footer.refresh_budget(cx));

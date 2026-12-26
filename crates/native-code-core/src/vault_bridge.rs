@@ -139,7 +139,7 @@ impl Server {
         let secret = Arc::new(format!(
             "{:032x}{}",
             rand::random::<u128>(),
-            crate::mono::new_id()
+            crate::bot::new_id()
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let connections = Arc::new(AtomicUsize::new(0));

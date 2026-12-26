@@ -6,7 +6,7 @@ impl Store {
     /// provider accepts it. Queue delivery uses this same stable message ID.
     pub fn prepare_app_prompt(&self, id: i64, request: &str, prompt: &str) -> Result<(), String> {
         let mut state = self.follow_ups(id)?;
-        let message_id = format!("app-prompt-{}", crate::mono::files::content_hash(request));
+        let message_id = format!("app-prompt-{}", crate::bot::files::content_hash(request));
         if state.draft.is_none() && !state.messages.iter().any(|m| m.id == message_id) {
             state.revision += 1;
             state.draft = Some(crate::follow_up::Message {
@@ -33,7 +33,7 @@ impl Store {
             &format!("operator-app-launch:{caller}"),
             &format!(
                 "operator-{}",
-                crate::mono::files::content_hash(&format!("{caller}:{request}"))
+                crate::bot::files::content_hash(&format!("{caller}:{request}"))
             ),
             request,
             fingerprint,
@@ -53,7 +53,7 @@ impl Store {
     ) -> Result<(Session, bool), String> {
         self.create_scoped_app_session(
             "external-app-launch",
-            &format!("external-{}", crate::mono::files::content_hash(request)),
+            &format!("external-{}", crate::bot::files::content_hash(request)),
             request,
             fingerprint,
             provider,
@@ -70,7 +70,7 @@ impl Store {
         provider: &str,
         project: &str,
     ) -> Result<(Session, bool), String> {
-        let key = format!("{namespace}:{}", crate::mono::files::content_hash(request));
+        let key = format!("{namespace}:{}", crate::bot::files::content_hash(request));
         let previous = self
             .setting(&key)?
             .map(|raw| serde_json::from_str::<Value>(&raw).map_err(|e| e.to_string()))

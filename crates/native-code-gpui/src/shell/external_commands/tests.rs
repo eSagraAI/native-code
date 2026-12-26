@@ -85,7 +85,7 @@ fn external_creates_reads_stops_archives_and_deletes_a_thread(cx: &mut TestAppCo
     // The project must be a real directory; the fixture's /work paths are not.
     let dir = std::env::temp_dir().join(format!(
         "native-external-{}",
-        native_code_core::mono::new_id()
+        native_code_core::bot::new_id()
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let project = dir.to_string_lossy().to_string();
@@ -340,8 +340,8 @@ fn external_bot_actions_manage_bots_within_known_projects(cx: &mut TestAppContex
     // Messaging a Bot queues the user message on its outbox.
     window
         .update(cx, |shell, _, cx| {
-            let monos = shell.monos.as_ref().unwrap().clone();
-            monos.update(cx, |m, cx| {
+            let bots = shell.bots.as_ref().unwrap().clone();
+            bots.update(cx, |m, cx| {
                 if let Some(chat) = m.external_chat_view(&id) {
                     chat.update(cx, |view, _| {
                         // An unsupported synthetic provider stops before any CLI I/O.
@@ -376,7 +376,7 @@ fn external_bot_actions_manage_bots_within_known_projects(cx: &mut TestAppContex
     )
     .unwrap();
     assert_eq!(listed["count"], 1);
-    assert_eq!(listed["monos"][0]["busy"], false);
+    assert_eq!(listed["bots"][0]["busy"], false);
 
     let restored = call(window, "b11", "bots.restore", json!({"id": id}), cx).unwrap();
     assert_eq!(restored["archived"], false);
@@ -384,8 +384,8 @@ fn external_bot_actions_manage_bots_within_known_projects(cx: &mut TestAppContex
     // Bot chats are not threads: the thread tools point at the bots_* tools.
     let chat_session = window
         .update(cx, |shell, _, cx| {
-            let monos = shell.monos.as_ref().unwrap().clone();
-            monos.read(cx).roster.get(&id).unwrap().session_id.unwrap()
+            let bots = shell.bots.as_ref().unwrap().clone();
+            bots.read(cx).roster.get(&id).unwrap().session_id.unwrap()
         })
         .unwrap();
     let rejected = call(

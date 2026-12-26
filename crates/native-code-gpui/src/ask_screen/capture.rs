@@ -111,7 +111,7 @@ pub(crate) fn write_crop_png(
     let png = encode_png(&crop)?;
     let path = staging_dir.join(format!(
         "ask-screen-{}.png",
-        native_code_core::mono::new_id()
+        native_code_core::bot::new_id()
     ));
     let result = (|| -> Result<PathBuf, String> {
         std::fs::create_dir_all(staging_dir)
@@ -130,7 +130,7 @@ pub(crate) fn staging_root() -> PathBuf {
 }
 
 pub(crate) fn new_staging_dir() -> PathBuf {
-    staging_root().join(format!("ask-{}", native_code_core::mono::new_id()))
+    staging_root().join(format!("ask-{}", native_code_core::bot::new_id()))
 }
 
 pub(crate) fn cleanup_staging_dir(dir: &Path) {
@@ -468,7 +468,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "native-code-ask-screen-test-{tag}-{}-{}",
             std::process::id(),
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
@@ -629,7 +629,7 @@ mod tests {
         let fresh = root.join(format!(
             "ask-test-fresh-{}-{}",
             std::process::id(),
-            native_code_core::mono::new_id()
+            native_code_core::bot::new_id()
         ));
         std::fs::create_dir_all(&fresh).unwrap();
         prune_stale_staging(Duration::from_secs(24 * 3600));
