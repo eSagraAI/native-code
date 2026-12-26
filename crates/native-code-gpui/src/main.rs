@@ -519,6 +519,10 @@ fn main() {
             std::process::exit(1);
         });
     }
+    if !use_desktop && shell::settings_perf::requested() {
+        fixtures::busy_workspace(&db, &cwd);
+        sessions = db.sessions().unwrap_or_default();
+    }
     if sessions.is_empty() {
         sessions.push(db.create("codex", &cwd).expect("create initial session"));
     }
@@ -664,6 +668,7 @@ fn main() {
                     shell.update(cx, |shell, cx| {
                         shell.focus_active(window, cx);
                         shell.onboarding_if_first_run(window, cx);
+                        shell.perf_settings(window, cx);
                         #[cfg(debug_assertions)]
                         if dock_fixture {
                             shell.seed_dock_fixture(cx);

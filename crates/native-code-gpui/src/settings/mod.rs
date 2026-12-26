@@ -845,6 +845,33 @@ impl SettingsView {
         true
     }
 
+    /// Types in the search for the Settings profile.
+    pub(crate) fn type_search(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+        self.search_query = text.to_owned();
+        self.search_active = 0;
+        cx.notify();
+    }
+
+    /// Drags the tint for the Settings profile, as the Appearance slider does.
+    pub(crate) fn nudge_tint(&mut self, value: u32, cx: &mut Context<Self>) {
+        self.update(cx, |p| SliderKind::Saturation.set(p, value));
+    }
+
+    /// Scrolls the page by `by` for the Settings tour; false at its end.
+    pub(crate) fn scroll_page(&mut self, by: f32, cx: &mut Context<Self>) -> bool {
+        let offset = self.scroll.offset();
+        let end = -self.scroll.max_offset().y;
+        if offset.y <= end + px(1.) {
+            return false;
+        }
+        let y = (offset.y - px(by)).max(end);
+        self.scroll.set_offset(gpui::point(offset.x, y));
+        cx.notify();
+        true
+    }
+
     /// What the search field shows, so a cached rail can tell it changed.
     pub(crate) fn search_state(&self) -> (String, usize) {
         (self.search_query.clone(), self.search_active)

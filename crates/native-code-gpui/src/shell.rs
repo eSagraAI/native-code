@@ -53,6 +53,7 @@ mod session_loading;
 mod session_preview;
 mod session_shortcuts;
 mod settings;
+pub(crate) mod settings_perf;
 mod shortcuts;
 mod sidebar_list;
 mod sidebar_peek;
