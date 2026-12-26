@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(stored_mode(&json!({})), SendMode::Queue);
         assert_eq!(stored_mode(&json!({"mode": "steer"})), SendMode::Steer);
         assert_eq!(stored_mode(&json!({"mode": "bogus"})), SendMode::Queue);
-        assert!(SendMode::Queue.may_steer() == false);
+        assert!(!SendMode::Queue.may_steer());
         assert!(SendMode::Auto.may_steer());
         assert!(SendMode::Steer.may_steer());
         assert!(DeliveryStatus::Delivered.terminal());

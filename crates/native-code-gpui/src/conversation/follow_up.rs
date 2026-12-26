@@ -199,9 +199,9 @@ impl Conversation {
             .motion
             .insert(&message.id, was_empty, !cx.reduce_motion());
         self.follow_ups.state.messages.push(message);
-        if request_steer && (was_empty || self.follow_ups.requested.is_none()) {
-            self.follow_ups.requested = Some(id.clone());
-        } else if was_empty && self.follow_ups.requested.is_none() {
+        if (request_steer && was_empty)
+            || ((request_steer || was_empty) && self.follow_ups.requested.is_none())
+        {
             self.follow_ups.requested = Some(id.clone());
         }
         let will_start = !was_busy

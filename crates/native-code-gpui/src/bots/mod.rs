@@ -1553,7 +1553,6 @@ impl Bots {
             text,
             attachments,
             internal,
-            false,
             native_code_core::delivery::SendMode::Queue,
             cx,
         );
@@ -1567,17 +1566,14 @@ impl Bots {
         mode: native_code_core::delivery::SendMode,
         cx: &mut Context<Self>,
     ) -> native_code_core::delivery::DeliveryStatus {
-        self.enqueue_from(id, text, attachments, false, false, mode, cx)
-            .0
+        self.enqueue_from(id, text, attachments, false, mode, cx).0
     }
-    /// `unattended`: another app wrote it, not the person using this one.
     fn enqueue_from(
         &mut self,
         id: &str,
         text: String,
         attachments: Vec<String>,
         internal: bool,
-        unattended: bool,
         mode: native_code_core::delivery::SendMode,
         cx: &mut Context<Self>,
     ) -> (native_code_core::delivery::DeliveryStatus, Option<String>) {
@@ -1594,7 +1590,7 @@ impl Bots {
             text,
             sent_at: Some(native_code_core::time::now_ms()),
             internal,
-            unattended,
+            unattended: false,
             error: None,
             attachments,
             delegation: None,
@@ -1763,10 +1759,10 @@ impl Bots {
             return (DeliveryStatus::Queued, reason);
         };
         let (status, mut reason) = chat.read(cx).bot_delivery_plan(message, cx);
-        if status == DeliveryStatus::Steered {
-            if let Err(policy) = self.coordination_steer_policy(bot_id, thread, message) {
-                return (DeliveryStatus::Queued, Some(policy));
-            }
+        if status == DeliveryStatus::Steered
+            && let Err(policy) = self.coordination_steer_policy(bot_id, thread, message)
+        {
+            return (DeliveryStatus::Queued, Some(policy));
         }
         if status == DeliveryStatus::Queued
             && message.mode.may_steer()
@@ -1814,14 +1810,12 @@ impl Bots {
             }
             for message in &removed {
                 for record in &mut bot.delegations {
-                    if record.message_id == message.id
-                        || record.reply_message_id.as_deref() == Some(message.id.as_str())
+                    if (record.message_id == message.id
+                        || record.reply_message_id.as_deref() == Some(message.id.as_str()))
+                        && record.delivery != native_code_core::delivery::DeliveryStatus::Delivered
                     {
-                        if record.delivery != native_code_core::delivery::DeliveryStatus::Delivered
-                        {
-                            record.delivery = native_code_core::delivery::DeliveryStatus::Delivered;
-                            changed = true;
-                        }
+                        record.delivery = native_code_core::delivery::DeliveryStatus::Delivered;
+                        changed = true;
                     }
                 }
                 if let Some(room) = &message.room {
