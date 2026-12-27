@@ -580,7 +580,7 @@ impl Bots {
         id
     }
     /// Marks a Bot's loaded replies as seen, clearing its dock unread count.
-    pub(super) fn mark_seen(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn mark_seen(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(chat) = self.selected_chat(id) else {
             return;
         };

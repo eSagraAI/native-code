@@ -722,6 +722,22 @@ impl SettingsView {
         // onInsetLayout(INSET_LAYOUT_DEFAULT): React's default is the classic layout.
         cx.emit(SettingsEvent::NewLayout(false));
     }
+    /// Jump to one setting, opening whatever hides it.
+    pub(crate) fn reveal(
+        &mut self,
+        section: Section,
+        setting: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.go(
+            model::SearchResult {
+                section,
+                setting: Some(setting),
+                label: "",
+            },
+            cx,
+        );
+    }
     /// Jump to a search result, on this page or another.
     fn go(&mut self, result: model::SearchResult, cx: &mut Context<Self>) {
         if result.section != self.section {

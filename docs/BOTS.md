@@ -158,9 +158,9 @@ Campos relevantes de `Bot`:
   rail, la tarjeta, el dock o el popup flotante, que se oculta si estaba
   abierto), con el historial completo restaurado tras reiniciar. Mientras
   carga se ve avatar + nombre con skeletons, y si falla un botón «Try again».
-- **Enviar desde el dock** encola el mensaje y trae la ventana al frente con
-  la conversación del Bot abierta, para ver el mensaje y la respuesta en
-  streaming. El trabajo de un Bot (chat propio, hábitos y sesiones lanzadas)
+- **Enviar desde el dock** encola el mensaje y muestra la respuesta en el chat
+  del propio dock, sin traer la ventana principal al frente. El trabajo de un
+  Bot (chat propio, hábitos y sesiones lanzadas)
   no cuenta como «thread working» en el dock: se lee en el estado del Bot.
 - **Perfil** (`bot-profile-button` en la barra superior del chat o menú de la
   tarjeta): avatar Bloub grande con estado, nombre y rol editables en vivo,

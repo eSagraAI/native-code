@@ -482,6 +482,10 @@ impl Input {
     pub(crate) fn set_max_height(&mut self, height: f32) {
         self.max_height = height;
     }
+    /// How tall the text is now, between its minimum and maximum.
+    pub(crate) fn height(&self) -> f32 {
+        self.height
+    }
     pub(crate) fn set_line_height(&mut self, height: f32) {
         self.line_height = height;
     }

@@ -68,6 +68,8 @@ pub(crate) struct Controller {
     pub announced_error: Option<String>,
     pub previous_foreground: Option<isize>,
     pub staging_dir: Option<PathBuf>,
+    /// The dock seat that asked, when the capture was started from one.
+    pub seat: Option<crate::shell::SeatId>,
     #[cfg(windows)]
     pub registration: Option<crate::global_hotkey::Registration>,
 }

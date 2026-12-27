@@ -58,6 +58,7 @@ impl Shell {
                     Err(error) => {
                         log::error!("Ask the screen capture failed: {error}");
                         this.ask.previous_foreground = None;
+                        this.ask.seat = None;
                         this.error = Some(error);
                         cx.notify();
                     }
@@ -74,6 +75,7 @@ impl Shell {
     ) {
         let chooser = self.ask_screen_chooser(cx);
         if chooser.targets.is_empty() {
+            self.ask.seat = None;
             self.ask.previous_foreground = None;
             self.error = Some("Open a thread or create a Bot before using Ask the screen.".into());
             cx.notify();
@@ -83,6 +85,7 @@ impl Shell {
         let desktop = std::sync::Arc::new(desktop);
         let (monitors, control) = crate::ask_screen::overlay_monitors(&desktop, &displays);
         if monitors.is_empty() {
+            self.ask.seat = None;
             self.ask.previous_foreground = None;
             self.error = Some("No display is available to show the screen capture.".into());
             cx.notify();
@@ -111,6 +114,7 @@ impl Shell {
             Err(error) => {
                 log::error!("Ask the screen overlay failed: {error}");
                 self.ask.screen = None;
+                self.ask.seat = None;
                 self.ask.events = None;
                 self.ask.previous_foreground = None;
                 if let Some(dir) = self.ask.staging_dir.take() {
@@ -127,7 +131,18 @@ impl Shell {
     /// can never become targets.
     fn ask_screen_chooser(&self, cx: &App) -> crate::ask_screen::Chooser {
         let bots_manager = self.bots.as_ref().map(|bots| bots.read(cx));
-        let active_bot = bots_manager.as_ref().and_then(|bots| bots.active.clone());
+        // Asked from a dock seat, that seat is the target.
+        let (seat_thread, seat_bot) = match &self.ask.seat {
+            Some(dock::SeatId::Thread(id)) => (Some(*id), None),
+            Some(dock::SeatId::Bot(id)) => (None, Some(id.clone())),
+            None => (None, None),
+        };
+        let active_bot = seat_bot.or_else(|| {
+            bots_manager
+                .as_ref()
+                .filter(|_| seat_thread.is_none())
+                .and_then(|bots| bots.active.clone())
+        });
         let mut bot_chats = std::collections::HashSet::new();
         let mut bot_owned = std::collections::HashSet::new();
         let mut hidden_sessions = std::collections::HashSet::new();
@@ -165,7 +180,7 @@ impl Shell {
         let active_thread = if active_bot.is_some() {
             None
         } else {
-            self.workspace.active.filter(|id| {
+            seat_thread.or(self.workspace.active).filter(|id| {
                 !bot_chats.contains(id) && !bot_owned.contains(id) && !hidden_sessions.contains(id)
             })
         };
@@ -230,7 +245,7 @@ impl Shell {
             view.ask_screen_submit(prompt, adopted.clone(), cx)
         }) {
             Ok(()) => {
-                self.dock_open_thread(id, cx);
+                self.land_ask_screen(dock::SeatId::Thread(id), cx);
                 Ok(())
             }
             Err(error) => {
@@ -259,9 +274,22 @@ impl Shell {
             )
         });
         if result.is_ok() {
-            self.dock_land_bot(id, cx);
+            self.land_ask_screen(dock::SeatId::Bot(id.to_owned()), cx);
         }
         result
+    }
+
+    /// Shows where the capture went: the dock when it was asked from there,
+    /// else the main window.
+    fn land_ask_screen(&mut self, id: dock::SeatId, cx: &mut Context<Self>) {
+        if self.ask.seat.take().is_some() {
+            self.dock_show(id, cx);
+            return;
+        }
+        match id {
+            dock::SeatId::Thread(id) => self.dock_open_thread(id, cx),
+            dock::SeatId::Bot(id) => self.dock_land_bot(&id, cx),
+        }
     }
 
     pub(super) fn cancel_ask_screen(&mut self, cx: &mut Context<Self>) {
@@ -275,6 +303,7 @@ impl Shell {
         let windows = std::mem::take(&mut self.ask.windows);
         let events = self.ask.events.take();
         let screen = self.ask.screen.take();
+        self.ask.seat = None;
         if let Some(dir) = self.ask.staging_dir.take() {
             crate::ask_screen::cleanup_staging_dir(&dir);
         }

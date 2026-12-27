@@ -1,4 +1,4 @@
-//! Floating per-thread conversation opened from the top dock.
+//! Floating per-thread conversation opened from the dock.
 //!
 //! The popup renders the session's existing `Conversation` entity, so the
 //! transcript, streaming and composer stay in sync with the workspace. While

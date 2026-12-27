@@ -5030,46 +5030,6 @@ fn opening_a_bot_brings_its_chat_home_from_a_floating_panel(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_dock_send_lands_in_the_bots_conversation(cx: &mut TestAppContext) {
-    let s = setup(cx);
-    // Block the provider so the send queues without starting a real run.
-    cx.update(|cx| {
-        s.manager.update(cx, |m, cx| {
-            m.chats[&s.id].update(cx, |chat, _| {
-                chat.settings.usage_limit = Some(Default::default());
-            });
-            m.close(cx);
-        })
-    });
-    cx.run_until_parked();
-    cx.update(|cx| assert!(s.manager.read(cx).active.is_none()));
-    s.window
-        .update(cx, |shell, _, cx| {
-            shell.dock_send_bot(&s.id, "Hello Bot".into(), cx).unwrap();
-        })
-        .unwrap();
-    cx.run_until_parked();
-    cx.update(|cx| {
-        let m = s.manager.read(cx);
-        assert_eq!(
-            m.active.as_deref(),
-            Some(s.id.as_str()),
-            "the dock send lands in the Bot's conversation"
-        );
-        assert!(m.chats.contains_key(&s.id));
-        assert!(
-            m.roster
-                .get(&s.id)
-                .unwrap()
-                .outbox
-                .iter()
-                .any(|message| message.text == "Hello Bot"),
-            "the message is queued in the Bot's outbox"
-        );
-    });
-}
-
-#[gpui::test]
 fn incoming_webhook_wakes_the_bot_chat_with_an_untrusted_card(cx: &mut TestAppContext) {
     let s = setup(cx);
     let webhook = native_code_core::webhooks::Webhook {

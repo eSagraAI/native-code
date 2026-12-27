@@ -191,9 +191,9 @@
   hubiera y aterriza en su chat del workspace; el historial se restaura
   completo tras reiniciar y `Bots::chat_pending` pinta avatar + nombre,
   skeletons mientras carga y «Try again» si falla, nunca un panel en blanco.
-  `Shell::dock_send_bot` encola el mensaje con `Bots::dock_send` y llama a
-  `dock_land_bot` (trae la ventana al frente y abre la conversación) en vez
-  de abrir un panel flotante sin foco. El trabajo de un Bot (chat propio,
+  Enviar desde el dock (`Shell::dock_send`) encola el mensaje con
+  `Bots::dock_send` y la respuesta se lee allí, sin traer la ventana principal
+  al frente. El trabajo de un Bot (chat propio,
   runs de hábitos y sesiones lanzadas) se reconoce con `Bots::owns_session`
   y queda fuera de `Shell::live_agents`: un Bot ocupado se lee en su estado
   (`bot_state`), nunca como «1 thread working»; la cabecera del chat añade un
@@ -1461,7 +1461,7 @@ entidad `Bots`.
   reloj compartido de animaciones (`pulse`) admite `pulse::ride`: los updates
   de contenido avanzan bucles y callbacks en su mismo frame y posponen el
   timer, en vez de dejar que el stream y las animaciones pinten frames
-  separados. El top dock cachea un snapshot plano de hilos/Bots refrescado
+  separados. El dock cachea un snapshot plano de hilos/Bots refrescado
   fuera de `render` para no suscribir su ventana a cada `Conversation` o
   `TranscriptView`. El transcript retiene alturas de filas `Plain`, `Actions`
   y `WorkLine` clásico con firma de estado y calcula la prosa de acciones
@@ -1510,35 +1510,22 @@ entidad `Bots`.
   activa si el build define endpoint y clave pública; las builds locales quedan
   con actualizaciones automáticas desactivadas.
 
-## Dock superior y bandeja
+## Dock y bandeja
 
-- **Dock flotante** (`crates/native-code-gpui/src/shell/top_dock.rs`): ventana
-  GPUI independiente `WindowKind::PopUp` (topmost, sin foco al abrir, arrastrable,
-  fondo transparente) abierta/cerrada desde `Shell::sync_top_dock` según
-  preferencias y trabajo activo. `TopDockView` lee los mismos `live_agents` y
-  Bots que el sidebar, mantiene su propio composer/estado y envía acciones al
-  Shell (`dock_open_thread`, `dock_open_thread_popup`, `dock_stop_thread`,
-  `dock_send_bot`, `dock_open_bot_chat`, `dock_set_collapsed`). El header y la
-  píldora separan hilos en marcha de Bots (`dock_headline`,
-  `dock_pill_title/detail`); `Shell::live_agents` excluye las sesiones propias
-  de un Bot (`Bots::is_bot_session`) para que un Bot nunca se cuente como
-  hilo. La tarjeta mide su contenido con `on_children_prepainted` y ajusta la
-  ventana; en Windows el fork `gpui-pre-windows` crea los `PopUp` con
-  `WS_POPUP` (y `WS_THICKFRAME` si son redimensionables) y
-  `window_style::borderless_popup` apaga borde/redondeo/render no cliente de
-  DWM, eliminando el marco negro de la ventana transparente. El dock es
-  `WS_EX_NOACTIVATE` (`window_style::non_activating_popup` + `MA_NOACTIVATE` en
-  el fork para `WM_MOUSEACTIVATE`): hover, resize, stream, clic en filas,
-  píldora o colapsar/expandir no cambian el foco; solo el composer y los
-  avatares de Bot lo activan explícitamente. `Window::resize` del fork usa
-  `SWP_NOACTIVATE | SWP_NOZORDER`, `WM_MOUSELEAVE` emite `MouseExited` con la
-  posición fuera de la ventana (y GPUI actualiza `mouse_position`) para que
-  `on_hover(false)` funcione en Windows, y el auto-hide idle alterna entre la
-  zona invisible de 12 px y la tarjeta/píldora con una gracia cancelable de
-  350 ms. Las preferencias
-  `top_dock`, `top_dock_autohide`, `top_dock_collapsed` y
-  `tray_finish_notifications` viven en `settings/preferences.rs` y se editan en
-  Settings → General.
+- **Dock** (`crates/native-code-gpui/src/shell/dock.rs` y `shell/dock/`):
+  ventana `WindowKind::PopUp` transparente de tamaño fijo en el lado derecho de
+  la pantalla, abierta y cerrada por `Shell::sync_dock` según `top_dock`.
+  `DockView` lee un `Snapshot` plano del Shell fuera del dibujo y le envía las
+  acciones (`dock_send`, `dock_stop`, `dock_open_seat`, `dock_open_window`,
+  `dock_keep`, `dock_ask_screen`).
+  - `motion.rs` (muelles) y `shape.rs` (geometría y fusión de contornos en la
+    CPU) no dependen de GPUI y tienen sus propias pruebas; `paint.rs` los pinta.
+  - `window.rs` coloca la ventana con `SetWindowPos` y la recorta con
+    `SetWindowRgn` a lo que se ve, para que el resto deje pasar los clics.
+  - La ventana es `WS_EX_NOACTIVATE` (`window_style::non_activating_popup` más
+    `MA_NOACTIVATE` en el fork `gpui-pre-windows`): solo un chat o un menú piden
+    el teclado, y al cerrarse lo devuelven a la ventana anterior.
+  - Preferencias: `top_dock`, `top_dock_autohide`, `dock_bots` y `dock_offset`.
 - **Popup de hilo** (`crates/native-code-gpui/src/shell/thread_popup.rs`):
   `Shell::thread_popups` mantiene una ventana flotante por sesión (reutiliza y
   enfoca la existente; `on_window_closed` limpia la entrada). `ThreadPopupView`
@@ -1550,17 +1537,13 @@ entidad `Bots`.
   robar foco.
 - **Chat flotante de Bot** (`crates/native-code-gpui/src/bots/floating.rs`):
   `Bots::open_floating(id, focus, cx)` abre o reutiliza la ventana del Bot
-  (rail, estado, stop, abrir en Native Code y la misma `Conversation`). El
-  composer del dock (`Bots::dock_send`) encola el mensaje y abre la ventana
-  automáticamente sin foco; **Open chat** la abre/enfoca; `Bots::mark_seen`
-  limpia los no leídos cuando la ventana está activa. La ventana es
+  (rail, estado, stop, abrir en Native Code y la misma `Conversation`). Desde
+  el dock se abre con **Open in a window**; `Bots::mark_seen` limpia los no leídos cuando la ventana está activa. La ventana es
   redimensionable/movible y usa el mismo tratamiento DWM sin marco.
 - **Atribución y no leídos**: `DockBot` expone `state` (`bot_state()` de la
   conversación, promocionado a `working` si una sesión lanzada por el Bot sigue
-  viva) y `unread` (filas `assistant` posteriores a `seen_rows`). El dock pinta
-  badge en el avatar, estado/no leídos en la fila `TO` y `n new` en cabecera y
-  píldora; la conversación del Bot se renderiza en su ventana flotante y nunca
-  se contabiliza como hilo.
+  viva) y `unread` (filas `assistant` posteriores a `seen_rows`). `Mood` elige
+  un solo distintivo por asiento: espera, trabajo, sin leer, terminado.
 - **Bandeja** (`crates/native-code-gpui/src/tray.rs` y
   `shell/tray_icon.rs`): ventana oculta Win32 `NativeCode::Tray` con
   `Shell_NotifyIconW`, menú contextual, clic izquierdo para alternar
@@ -1593,7 +1576,8 @@ entidad `Bots`.
   adjuntos del Bot) y lo entregan al pipeline de imágenes existente. El
   chooser ofrece el Bot/hilo activo o los recientes (máx. 6+6, excluyendo
   archivados, chats de Bot, ocultos y remotos); `dock_open_thread` /
-  `dock_land_bot` abren y enfocan el destino. El staging temporal se limpia al
+  `dock_land_bot` abren y enfocan el destino, o `dock_show` abre su chat en el
+  dock si la captura salió de un asiento. El staging temporal se limpia al
   enviar, cancelar o cerrar y se poda a las 24 h. Detalle y verificación manual
   en [`ASK_SCREEN.md`](ASK_SCREEN.md).
 
