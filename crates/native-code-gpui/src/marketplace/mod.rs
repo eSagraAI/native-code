@@ -1,11 +1,13 @@
-//! Marketplace → Apps: the app catalog (Composio + direct MCP), the Vault-backed
-//! Composio API key, direct-MCP detection and per-app backend choice. All
-//! network/Vault work runs on the background executor; the page keeps a
-//! snapshot of app statuses and never holds the key beyond the input.
+//! Marketplace: apps (Composio + direct MCP connectors), installed/discovered
+//! skills and bundled automation templates under one tabbed catalog with
+//! search, filters, sorting, detail views and real actions. All network, Vault,
+//! skill-library and file work runs on the background executor; the page keeps
+//! snapshots of statuses and never holds secrets beyond the input.
 use crate::input::Input;
 use crate::popover::{Align, Anchor, AnchorSlot, Side, popover};
 use crate::pulse::{self, Rate};
 use crate::settings::Section;
+use crate::settings::skill_document::SkillDocument;
 use crate::settings::widgets::{
     note, primary_button, primary_button_with_leading, secondary_button,
     secondary_button_with_leading, status_badge,
@@ -16,13 +18,21 @@ use gpui::{
     Hsla, KeyDownEvent, Render, Role, ScrollHandle, SharedString, Stateful, Subscription, Task,
     Window, div, prelude::*, px, relative, rgb,
 };
+use native_code_core::automations::templates::{
+    self as automation_templates, AutomationTemplate, TemplateSort,
+};
 use native_code_core::connectors::{
     self, AppView, Backend, BackendPreference, CATEGORIES, ConnectOutcome, ConnectorsService,
     Snapshot,
 };
+use native_code_core::skills::catalog::{SkillScope, collection_label};
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::time::Duration;
+
+mod detail;
+mod skills;
+mod templates;
 
 /// Apps shown per category before "See all" narrows the catalog to that
 /// category. Keeping sections short makes the default view scannable.
@@ -31,11 +41,78 @@ pub(crate) const SECTION_PREVIEW_LIMIT: usize = 4;
 /// come first). The summary still reports the total match count.
 pub(crate) const SEARCH_RESULT_LIMIT: usize = 60;
 
-/// Requests the shell fulfils for the Marketplace view.
+/// Top-level tabs of the Marketplace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarketplaceTab {
+    Apps,
+    Skills,
+    Templates,
+}
+
+impl MarketplaceTab {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Apps => "apps",
+            Self::Skills => "skills",
+            Self::Templates => "templates",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Apps => "Apps",
+            Self::Skills => "Skills",
+            Self::Templates => "Templates",
+        }
+    }
+}
+
+/// Detail view currently open in the tab that owns it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MarketplaceDetail {
+    App(String),
+    Skill(String),
+    Template(String),
+}
+
+/// Order applied to the Apps catalog.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AppSort {
+    #[default]
+    Curated,
+    Name,
+    Connected,
+}
+
+impl AppSort {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Curated => "Curated",
+            Self::Name => "A–Z",
+            Self::Connected => "Connected first",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Curated => Self::Name,
+            Self::Name => Self::Connected,
+            Self::Connected => Self::Curated,
+        }
+    }
+}
+
+/// Requests the shell fulfils for the Marketplace view.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MarketplaceEvent {
-    /// Jump to a Settings page (MCP custom servers, Vault unlock).
+    /// Jump to a Settings page (MCP custom servers, Vault unlock, Skills).
     OpenSettings(Section),
+    /// Open the Automations view on its catalog or list.
+    OpenAutomations,
+    /// Open the Automations editor pre-filled from a template id.
+    UseAutomationTemplate(String),
+    /// Persist a skill's global enabled state (`disabled_skill_paths`).
+    SetSkillEnabled { path: String, enabled: bool },
 }
 
 pub(crate) struct Marketplace {
@@ -45,6 +122,18 @@ pub(crate) struct Marketplace {
     scroll: ScrollHandle,
     /// Header action disclosure with Composio key + direct MCP detection.
     connection_settings_open: bool,
+    pub(crate) tab: MarketplaceTab,
+    pub(crate) detail: Option<MarketplaceDetail>,
+    pub(crate) app_sort: AppSort,
+    pub(crate) skills: skills::SkillsState,
+    skill_scope: SkillScope,
+    pub(crate) templates: Vec<AutomationTemplate>,
+    pub(crate) template_query: String,
+    pub(crate) template_category: String,
+    pub(crate) template_sort: TemplateSort,
+    pub(crate) skill_doc: Option<(String, Entity<SkillDocument>)>,
+    /// Measured content width for the Skills/Templates grids.
+    surface_anchor: AnchorSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,8 +174,47 @@ fn field_spec(key: &str) -> (&'static str, &'static str, bool) {
             "Search all apps (curated and full catalog)",
             false,
         ),
+        "skills-filter" => (
+            "Search skills",
+            "Search skills by name, tag or source",
+            false,
+        ),
+        "templates-filter" => (
+            "Search templates",
+            "Search templates by name, trigger or prompt",
+            false,
+        ),
         "connectors-composio-key" => ("Composio API key", "Paste Composio API key", true),
         _ => ("Value", "Value", false),
+    }
+}
+
+pub(crate) fn catalog_collection_label(collection: &str) -> &'static str {
+    collection_label(collection)
+}
+
+/// 3/2/1 columns for the Skills and Templates card grids.
+fn grid_columns_for_width(width: f32) -> u16 {
+    if width >= 960. {
+        3
+    } else if width >= 640. {
+        2
+    } else {
+        1
+    }
+}
+
+/// Sorts the already-filtered apps according to the toolbar order.
+pub(crate) fn sort_apps(apps: &mut [AppView], sort: AppSort) {
+    match sort {
+        AppSort::Curated => {}
+        AppSort::Name => apps.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        }),
+        AppSort::Connected => apps.sort_by_key(|app| !app.connected),
     }
 }
 
@@ -205,25 +333,29 @@ fn toolkit_count(message: &str) -> Option<String> {
 
 /// The app's brand logo on a neutral tile; unknown/future apps fall back to a
 /// quiet monogram with the app's initial.
-fn app_icon(app: &AppView) -> AnyElement {
+fn app_icon_sized(app: &AppView, side: f32, icon_side: f32) -> AnyElement {
     let monogram = if app.monogram.trim().is_empty() {
         &app.name
     } else {
         &app.monogram
     };
-    let mark = crate::brand_marks::mark(&app.id, monogram, 22.);
+    let mark = crate::brand_marks::mark(&app.id, monogram, icon_side);
     div()
-        .size(px(40.))
+        .size(px(side))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(11.))
+        .rounded(px(if side >= 56. { 16. } else { 11. }))
         .border_1()
         .border_color(content(0.09))
         .bg(content(0.045))
         .child(mark)
         .into_any_element()
+}
+
+fn app_icon(app: &AppView) -> AnyElement {
+    app_icon_sized(app, 40., 22.)
 }
 
 fn app_status_detail(app: &AppView) -> Option<String> {
@@ -403,7 +535,7 @@ fn popover_action(
             d.cursor_pointer().hover(|s| s.bg(content(0.07)))
         })
         .focus(|s| s.border_color(accent_color()))
-        .child(icon(icon_path, 14.).text_color(if danger { status_fail() } else { content(0.55) }))
+        .child(icon(icon_path, 14.).text_color(if danger { status_fail() } else { content(0.64) }))
         .child(label)
 }
 
@@ -438,7 +570,7 @@ fn backend_option(
         .border_color(content(if selected { 0.2 } else { 0.06 }))
         .when(selected, |d| d.bg(content(0.1)).text_color(content(1.)))
         .when(!selected, |d| {
-            d.text_color(content(0.55))
+            d.text_color(content(0.66))
                 .hover(|s| s.bg(content(0.05)).text_color(content(0.9)))
         })
         .when(disabled, |d| d.opacity(0.5))
@@ -473,7 +605,7 @@ fn mode_card(id: &'static str, title: &'static str, description: &'static str) -
                 .mt(px(2.))
                 .text_size(px(11.))
                 .line_height(px(15.))
-                .text_color(content(0.45))
+                .text_color(content(0.66))
                 .child(description),
         )
         .into_any_element()
@@ -487,15 +619,153 @@ impl Marketplace {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             connection_settings_open: false,
+            tab: MarketplaceTab::Apps,
+            detail: None,
+            app_sort: AppSort::Curated,
+            skills: skills::SkillsState::default(),
+            skill_scope: SkillScope::default(),
+            templates: automation_templates::templates(),
+            template_query: String::new(),
+            template_category: "all".into(),
+            template_sort: TemplateSort::Featured,
+            skill_doc: None,
+            surface_anchor: AnchorSlot::default(),
             _subscriptions: Vec::new(),
         };
         this.refresh_connectors(cx);
         this
     }
 
-    /// Re-reads apps, Composio status and direct-MCP detection.
+    /// Updates the project, library root and disabled paths used by Skills.
+    pub(crate) fn set_context(
+        &mut self,
+        cwd: String,
+        library_root: Option<std::path::PathBuf>,
+        disabled_paths: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = SkillScope::for_project(cwd, library_root, disabled_paths);
+        self.set_skill_scope(scope, cx);
+    }
+
+    /// Sets an explicit Skills scope (tests inject temporary folders here).
+    pub(crate) fn set_skill_scope(&mut self, scope: SkillScope, cx: &mut Context<Self>) {
+        let changed = self.skill_scope != scope;
+        self.skill_scope = scope;
+        self.skills.disabled_paths = self.skill_scope.disabled_paths.clone();
+        if changed {
+            self.skills.loaded = false;
+            self.skills.items.clear();
+            self.skills.detail_text = None;
+            self.skill_doc = None;
+            if matches!(self.detail, Some(MarketplaceDetail::Skill(_))) {
+                self.detail = None;
+            }
+        }
+        if self.tab == MarketplaceTab::Skills && !self.skills.loading {
+            self.refresh_skills(cx);
+        }
+    }
+
+    pub(crate) fn select_tab(&mut self, tab: MarketplaceTab, cx: &mut Context<Self>) {
+        if self.tab == tab && self.detail.is_none() {
+            return;
+        }
+        self.tab = tab;
+        self.detail = None;
+        self.connectors.open_menu = None;
+        self.scroll.scroll_to_item(0);
+        if tab == MarketplaceTab::Skills && !self.skills.loaded && !self.skills.loading {
+            self.refresh_skills(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_detail(&mut self, cx: &mut Context<Self>) {
+        if self.detail.is_none() {
+            return;
+        }
+        self.detail = None;
+        self.skill_doc = None;
+        self.skills.confirm_uninstall = None;
+        self.connectors.open_menu = None;
+        self.scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+    fn detail_back(&self, crumbs: &[String], cx: &mut Context<Self>) -> AnyElement {
+        let back = div()
+            .id("marketplace-detail-back")
+            .debug_selector(|| "marketplace-detail-back".into())
+            .role(Role::Button)
+            .aria_label("Back to the catalog list")
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(30.))
+            .px_2p5()
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.09))
+            .bg(content(0.025))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(content(0.71))
+            .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+            .child(icon("arrow-left", 13.).text_color(content(0.66)))
+            .child("Back");
+        let back = activate_on_key(back, cx, |this, cx| this.close_detail(cx));
+        let mut row = div()
+            .debug_selector(|| "marketplace-detail-breadcrumbs".into())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(back);
+        for (ix, crumb) in crumbs.iter().enumerate() {
+            let last = ix + 1 == crumbs.len();
+            row = row
+                .child(icon("chevron-right", 11.).text_color(content(0.28)))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(if last {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(content(if last { 0.88 } else { 0.52 }))
+                        .child(crumb.clone()),
+                );
+        }
+        row.into_any_element()
+    }
+
+    /// Columns for the Skills/Templates grids from the measured content width.
+    pub(crate) fn grid_columns(&self) -> u16 {
+        let width = self
+            .surface_anchor
+            .get()
+            .map(|bounds| bounds.size.width.as_f32())
+            .filter(|width| *width > 0.)
+            .unwrap_or_else(|| (self.scroll.bounds().size.width.as_f32() - 64.).max(0.));
+        grid_columns_for_width(width)
+    }
+
+    /// Re-reads apps, Composio status and direct-MCP detection, plus skills
+    /// when that tab is active or was already loaded.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_connectors(cx);
+        if self.tab == MarketplaceTab::Skills {
+            if !self.skills.loading {
+                self.refresh_skills(cx);
+            }
+        } else if self.skills.loaded {
+            self.refresh_skills(cx);
+        }
     }
 
     fn refresh_connectors(&mut self, cx: &mut Context<Self>) {
@@ -533,24 +803,50 @@ impl Marketplace {
             Some(input) => input.clone(),
             None => {
                 let (label, placeholder, secret) = field_spec(key);
+                let is_filter = matches!(
+                    key,
+                    "connectors-filter" | "skills-filter" | "templates-filter"
+                );
                 let input = cx.new(|cx| {
-                    let mut input = Input::field(label, placeholder, content(0.35), cx);
-                    input.set_font_size(if key == "connectors-filter" { 13. } else { 12. });
+                    let mut input = Input::field(
+                        label,
+                        placeholder,
+                        if is_filter {
+                            content(0.55)
+                        } else {
+                            content(0.42)
+                        },
+                        cx,
+                    );
+                    input.set_font_size(if is_filter { 13. } else { 12. });
                     input.set_secret(secret);
                     input
                 });
-                if key == "connectors-filter" {
-                    self._subscriptions.push(cx.subscribe(
+                match key {
+                    "connectors-filter" => self._subscriptions.push(cx.subscribe(
                         &input,
                         |this, input, _: &crate::input::Changed, cx| {
                             this.connectors.query = input.read(cx).content.to_string();
                             cx.notify();
                         },
-                    ));
-                } else {
-                    self._subscriptions.push(
+                    )),
+                    "skills-filter" => self._subscriptions.push(cx.subscribe(
+                        &input,
+                        |this, input, _: &crate::input::Changed, cx| {
+                            this.skills.query = input.read(cx).content.to_string();
+                            cx.notify();
+                        },
+                    )),
+                    "templates-filter" => self._subscriptions.push(cx.subscribe(
+                        &input,
+                        |this, input, _: &crate::input::Changed, cx| {
+                            this.template_query = input.read(cx).content.to_string();
+                            cx.notify();
+                        },
+                    )),
+                    _ => self._subscriptions.push(
                         cx.subscribe(&input, |_, _, _: &crate::input::Changed, cx| cx.notify()),
-                    );
+                    ),
                 }
                 self.fields.insert(key.to_owned(), input.clone());
                 input
@@ -600,7 +896,7 @@ impl Marketplace {
             let mut input = Input::field(
                 "Account label",
                 "Label (optional), e.g. Work or Personal",
-                content(0.35),
+                content(0.55),
                 cx,
             );
             input.set_font_size(12.);
@@ -1082,7 +1378,7 @@ impl Marketplace {
                 .py_2()
                 .text_size(px(12.))
                 .line_height(px(18.))
-                .text_color(content(0.65))
+                .text_color(content(0.67))
                 .child(spinner_icon("connectors-busy-spinner", content(0.65), 13.))
                 .child(busy)
                 .into_any_element(),
@@ -1139,7 +1435,7 @@ impl Marketplace {
                 .py_2()
                 .text_size(px(12.))
                 .line_height(px(18.))
-                .text_color(content(0.65))
+                .text_color(content(0.67))
                 .child(
                     div()
                         .min_w_0()
@@ -1189,7 +1485,7 @@ impl Marketplace {
         } else if key_saved {
             status_warn()
         } else {
-            content(0.5)
+            content(0.66)
         };
         let badge = status_badge(badge_label, badge_tint, validated);
         let key_field = self.connectors_field("connectors-composio-key", cx);
@@ -1258,7 +1554,7 @@ impl Marketplace {
                             div()
                                 .text_size(px(12.))
                                 .line_height(px(19.5))
-                                .text_color(content(0.45))
+                                .text_color(content(0.66))
                                 .child(
                                     "Stored in the encrypted Vault as \"Composio API key\" and never shown in clear. Unlock Settings → Vault to use it after a restart.",
                                 ),
@@ -1366,12 +1662,12 @@ impl Marketplace {
         let github_badge = if direct.github_ready {
             status_badge("Ready", ok_ink(), true)
         } else {
-            status_badge("Not detected", content(0.5), false)
+            status_badge("Not detected", content(0.66), false)
         };
         let google_badge = if direct.google_ready {
             status_badge("Ready", ok_ink(), true)
         } else {
-            status_badge("Not detected", content(0.5), false)
+            status_badge("Not detected", content(0.66), false)
         };
         let github_detail = if let Some(source) = &direct.github_source {
             format!("{} ({source})", direct.github_hint)
@@ -1478,7 +1774,7 @@ impl Marketplace {
             .rounded_full()
             .border_1()
             .border_color(content(0.0))
-            .text_color(content(0.45))
+            .text_color(content(0.66))
             .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
             .tooltip(tooltip("Clear search"))
             .child(icon("x", 12.));
@@ -1497,10 +1793,45 @@ impl Marketplace {
             .bg(content(0.03))
             .pl(px(14.))
             .pr(px(8.))
-            .child(icon("search-01", 16.).text_color(content(0.42)))
+            .child(icon("search-01", 16.).text_color(content(0.64)))
             .child(div().min_w_0().flex_1().child(input))
             .when(has_query, |d| d.child(clear))
             .into_any_element()
+    }
+
+    fn connectors_sort_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sort = self.app_sort;
+        let button = div()
+            .id("marketplace-connectors-sort")
+            .debug_selector(|| "marketplace-connectors-sort".into())
+            .role(Role::Button)
+            .aria_label(format!(
+                "Sort apps: {}. Press to switch to {}.",
+                sort.label(),
+                sort.next().label()
+            ))
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .h(px(42.))
+            .px(px(14.))
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.1))
+            .bg(content(0.02))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(content(0.74))
+            .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+            .child(icon("chevrons-up-down", 14.).text_color(content(0.72)))
+            .child(format!("Sort: {}", sort.label()));
+        activate_on_key(button, cx, |this, cx| {
+            this.app_sort = this.app_sort.next();
+            cx.notify();
+        })
+        .into_any_element()
     }
 
     fn connectors_add_custom_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1522,14 +1853,14 @@ impl Marketplace {
             .text_size(px(12.5))
             .line_height(px(16.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(content(0.72))
+            .text_color(content(0.74))
             .hover(|s| {
                 s.bg(content(0.08))
                     .text_color(content(1.))
                     .border_color(content(0.18))
             })
             .tooltip(tooltip("Connect custom MCP servers in Settings → MCP"))
-            .child(icon("plus", 14.).text_color(content(0.6)))
+            .child(icon("plus", 14.).text_color(content(0.68)))
             .child("Add custom");
         activate_on_key(button, cx, |this, cx| {
             this.connectors_open_section(Section::Mcp, cx)
@@ -1587,7 +1918,7 @@ impl Marketplace {
                 div()
                     .text_size(px(12.))
                     .line_height(px(18.))
-                    .text_color(content(0.5))
+                    .text_color(content(0.68))
                     .child("Checking apps and connections…"),
             )
             .child(div().grid().grid_cols(cols).gap_3().children(cards))
@@ -1695,7 +2026,7 @@ impl Marketplace {
                     div()
                         .text_size(px(11.))
                         .line_height(px(15.))
-                        .text_color(content(0.5))
+                        .text_color(content(0.68))
                         .child(backend_line_text(app)),
                 )
                 .when_some(
@@ -1708,7 +2039,7 @@ impl Marketplace {
                                 .truncate()
                                 .text_size(px(11.))
                                 .line_height(px(15.))
-                                .text_color(content(0.45))
+                                .text_color(content(0.66))
                                 .child(format!("Account: {account}")),
                         )
                     },
@@ -1769,7 +2100,7 @@ impl Marketplace {
                         .focus(|s| s.border_color(accent_color()))
                         .child(
                             icon(if active { "check" } else { "circle" }, 12.)
-                                .text_color(if active { ok_ink() } else { content(0.35) }),
+                                .text_color(if active { ok_ink() } else { content(0.62) }),
                         )
                         .child(
                             div()
@@ -1796,7 +2127,7 @@ impl Marketplace {
                                             .truncate()
                                             .text_size(px(10.5))
                                             .line_height(px(14.))
-                                            .text_color(content(0.4))
+                                            .text_color(content(0.62))
                                             .child(detail),
                                     )
                                 }),
@@ -1838,7 +2169,7 @@ impl Marketplace {
                             .text_size(px(10.5))
                             .line_height(px(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.45))
+                            .text_color(content(0.66))
                             .child(format!("Accounts ({})", app.composio_accounts.len())),
                     )
                     .children(account_rows)
@@ -1896,7 +2227,7 @@ impl Marketplace {
                             .text_size(px(10.5))
                             .line_height(px(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.45))
+                            .text_color(content(0.66))
                             .child("Connect another account"),
                     )
                     .child(
@@ -1984,7 +2315,7 @@ impl Marketplace {
                             .text_size(px(10.5))
                             .line_height(px(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.45))
+                            .text_color(content(0.66))
                             .child("Backend preference"),
                     )
                     .child(div().flex().items_center().gap_1().children(choices))
@@ -1993,7 +2324,7 @@ impl Marketplace {
                             .px_1()
                             .text_size(px(10.5))
                             .line_height(px(15.))
-                            .text_color(content(0.4))
+                            .text_color(content(0.62))
                             .child(
                                 "Auto prefers direct MCP when ready and falls back to Composio.",
                             ),
@@ -2175,7 +2506,7 @@ impl Marketplace {
                 .border_1()
                 .border_color(content(0.1))
                 .bg(content(0.02))
-                .text_color(content(0.55))
+                .text_color(content(0.66))
                 .hover(|s| {
                     s.bg(content(0.08))
                         .border_color(content(0.18))
@@ -2183,7 +2514,7 @@ impl Marketplace {
                 })
                 .tooltip(tooltip("Connection actions"))
                 .child(anchor.probe())
-                .child(icon("more-horizontal", 14.).text_color(content(0.55)));
+                .child(icon("more-horizontal", 14.).text_color(content(0.66)));
             let menu = if busy {
                 menu.opacity(0.5)
             } else {
@@ -2222,7 +2553,7 @@ impl Marketplace {
                     .truncate()
                     .text_size(px(10.5))
                     .line_height(px(14.))
-                    .text_color(content(0.45))
+                    .text_color(content(0.66))
                     .child(detail),
             );
         }
@@ -2250,14 +2581,78 @@ impl Marketplace {
                     )
                     .child(
                         div()
-                            .truncate()
+                            .line_clamp(2)
                             .text_size(px(12.))
                             .line_height(px(17.))
-                            .text_color(content(0.48))
+                            .text_color(content(0.66))
                             .child(app.description.clone()),
                     ),
             )
             .child(right);
+        let details_selector = format!("marketplace-connectors-details-{}", app.id);
+        let details_name = app.name.clone();
+        let details = div()
+            .id(SharedString::from(format!("connectors-details-{}", app.id)))
+            .debug_selector(move || details_selector.clone())
+            .role(Role::Button)
+            .aria_label(format!("View details for {details_name}"))
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(26.))
+            .px_2()
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.0))
+            .text_size(px(11.))
+            .line_height(px(15.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(content(0.74))
+            .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+            .child("Details")
+            .child(icon("chevron-right", 12.).text_color(content(0.65)));
+        let details = activate_on_key(details, cx, {
+            let id = app_id.clone();
+            move |this, cx| this.start_app_detail(id.clone(), cx)
+        });
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pt_1()
+            .border_t_1()
+            .border_color(content(0.05))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .h(px(22.))
+                            .px_2()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(content(0.07))
+                            .bg(content(0.03))
+                            .flex()
+                            .items_center()
+                            .text_size(px(10.5))
+                            .text_color(content(0.68))
+                            .child(app.category_label.clone()),
+                    )
+                    .when(app.direct_supported && !app.connected, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(content(0.62))
+                                .child("Direct MCP"),
+                        )
+                    }),
+            )
+            .child(details);
         div()
             .id(SharedString::from(format!("connectors-app-{}", app.id)))
             .debug_selector(move || card_selector.clone())
@@ -2275,6 +2670,7 @@ impl Marketplace {
             .py_3()
             .hover(|s| s.border_color(content(0.18)).bg(content(0.04)))
             .child(top_row)
+            .child(footer)
             .when_some(card_error, |d, error| {
                 d.child(
                     div()
@@ -2324,7 +2720,8 @@ impl Marketplace {
         };
         let counts = category_counts(counts_scope);
         let curated_total = snapshot.apps.iter().filter(|app| app.featured).count();
-        let filtered = filter_catalog(&snapshot.apps, &self.connectors.query, &active_category);
+        let mut filtered = filter_catalog(&snapshot.apps, &self.connectors.query, &active_category);
+        sort_apps(&mut filtered, self.app_sort);
         let filtered_count = filtered.len();
         let visible_filtered_count = filtered_count.min(SEARCH_RESULT_LIMIT);
         let sections = if has_query {
@@ -2371,9 +2768,10 @@ impl Marketplace {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_3()
+            .gap_2()
             .w_full()
             .child(self.connectors_search_bar(cx))
+            .child(self.connectors_sort_button(cx))
             .into_any_element();
         let mut body: Vec<AnyElement> = Vec::new();
         if initial_loading {
@@ -2390,10 +2788,10 @@ impl Marketplace {
                         .gap_2()
                         .text_size(px(11.5))
                         .line_height(px(16.))
-                        .text_color(content(0.55))
+                        .text_color(content(0.66))
                         .child(spinner_icon(
                             "connectors-catalog-spinner",
-                            content(0.55),
+                            content(0.64),
                             13.,
                         ))
                         .child("Updating apps and the remote catalog…")
@@ -2461,7 +2859,7 @@ impl Marketplace {
                             .debug_selector(|| "marketplace-connectors-catalog-hint".into())
                             .text_size(px(11.5))
                             .line_height(px(16.))
-                            .text_color(content(0.45))
+                            .text_color(content(0.66))
                             .child(hint)
                             .into_any_element(),
                     );
@@ -2503,7 +2901,7 @@ impl Marketplace {
                         })
                         .when(!selected, |d| {
                             d.bg(content(0.02))
-                                .text_color(content(0.62))
+                                .text_color(content(0.65))
                                 .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
                         })
                         .text_size(px(11.5))
@@ -2516,7 +2914,7 @@ impl Marketplace {
                                 .text_color(if selected {
                                     background_base().opacity(0.65)
                                 } else {
-                                    content(0.38)
+                                    content(0.62)
                                 })
                                 .child(count.to_string()),
                         );
@@ -2572,7 +2970,7 @@ impl Marketplace {
                         .gap_3()
                         .text_size(px(11.5))
                         .line_height(px(16.))
-                        .text_color(content(0.45))
+                        .text_color(content(0.66))
                         .child(summary_text)
                         .child(clear_inline)
                         .into_any_element(),
@@ -2628,7 +3026,7 @@ impl Marketplace {
                             .text_size(px(11.5))
                             .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(content(0.55))
+                            .text_color(content(0.74))
                             .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
                             .child(see_all_label);
                         let next_category = if is_active {
@@ -2665,7 +3063,7 @@ impl Marketplace {
                                         .debug_selector(move || count_selector.clone())
                                         .text_size(px(12.))
                                         .line_height(px(16.))
-                                        .text_color(content(0.42))
+                                        .text_color(content(0.64))
                                         .child(total_in_section.to_string()),
                                 ),
                         )
@@ -2754,7 +3152,7 @@ impl Marketplace {
                                         .mt(px(2.))
                                         .text_size(px(11.5))
                                         .line_height(px(17.))
-                                        .text_color(content(0.42))
+                                        .text_color(content(0.64))
                                         .child(text),
                                 )
                             }),
@@ -2812,7 +3210,7 @@ impl Marketplace {
                                 .mt(px(2.))
                                 .text_size(px(11.5))
                                 .line_height(px(17.))
-                                .text_color(content(0.42))
+                                .text_color(content(0.64))
                                 .child(text),
                         )
                     }),
@@ -2860,7 +3258,7 @@ impl Marketplace {
             .font_weight(FontWeight::MEDIUM)
             .text_color(content(if open { 1. } else { 0.68 }))
             .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
-            .child(icon("settings", 14.).text_color(content(0.55)))
+            .child(icon("settings", 14.).text_color(content(0.66)))
             .child("Connection settings")
             .child(div().size(px(6.)).rounded_full().bg(if configured {
                 ok_ink()
@@ -2896,13 +3294,14 @@ impl Marketplace {
             .unwrap_or_else(ConnectorsService::default_snapshot);
         let total = snapshot.apps.len();
         let connected = snapshot.apps.iter().filter(|app| app.connected).count();
-        let summary = format!("{connected} connected · {total} available");
+        let summary = format!("{connected} connected · {total} apps");
+        let busy = self.connectors.busy.is_some();
         let mut section: Vec<AnyElement> = Vec::new();
         if let Some(banner) = self.connectors_notice_banner() {
             section.push(banner);
         }
-        if let Some(busy) = self.connectors_busy_banner() {
-            section.push(busy);
+        if let Some(busy_banner) = self.connectors_busy_banner() {
+            section.push(busy_banner);
         }
         if let Some(error) = self.connectors.error.clone() {
             section.push(self.connectors_snapshot_error(&error, cx));
@@ -2910,10 +3309,29 @@ impl Marketplace {
         if let Some(banner) = self.connectors_oauth_banner() {
             section.push(banner);
         }
-        if self.connection_settings_open {
-            section.push(self.connection_settings_panel(cx));
-        }
-        section.push(self.connectors_catalog(cx));
+        let detail_app = match &self.detail {
+            Some(MarketplaceDetail::App(id)) => {
+                snapshot.apps.iter().find(|app| &app.id == id).cloned()
+            }
+            _ => None,
+        };
+        let body = if let Some(app) = detail_app {
+            let related: Vec<AppView> = snapshot
+                .apps
+                .iter()
+                .filter(|other| other.category == app.category && other.id != app.id)
+                .take(4)
+                .cloned()
+                .collect();
+            self.app_detail(&app, &related, busy, cx)
+        } else {
+            let mut parts: Vec<AnyElement> = Vec::new();
+            if self.connection_settings_open {
+                parts.push(self.connection_settings_panel(cx));
+            }
+            parts.push(self.connectors_catalog(cx));
+            div().flex().flex_col().children(parts).into_any_element()
+        };
         div()
             .debug_selector(|| "marketplace-apps-section".into())
             .flex()
@@ -2935,50 +3353,152 @@ impl Marketplace {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(15.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(content(0.96))
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(content(0.78))
                                     .child("Apps"),
                             )
                             .child(
                                 div()
                                     .debug_selector(|| "marketplace-apps-count".into())
-                                    .text_size(px(12.))
+                                    .text_size(px(11.5))
                                     .line_height(px(16.))
-                                    .text_color(content(0.42))
+                                    .text_color(content(0.64))
                                     .child(summary),
                             ),
                     )
-                    .child(self.connection_settings_button(cx))
-                    .child(self.connectors_add_custom_button(cx)),
+                    .when(self.detail.is_none(), |d| {
+                        d.child(self.connection_settings_button(cx))
+                            .child(self.connectors_add_custom_button(cx))
+                    }),
             )
             .children(section)
+            .child(body)
             .into_any_element()
     }
 
-    fn page_header(&self) -> AnyElement {
+    fn tab_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let apps_count = self
+            .connectors
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.apps.len());
+        let skills_count = self.skills.loaded.then_some(self.skills.items.len());
+        let templates_count = Some(self.templates.len());
+        let mut tabs: Vec<AnyElement> = Vec::new();
+        for (tab, count) in [
+            (MarketplaceTab::Apps, apps_count),
+            (MarketplaceTab::Skills, skills_count),
+            (MarketplaceTab::Templates, templates_count),
+        ] {
+            let selected = self.tab == tab;
+            let selector = format!("marketplace-tab-{}", tab.id());
+            let count_selector = format!("marketplace-tab-count-{}", tab.id());
+            let label = tab.label();
+            let aria = match count {
+                Some(count) => format!("{label}: {count} items"),
+                None => label.to_owned(),
+            };
+            let chip = div()
+                .id(SharedString::from(format!(
+                    "marketplace-tab-chip-{}",
+                    tab.id()
+                )))
+                .debug_selector(move || selector.clone())
+                .role(Role::Tab)
+                .aria_label(aria)
+                .aria_selected(selected)
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .h(px(32.))
+                .px(px(14.))
+                .rounded_full()
+                .border_1()
+                .border_color(content(0.0))
+                .when(selected, |d| {
+                    d.bg(content(0.92)).text_color(background_base())
+                })
+                .when(!selected, |d| {
+                    d.text_color(content(0.66))
+                        .hover(|s| s.bg(content(0.07)).text_color(content(1.)))
+                })
+                .text_size(px(12.5))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label)
+                .when_some(count, |d, count| {
+                    d.child(
+                        div()
+                            .debug_selector(move || count_selector.clone())
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(if selected {
+                                background_base().opacity(0.62)
+                            } else {
+                                content(0.62)
+                            })
+                            .child(count.to_string()),
+                    )
+                });
+            let chip = activate_on_key(chip, cx, move |this, cx| this.select_tab(tab, cx))
+                .when(selected, |d| {
+                    d.focus(|s| s.bg(content(0.84)).border_color(accent_color()))
+                });
+            tabs.push(chip.into_any_element());
+        }
+        div()
+            .id("marketplace-tabs")
+            .debug_selector(|| "marketplace-tabs".into())
+            .role(Role::TabList)
+            .aria_label("Marketplace sections")
+            .flex()
+            .self_start()
+            .items_center()
+            .gap(px(2.))
+            .p(px(4.))
+            .rounded_full()
+            .border_1()
+            .border_color(content(0.08))
+            .bg(content(0.035))
+            .children(tabs)
+            .into_any_element()
+    }
+
+    fn page_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tabs = self.tab_bar(cx);
         div()
             .debug_selector(|| "marketplace-header".into())
             .pb_5()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_4()
             .child(
                 div()
-                    .text_size(px(24.))
-                    .line_height(px(30.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(content(1.))
-                    .child("Marketplace"),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(px(26.))
+                            .line_height(px(32.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(1.))
+                            .child("Marketplace"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(19.))
+                            .text_color(content(0.64))
+                            .child(
+                                "Apps, skills and templates that extend what your agents can do.",
+                            ),
+                    ),
             )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .line_height(px(18.))
-                    .text_color(content(0.45))
-                    .child("Apps for your agents. Connect once, use them in every thread and Bot."),
-            )
+            .child(tabs)
             .into_any_element()
     }
 }
@@ -2987,6 +3507,34 @@ impl Render for Marketplace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.scroll.bounds().size.width.as_f32();
         let narrow = width > 0. && width < 560.;
+        let header = self.page_header(cx);
+        let body = match self.tab {
+            MarketplaceTab::Apps => self.apps_section(cx),
+            MarketplaceTab::Skills => self.skills_section(cx),
+            MarketplaceTab::Templates => self.templates_section(cx),
+        };
+        let anchor = self.surface_anchor.clone();
+        let weak = cx.weak_entity();
+        let width_probe = gpui::canvas(
+            move |bounds, window, _| {
+                let cols = grid_columns_for_width(bounds.size.width.as_f32());
+                let changed = anchor
+                    .get()
+                    .is_none_or(|old| grid_columns_for_width(old.size.width.as_f32()) != cols);
+                anchor.set(Some(bounds));
+                if changed {
+                    let weak = weak.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         div()
             .id("marketplace")
             .debug_selector(|| "marketplace".into())
@@ -3008,9 +3556,10 @@ impl Render for Marketplace {
                     .track_scroll(&self.scroll)
                     .child(
                         div()
+                            .relative()
                             .mx_auto()
                             .w_full()
-                            .max_w(px(1080.))
+                            .max_w(px(1120.))
                             .map(|d| {
                                 if narrow {
                                     d.px_5().pt_5().pb(px(48.))
@@ -3018,8 +3567,9 @@ impl Render for Marketplace {
                                     d.px_8().pt_7().pb(px(56.))
                                 }
                             })
-                            .child(self.page_header())
-                            .child(self.apps_section(cx)),
+                            .child(width_probe)
+                            .child(header)
+                            .child(body),
                     ),
             )
     }
@@ -3182,5 +3732,36 @@ mod tests {
             Some("42".into())
         );
         assert_eq!(toolkit_count("Composio API key is valid."), None);
+    }
+
+    #[test]
+    fn app_sort_cycles_and_orders_by_name_or_connection() {
+        assert_eq!(AppSort::Curated.next(), AppSort::Name);
+        assert_eq!(AppSort::Name.next(), AppSort::Connected);
+        assert_eq!(AppSort::Connected.next(), AppSort::Curated);
+        assert_eq!(MarketplaceTab::Apps.id(), "apps");
+        assert_eq!(MarketplaceTab::Skills.label(), "Skills");
+        assert_eq!(MarketplaceTab::Templates.id(), "templates");
+
+        let mut apps = snapshot_apps();
+        let original: Vec<String> = apps.iter().map(|app| app.id.clone()).collect();
+        sort_apps(&mut apps, AppSort::Curated);
+        assert_eq!(
+            apps.iter().map(|app| app.id.clone()).collect::<Vec<_>>(),
+            original
+        );
+        sort_apps(&mut apps, AppSort::Name);
+        let names: Vec<String> = apps.iter().map(|app| app.name.to_lowercase()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        let slack = apps.iter_mut().find(|app| app.id == "slack").unwrap();
+        slack.connected = true;
+        sort_apps(&mut apps, AppSort::Connected);
+        assert_eq!(apps[0].id, "slack");
+        assert!(
+            apps[1..].windows(2).all(|pair| !pair[0].connected),
+            "unconnected apps keep their relative order"
+        );
     }
 }

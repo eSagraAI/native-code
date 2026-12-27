@@ -16,6 +16,52 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-27**.
 
+## Marketplace unificado: Apps, Skills y Plantillas (2026-12-27)
+
+Rama `nc/native-236558393470010-1798400490766` sobre `dev` (`29437a9`),
+Windows 11 x64. Sin tocar `main`, el `native-dev` compartido ni los datos de la
+app abierta: los checks usaron el target compartido solo para `check`/`clippy`/
+tests y la instancia visual se compiló en `C:/tmp/nc-mk-target`, con
+`NATIVE_CODE_DATA_DIR` y `USERPROFILE`/`HOME` aislados en
+`C:/tmp/nc-marketplace-capturas/work`.
+
+**Cambios.** Marketplace pasa a tener pestañas **Apps / Skills / Templates**
+con cabecera compacta, búsqueda, filtros con contador, orden conmutable,
+estados de carga/error/vacío y detalle con migas de pan y acción principal.
+Apps conserva conectores, Composio/MCP directo, cuentas, backend y Connection
+settings, y suma orden Curated / A–Z / Connected first, tarjeta con **Details**
+y página de detalle con conexión, cuentas, backend, metadatos, uso y apps
+relacionadas. Skills usa `native-code-core/src/skills/catalog.rs` (biblioteca
+instalada + descubiertas de proyecto/personal, búsqueda, colecciones, orden,
+secciones) con preview de importación, Enable/Disable persistido por el shell
+en `disabled_skill_paths`, Uninstall con confirmación, instrucciones Markdown,
+recursos y Settings → Skills. Templates usa
+`native-code-core/src/automations/templates.rs` + `templates.json` (búsqueda,
+categorías, Popular, orden, detalle con prompt/calendario) y **Use template**
+abre el editor precargado (`open_template` → `Automations::use_template`).
+
+| Comprobación | Resultado observado |
+| --- | --- |
+| `cargo fmt --all -- --check` | **OK** — sin diferencias. |
+| `cargo check --locked --all-targets --profile native-dev` | **OK** — core + gpui, todos los targets; solo aviso no bloqueante preexistente de `imap-proto`. |
+| `cargo clippy --locked -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** — 0 warnings/errores (mismo aviso de `imap-proto`). |
+| Core `skills::catalog` | **OK — 9 passed**: combinación biblioteca/descubiertas, disabled paths (incluida normalización Windows), búsqueda por campos/etiquetas/fuente, filtros y contadores, secciones, orden Default/A–Z, colección futura, índice corrupto, lectura acotada UTF-8 y proyecto vacío. |
+| Core `automations::` | **OK — 16 passed**: 4 nuevos de `automations::templates` (catálogo de 14, categorías/contadores, filtros+búsqueda+orden, secciones) y 12 existentes. |
+| GPUI `marketplace::` | **OK — 20 passed**: 6 pruebas previas de Apps (todas conservadas) + 7 de `tests` + 7 nuevas GPUI de pestañas, catálogo Skills con acciones reales, loading/empty/error/import preview, filtros/detalle/Use template, orden+detalle/controles conectados de Apps, y layout responsive con temas claro/oscuro sin overflow. |
+| GPUI `automations::` | **OK — 3 passed**: incluye `marketplace_template_opens_the_editor_prefilled` (nombre, prompt y trigger de `scan-vulnerabilities`; id desconocido no pisa el editor). |
+| Shell/Ajustes relacionados | **OK — 4 passed**: `shell::icon_rail_tests::marketplace_lives_in_the_icon_rail_and_the_classic_sidebar`, `settings_connector_capability_opens_marketplace`, `skills_document_has_its_own_full_height_pane_and_compact_actions` y `skills_library_shows_installed_metadata_install_preview_and_cancel`. |
+| `node scripts/check-repo.mjs` | **OK — 6 comprobaciones** (archivos, versión, includes, enlaces Markdown, sin secretos). |
+| `npm run check:fast` | **OK** — higiene, bundles, fork GPUI y `node --test` (23 passed, 2 skipped macOS). |
+| Instancia real aislada | **OK** — `C:/tmp/nc-mk-target/native-dev/native-code.exe --dev-data --cwd .../work/project --chat-fixture`; fixture con 3 skills instaladas, 2 de proyecto y 1 personal; navegación verificada con árbol AX (pestañas, filtros, detalles, acciones y `aria-label` únicos por skill/template). |
+| Capturas reales | Guardadas en `C:/tmp/nc-marketplace-capturas` (no versionadas): `dark-apps-1280`, `dark-app-detail-1280`, `dark-skills-1280`, `dark-skill-detail-1280`, `dark-templates-1280`, `dark-template-detail-1280`, `dark-wide-templates-1440`; `light-apps-1280`, `light-skills-1280`, `light-template-detail-1280`; `light-narrow-apps-720`, `light-narrow-skills-720`, `light-narrow-templates-720`, `light-narrow-template-detail-720`. Revisadas con modelo de visión: sin overflow horizontal, solapes ni recortes fuera del pliegue vertical del scroll; en 1440 se ven 3 columnas, en 1280 dos y en ventana estrecha (mínimo real de GPUI 836×900) una. Se corrigieron durante la revisión: barra de pestañas estirada a todo el ancho, CTA duplicada en detalle de plantilla, falta de `aria-label` por tarjeta, contraste bajo en texto secundario claro/oscuro, «Direct MCP» duplicado en tarjeta conectada, card de instrucciones sobredimensionada y medida del prompt largo. |
+
+Límites: no se ejecutó la suite completa de `native-code-core` ni de
+`native-code-gpui`; la verificación es la dirigida anterior. La instancia
+aislada se capturó con ventana mínima real de 836×900 (pedir 720 la limita a
+836) y el tramo inferior de listas/detalles queda tras el pliegue del scroll
+vertical de la página, no oculto por el pie de estado. No se añadieron
+capturas ni artefactos al repositorio.
+
 ## Escritorios de Bot (energía y Automatic) y Cua Driver 0.87.0 (2026-12-27)
 
 Rama `nc/native-5005332353554831-1798381796294` sobre `dev` (`e35f17e`),

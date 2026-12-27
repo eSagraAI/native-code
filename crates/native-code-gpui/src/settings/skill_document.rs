@@ -10,14 +10,14 @@ use gpui::{
 };
 use std::{sync::Arc, time::Instant};
 
-pub(super) struct DocumentData {
+pub(crate) struct DocumentData {
     metadata: Option<String>,
     rows: Vec<MarkdownRow>,
     source: Vec<String>,
 }
 impl DocumentData {
     /// Run on the file-reading worker, once per selected file.
-    pub fn new(text: String) -> Arc<Self> {
+    pub(crate) fn new(text: String) -> Arc<Self> {
         let (metadata, body) = frontmatter(&text);
         let rows = markdown_model::parse_full(body)
             .blocks
@@ -34,14 +34,14 @@ impl DocumentData {
     }
 }
 
-pub(super) struct SkillDocument {
+pub(crate) struct SkillDocument {
     data: Arc<DocumentData>,
     source: bool,
     metadata_open: bool,
     list: ListState,
 }
 impl SkillDocument {
-    pub fn new(data: Arc<DocumentData>, source: bool) -> Self {
+    pub(crate) fn new(data: Arc<DocumentData>, source: bool) -> Self {
         let count = if source {
             data.source.len()
         } else {
@@ -53,6 +53,10 @@ impl SkillDocument {
             metadata_open: false,
             list: ListState::new(count, ListAlignment::Top, px(320.)),
         }
+    }
+    /// Builds the document straight from Markdown text.
+    pub(crate) fn from_text(text: String, source: bool) -> Self {
+        Self::new(DocumentData::new(text), source)
     }
     fn row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let frame = div().px_4().w_full().min_w_0();

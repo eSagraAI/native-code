@@ -7,6 +7,25 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Marketplace unificado: Apps, Skills y Plantillas** ([`docs/CONNECTORS.md`](docs/CONNECTORS.md), [`docs/SKILLS.md`](docs/SKILLS.md), [`docs/AUTOMATIONS.md`](docs/AUTOMATIONS.md)):
+  nueva cabecera con pestañas Apps / Skills / Templates, búsqueda, filtros por
+  colección o categoría, orden conmutable, estados de carga/error/vacío y
+  detalle con migas de pan y acción principal. **Apps** conserva todo el flujo de
+  conectores (Composio, MCP directo, cuentas, backend y ajustes de conexión) y
+  añade orden Curated / A–Z / Connected first, tarjeta con acceso a detalle,
+  vista de detalle con conexión, cuentas, backend, metadatos, uso y apps
+  relacionadas. **Skills** muestra el catálogo real de la biblioteca instalada y
+  las skills de proyecto/personales descubiertas (`skills/catalog.rs`):
+  activar/desactivar global, instalar/actualizar desde archivo o carpeta con
+  preview, desinstalar con confirmación y detalle con instrucciones Markdown y
+  recursos. **Templates** expone las plantillas de automatización
+  (`automations/templates.rs`): búsqueda, categorías, popular, detalle con
+  prompt y calendario, y **Use template** abre el editor precargado. Selectores
+  estables, foco de teclado visible, `role`/`aria` y rejillas responsive 3/2/1
+  columnas en claro y oscuro.
+
 ## [0.8.3] - 2026-12-27
 
 ### Añadido
