@@ -946,18 +946,13 @@ fn marketplace_popover_shows_accounts_active_and_connect_another(cx: &mut TestAp
     );
 }
 
-fn leaked_selector(selector: &str) -> &'static str {
-    Box::leak(selector.to_owned().into_boxed_str())
+fn has_selector(visual: &mut VisualTestContext, selector: &'static str) -> bool {
+    visual.debug_bounds(selector).is_some()
 }
 
-fn has_selector(visual: &mut VisualTestContext, selector: &str) -> bool {
-    visual.debug_bounds(leaked_selector(selector)).is_some()
-}
-
-fn click_selector_string(visual: &mut VisualTestContext, selector: &str) {
-    let leaked = leaked_selector(selector);
+fn click_selector_string(visual: &mut VisualTestContext, selector: &'static str) {
     let bounds = visual
-        .debug_bounds(leaked)
+        .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} should be rendered"));
     visual.simulate_click(bounds.center(), Default::default());
     visual.run_until_parked();
