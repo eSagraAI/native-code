@@ -2324,24 +2324,31 @@ if let Some(enabled)=input.get("enabled").and_then(Value::as_bool){h.enabled=ena
             return;
         }
         if let Some(chat) = self.chats.get(key).cloned() {
-            let existing = {
-                let rows = chat.read(cx).bot_rows(cx);
-                rows.iter().enumerate().rev().find_map(|(index, row)| {
-                    if row.role != "bot-card" {
-                        return None;
-                    }
-                    let value: Value = serde_json::from_str(&row.text).ok()?;
-                    (value["id"].as_str() == Some(card_id.as_str())).then_some(index)
+            // A finished run posts the card again, so every copy is updated:
+            // an older one would keep offering controls that no longer apply.
+            let existing: Vec<usize> = chat
+                .read(cx)
+                .bot_rows(cx)
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.role == "bot-card")
+                .filter(|(_, row)| {
+                    serde_json::from_str::<Value>(&row.text)
+                        .is_ok_and(|value| value["id"].as_str() == Some(card_id.as_str()))
                 })
-            };
-            if let Some(index) = existing {
-                let patched = chat.update(cx, |view, cx| {
-                    view.bot_patch_card(index, &card_id, card.clone(), cx)
-                });
-                if patched.is_ok() {
-                    self.save(cx);
-                    return;
-                }
+                .map(|(index, _)| index)
+                .collect();
+            let mut patched = false;
+            for index in existing {
+                patched |= chat
+                    .update(cx, |view, cx| {
+                        view.bot_patch_card(index, &card_id, card.clone(), cx)
+                    })
+                    .is_ok();
+            }
+            if patched {
+                self.save(cx);
+                return;
             }
         }
         let report = format!("bot-card:{card}");

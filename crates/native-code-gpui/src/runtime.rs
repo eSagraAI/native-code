@@ -137,10 +137,32 @@ fn publish(
         std::thread::sleep(Duration::from_millis(4));
     }
 }
+/// Longer than this and whoever asked was visibly held up.
+const SLOW_STORE: Duration = Duration::from_millis(250);
+
+#[track_caller]
 pub(crate) fn locked(store: &Database) -> Result<std::sync::MutexGuard<'_, Store>, String> {
-    store
-        .lock()
-        .map_err(|_| "Native session store unavailable".into())
+    let unavailable = || "Native session store unavailable".to_string();
+    match store.try_lock() {
+        Ok(store) => return Ok(store),
+        Err(std::sync::TryLockError::Poisoned(_)) => return Err(unavailable()),
+        Err(std::sync::TryLockError::WouldBlock) => (),
+    }
+    let started = std::time::Instant::now();
+    let guard = store.lock().map_err(|_| unavailable())?;
+    let waited = started.elapsed();
+    if waited >= SLOW_STORE {
+        let caller = std::panic::Location::caller();
+        log::warn!(
+            target: "native_code_gpui::app_log",
+            "Waited {} ms for the session store at {}:{} ({})",
+            waited.as_millis(),
+            caller.file(),
+            caller.line(),
+            std::thread::current().name().unwrap_or("worker"),
+        );
+    }
+    Ok(guard)
 }
 
 fn display_model_name(kind: Kind, model: &str) -> String {

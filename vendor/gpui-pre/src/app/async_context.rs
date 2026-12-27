@@ -8,6 +8,7 @@ use anyhow::{Context as _, bail};
 use derive_more::{Deref, DerefMut};
 use futures::channel::oneshot;
 use futures::future::FutureExt;
+use gpui_util::ResultExt as _;
 use std::{future::Future, rc::Weak};
 
 use super::{Context, WeakEntity};
@@ -30,6 +31,34 @@ impl AsyncApp {
         self.app
             .upgrade()
             .expect("app was released before async operation completed")
+    }
+
+    /// Runs a platform notification against its window. Some calls into the
+    /// platform (moving, showing or activating a window) notify synchronously,
+    /// while the app is already being updated: those run right afterwards
+    /// instead of being lost. `update` is told whether it was put off, as the
+    /// state it was notified about may have changed since.
+    pub(crate) fn notify_window(
+        &mut self,
+        window: AnyWindowHandle,
+        update: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+    ) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let deferred = app.try_borrow_mut().is_err();
+        if deferred {
+            let mut cx = self.clone();
+            self.foreground_executor
+                .spawn(async move {
+                    cx.update_window(window, |_, window, cx| update(true, window, cx))
+                        .log_err();
+                })
+                .detach();
+        } else {
+            self.update_window(window, |_, window, cx| update(false, window, cx))
+                .log_err();
+        }
     }
 }
 

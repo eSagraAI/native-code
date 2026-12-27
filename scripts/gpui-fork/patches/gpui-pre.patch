@@ -465,6 +465,52 @@ diff --git a/src/app.rs b/src/app.rs
              }
          }
 
+diff --git a/src/app/async_context.rs b/src/app/async_context.rs
+--- a/src/app/async_context.rs
++++ b/src/app/async_context.rs
+@@ -8,6 +8,7 @@
+ use derive_more::{Deref, DerefMut};
+ use futures::channel::oneshot;
+ use futures::future::FutureExt;
++use gpui_util::ResultExt as _;
+ use std::{future::Future, rc::Weak};
+
+ use super::{Context, WeakEntity};
+@@ -31,6 +32,34 @@
+             .upgrade()
+             .expect("app was released before async operation completed")
+     }
++
++    /// Runs a platform notification against its window. Some calls into the
++    /// platform (moving, showing or activating a window) notify synchronously,
++    /// while the app is already being updated: those run right afterwards
++    /// instead of being lost. `update` is told whether it was put off, as the
++    /// state it was notified about may have changed since.
++    pub(crate) fn notify_window(
++        &mut self,
++        window: AnyWindowHandle,
++        update: impl FnOnce(bool, &mut Window, &mut App) + 'static,
++    ) {
++        let Some(app) = self.app.upgrade() else {
++            return;
++        };
++        let deferred = app.try_borrow_mut().is_err();
++        if deferred {
++            let mut cx = self.clone();
++            self.foreground_executor
++                .spawn(async move {
++                    cx.update_window(window, |_, window, cx| update(true, window, cx))
++                        .log_err();
++                })
++                .detach();
++        } else {
++            self.update_window(window, |_, window, cx| update(false, window, cx))
++                .log_err();
++        }
++    }
+ }
+
+ impl AppContext for AsyncApp {
 diff --git a/src/app/context.rs b/src/app/context.rs
 --- a/src/app/context.rs
 +++ b/src/app/context.rs
@@ -484,7 +530,26 @@ diff --git a/src/app/context.rs b/src/app/context.rs
 diff --git a/src/app/test_context.rs b/src/app/test_context.rs
 --- a/src/app/test_context.rs
 +++ b/src/app/test_context.rs
-@@ -1292,6 +1292,7 @@
+@@ -462,6 +462,18 @@
+         self.test_window(window_handle).simulate_resize(size);
+     }
+
++    /// Resizes the window the way a platform does from inside a call the app
++    /// made: the notification arrives while the app is being updated.
++    pub fn simulate_window_resize_during_update(
++        &self,
++        window_handle: AnyWindowHandle,
++        size: Size<Pixels>,
++    ) {
++        let mut window = self.test_window(window_handle);
++        let _app = self.app.borrow_mut();
++        window.simulate_resize(size);
++    }
++
+     /// Simulates a change in whether the platform is presenting the window.
+     pub fn simulate_window_visibility_change(
+         &self,
+@@ -1292,6 +1304,7 @@
                  title: "Task started".into(),
                  body: "Running tests".into(),
                  actions: Vec::new(),
@@ -492,7 +557,7 @@ diff --git a/src/app/test_context.rs b/src/app/test_context.rs
              });
          });
          assert!(cx.shown_system_notifications().is_empty());
-@@ -1304,6 +1305,7 @@
+@@ -1304,6 +1317,7 @@
                  title: "Task started".into(),
                  body: "Running tests".into(),
                  actions: Vec::new(),
@@ -500,7 +565,7 @@ diff --git a/src/app/test_context.rs b/src/app/test_context.rs
              });
              cx.show_system_notification(SystemNotification {
                  tag: "thread-1".into(),
-@@ -1313,6 +1315,7 @@
+@@ -1313,6 +1327,7 @@
                      id: "open".into(),
                      label: "Open".into(),
                  }],
@@ -508,7 +573,7 @@ diff --git a/src/app/test_context.rs b/src/app/test_context.rs
              });
          });
 
-@@ -1331,6 +1334,7 @@
+@@ -1331,6 +1346,7 @@
                      id: "open".into(),
                      label: "Open".into(),
                  }],
@@ -516,7 +581,7 @@ diff --git a/src/app/test_context.rs b/src/app/test_context.rs
              }]
          );
 
-@@ -1407,6 +1411,7 @@
+@@ -1407,6 +1423,7 @@
                  title: "Task finished".into(),
                  body: "All tests passed".into(),
                  actions: Vec::new(),
@@ -524,6 +589,21 @@ diff --git a/src/app/test_context.rs b/src/app/test_context.rs
              });
              cx.on_system_notification_response(|response, cx| {
                  cx.dismiss_system_notification(&response.tag);
+diff --git a/src/element.rs b/src/element.rs
+--- a/src/element.rs
++++ b/src/element.rs
+@@ -440,6 +440,11 @@
+                             self.element.write_a11y_info(&mut node);
+                             window.a11y.node_bounds.insert(node_id, bounds);
+                             pushed_a11y_node = window.a11y.nodes.push(node_id, node);
++                            if !pushed_a11y_node {
++                                window
++                                    .a11y
++                                    .note_duplicate(node_id, || global_id.to_string());
++                            }
+                             #[cfg(debug_assertions)]
+                             if pushed_a11y_node {
+                                 let view = window
 diff --git a/src/elements/div.rs b/src/elements/div.rs
 --- a/src/elements/div.rs
 +++ b/src/elements/div.rs
@@ -1528,7 +1608,122 @@ diff --git a/src/window.rs b/src/window.rs
                      deferred_force_render |= request_frame_options.force_render;
                      #[cfg(feature = "profiler")]
                      profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
-@@ -2042,7 +2073,10 @@
+@@ -1939,33 +1970,25 @@
+         platform_window.on_visual_viewport_changed(Box::new({
+             let mut cx = cx.to_async();
+             move || {
++                cx.notify_window(handle, |_, window, _| window.refresh());
+-                handle
+-                    .update(&mut cx, |_, window, _| window.refresh())
+-                    .log_err();
+             }
+         }));
+         platform_window.on_insets_changed(Box::new({
+             let mut cx = cx.to_async();
+             move |_| {
++                cx.notify_window(handle, |_, window, _| window.refresh());
+-                handle
+-                    .update(&mut cx, |_, window, _| window.refresh())
+-                    .log_err();
+             }
+         }));
+         platform_window.on_resize(Box::new({
+             let mut cx = cx.to_async();
+             move |_, _| {
++                cx.notify_window(handle, |_, window, cx| window.bounds_changed(cx));
+-                handle
+-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
+-                    .log_err();
+             }
+         }));
+         platform_window.on_moved(Box::new({
+             let mut cx = cx.to_async();
+             move || {
++                cx.notify_window(handle, |_, window, cx| window.bounds_changed(cx));
+-                handle
+-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
+-                    .log_err();
+             }
+         }));
+         platform_window.on_display_changed(Box::new({
+@@ -1991,58 +2014,59 @@
+         platform_window.on_button_layout_changed(Box::new({
+             let mut cx = cx.to_async();
+             move || {
++                cx.notify_window(handle, |_, window, cx| window.button_layout_changed(cx));
+-                handle
+-                    .update(&mut cx, |_, window, cx| window.button_layout_changed(cx))
+-                    .log_err();
+             }
+         }));
+         platform_window.on_active_status_change(Box::new({
+             let mut cx = cx.to_async();
+             move |active| {
++                cx.notify_window(handle, move |deferred, window, cx| {
++                    window.active.set(if deferred {
++                        window.platform_window.is_active()
++                    } else {
++                        active
++                    });
++                    window.modifiers = window.platform_window.modifiers();
++                    window.capslock = window.platform_window.capslock();
++                    window
++                        .activation_observers
++                        .clone()
++                        .retain(&(), |callback| callback(window, cx));
+-                handle
+-                    .update(&mut cx, |_, window, cx| {
+-                        window.active.set(active);
+-                        window.modifiers = window.platform_window.modifiers();
+-                        window.capslock = window.platform_window.capslock();
+-                        window
+-                            .activation_observers
+-                            .clone()
+-                            .retain(&(), |callback| callback(window, cx));
+
++                    window.bounds_changed(cx);
++                    window.refresh();
+-                        window.bounds_changed(cx);
+-                        window.refresh();
+
++                    SystemWindowTabController::update_last_active(cx, window.handle.id);
++                });
+-                        SystemWindowTabController::update_last_active(cx, window.handle.id);
+-                    })
+-                    .log_err();
+             }
+         }));
+         platform_window.on_visibility_change(Box::new({
+             let mut cx = cx.to_async();
+             move |_| {
++                cx.notify_window(handle, |_, window, cx| window.refresh_visibility(cx));
+-                handle
+-                    .update(&mut cx, |_, window, cx| {
+-                        window.refresh_visibility(cx);
+-                    })
+-                    .log_err();
+             }
+         }));
+         platform_window.on_hover_status_change(Box::new({
+             let mut cx = cx.to_async();
+             move |active| {
++                cx.notify_window(handle, move |deferred, window, _| {
++                    window.hovered.set(if deferred {
++                        window.platform_window.is_hovered()
++                    } else {
++                        active
++                    });
++                    window.refresh();
++                });
+-                handle
+-                    .update(&mut cx, |_, window, _| {
+-                        window.hovered.set(active);
+-                        window.refresh();
+-                    })
+-                    .log_err();
+             }
+         }));
+         platform_window.on_input({
              let mut cx = cx.to_async();
              Box::new(move |event| {
                  handle
@@ -1540,7 +1735,7 @@ diff --git a/src/window.rs b/src/window.rs
                      .log_err()
                      .unwrap_or(DispatchEventResult::default())
              })
-@@ -2154,6 +2188,7 @@
+@@ -2154,6 +2178,7 @@
              next_tooltip_id: TooltipId::default(),
              tooltip_bounds: None,
              dirty_views: FxHashSet::default(),
@@ -1548,7 +1743,7 @@ diff --git a/src/window.rs b/src/window.rs
              focus_listeners: SubscriberSet::new(),
              focus_lost_listeners: SubscriberSet::new(),
              focus_lost_path: SmallVec::new(),
-@@ -2163,6 +2198,7 @@
+@@ -2163,6 +2188,7 @@
              modifiers,
              capslock,
              scale_factor,
@@ -1556,7 +1751,7 @@ diff --git a/src/window.rs b/src/window.rs
              bounds_observers: SubscriberSet::new(),
              appearance,
              appearance_observers: SubscriberSet::new(),
-@@ -2249,6 +2285,26 @@
+@@ -2249,6 +2275,26 @@
  }
 
  impl Window {
@@ -1583,7 +1778,7 @@ diff --git a/src/window.rs b/src/window.rs
      fn mark_view_dirty(&mut self, view_id: EntityId) {
          // Mark ancestor views as dirty. If already in the `dirty_views` set, then all its ancestors
          // should already be dirty.
-@@ -2789,9 +2845,10 @@
+@@ -2789,9 +2835,10 @@
      /// the platform window, then notifies observers. Normally called automatically
      /// by the platform's resize callback, but exposed publicly for test infrastructure.
      pub fn bounds_changed(&mut self, cx: &mut App) {
@@ -1597,7 +1792,7 @@ diff --git a/src/window.rs b/src/window.rs
 
          self.refresh();
 
-@@ -2890,7 +2947,8 @@
+@@ -2890,7 +2937,8 @@
 
      /// Set the content size of the window.
      pub fn resize(&mut self, size: Size<Pixels>) {
@@ -1607,7 +1802,7 @@ diff --git a/src/window.rs b/src/window.rs
      }
 
      /// Returns whether or not the window is currently fullscreen
-@@ -2996,7 +3054,8 @@
+@@ -2996,7 +3044,8 @@
 
      /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
      pub fn show_window_menu(&self, position: Point<Pixels>) {
@@ -1617,7 +1812,7 @@ diff --git a/src/window.rs b/src/window.rs
      }
 
      /// Handle window movement for Linux and macOS.
-@@ -3099,6 +3158,24 @@
+@@ -3099,6 +3148,24 @@
          self.refresh();
      }
 
@@ -1642,7 +1837,7 @@ diff --git a/src/window.rs b/src/window.rs
      /// The size of an em for the base font of the application. Adjusting this value allows the
      /// UI to scale, just like zooming a web page.
      pub fn rem_size(&self) -> Pixels {
-@@ -3435,7 +3512,14 @@
+@@ -3435,7 +3502,14 @@
          if self.platform_window.prepare_frame() {
              self.refresh();
          }
@@ -1657,7 +1852,7 @@ diff --git a/src/window.rs b/src/window.rs
          cx.entities.clear_accessed();
          debug_assert!(self.rendered_entity_stack.is_empty());
          self.invalidator.set_dirty(false);
-@@ -3472,6 +3556,7 @@
+@@ -3472,6 +3546,7 @@
              }
          }
          self.dirty_views.clear();
@@ -1665,7 +1860,7 @@ diff --git a/src/window.rs b/src/window.rs
          self.next_frame.window_active = self.active.get();
 
          // Register requested input handler with the platform window.
-@@ -3573,6 +3658,11 @@
+@@ -3573,6 +3648,11 @@
              self.debug_frame_overlay.record_frame(draw_duration);
          }
 
@@ -1677,7 +1872,7 @@ diff --git a/src/window.rs b/src/window.rs
          // Exit the scope to obtain the arena-clear token this draw owes; the
          // scope's teardown itself happens in `ElementArenaScope::drop`.
          arena_scope.exit(&cx.element_arena)
-@@ -3598,6 +3688,11 @@
+@@ -3598,6 +3678,11 @@
              self.mark_view_dirty(entity);
          }
          self.invalidator.replace_views(views);
@@ -1689,7 +1884,7 @@ diff --git a/src/window.rs b/src/window.rs
      }
 
      #[profiling::function]
-@@ -5635,6 +5730,11 @@
+@@ -5635,6 +5720,11 @@
                  PlatformInput::MousePressure(mouse_pressure)
              }
              PlatformInput::MouseExited(mouse_exited) => {
@@ -1701,3 +1896,246 @@ diff --git a/src/window.rs b/src/window.rs
                  self.modifiers = mouse_exited.modifiers;
                  PlatformInput::MouseExited(mouse_exited)
              }
+@@ -7012,6 +7102,20 @@
+         self.a11y.debug_tree_json()
+     }
+
++    /// Builds the accessibility tree from the next frame on, as if assistive
++    /// technology had connected.
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn activate_a11y(&mut self) {
++        self.a11y.activate();
++        self.refresh();
++    }
++
++    /// The id paths that more than one element of a frame has used so far.
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn repeated_element_ids(&self) -> Vec<String> {
++        self.a11y.duplicates()
++    }
++
+     /// Register a listener for an accessibility action on a specific node.
+     /// The listener will be called when a screen reader requests the given
+     /// action on the node identified by `node_id`.
+diff --git a/src/window/a11y.rs b/src/window/a11y.rs
+--- a/src/window/a11y.rs
++++ b/src/window/a11y.rs
+@@ -155,6 +155,8 @@
+     /// The focus id we most recently reported as having no accessibility node,
+     /// used to log at most once per focus change rather than every frame.
+     last_focus_without_node: Option<FocusId>,
++    /// Element paths already reported as repeated, by node id.
++    duplicates: FxHashMap<NodeId, String>,
+     /// Retains the last tree update (and, in debug builds, per-node provenance)
+     /// so it can be dumped via [`crate::Window::debug_a11y_tree_json`].
+     debug: debug::A11yDebug,
+@@ -179,6 +181,7 @@
+             action_listeners: FxHashMap::default(),
+             window_title,
+             last_focus_without_node: None,
++            duplicates: FxHashMap::default(),
+             debug: debug::A11yDebug::default(),
+             #[cfg(debug_assertions)]
+             view_type_names: FxHashMap::default(),
+@@ -201,6 +204,27 @@
+         }
+     }
+
++    /// Logs (once per element) that two elements of one frame share an id path.
++    /// The later one stays out of the accessibility tree and also shares the
++    /// earlier one's element state; the fix is to give each its own `.id(...)`.
++    pub(crate) fn note_duplicate(&mut self, id: NodeId, path: impl FnOnce() -> String) {
++        if !self.duplicates.contains_key(&id) {
++            let path = path();
++            log::warn!("a11y: repeated element id, left out of the tree: {path}");
++            self.duplicates.insert(id, path);
++        }
++    }
++
++    #[cfg(any(test, feature = "test-support"))]
++    pub(crate) fn activate(&self) {
++        self.active_flag.store(true, Ordering::SeqCst);
++    }
++
++    #[cfg(any(test, feature = "test-support"))]
++    pub(crate) fn duplicates(&self) -> Vec<String> {
++        self.duplicates.values().cloned().collect()
++    }
++
+     pub(crate) fn set_window_title(&mut self, title: impl Into<SharedString>) {
+         self.window_title = Some(title.into());
+     }
+@@ -232,14 +256,10 @@
+     pub(crate) fn set_focus(&mut self, node_id: NodeId) {
+         // A focused node must have been registered as focusable this frame.
+         if !self.focus_ids.contains_key(&node_id) {
++            log::warn!(
++                "a11y: set_focus called for a node that was not registered with \
++                 set_focusable ({node_id:?})"
++            );
+-            if cfg!(debug_assertions) {
+-                panic!("set_focus called for a node that was not registered with set_focusable");
+-            } else {
+-                log::warn!(
+-                    "a11y: set_focus called for a node that was not registered with \
+-                     set_focusable ({node_id:?})"
+-                );
+-            }
+         }
+         if self.nodes.has_node(node_id) {
+             // The focused element is properly exposed; reset the dedup so a
+@@ -259,11 +279,7 @@
+         // The active descendant must be a descendant of the focused container,
+         // not the focused node itself.
+         if self.nodes.node_is_focused(node_id) {
++            log::warn!("a11y: set_active_descendant called on the focused node ({node_id:?})");
+-            if cfg!(debug_assertions) {
+-                panic!("set_active_descendant called on the focused node");
+-            } else {
+-                log::warn!("a11y: set_active_descendant called on the focused node ({node_id:?})");
+-            }
+             return;
+         }
+         if self.nodes.has_node(node_id) && self.nodes.focus_is_ancestor_of_current() {
+@@ -411,15 +427,7 @@
+     fn can_push(&mut self, id: NodeId) -> bool {
+         debug_assert!(!self.ids_stack.is_empty(), "node pushed before push_root");
+
++        self.seen_ids.insert(id)
+-        if !self.seen_ids.insert(id) {
+-            debug_assert!(
+-                false,
+-                "Duplicate a11y node id: {id:?}. In a release build, this node would be silently discarded from the a11y tree."
+-            );
+-            return false;
+-        }
+-
+-        true
+     }
+
+     /// Push a new node onto the stack. It becomes a child of the current
+@@ -515,28 +523,20 @@
+             .active_descendant
+             .is_some_and(|existing| existing != id)
+         {
++            log::warn!(
++                "a11y: multiple nodes claimed the active descendant this frame; \
++                 using last-wins ({id:?})"
++            );
+-            if cfg!(debug_assertions) {
+-                panic!("active descendant claimed by multiple nodes in one frame");
+-            } else {
+-                log::warn!(
+-                    "a11y: multiple nodes claimed the active descendant this frame; \
+-                     using last-wins ({id:?})"
+-                );
+-            }
+         }
+         self.active_descendant = Some(id);
+     }
+
+     pub(crate) fn set_focus(&mut self, id: NodeId) {
+         if self.focus.is_some() {
++            log::warn!(
++                "a11y: set_focus called more than once in a single frame; \
++                 using last-wins ({id:?})"
++            );
+-            if cfg!(debug_assertions) {
+-                panic!("set_focus called more than once in a single frame");
+-            } else {
+-                log::warn!(
+-                    "a11y: set_focus called more than once in a single frame; \
+-                     using last-wins ({id:?})"
+-                );
+-            }
+         }
+         self.focus = Some(id);
+     }
+@@ -796,39 +796,27 @@
+         builder.pop();
+     }
+
++    // A double claim is logged and the last one wins; it never aborts the app.
+-    // The double-claim guard panics only in debug builds; in release it falls
+-    // back to last-wins with a warning.
+     #[test]
++    fn multiple_active_descendant_claims_use_the_last() {
+-    #[cfg_attr(
+-        debug_assertions,
+-        should_panic(expected = "active descendant claimed by multiple nodes")
+-    )]
+-    fn multiple_active_descendant_claims_panic_in_debug() {
+         let mut builder = new_builder();
+         builder.set_active_descendant(NodeId(1));
+         builder.set_active_descendant(NodeId(2));
++        assert_eq!(builder.active_descendant, Some(NodeId(2)));
+     }
+
+     // Setting focus twice in one frame means two elements both claimed window
++    // focus; that is logged and the last one wins.
+-    // focus; that panics in debug and falls back to last-wins in release.
+     #[test]
++    fn setting_focus_twice_uses_the_last() {
+-    #[cfg_attr(
+-        debug_assertions,
+-        should_panic(expected = "set_focus called more than once")
+-    )]
+-    fn setting_focus_twice_panics_in_debug() {
+         let mut builder = new_builder();
+         builder.set_focus(NodeId(1));
+         builder.set_focus(NodeId(2));
++        assert_eq!(builder.focus, Some(NodeId(2)));
+     }
+
++    // Focusing a node that was never registered as focusable is only logged.
+-    // Focusing a node that was never registered as focusable is a bug: panic in
+-    // debug, warn in release.
+     #[test]
+-    #[cfg_attr(
+-        debug_assertions,
+-        should_panic(expected = "was not registered with set_focusable")
+-    )]
+     fn set_focus_without_set_focusable() {
+         let mut a11y = new_a11y();
+         let node = NodeId(1);
+@@ -837,10 +825,9 @@
+         a11y.set_focus(node);
+     }
+
++    // The focused node cannot also be its own active descendant: the claim is
++    // logged and ignored.
+-    // The focused node cannot also be its own active descendant: panic in
+-    // debug, warn in release.
+     #[test]
+-    #[cfg_attr(debug_assertions, should_panic(expected = "on the focused node"))]
+     fn set_active_descendant_on_focused_node() {
+         let mut a11y = new_a11y();
+         let node = NodeId(1);
+@@ -848,16 +835,13 @@
+         a11y.set_focusable(node, FocusId::default());
+         a11y.set_focus(node);
+         a11y.set_active_descendant(node);
++        assert_eq!(a11y.nodes.active_descendant, None);
+     }
+
+     // Two sibling children of a focused container both claim the active
++    // descendant (both pass the focus gate). The second claim wins, with a
++    // warning.
+-    // descendant (both pass the focus gate). The second claim is a bug: panic
+-    // in debug, last-wins + warn in release.
+     #[test]
+-    #[cfg_attr(
+-        debug_assertions,
+-        should_panic(expected = "active descendant claimed by multiple nodes")
+-    )]
+     fn two_siblings_claiming_active_descendant() {
+         let mut a11y = new_a11y();
+         let container = NodeId(1);
+@@ -877,6 +861,7 @@
+         a11y.nodes.pop(); // second
+
+         a11y.nodes.pop(); // container
++        assert_eq!(a11y.nodes.active_descendant, Some(second));
+     }
+
+     // Node A is focused; node C (a child of the unfocused node B) claims the

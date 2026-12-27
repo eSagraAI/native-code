@@ -16,6 +16,62 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-27**.
 
+## Rendimiento y estabilidad (2026-12-27)
+
+Rama `nc/native-5974124871516009-1798363981356` sobre `7125ba3` (v0.8.2),
+Windows 11 x64, perfil `native-dev`. La app del usuario no se cerró ni se tocó
+su binario; sus datos solo se consultaron en modo de solo lectura.
+
+**Causas encontradas** en los logs y en el Visor de eventos: cuatro cierres por
+pánico (`hover style already set` en Email, `cannot read Bots while it is
+already being updated`, y dos `Duplicate a11y node id` al haber un cliente de
+accesibilidad), 97 líneas de avisos de ventana descartados, y lecturas de la
+base que recorrían todo el historial con el candado compartido.
+
+Medidas con la misma base sintética (165 hilos, 266 MB, un hilo de 34 MB) y los
+dos binarios intercalados:
+
+| Medida | Antes | Después |
+| --- | --- | --- |
+| Primer frame, historial de 266 MB (mediana de 3) | 1897 ms | 818 ms |
+| CPU de los primeros 6 s | 4,2 s | 2,8 s |
+| Listar los hilos (SQL, mediana de 9) | 252,7 ms | 0,18 ms |
+| Guardado durante el streaming, hilo de 5 MB | 105,3 ms | 76,2 ms |
+| Intervalo mínimo entre esos guardados | 650 ms | unos 1,5 s |
+| Primera apertura tras actualizar (crea el índice, una vez) | — | 2211 ms |
+| Streaming: fps / draw / CPU de un núcleo | 33 / 4,57 ms / 20,6 % | 35 / 4,54 ms / 22,7 % |
+| Scroll de 10 000 mensajes: draw / CPU de un núcleo | 2,56 ms / 13,3 % | 2,15 ms / 12,8 % |
+| Recorrido de Settings con cliente UI Automation | el proceso muere | termina, 34 capturas |
+
+El dibujo no cambia: ya iba bien y las diferencias son ruido.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt … --all -- --check` | **OK** |
+| `cargo check --locked … --all-targets --profile native-dev` | **OK** |
+| `cargo clippy --locked … --all-targets --profile native-dev -- -D warnings` | **OK** |
+| `npm run check:fast` y `node scripts/check-repo.mjs` | **OK** — 23 passed, 2 skipped |
+| `node scripts/gpui-fork/sync.mjs verify` | **OK** — upstream 0.3.9 + parches reproduce `vendor/` |
+| Core completo (`--lib`) | **1387 de 1389**. `cli_bridge_drives_the_shared_browser_like_a_provider_turn` es el intermitente ya conocido y pasa suelto; `real_driver_bounded_mode_only_allows_allowlisted_apps` falla porque el Cua Driver instalado rechaza `double_click` en su manifiesto |
+| Suite GPUI completa en 36 lotes, cada uno con `--test-threads=1` | **1325 de 1332**. Los 7 fallos están entre los 9 conocidos de `dev`: 3 pasan sueltos y 4 fallan igual. `bot_automations_actions_respect_permissions_scope_cards_and_idempotency`, que fallaba en `dev`, ahora pasa |
+| Tests nuevos | **OK**. Al quitar temporalmente los arreglos de Email, Bots (tres caminos) y avisos de ventana, falla el test de cada uno; el de ids repetidos falló en Inbox antes de corregirlo |
+| App real con cliente UI Automation | **OK** — Settings completo y los fixtures de chat, actividad, artefactos y dock, sin cierres |
+
+Límites:
+
+- El guardado sigue reescribiendo la conversación completa en SQLite: en un hilo
+  de 34 MB cada escritura costaría en torno a medio segundo (extrapolado, no
+  medido). Ahora ocurre como mucho
+  cada 5 s; evitarlo del todo exige guardar por bloques, como los Bots.
+- No se midió con un proveedor real ni con una cuenta de Email real. Los avisos
+  de ventana descartados se cubren con un test, no con la secuencia Win32
+  original.
+- Los tests internos de `vendor/gpui-pre` no compilan en este repositorio
+  (faltan `util_macros` y fixtures que el vendor omite); lo que necesita la app
+  se prueba en `gpui_fork_tests.rs`.
+- La espera por la base y los cuelgues quedan en el log; Windows aún no guarda
+  las pilas del bloqueo.
+
 ## Dock nuevo con el diseño de OpenBot (2026-12-27)
 
 Rama `nc/native-694752707256110-1798327022180` sobre `dev` (`3b3c66b`),

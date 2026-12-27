@@ -370,7 +370,10 @@ impl Shell {
         due: DueAutomationRun,
         cx: &mut Context<Self>,
     ) {
-        self.launch_automation(due, false, cx);
+        // The Bots manager calls this while it is being updated, and checking
+        // the budget reads it back.
+        let shell = cx.entity();
+        cx.defer(move |cx| shell.update(cx, |shell, cx| shell.launch_automation(due, false, cx)));
     }
 
     pub(super) fn launch_automation(

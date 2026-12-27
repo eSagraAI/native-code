@@ -23,7 +23,8 @@ impl Store {
         let mut query = self
             .conn
             .prepare(&format!(
-                "SELECT id,{field} FROM sessions WHERE {field} IS NOT NULL"
+                "SELECT id,{field} FROM {} WHERE {field} IS NOT NULL",
+                self.shared_metadata()
             ))
             .map_err(|error| error.to_string())?;
         let rows = query

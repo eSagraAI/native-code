@@ -46,64 +46,68 @@ const PROVIDERS: [(&str, &str, &str, &str, &str); 5] = [
 ];
 impl SettingsView {
     pub(super) fn inbox_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let rows = PROVIDERS
-            .into_iter()
-            .enumerate()
-            .map(|(ix, (id, name, brings, glyph, needs))| {
-                let state = self.ctx.inbox_connections.get(id).cloned();
-                let connected = state.as_ref().is_some_and(|(on, _)| *on);
-                // Connected, the provider says as whom; otherwise what it is for.
-                let (description, checking) = match state {
-                    // "Connected" is the badge's to say.
-                    Some((true, label)) if label != "Connected" => (label, false),
-                    Some((true, _)) => (brings.to_owned(), false),
-                    Some((false, _)) => (brings.to_owned(), false),
-                    None => (brings.to_owned(), true),
-                };
-                let mut controls = Vec::new();
-                if checking {
-                    controls.push(status_badge("Checking", content(0.5), false));
-                } else if connected {
-                    controls.push(status_badge("Connected", status_ok(), false));
-                }
-                controls.push(
-                    secondary_button(
-                        SharedString::from(format!("connect-{id}")),
-                        match (id, connected) {
-                            ("github", _) => "Check again",
-                            (_, true) => "Manage",
-                            _ => "Connect",
-                        },
-                        false,
-                        false,
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(SettingsEvent::ManageInboxProvider(id.into()))
-                    }))
-                    .into_any_element(),
-                );
-                div()
-                    .relative()
-                    .child(self.reveal_probe(id))
-                    .when(self.flashing(Some(id)), |d| d.bg(content(0.06)))
-                    .child(
-                        self.row_with(
+        let rows =
+            PROVIDERS
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (id, name, brings, glyph, needs))| {
+                    let state = self.ctx.inbox_connections.get(id).cloned();
+                    let connected = state.as_ref().is_some_and(|(on, _)| *on);
+                    // Connected, the provider says as whom; otherwise what it is for.
+                    let (description, checking) = match state {
+                        // "Connected" is the badge's to say.
+                        Some((true, label)) if label != "Connected" => (label, false),
+                        Some((true, _)) => (brings.to_owned(), false),
+                        Some((false, _)) => (brings.to_owned(), false),
+                        None => (brings.to_owned(), true),
+                    };
+                    let mut controls = Vec::new();
+                    if checking {
+                        controls.push(status_badge("Checking", content(0.5), false));
+                    } else if connected {
+                        controls.push(status_badge("Connected", status_ok(), false));
+                    }
+                    controls.push(
+                        secondary_button(
+                            SharedString::from(format!("connect-{id}")),
+                            match (id, connected) {
+                                ("github", _) => "Check again",
+                                (_, true) => "Manage",
+                                _ => "Connect",
+                            },
+                            false,
+                            false,
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SettingsEvent::ManageInboxProvider(id.into()))
+                        }))
+                        .into_any_element(),
+                    );
+                    div()
+                        .relative()
+                        .child(self.reveal_probe(id))
+                        .when(self.flashing(Some(id)), |d| d.bg(content(0.06)))
+                        .child(self.row_with(
                             None,
                             ix == 0,
                             Some(mark(icon(glyph, 17.)).into_any_element()),
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .child(name)
-                                .when(!connected, |d| d.child(help(needs))),
+                            div().flex().items_center().gap(px(5.)).child(name).when(
+                                !connected,
+                                |d| {
+                                    // Two providers explain the same need.
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("needs-{id}")))
+                                            .child(help(needs)),
+                                    )
+                                },
+                            ),
                             Some(description.into()),
                             controls,
-                        ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+                        ))
+                        .into_any_element()
+                })
+                .collect();
         vec![
             self.group(None, true, "Services", None, None, rows),
             self.project_notification_settings(cx),

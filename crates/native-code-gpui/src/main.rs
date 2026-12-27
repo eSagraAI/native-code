@@ -49,7 +49,8 @@ mod git_picker;
 mod git_status;
 mod global_hotkey;
 mod gpu_trim;
-#[cfg(target_os = "macos")]
+#[cfg(test)]
+mod gpui_fork_tests;
 mod hang_watchdog;
 mod history;
 mod hub;
@@ -567,7 +568,6 @@ fn main() {
             memory_log::start(cx);
             frame_log::start(cx);
             gpu_trim::start(cx);
-            #[cfg(target_os = "macos")]
             hang_watchdog::start(database.with_file_name("gpui-hangs"), cx);
             input::bind(cx);
             image_lightbox::bind(cx);

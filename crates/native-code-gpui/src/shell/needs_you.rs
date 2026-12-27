@@ -32,6 +32,8 @@ pub(super) struct State {
     pub(super) view: Option<Entity<NeedsYou>>,
     /// The last known choices of each Bot chat, by session.
     cards: HashMap<i64, Vec<PendingCard>>,
+    /// What each stored chat looked like when its choices were last read.
+    cards_seen: HashMap<i64, (u64, u64, u64)>,
     cards_read: Option<Instant>,
     cards_revision: u64,
     reading: bool,
@@ -181,6 +183,7 @@ impl Shell {
         {
             // Remembered, so a chat leaving memory does not flicker.
             self.needs_you.cards.insert(session, cards.clone());
+            self.needs_you.cards_seen.remove(&session);
             bots.push((bot, session, cards));
         }
         for (bot, session) in &stored {
@@ -233,22 +236,39 @@ impl Shell {
     ) {
         self.needs_you.reading = true;
         let store = self.store.clone();
+        let seen = self.needs_you.cards_seen.clone();
         let work = cx.background_executor().spawn(async move {
             stored
                 .into_iter()
-                .map(|(_, session)| {
-                    let cards = locked(&store)
-                        .and_then(|db| db.load(session))
-                        .map(|transcript| model::pending_cards(&transcript.rows))
+                .filter_map(|(_, session)| {
+                    // Loading decodes the whole history with the store held,
+                    // so an unchanged chat keeps the choices already read.
+                    let Ok(db) = locked(&store) else {
+                        return Some((session, None, Vec::new()));
+                    };
+                    let revision = db.bot_work_revision(session).ok().flatten();
+                    if revision.is_some() && seen.get(&session) == revision.as_ref() {
+                        return None;
+                    }
+                    let rows = db.load(session).map(|transcript| transcript.rows);
+                    drop(db);
+                    let cards = rows
+                        .map(|rows| model::pending_cards(&rows))
                         .unwrap_or_default();
-                    (session, cards)
+                    Some((session, revision, cards))
                 })
                 .collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.needs_you.cards.extend(found);
+                for (session, revision, cards) in found {
+                    this.needs_you.cards.insert(session, cards);
+                    match revision {
+                        Some(revision) => this.needs_you.cards_seen.insert(session, revision),
+                        None => this.needs_you.cards_seen.remove(&session),
+                    };
+                }
                 this.needs_you.cards_read = Some(Instant::now());
                 this.needs_you.cards_revision = revision;
                 this.needs_you.reading = false;

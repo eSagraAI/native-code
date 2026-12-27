@@ -6,12 +6,19 @@ use std::time::Instant;
 // Match the desktop's routine-save window. Accepted messages and settled turns
 // still commit immediately, independently of this streaming debounce.
 const SHARED_SAVE_INTERVAL: Duration = Duration::from_millis(650);
+/// A save rewrites the whole stored conversation while holding the store the
+/// interface also reads. Long histories therefore save less often, so that
+/// streaming keeps the store busy a twentieth of the time at most.
+const SAVE_COST_FACTOR: u32 = 20;
+const MAX_SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(super) struct PendingSave {
     from: Option<usize>,
     context_dirty: bool,
     last_flush: Instant,
     interval: Duration,
+    /// What the last save took, once it had the store.
+    cost: Duration,
     context_owner: Option<(String, String)>,
 }
 
@@ -26,6 +33,7 @@ impl PendingSave {
             } else {
                 Duration::ZERO
             },
+            cost: Duration::ZERO,
             context_owner: None,
         }
     }
@@ -42,9 +50,16 @@ impl PendingSave {
         self.context_dirty = true;
     }
 
+    fn interval(&self) -> Duration {
+        if self.interval.is_zero() {
+            return self.interval;
+        }
+        (self.cost * SAVE_COST_FACTOR).clamp(self.interval, MAX_SAVE_INTERVAL)
+    }
+
     pub(super) fn due(&self, boundary: bool, now: Instant) -> bool {
         (self.from.is_some() || self.context_dirty)
-            && (boundary || now.saturating_duration_since(self.last_flush) >= self.interval)
+            && (boundary || now.saturating_duration_since(self.last_flush) >= self.interval())
     }
 
     pub(super) fn flush(
@@ -59,6 +74,7 @@ impl PendingSave {
             return Ok(());
         }
         let mut store = locked(store)?;
+        let started = Instant::now();
         if let Some(from) = self.from {
             store.write_rows(session, from, &transcript.rows[from..])?;
         }
@@ -79,6 +95,7 @@ impl PendingSave {
         self.from = None;
         self.context_dirty = false;
         self.last_flush = now;
+        self.cost = started.elapsed();
         Ok(())
     }
 
@@ -311,6 +328,23 @@ mod tests {
                 .unwrap(),
             Some("1".into())
         );
+    }
+
+    #[test]
+    fn expensive_saves_are_spaced_out_but_boundaries_still_commit_at_once() {
+        let now = Instant::now();
+        let after = |ms| now + Duration::from_millis(ms);
+        let mut pending = PendingSave::new(true, now);
+        pending.changed(0);
+        pending.cost = Duration::from_millis(5);
+        assert!(pending.due(false, after(650)));
+        pending.cost = Duration::from_millis(100);
+        assert!(!pending.due(false, after(1_999)));
+        assert!(pending.due(false, after(2_000)));
+        assert!(pending.due(true, after(1)));
+        pending.cost = Duration::from_secs(3);
+        assert!(!pending.due(false, after(4_999)));
+        assert!(pending.due(false, after(5_000)));
     }
 
     #[test]

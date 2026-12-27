@@ -8239,3 +8239,78 @@ fn needs_you_never_lets_a_bot_approve_its_own_request(cx: &mut TestAppContext) {
     assert!(refused.try_recv().unwrap().is_err());
     assert!(received.try_recv().is_err(), "nothing reached the provider");
 }
+
+fn child_launch(session: i64, cwd: &str) -> native_code_core::bot::Launch {
+    native_code_core::bot::Launch {
+        session_id: session,
+        cwd: cwd.into(),
+        title: "Child".into(),
+        harness: "codex".into(),
+        model: None,
+        origin_turn: 0,
+        notify_on_complete: false,
+        completed: false,
+        dismissed: false,
+        started_at: 0,
+        completed_at: None,
+        failed: false,
+        error: None,
+        thread: None,
+    }
+}
+
+#[gpui::test]
+fn archiving_a_bot_with_delegated_work_from_settings_reads_the_shell_safely(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    let project = s.project.clone();
+    s.manager.update(cx, |m, _| {
+        m.roster
+            .get_mut(&s.id)
+            .unwrap()
+            .launches
+            .push(child_launch(s.session, &project));
+    });
+    let settings = s
+        .window
+        .update(cx, |shell, window, cx| {
+            shell.open_settings(crate::settings::Section::Bots, window, cx);
+            shell.settings_view().unwrap()
+        })
+        .unwrap();
+    settings.update(cx, |_, cx| {
+        cx.emit(crate::settings::SettingsEvent::BotArchive(
+            s.id.clone(),
+            true,
+        ))
+    });
+    cx.run_until_parked();
+    s.manager.read_with(cx, |m, _| {
+        let bot = m.roster.get(&s.id).unwrap();
+        assert!(bot.archived);
+        assert!(bot.launches[0].dismissed);
+    });
+}
+
+#[gpui::test]
+fn a_bots_topbar_opens_the_new_thread_dialog_while_the_bots_view_is_updating(
+    cx: &mut TestAppContext,
+) {
+    let s = setup(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    s.window
+        .update(cx, |_, window, cx| {
+            s.manager.update(cx, |m, cx| m.dismiss_settings(window, cx));
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(s.window.into(), cx);
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    let new = visual.debug_bounds("bot-topbar-new").unwrap();
+    visual.simulate_click(new.center(), Default::default());
+    visual.run_until_parked();
+    s.window
+        .update(visual, |shell, _, _| assert!(shell.new_thread_open()))
+        .unwrap();
+}

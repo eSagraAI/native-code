@@ -1970,33 +1970,25 @@ impl Window {
         platform_window.on_visual_viewport_changed(Box::new({
             let mut cx = cx.to_async();
             move || {
-                handle
-                    .update(&mut cx, |_, window, _| window.refresh())
-                    .log_err();
+                cx.notify_window(handle, |_, window, _| window.refresh());
             }
         }));
         platform_window.on_insets_changed(Box::new({
             let mut cx = cx.to_async();
             move |_| {
-                handle
-                    .update(&mut cx, |_, window, _| window.refresh())
-                    .log_err();
+                cx.notify_window(handle, |_, window, _| window.refresh());
             }
         }));
         platform_window.on_resize(Box::new({
             let mut cx = cx.to_async();
             move |_, _| {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .log_err();
+                cx.notify_window(handle, |_, window, cx| window.bounds_changed(cx));
             }
         }));
         platform_window.on_moved(Box::new({
             let mut cx = cx.to_async();
             move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .log_err();
+                cx.notify_window(handle, |_, window, cx| window.bounds_changed(cx));
             }
         }));
         platform_window.on_display_changed(Box::new({
@@ -2022,51 +2014,49 @@ impl Window {
         platform_window.on_button_layout_changed(Box::new({
             let mut cx = cx.to_async();
             move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.button_layout_changed(cx))
-                    .log_err();
+                cx.notify_window(handle, |_, window, cx| window.button_layout_changed(cx));
             }
         }));
         platform_window.on_active_status_change(Box::new({
             let mut cx = cx.to_async();
             move |active| {
-                handle
-                    .update(&mut cx, |_, window, cx| {
-                        window.active.set(active);
-                        window.modifiers = window.platform_window.modifiers();
-                        window.capslock = window.platform_window.capslock();
-                        window
-                            .activation_observers
-                            .clone()
-                            .retain(&(), |callback| callback(window, cx));
+                cx.notify_window(handle, move |deferred, window, cx| {
+                    window.active.set(if deferred {
+                        window.platform_window.is_active()
+                    } else {
+                        active
+                    });
+                    window.modifiers = window.platform_window.modifiers();
+                    window.capslock = window.platform_window.capslock();
+                    window
+                        .activation_observers
+                        .clone()
+                        .retain(&(), |callback| callback(window, cx));
 
-                        window.bounds_changed(cx);
-                        window.refresh();
+                    window.bounds_changed(cx);
+                    window.refresh();
 
-                        SystemWindowTabController::update_last_active(cx, window.handle.id);
-                    })
-                    .log_err();
+                    SystemWindowTabController::update_last_active(cx, window.handle.id);
+                });
             }
         }));
         platform_window.on_visibility_change(Box::new({
             let mut cx = cx.to_async();
             move |_| {
-                handle
-                    .update(&mut cx, |_, window, cx| {
-                        window.refresh_visibility(cx);
-                    })
-                    .log_err();
+                cx.notify_window(handle, |_, window, cx| window.refresh_visibility(cx));
             }
         }));
         platform_window.on_hover_status_change(Box::new({
             let mut cx = cx.to_async();
             move |active| {
-                handle
-                    .update(&mut cx, |_, window, _| {
-                        window.hovered.set(active);
-                        window.refresh();
-                    })
-                    .log_err();
+                cx.notify_window(handle, move |deferred, window, _| {
+                    window.hovered.set(if deferred {
+                        window.platform_window.is_hovered()
+                    } else {
+                        active
+                    });
+                    window.refresh();
+                });
             }
         }));
         platform_window.on_input({
@@ -7110,6 +7100,20 @@ impl Window {
     /// Debug representation of the last frame's accessibility information.
     pub fn debug_a11y_tree_json(&self) -> Option<String> {
         self.a11y.debug_tree_json()
+    }
+
+    /// Builds the accessibility tree from the next frame on, as if assistive
+    /// technology had connected.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn activate_a11y(&mut self) {
+        self.a11y.activate();
+        self.refresh();
+    }
+
+    /// The id paths that more than one element of a frame has used so far.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn repeated_element_ids(&self) -> Vec<String> {
+        self.a11y.duplicates()
     }
 
     /// Register a listener for an accessibility action on a specific node.
