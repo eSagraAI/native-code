@@ -52,7 +52,7 @@ impl Shell {
     pub(super) fn publish_tray(
         &mut self,
         threads: &[super::live_agents::LiveAgent],
-        bots: &[super::top_dock::DockBot],
+        bots: &[super::dock::DockBot],
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -72,7 +72,7 @@ impl Shell {
                     .collect(),
                 bots: bots
                     .iter()
-                    .filter(|bot| super::top_dock::bot_busy(bot.state))
+                    .filter(|bot| super::dock::bot_busy(bot.state))
                     .map(|bot| (bot.id.clone(), bot.label.clone()))
                     .collect(),
             });

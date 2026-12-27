@@ -40,6 +40,22 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- **Dock nuevo** ([`docs/DOCK_TRAY.md`](docs/DOCK_TRAY.md),
+  `crates/native-code-gpui/src/shell/dock/`): sustituye al dock superior por
+  uno vertical a la derecha de la pantalla, con el diseño y el movimiento del
+  agent dock de OpenBot y código propio.
+  - Cada Bot tiene su asiento; los hilos aparecen mientras trabajan, esperan o
+    acaban de terminar. Un solo distintivo dice qué pasa.
+  - Un clic abre el chat al lado, unido al dock: mensajes, respuesta en vivo,
+    permisos, preguntas, cambio de chat y parar. Enviar ya no trae la ventana
+    principal al frente.
+  - Los resultados terminados salen en tarjetas junto a su asiento. En reposo, el
+    dock se recoge tras una franja que se ilumina si alguien te espera.
+  - Se puede reordenar, mover a lo alto de la pantalla, quitar y añadir Bots, y
+    preguntar por la pantalla desde un asiento. Todo funciona con teclado y
+    respeta el movimiento reducido.
+  - La parte transparente de la ventana deja pasar los clics a la app de detrás.
+  - Desaparece el modo píldora, y con él la preferencia `top_dock_collapsed`.
 - **Actividad del chat rediseñada**
   (`crates/native-code-gpui/src/transcript/{activity_row,connectors,notices,phases}.rs`):
   la respuesta del agente manda y el trabajo interno queda en una línea discreta.

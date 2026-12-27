@@ -95,7 +95,7 @@ frescas de filas en microsegundos por tipo, líneas y caracteres que GPUI tuvo q
 dar forma porque falló su caché de líneas, `pulse:tick`/`pulse:ride` (frames de
 animación propios o compartidos con contenido), `stream:update`, y renders de las
 vistas raíz (`render:shell`, `render:conversation`, `render:transcript`,
-`render:topdock`) para detectar repintados redundantes. Cualquier ejecución de la
+`render:dock`) para detectar repintados redundantes. Cualquier ejecución de la
 app acepta `NATIVE_CODE_FRAME_LOG=<archivo>`, no solo el replay.
 
 El arranque deja hitos en el log de diagnósticos (`Workspace ready`, `First

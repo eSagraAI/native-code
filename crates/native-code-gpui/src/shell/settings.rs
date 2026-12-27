@@ -491,7 +491,7 @@ impl Shell {
         self.usage_footer.update(cx, |footer, cx| {
             footer.set_remaining(self.workspace.preferences.show_remaining_usage, cx)
         });
-        self.sync_top_dock_deferred(cx);
+        self.sync_dock_deferred(cx);
     }
     /// Appearance's Export: write the current theme as a versioned JSON file
     /// through the native save dialog.

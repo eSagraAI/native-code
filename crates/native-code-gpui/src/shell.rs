@@ -11,6 +11,7 @@ mod classic_sidebar;
 #[cfg(test)]
 mod classic_surface_tests;
 mod classic_surfaces;
+mod dock;
 mod email_live;
 mod external_commands;
 mod file_panes;
@@ -61,16 +62,11 @@ mod sidebar_peek;
 mod terminal_dock;
 mod terminal_panes;
 mod thread_popup;
-mod top_dock;
 mod tray_icon;
 mod webhooks;
 use terminal_panes::terminal_drag_ghost;
-// Re-exported so the theme's presentation tests can assert Bot chrome
-// parity without widening the module itself.
-#[cfg(test)]
-pub(crate) use top_dock::bot_state_color;
-// Shared with the Bot profile's state line.
-pub(crate) use top_dock::bot_word;
+// Shared with the Bot profile's state line and Ask the screen.
+pub(crate) use dock::{SeatId, bot_word};
 #[cfg(test)]
 mod projects_view_tests;
 mod title_tabs;
@@ -736,8 +732,8 @@ pub(crate) struct Shell {
     /// The live agents card's spinners, apart from the sidebar rows' marks.
     live_marks: HashMap<i64, Entity<SessionMark>>,
     live_agents_expanded: bool,
-    /// The floating top-dock window, when it is open.
-    dock_window: Option<gpui::WindowHandle<top_dock::TopDockView>>,
+    /// The dock's window, when it is open.
+    dock_window: Option<gpui::WindowHandle<dock::DockView>>,
     /// Prevents opening two dock windows while a deferred open is in flight.
     dock_opening: bool,
     /// Floating per-thread conversation windows opened from the dock, one per
@@ -9482,7 +9478,7 @@ impl Render for Shell {
             self.window_active = window.is_window_active();
             self.window_handle = Some(window.window_handle());
             self.window_visible = window.is_visible();
-            self.sync_top_dock(window, cx);
+            self.sync_dock(window, cx);
             self.observations.push(cx.observe_window_visibility(
                 window,
                 |this, visibility, _, cx| {

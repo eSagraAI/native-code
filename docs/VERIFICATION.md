@@ -14,7 +14,40 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 > equipo se retiraron y el resto son locales/no versionadas. Los resultados
 > descritos se mantienen tal cual se ejecutaron.
 
-Última actualización: **2026-12-26**.
+Última actualización: **2026-12-27**.
+
+## Dock nuevo con el diseño de OpenBot (2026-12-27)
+
+Rama `nc/native-694752707256110-1798327022180` sobre `dev` (`3b3c66b`),
+Windows 11 x64, perfil `native-dev`, `CARGO_TARGET_DIR` temporal propio. La app
+del usuario y sus datos no se tocaron.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| `cargo check --locked … --all-targets --profile native-dev` | **OK** |
+| `cargo clippy --locked … -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| `npm run check:fast` (incluye `scripts/check-repo.mjs`) | **OK** — 23 passed, 2 skipped |
+| GPUI dirigido: `shell::dock` | **41/41 OK** — geometría, muelles, asientos, chat, menús, teclado, arrastre, shelf, ocultar y foco |
+| GPUI dirigido: `ask_screen`, `thread_popup`, `needs_you`, `settings::layout`, `settings::preferences`, `theme::` | **72/72 OK** |
+| Suite GPUI completa en 40 lotes, cada uno con `--test-threads=1` | **1315 de 1324**. Los 9 fallos son los mismos que en `dev`, listados en la entrada siguiente; los 3 que solo fallan en lote pasan sueltos |
+| App real aislada | **OK** — `--dev-data --dock-fixture --cwd <temp>`, `NATIVE_CODE_DATA_DIR` desechable, en un escritorio Win32 aparte. Capturas locales no versionadas, en claro y oscuro: estados, chat de Bot y de hilo, permiso, menús, borrador de varias líneas, envío, shelf, foco, arrastre y franja |
+| Interacción en la app real | **OK** — abrir, cambiar y cerrar chats; Escape devuelve el foco a la ventana anterior; pasar a otra app cierra el chat; Tab recorre todos los controles; reordenar arrastrando; mover el dock con las flechas; **Dock settings** llega a su fila; la franja sale en reposo y se retira al tocarla |
+
+Límites:
+
+- Arrastrar el dock por el asa con el ratón no se probó: necesita el cursor real.
+  La colocación sí se comprobó con las flechas, que usan el mismo camino.
+- Solo se vio a 1920×1080 y 100 % de escala. La pantalla baja y la conversión a
+  píxeles tienen test, no captura. El ancho de la ventana principal no afecta al
+  dock.
+- No se ejecutó un turno real de un proveedor. Los estados son del fixture; el
+  envío llegó al Bot y mostró el error de CLI no instalada.
+- `reduce-motion` está cubierto por tests, no por captura. No se midió el tiempo
+  por frame.
+- Fallo preexistente, no corregido: un avatar vivo puede pintar una fila de
+  píxeles vecinos del atlas en su borde inferior. El dock la recorta,
+  salvo un instante al parpadear; en el resto de la app sigue igual.
 
 ## Actividad del agente y conectores en el chat (2026-12-26)
 

@@ -326,94 +326,101 @@ impl Bots {
     /// Screenshots' fixture: Bots that only exist in a throwaway dev database.
     #[cfg(debug_assertions)]
     pub(crate) fn seed_fixture(&mut self, cx: &mut Context<Self>) {
-        let mut first = None;
         for name in ["Atlas", "Marea", "Nube"] {
-            if let Some(existing) = self.roster.bots.iter().find(|m| m.name == name) {
-                if name == "Atlas" {
-                    first = Some(existing.id.clone());
+            if !self.roster.bots.iter().any(|bot| bot.name == name) {
+                let id = self.roster.create(Vec::new()).id.clone();
+                if let Some(bot) = self.roster.get_mut(&id) {
+                    bot.name = name.to_owned();
                 }
-                continue;
-            }
-            let id = self.roster.create(Vec::new()).id.clone();
-            if let Some(bot) = self.roster.get_mut(&id) {
-                bot.name = name.to_owned();
-            }
-            if name == "Atlas" {
-                first = Some(id);
             }
         }
-        if let Some(id) = first {
-            if self.roster.get(&id).and_then(|m| m.session_id).is_none() {
-                let home = std::env::var("HOME")
-                    .or_else(|_| std::env::var("USERPROFILE"))
-                    .unwrap_or_else(|_| ".".into());
-                let created = locked(&self.store).and_then(|mut db| {
-                    let mut summary = db.create("codex", &home)?;
-                    summary.title = "Atlas".into();
-                    db.title(summary.id, &summary.title)?;
-                    let mut transcript = native_code_core::transcript::Transcript::default();
-                    let prompt = transcript.begin("user");
-                    transcript
-                        .append("Resume el estado del dock y dime qué falta para cerrar la sesión.");
-                    transcript.begin("assistant");
-                    transcript.append(
-                        "Estoy revisando los hilos activos y la conversación del Bot. En cuanto termine el turno te dejo el resumen con los cambios y las capturas.",
-                    );
-                    if let Some(row) = transcript.rows.get_mut(prompt) {
-                        row.sent_at =
-                            Some(native_code_core::time::now_ms().saturating_sub(18_000));
-                    }
-                    db.write_rows(summary.id, 0, &transcript.rows)?;
-                    Ok::<_, String>(summary.id)
-                });
-                if let Ok(session) = created {
-                    if let Some(bot) = self.roster.get_mut(&id) {
-                        bot.session_id = Some(session);
-                        // The assistant reply stays unread until its chat opens.
-                        bot.seen_rows = 1;
-                    }
-                    if !self.roster.hidden_sessions.contains(&session) {
-                        self.roster.hidden_sessions.push(session);
-                    }
-                }
-            }
-            self.ensure_chat(&id, cx);
-            if self.roster.get(&id).is_some_and(|m| m.session_id.is_some()) {
-                if let Some(bot) = self.roster.get_mut(&id) {
-                    // Keep the fixture's assistant reply unread across runs.
-                    bot.seen_rows = 1;
-                }
-                // Show the Bot mid-reply so the dock's Bot state and the
-                // floating chat's stop controls are visible without a provider.
-                let target = id.clone();
-                cx.spawn(async move |this, cx| {
-                    for _ in 0..40 {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(50))
-                            .await;
-                        let ready = this
-                            .update(cx, |this, cx| {
-                                let Some(chat) = this.chats.get(&target).cloned() else {
-                                    return false;
-                                };
-                                chat.update(cx, |chat, cx| {
-                                    chat.busy = true;
-                                    cx.notify();
-                                });
-                                this.changed(cx);
-                                true
-                            })
-                            .unwrap_or(true);
-                        if ready {
-                            break;
-                        }
-                    }
-                })
-                .detach();
-            }
+        for (name, prompt, reply, working) in [
+            (
+                "Atlas",
+                "Resume el estado del dock y dime qué falta para cerrar la sesión.",
+                "Estoy revisando los hilos activos y la conversación del Bot. En cuanto termine el turno te dejo el resumen con los cambios y las capturas.",
+                true,
+            ),
+            (
+                "Marea",
+                "¿Cómo va la release?",
+                "La release está **lista para revisar**:\n\n- Los checks han pasado\n- Falta la firma del instalador\n\n```sh\nnpm run check:fast\n```\n\n¿Quieres que prepare las notas?",
+                false,
+            ),
+        ] {
+            self.seed_fixture_chat(name, prompt, reply, working, cx);
         }
         self.save(cx);
         self.changed(cx);
+    }
+    /// One fixture Bot with an unread answer, mid-turn for a while if `working`.
+    #[cfg(debug_assertions)]
+    fn seed_fixture_chat(
+        &mut self,
+        name: &str,
+        prompt: &str,
+        reply: &str,
+        working: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bot) = self.roster.bots.iter().find(|bot| bot.name == name) else {
+            return;
+        };
+        let (id, session) = (bot.id.clone(), bot.session_id);
+        if session.is_none() {
+            let home = std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .unwrap_or_else(|_| ".".into());
+            let created = locked(&self.store).and_then(|mut db| {
+                let summary = db.create("codex", &home)?;
+                db.title(summary.id, name)?;
+                let mut transcript = native_code_core::transcript::Transcript::default();
+                let sent = transcript.begin("user");
+                transcript.append(prompt);
+                transcript.begin("assistant");
+                transcript.append(reply);
+                if let Some(row) = transcript.rows.get_mut(sent) {
+                    row.sent_at = Some(native_code_core::time::now_ms().saturating_sub(18_000));
+                }
+                db.write_rows(summary.id, 0, &transcript.rows)?;
+                Ok::<_, String>(summary.id)
+            });
+            let Ok(session) = created else {
+                return;
+            };
+            if let Some(bot) = self.roster.get_mut(&id) {
+                bot.session_id = Some(session);
+            }
+            if !self.roster.hidden_sessions.contains(&session) {
+                self.roster.hidden_sessions.push(session);
+            }
+        }
+        if let Some(bot) = self.roster.get_mut(&id) {
+            // The answer stays unread across runs, until its chat opens.
+            bot.seen_rows = 1;
+        }
+        self.ensure_chat(&id, cx);
+        if !working {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            // Mid-reply first, then done: the chat needs a moment to load.
+            for (wait, busy) in [(600, true), (20_000, false)] {
+                cx.background_executor()
+                    .timer(Duration::from_millis(wait))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(chat) = this.chats.get(&id).cloned() {
+                        chat.update(cx, |chat, cx| {
+                            chat.busy = busy;
+                            cx.notify();
+                        });
+                        this.changed(cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
     pub(crate) fn hide_html(&self, cx: &App) {
         for view in self.html_documents.values() {
@@ -1032,10 +1039,8 @@ impl Bots {
         let _ = self.enqueue_message(&target, message, cx);
         Ok(())
     }
-    /// Sends a message to a Bot from a surface outside its chat: the top dock's
-    /// quick composer. Only queues the message; the caller (the Shell) lands
-    /// the user in the Bot's conversation, where the message and its answer
-    /// stream live.
+    /// Sends a message to a Bot from the dock's chat. It goes to the chat the
+    /// Bot shows, and nothing else moves.
     pub(crate) fn dock_send(
         &mut self,
         id: &str,
