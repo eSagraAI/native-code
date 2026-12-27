@@ -142,6 +142,11 @@ impl Shell {
                 .collect(),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn settings_view(&self) -> Option<Entity<SettingsView>> {
+        self.settings.clone()
+    }
+
     pub(crate) fn open_settings(
         &mut self,
         section: Section,
@@ -271,10 +276,14 @@ impl Shell {
                     this.sync_settings(cx);
                 }
                 SettingsEvent::BotArchive(id, archived) => {
+                    // Archiving reads the shell to stop what the Bot launched.
                     if let Some(m) = this.bots.clone() {
-                        m.update(cx, |m, cx| m.archive_bot(id, *archived, cx));
+                        let (shell, id, archived) = (cx.entity(), id.clone(), *archived);
+                        cx.defer(move |cx| {
+                            m.update(cx, |m, cx| m.archive_bot(&id, archived, cx));
+                            shell.update(cx, |shell, cx| shell.sync_settings(cx));
+                        });
                     }
-                    this.sync_settings(cx);
                 }
                 SettingsEvent::RetryAskScreen => this.retry_ask_screen_hotkey(cx),
                 SettingsEvent::ExportBotTemplate(id) => {

@@ -7,6 +7,48 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ## [Unreleased]
 
+### Añadido
+
+- **Rastro de los cuelgues en Windows y Linux** ([`docs/LOGS.md`](docs/LOGS.md)):
+  el log indica cuándo deja de responder la interfaz, cuánto dura y qué esperó
+  más de 250 ms por la base de datos.
+
+### Rendimiento
+
+- **Arranque y barra lateral con historiales grandes**
+  ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
+  `crates/native-code-core/src/store/shared.rs`): los datos de cada hilo
+  (título, fecha, worktree, cola, borrador…) se leen de un índice propio en vez
+  de recorrer la conversación entera, y las claves antiguas de Bots se buscan
+  una sola vez por base, no en cada arranque. Con 165 hilos y 266 MB, listar
+  hilos baja de 253 ms a 0,2 ms y el primer frame de 1,9 s a 0,8 s. La primera
+  apertura crea el índice y tarda unas décimas más, una sola vez.
+- **Escribir en hilos largos bloquea menos la interfaz**
+  (`crates/native-code-gpui/src/runtime/persistence.rs`): cada guardado escribe
+  la conversación una vez en lugar de tres (de 105 a 76 ms con 5 MB) y, durante
+  el streaming, los guardados se espacian según lo que cuestan, hasta 5 s. Los
+  mensajes aceptados y el final del turno se siguen guardando al momento; un
+  cierre brusco puede perder hasta esos últimos 5 s de texto en streaming.
+- **Needs you no relee los chats de Bot que no han cambiado**
+  (`crates/native-code-gpui/src/shell/needs_you.rs`): antes cargaba cada minuto
+  el historial completo de cada chat cerrado.
+
+### Corregido
+
+- **Cierres inesperados** ([`docs/GPUI_FORK.md`](docs/GPUI_FORK.md)):
+  - abrir un correo con imágenes remotas;
+  - lanzar una automatización desde un Bot, pulsar **+** en la barra de un Bot o
+    archivar desde Settings un Bot con trabajo delegado;
+  - tener un lector de pantalla u otro cliente de accesibilidad activo cuando
+    dos controles compartían identificador. Se corrigen los dos casos
+    encontrados en Settings, y otro futuro se registra sin cerrar la app.
+- **Avisos de ventana perdidos en Windows**: activar, mover, mostrar o cambiar
+  el tamaño de una ventana mientras la app se actualizaba descartaba el aviso
+  («RefCell already borrowed» en el log) y podía dejar foco, hover o medidas
+  desfasados.
+- **Tarjetas de automatización repetidas en un chat de Bot**: pausar o eliminar
+  la automatización actualiza todas sus copias, no solo la última.
+
 ## [0.8.2] - 2026-12-27
 
 ### Añadido

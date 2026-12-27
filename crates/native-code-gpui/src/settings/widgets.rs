@@ -292,8 +292,9 @@ pub(super) fn notice(
 
 /// Work in progress, in place of what it will bring.
 pub(super) fn loading(text: impl Into<SharedString>) -> AnyElement {
+    let text = text.into();
     div()
-        .id("settings-loading")
+        .id(ElementId::Name(text.clone()))
         .role(Role::Status)
         .px_4()
         .py(px(14.))
@@ -304,7 +305,7 @@ pub(super) fn loading(text: impl Into<SharedString>) -> AnyElement {
         .line_height(px(18.))
         .text_color(content(0.5))
         .child(icon("loader", 14.).text_color(content(0.45)))
-        .child(text.into())
+        .child(text)
         .into_any_element()
 }
 
