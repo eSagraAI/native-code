@@ -12,6 +12,36 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 - **Rastro de los cuelgues en Windows y Linux** ([`docs/LOGS.md`](docs/LOGS.md)):
   el log indica cuándo deja de responder la interfaz, cuánto dura y qué esperó
   más de 250 ms por la base de datos.
+- **Hilos abiertos por un Bot visibles en el chat**
+  ([`docs/BOTS.md`](docs/BOTS.md)): la tarjeta de sesión lanzada aparece en
+  cuanto el Bot abre el hilo (también mientras sigue trabajando), anima el
+  cambio de estado con anillo y barra viva, muestra proyecto/modelo, estado,
+  tiempo y error, y abre el hilo con clic o Enter/Espacio. Con movimiento
+  reducido pinta el estado final sin animar.
+- **Trabajos en segundo plano como tarjetas en el chat**
+  ([`docs/BOTS.md`](docs/BOTS.md)): cada tarea viva muestra una tarjeta con
+  spinner, comando y reloj; al completarse, fallar o pararse, su resultado
+  queda en el chat —también en chats de Bot— como tarjeta desplegable con
+  comando, salida acotada, código de salida y copia, ocultando los informes
+  intermedios ya reemplazados. La bandeja «Running in background» sobre el
+  compositor se mantiene y adopta el mismo acabado.
+- **Lenguaje visual unificado para interacciones con el usuario**
+  (`interaction_ui.rs`): `ask_user`, peticiones de Vault (nuevo secreto o
+  entrada existente, siempre enmascarada), aprobaciones, preguntas del
+  proveedor, **Needs you**, tarjetas de plan y trabajos comparten material de
+  cristal, jerarquía de cabecera, botones con anillo de foco visible, pills de
+  estado, filas de opción y respeto a `reduce-motion`; las ventanas estrechas
+  compactan márgenes y envuelven acciones sin solapes.
+
+### Cambiado
+
+- **Needs you y plan rediseñados**: la bandeja muestra lista agrupada con
+  estado seleccionado, detalle con contexto y acciones con sus atajos; el plan
+  sobre el compositor muestra progreso, paso actual, secciones plegables y
+  estados `Now`/hecho, y se puede plegar desde el teclado.
+- **Aprobaciones y preguntas del proveedor** usan la misma tarjeta que el
+  resto de interacciones, con detalle monoespaciado desplazable, pager,
+  cuenta atrás y acciones que responden a clic y teclado.
 
 ### Rendimiento
 
@@ -35,6 +65,10 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- **Actividad viva al hacer steering a un Bot** (`transcript.rs`): el grupo
+  activo respeta el turno en curso y el prompt de steering deja de truncar los
+  pasos; los pasos y el indicador de actividad siguen visibles mientras el Bot
+  continúa trabajando, se unan antes o después de que el Bot hable.
 - **Cierres inesperados** ([`docs/GPUI_FORK.md`](docs/GPUI_FORK.md)):
   - abrir un correo con imágenes remotas;
   - lanzar una automatización desde un Bot, pulsar **+** en la barra de un Bot o
@@ -48,6 +82,15 @@ el proyecto usa [Versionado Semántico](https://semver.org/lang/es/).
   desfasados.
 - **Tarjetas de automatización repetidas en un chat de Bot**: pausar o eliminar
   la automatización actualiza todas sus copias, no solo la última.
+
+### Eliminado
+
+- **Thread notes**: se quitaron el panel del chat normal y de Bots, la
+  inyección `<thread_notes>` en el prompt, las acciones `sessions.notes.*`
+  (app, CLI/MCP y grant externo), `thread_notes_list`/`thread_notes_add`, el
+  comando `native-code thread-notes` y su documentación. Los ajustes
+  `thread-notes:<id>` que ya existieran en SQLite permanecen inertes y ya no
+  se borran al eliminar el hilo.
 
 ## [0.8.2] - 2026-12-27
 

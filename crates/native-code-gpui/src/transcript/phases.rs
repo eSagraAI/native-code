@@ -33,15 +33,6 @@ impl Phases {
     pub fn at(&self, message: usize) -> Option<&Group> {
         self.messages.get(&message).map(|&i| &self.groups[i])
     }
-    /// What a Bot's reply shows outside its activity: jobs that failed.
-    pub fn failed_jobs(self, rows: &[Row]) -> Self {
-        let mut pinned = self.pinned;
-        pinned.retain(|&at| rows[at].role == "interjection");
-        Self {
-            pinned,
-            ..Self::default()
-        }
-    }
 }
 
 /// Consecutive calls to one connected app, shown as a single row.
@@ -264,20 +255,16 @@ pub(crate) fn collect(rows: &[Row], from: usize, streaming: bool) -> Phases {
         } else if role == "reasoning" {
             work.members.push(at);
         } else if let Some(card) = job(&rows[at]) {
-            let mut call = card.as_call();
+            // Background jobs keep a result card of their own in the chat;
+            // only a report a later one replaced is history.
+            let call = card.as_call();
             let superseded = matches!(call.state, ToolState::Running | ToolState::Failed)
                 && reported_again(rows, at, &card);
             if superseded {
                 work.result.superseded.insert(at);
-                call.state = ToolState::Completed;
             }
-            if call.state == ToolState::Failed {
-                work.result.pinned.insert(at);
-                work.flush(at);
-            } else {
-                work.members.push(at);
-                work.calls.push(call);
-            }
+            work.result.pinned.insert(at);
+            work.flush(at);
             leading = false;
         } else if role == "tool"
             && let Ok(mut call) = serde_json::from_str::<ToolCall>(&rows[at].text)

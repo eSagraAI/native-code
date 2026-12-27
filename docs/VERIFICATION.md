@@ -16,6 +16,42 @@ automáticas y reproducibles; lo que no se ha ejecutado se indica como
 
 Última actualización: **2026-12-27**.
 
+## Interacciones premium, background jobs y steering (2026-12-27)
+
+Rama `nc/native-3963877332301650-1798366328575` sobre `dev` (`8404688`),
+Windows 11 x64, perfil `native-dev`. La app del usuario (PID 24908) y sus datos
+no se tocaron: el smoke usó `NATIVE_CODE_DATA_DIR` desechable y el binario
+compilado en este worktree.
+
+| Comprobación | Resultado |
+| --- | --- |
+| `cargo fmt --manifest-path crates/native-code-gpui/Cargo.toml --all -- --check` | **OK** |
+| `cargo check --locked … -p native-code-core -p native-code-gpui --all-targets --profile native-dev` | **OK** |
+| `cargo clippy --locked … -p native-code-core -p native-code-gpui --all-targets --profile native-dev -- -D warnings` | **OK** |
+| `node scripts/check-repo.mjs` y `npm run check:fast` | **OK** — 23 passed, 2 skipped (25 tests) |
+| Core completo (`--lib`, `--test-threads=1`) | **1383 passed, 2 failed, 5 ignored**. `headless_cli::tests::removed_thread_notes_command_is_unknown` falló por una aserción propia sobre la salida JSON y pasó al corregirla y repetirlo. El otro fallo es el preexistente de `computer::integration_tests::real_driver_bounded_mode_only_allows_allowlisted_apps` (el Cua Driver rechaza `double_click`, ya anotado arriba) |
+| GPUI dirigido (`--test-threads=1`) | **OK**: `transcript::follow_tests` 58, `transcript::activity_tests` 13, `transcript::scroll_tests` 25, `mobile::transcript::tests` 14, `conversation::interaction::tests` 4, `questions::tests` 3, `conversation::approvals::tests` 5, `conversation::plan::tests` 1, `shell::needs_you_tests` 6, `conversation::submission_tests` 10, `runtime::removed_notes_tests` 1, `conversation::background_tasks::tests` 4, `cli::tests` 4, `shell::app_commands::tests` 14, `shell::external_commands::tests` 7, `shell::notifications::tests` 3, `notifications::delivery::tests` 3 y `bots::tests::bot_launch_card_tracks_session_state` 1 |
+| Tests nuevos de regresión | **OK**. Thread notes: no se pinta en hilo/Bot, el dato legado `thread-notes:<id>` sigue en SQLite tras abrir y borrar el hilo, y no entra en el prompt capturado del turno. Background jobs: tarjetas de resultado en hilo y Bot, tarjeta viva con tarea en curso, teclado (Tab+Enter), y el fallo reemplazado por un resultado posterior. Steering: unirse antes o después de hablar el Bot conserva pasos y actividad viva. Preguntas/Vault/NeedsYou/plan/lanzamiento: clic real, error, ventana estrecha y `reduce-motion` |
+| App real aislada (`--dev-data --interactions-fixture`) | **OK** — `NATIVE_CODE_DATA_DIR` temporal, ventana 1900×1000 y 860×920, tema oscuro y claro. Superficies comprobadas: plan expandido/plegado, tarea viva y tarjetas de resultado (desplegada con comando/salida/copia), hilo lanzado con título/estado reales, bandeja del compositor, pregunta del proveedor, aprobación, petición Vault (nuevo y existente), `ask_user`, Needs you ancho y estrecho, y avisos de aprobación/pregunta |
+| Capturas locales (no versionadas, `docs/screenshots/interactions/`) | `dark-main.png`, `dark-job-cards.png`, `dark-needs-you.png`, `dark-narrow-needs-you.png`, `dark-vault-new.png`, `dark-vault-existing.png`, `dark-ask-user.png`, `dark-question-card.png`, `dark-approval-shelf.png`; `light-main.png`, `light-needs-you.png`, `light-narrow-needs-you.png`, `light-vault-new.png`, `light-ask-user.png`, `light-question-card.png`, `light-approval-shelf.png` |
+
+Límites:
+
+- Las peticiones `ask_user`, Vault y pregunta del proveedor de las capturas son
+  fixtures de depuración (`--interactions-fixture`, solo con
+  `debug_assertions`); no se ejecutó un turno con un proveedor real. Las
+  respuestas, persistencia y bloqueo de secretos se cubren con los tests de
+  `conversation::interaction`, `shell::needs_you_tests` y el core.
+- No se ejecutó la suite GPUI completa (más de 1300 tests) ni un build release;
+  los módulos tocados se ejecutaron por filtros, con `--test-threads=1`.
+- La captura estrecha de Needs you es a 860×920 con la sidebar abierta y los
+  avisos de peticiones pendientes solapando la esquina superior derecha; el
+  layout apilado (lista arriba, detalle abajo) se ve en
+  `light-narrow-needs-you.png` y `dark-narrow-needs-you.png`.
+- No se hizo una prueba con lector de pantalla nativo en Windows; los roles,
+  etiquetas, foco visible, teclado y `reduce-motion` están cubiertos por tests
+  dirigidos y por las capturas.
+
 ## Rendimiento y estabilidad (2026-12-27)
 
 Rama `nc/native-5974124871516009-1798363981356` sobre `7125ba3` (v0.8.2),

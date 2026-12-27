@@ -599,3 +599,69 @@ fn bot_turns_keep_their_own_images_and_leave_composer_attachments_alone(cx: &mut
     cx.run_until_parked();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[gpui::test]
+fn removed_thread_notes_never_paint_in_threads_or_bots_and_legacy_data_stays(
+    cx: &mut TestAppContext,
+) {
+    let store = Store::open(Path::new(":memory:")).unwrap();
+    let summary = store.create("codex", "/tmp/no-thread-notes").unwrap();
+    let session_id = summary.id;
+    let legacy = r#"[{"id":"old","text":"Legacy note","createdAt":1,"updatedAt":1}]"#;
+    let key = format!("thread-notes:{}", summary.id);
+    store.save_setting(&key, legacy).unwrap();
+    let shared = Arc::new(Mutex::new(store));
+    let window = cx.update(|cx| {
+        input::bind(cx);
+        cx.set_reduce_motion(true);
+        cx.open_window(Default::default(), |_, cx| {
+            cx.new(|cx| {
+                let mut view = Conversation::new(summary, shared.clone(), cx);
+                view.loaded = true;
+                view.summary.has_messages = true;
+                view
+            })
+        })
+        .unwrap()
+    });
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.refresh().unwrap();
+    cx.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("composer-box").is_some());
+    assert!(visual.debug_bounds("thread-notes-panel").is_none());
+    assert!(visual.debug_bounds("thread-notes-toggle").is_none());
+    window
+        .update(visual, |view, _, cx| {
+            view.configure_bot(
+                native_code_core::bot::Bot::default(),
+                "/tmp".into(),
+                Default::default(),
+                cx,
+            );
+            cx.notify();
+        })
+        .unwrap();
+    visual.refresh().unwrap();
+    cx.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("bot-composer").is_some());
+    assert!(visual.debug_bounds("thread-notes-panel").is_none());
+    assert!(visual.debug_bounds("thread-notes-toggle").is_none());
+    window
+        .read_with(visual, |view, cx| {
+            assert!(view.thread_notes_absent(cx));
+            assert_eq!(
+                view.store.lock().unwrap().setting(&key).unwrap().as_deref(),
+                Some(legacy),
+                "legacy notes stay untouched in SQLite"
+            );
+            view.store.lock().unwrap().delete(session_id).unwrap();
+            assert_eq!(
+                view.store.lock().unwrap().setting(&key).unwrap().as_deref(),
+                Some(legacy),
+                "deleting the thread keeps legacy notes inert in SQLite"
+            );
+        })
+        .unwrap();
+}

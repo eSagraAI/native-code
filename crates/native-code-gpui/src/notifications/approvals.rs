@@ -175,20 +175,40 @@ impl Render for ApprovalNotices {
                         let deny_session = session.session_id.clone();
                         let allow_request = input.request_id.clone();
                         let deny_request = input.request_id.clone();
-                        super::surface::toast_frame()
+                        let allow_key_session = session.session_id.clone();
+                        let allow_key_request = input.request_id.clone();
+                        let deny_key_session = session.session_id.clone();
+                        let deny_key_request = input.request_id.clone();
+                        let tone = crate::status::State::NeedsYou.tone();
+                        let (glyph, overline, kind_label) = match input.kind {
+                            InputKind::Question => {
+                                ("message-square", "QUESTION FROM THE AGENT", "Question")
+                            }
+                            InputKind::Approval => ("shield-alert", "APPROVAL REQUEST", "Approval"),
+                        };
+                        super::surface::glass_frame()
                             .id(("approval-toast", ix))
                             .role(Role::Status)
+                            .w_full()
+                            .occlude()
+                            .border_color(content(0.12))
+                            .bg(if is_light() {
+                                floating_fill()
+                            } else {
+                                content(0.03)
+                            })
                             .child(
                                 div()
                                     .id(("approval-toast-open", ix))
                                     .role(Role::Button)
                                     .cursor_pointer()
-                                    .px(px(14.))
-                                    .py_3()
+                                    .px(px(12.))
+                                    .pt(px(11.))
+                                    .pb(px(10.))
                                     .flex()
                                     .flex_col()
-                                    .gap_2()
-                                    .hover(|s| s.bg(content(0.05)))
+                                    .gap(px(7.))
+                                    .hover(|s| s.bg(content(0.04)))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(Action::OpenSession {
                                             session_id: open_id.clone(),
@@ -198,47 +218,73 @@ impl Render for ApprovalNotices {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_2()
-                                            .child(provider_icon(&session.provider, 16.))
+                                            .gap(px(9.))
+                                            .min_w(px(0.))
+                                            .child(crate::interaction_ui::icon_tile(
+                                                glyph, tone, 28.,
+                                            ))
                                             .child(
                                                 div()
-                                                    .min_w_0()
                                                     .flex_1()
-                                                    .truncate()
-                                                    .text_size(px(13.))
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .child(session.title.clone()),
+                                                    .min_w(px(0.))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(2.))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(6.))
+                                                            .child(
+                                                                div()
+                                                                    .flex_shrink_0()
+                                                                    .text_size(px(10.))
+                                                                    .line_height(px(13.))
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(content(0.45))
+                                                                    .child(overline),
+                                                            )
+                                                            .child(crate::interaction_ui::pill(
+                                                                kind_label, tone,
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_size(px(12.5))
+                                                            .line_height(px(17.))
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(content(0.78))
+                                                            .child(session.title.clone()),
+                                                    ),
                                             )
                                             .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .text_size(px(11.))
-                                                    .text_color(gpui::rgb(0xffb900))
-                                                    .child(
-                                                        icon("circle-alert", 14.)
-                                                            .text_color(gpui::rgb(0xffb900)),
-                                                    )
-                                                    .child(if input.kind == InputKind::Question {
-                                                        "Question"
-                                                    } else {
-                                                        "Approval"
-                                                    }),
+                                                icon("chevron-right", 12.)
+                                                    .flex_shrink_0()
+                                                    .text_color(content(0.3)),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(12.))
-                                            .line_height(px(19.5))
+                                            .pl(px(37.))
+                                            .text_size(px(12.5))
+                                            .line_height(px(18.))
                                             .line_clamp(3)
-                                            .text_color(content(0.7))
+                                            .text_color(content(0.84))
                                             .child(input.label.clone()),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.))
-                                            .text_color(content(0.4))
+                                            .pl(px(37.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .text_size(px(10.5))
+                                            .line_height(px(14.))
+                                            .text_color(content(0.42))
+                                            .child(provider_icon(&session.provider, 12.))
                                             .child(session.harness.clone()),
                                     ),
                             )
@@ -246,30 +292,34 @@ impl Render for ApprovalNotices {
                                 card.child(
                                     div()
                                         .flex()
-                                        .gap_2()
+                                        .gap(px(6.))
                                         .border_t_1()
-                                        .border_color(content(0.1))
-                                        .px(px(14.))
-                                        .py(px(10.))
+                                        .border_color(content(0.06))
+                                        .px(px(12.))
+                                        .py(px(9.))
                                         .child(
                                             div()
                                                 .id(("approval-toast-allow", ix))
                                                 .role(Role::Button)
                                                 .aria_label("Allow")
+                                                .tab_index(0)
+                                                .focus(crate::primitives::focus_ring)
                                                 .cursor_pointer()
                                                 .flex_1()
-                                                .rounded_md()
-                                                .px(px(10.))
-                                                .py_1()
-                                                .text_center()
-                                                .text_size(px(11.))
+                                                .h(px(30.))
+                                                .rounded(px(8.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(12.))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
                                                 .bg(content(1.))
                                                 .text_color({
-                                                    let mut color = pane_fill();
+                                                    let mut color = shell_fill();
                                                     color.a = 1.;
                                                     color
                                                 })
-                                                .hover(|s| s.bg(content(0.8)))
+                                                .hover(|s| s.bg(content(0.86)))
                                                 .child("Allow")
                                                 .on_click(cx.listener(move |_, _, _, cx| {
                                                     cx.emit(Action::Decide {
@@ -277,23 +327,49 @@ impl Render for ApprovalNotices {
                                                         request_id: allow_request.clone(),
                                                         decision: Decision::Allow,
                                                     })
-                                                })),
+                                                }))
+                                                .on_key_down(cx.listener(
+                                                    move |_, event: &gpui::KeyDownEvent, _, cx| {
+                                                        if matches!(
+                                                            event.keystroke.key.as_str(),
+                                                            "enter" | "space"
+                                                        ) {
+                                                            cx.emit(Action::Decide {
+                                                                session_id: allow_key_session
+                                                                    .clone(),
+                                                                request_id: allow_key_request
+                                                                    .clone(),
+                                                                decision: Decision::Allow,
+                                                            });
+                                                            cx.stop_propagation();
+                                                        }
+                                                    },
+                                                )),
                                         )
                                         .child(
                                             div()
                                                 .id(("approval-toast-deny", ix))
                                                 .role(Role::Button)
                                                 .aria_label("Deny")
+                                                .tab_index(0)
+                                                .focus(crate::primitives::focus_ring)
                                                 .cursor_pointer()
                                                 .flex_1()
-                                                .rounded_md()
-                                                .px(px(10.))
-                                                .py_1()
-                                                .text_center()
-                                                .text_size(px(11.))
-                                                .bg(content(0.1))
-                                                .text_color(content(0.7))
-                                                .hover(|s| s.bg(content(0.2)))
+                                                .h(px(30.))
+                                                .rounded(px(8.))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(12.))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .border_1()
+                                                .border_color(content(0.12))
+                                                .bg(content(0.055))
+                                                .text_color(content(0.82))
+                                                .hover(|s| {
+                                                    s.bg(status_fail().opacity(0.12))
+                                                        .text_color(status_fail())
+                                                })
                                                 .child("Deny")
                                                 .on_click(cx.listener(move |_, _, _, cx| {
                                                     cx.emit(Action::Decide {
@@ -301,7 +377,24 @@ impl Render for ApprovalNotices {
                                                         request_id: deny_request.clone(),
                                                         decision: Decision::Deny,
                                                     })
-                                                })),
+                                                }))
+                                                .on_key_down(cx.listener(
+                                                    move |_, event: &gpui::KeyDownEvent, _, cx| {
+                                                        if matches!(
+                                                            event.keystroke.key.as_str(),
+                                                            "enter" | "space"
+                                                        ) {
+                                                            cx.emit(Action::Decide {
+                                                                session_id: deny_key_session
+                                                                    .clone(),
+                                                                request_id: deny_key_request
+                                                                    .clone(),
+                                                                decision: Decision::Deny,
+                                                            });
+                                                            cx.stop_propagation();
+                                                        }
+                                                    },
+                                                )),
                                         ),
                                 )
                             })

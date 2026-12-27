@@ -45,12 +45,18 @@ impl Conversation {
                     .insert(&task.id, self.background.tasks.is_empty(), animate);
             }
         }
-        self.background.tasks = tasks;
+        self.background.tasks = tasks.clone();
+        self.transcript
+            .update(cx, |transcript, cx| transcript.set_running_jobs(tasks, cx));
         cx.notify();
     }
 
-    pub(super) fn clear_background(&mut self) {
+    pub(super) fn clear_background(&mut self, cx: &mut Context<Self>) {
         self.background.tasks.clear();
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_running_jobs(Vec::new(), cx)
+        });
+        cx.notify();
     }
 
     pub(super) fn background_shelf(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -90,29 +96,48 @@ impl Conversation {
             .role(Role::Button)
             .aria_label(title.clone())
             .when(collapsible, |d| d.aria_expanded(!collapsed))
-            .h(px(30.))
+            .h(px(32.))
             .flex()
             .items_center()
             .gap(px(8.))
             .when(collapsible, |d| {
-                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                    this.background.collapsed = !this.background.collapsed;
-                    cx.notify();
-                }))
+                d.tab_index(0)
+                    .focus_visible(|style| {
+                        style.shadow(vec![crate::primitives::focus_ring_shadow()])
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.background.collapsed = !this.background.collapsed;
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            this.background.collapsed = !this.background.collapsed;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }))
             })
             .child(status::state_ring(
                 ("background-tasks-ring", 0usize),
                 State::Running,
-                20.,
+                22.,
                 reduced,
             ))
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_color(content(0.8))
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(content(0.86))
                     .child(title),
             )
+            .when(count > 1, |d| {
+                d.child(crate::interaction_ui::pill(
+                    count.to_string(),
+                    State::Running.tone(),
+                ))
+            })
             .child(
                 div()
                     .flex_1()
@@ -183,11 +208,15 @@ fn background_row(task: &BackgroundTask, reduced: bool) -> gpui::Stateful<gpui::
         .role(Role::Group)
         .aria_label(format!("Background task: {}", task.description))
         .min_h(px(ROW_HEIGHT))
+        .px(px(6.))
+        .mx(px(-6.))
+        .rounded(px(9.))
         .flex()
         .items_center()
         .gap(px(10.))
         .border_t_1()
         .border_color(content(0.05))
+        .hover(|s| s.bg(content(0.03)))
         .child(status::state_ring(
             SharedString::from(format!("background-ring-{}", task.id)),
             State::Running,

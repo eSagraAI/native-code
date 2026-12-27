@@ -35,7 +35,7 @@ pub(super) enum Seat {
 
 /// Rows that sit on a surface when nothing else holds them.
 fn seated(row: &UiRow) -> bool {
-    !row.work && !row.in_phase() && matches!(row.body, Body::Connector(_) | Body::Job { .. })
+    !row.work && !row.in_phase() && matches!(row.body, Body::Connector(_))
 }
 pub(super) fn seat(rows: &[UiRow], ix: usize, inline: bool) -> Seat {
     if inline || !seated(&rows[ix]) {

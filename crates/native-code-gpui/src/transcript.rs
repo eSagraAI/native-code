@@ -238,12 +238,12 @@ enum Body {
     },
     /// Consecutive work in one connected app.
     Connector(Arc<phases::ConnectorRun>),
-    /// A background job's report.
+    /// A background job's report card.
     Job {
         note: native_code_core::transcript::Interjection,
-        /// A later report of the same job replaced this one.
-        superseded: bool,
     },
+    /// A background task the provider yielded while it still runs.
+    RunningJob(usize),
     WorkLine {
         turn: usize,
         expandable: bool,
@@ -831,7 +831,12 @@ pub(crate) struct TranscriptView {
     expanded_delegations: HashSet<String>,
     /// Entrance and status-transition clocks for delegation cards, by card id.
     delegation_motions: HashMap<String, DelegationCardState>,
+    /// Entrance and status-transition clocks for launched-thread cards.
+    launch_motions: HashMap<i64, DelegationCardState>,
     launches: HashMap<i64, LaunchView>,
+    /// Background tasks the current turn still waits on, streaming cards at
+    /// the tail until their result arrives.
+    running_jobs: Vec<native_code_core::provider::BackgroundTask>,
     /// Whether a one-second timer is keeping live launch elapsed labels fresh.
     launch_ticker: bool,
     /// A clock for the tool and task shimmers.
@@ -1468,6 +1473,42 @@ impl TranscriptView {
             .map(|(_, label)| label);
         self.bot_header(turn, label, cx)
     }
+    /// The visible Bot group the live run is working in. A steer that joined
+    /// the provider run before the Bot spoke shares the original group; one
+    /// sent after the Bot spoke opens its own group in the chat.
+    fn bot_live_group(&self) -> Option<usize> {
+        if !self.bot {
+            return None;
+        }
+        // History stays settled until the prompt of the live run arrives at or
+        // after `live_start`; a launch or notification gap has no live group.
+        let start = self.live_start.min(self.source.len());
+        let prompt = start + self.source[start..].iter().rposition(Row::is_prompt)?;
+        Some(self.bot_group_start(prompt + 1))
+    }
+    /// The end of a Bot group's rows. A steer that joined the group before
+    /// the Bot spoke lives inside it, so its prompt must not cut the group's
+    /// steps off.
+    fn bot_group_end(&self, turn: usize) -> usize {
+        let group = self.bot_group_start(turn);
+        let mut at = turn;
+        while at < self.source.len() {
+            let prompt = (at..self.source.len())
+                .find(|&i| self.source[i].is_prompt())
+                .unwrap_or(self.source.len());
+            if prompt >= self.source.len() {
+                return self.source.len();
+            }
+            let next = (prompt..self.source.len())
+                .find(|&i| !self.source[i].is_prompt())
+                .unwrap_or(self.source.len());
+            if next >= self.source.len() || self.bot_group_start(next) != group {
+                return prompt;
+            }
+            at = next;
+        }
+        self.source.len()
+    }
     /// The latest live activity, without relabeling a completed turn before
     /// the next prompt arrives.
     fn bot_activity(&self) -> Option<(usize, String)> {
@@ -1492,7 +1533,7 @@ impl TranscriptView {
                         .any(|row| !row.text.trim().is_empty())
                     && self.bot_prose_hidden(message)
             });
-        let group = self.bot_group_start(latest);
+        let group = self.bot_live_group()?;
         Some((
             group,
             if typing {
@@ -2216,6 +2257,7 @@ impl TranscriptView {
             self.messages.clear();
             self.expanded_delegations.clear();
             self.delegation_motions.clear();
+            self.launch_motions.clear();
             self.push_pending(0);
             self.list.reset(self.rows.len() + 1);
             if self.list.is_following_tail() || self.rows.len() <= self.pending.len() {
@@ -2305,15 +2347,16 @@ impl TranscriptView {
         if !self.bot || self.document || !self.show_activity || !self.streaming {
             return;
         }
-        let Some(run) = self.active_turn() else {
+        let Some(turn) = self.bot_live_group() else {
             return;
         };
-        let turn = self.bot_group_start(run);
-        // There is no current step until this run has used a tool; before that
-        // the header's ticker says it is thinking.
-        if !self.source[run.min(self.source.len())..]
-            .iter()
-            .any(|row| row.role == "tool")
+        let end = self.bot_group_end(turn);
+        // Only the live part of the group counts: a hidden notification prompt
+        // can join a settled group whose older tools must not resurrect a step.
+        let from = self.bot_group_start(turn).max(self.live_start).min(end);
+        // There is no current step until this group has used a tool; before
+        // that the header's ticker says it is thinking.
+        if !self.source[from..end].iter().any(|row| row.role == "tool")
             || self
                 .rows
                 .iter()
@@ -2344,6 +2387,43 @@ impl TranscriptView {
             work_tail: false,
             thought_phase: None,
         });
+    }
+    /// Streams a live card in the chat for each background task the provider
+    /// yielded while it still runs, in every chat.
+    fn push_running_jobs(&mut self) {
+        let at = self.source.len();
+        for (i, _) in self.running_jobs.iter().enumerate() {
+            self.rows.push(UiRow {
+                key: (at, 90_000 + i),
+                body: Body::RunningJob(i),
+                message: usize::MAX,
+                first: false,
+                last: false,
+                work: false,
+                work_tail: false,
+                thought_phase: None,
+            });
+        }
+    }
+    pub(crate) fn set_running_jobs(
+        &mut self,
+        tasks: Vec<native_code_core::provider::BackgroundTask>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.running_jobs == tasks {
+            return;
+        }
+        self.running_jobs = tasks;
+        if self.source.is_empty() {
+            self.rows.clear();
+            self.push_pending(0);
+            self.push_running_jobs();
+            self.list.reset(self.rows.len() + 1);
+        } else {
+            let from = self.source.iter().rposition(Row::is_prompt).unwrap_or(0);
+            self.rebuild(from, cx);
+        }
+        cx.notify();
     }
     /// The first row of the prompt block that opens `turn`.
     fn prompt_start(&self, turn: usize) -> usize {
@@ -2482,9 +2562,48 @@ impl TranscriptView {
         }
         ids
     }
+    fn launch_card_motion(
+        &mut self,
+        id: i64,
+        state: &str,
+        now: Instant,
+        reduce_motion: bool,
+    ) -> crate::bots::cards::DelegationMotion {
+        let settled_at = now
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or(now);
+        let status = state.to_owned();
+        let entry = self
+            .launch_motions
+            .entry(id)
+            .or_insert_with(|| DelegationCardState {
+                born: if reduce_motion { settled_at } else { now },
+                status: status.clone(),
+                status_born: None,
+            });
+        if entry.status != status {
+            entry.status = status;
+            entry.status_born = (!reduce_motion).then_some(now);
+        }
+        if reduce_motion {
+            entry.born = settled_at;
+            entry.status_born = None;
+            return crate::bots::cards::DelegationMotion::default();
+        }
+        let entered = entry.entered_at(now);
+        let status_t = entry.status_at(now);
+        crate::bots::cards::DelegationMotion {
+            entered: crate::reveal::bezier(entered, 0.22, 1., 0.36, 1.),
+            status: status_t.map(|t| crate::reveal::bezier(t, 0.2, 0.8, 0.2, 1.)),
+            animating: entry.animating_at(now),
+        }
+    }
     fn launch_row(&mut self, ix: usize, id: i64, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (top, bottom) = self.bot_card_spacing(ix);
         let view = self.launches.get(&id).cloned();
+        let state = view.as_ref().map_or("", |view| view.state);
+        let now = Instant::now();
+        let motion = self.launch_card_motion(id, state, now, cx.reduce_motion());
         div()
             .w_full()
             .flex()
@@ -2497,7 +2616,7 @@ impl TranscriptView {
                     .px(px(COLUMN_PAD))
                     .pt(px(top))
                     .pb(px(bottom))
-                    .child(crate::bots::cards::launch(id, view.as_ref(), cx)),
+                    .child(crate::bots::cards::launch(id, view.as_ref(), motion, cx)),
             )
             .into_any_element()
     }
@@ -3247,7 +3366,9 @@ impl TranscriptView {
             pending_entrances: HashMap::new(),
             expanded_delegations: HashSet::new(),
             delegation_motions: HashMap::new(),
+            launch_motions: HashMap::new(),
             launches: HashMap::new(),
+            running_jobs: Vec::new(),
             launch_ticker: false,
             started_at: Instant::now(),
             frame_now: Instant::now(),
@@ -3573,7 +3694,11 @@ impl TranscriptView {
             reveal.settle(now);
         }
         self.visible = false;
-        for state in self.delegation_motions.values_mut() {
+        for state in self
+            .delegation_motions
+            .values_mut()
+            .chain(self.launch_motions.values_mut())
+        {
             state.born = now
                 .checked_sub(std::time::Duration::from_secs(1))
                 .unwrap_or(now);
@@ -4143,11 +4268,6 @@ impl TranscriptView {
             .collect();
         self.rows.truncate(display_start);
         let mut activity = phases::collect(&self.source, source_start, self.streaming);
-        if self.bot {
-            // A Bot's steps live in its activity panel; only a job that failed
-            // breaks out of it.
-            activity = activity.failed_jobs(&self.source);
-        }
         let latest_visuals = self.latest_visuals.clone();
         let mut at = source_start;
         let mut turn = 0;
@@ -4258,8 +4378,6 @@ impl TranscriptView {
             let job = (role == "interjection")
                 .then(|| phases::job(&self.source[at]))
                 .flatten();
-            // A job's failure outlives the fold; the rest of its reports do not.
-            let bot_job_hidden = self.bot && job.is_some() && !activity.pinned.contains(&at);
             let image_card_tool = role == "tool"
                 && serde_json::from_str::<ToolCall>(&text)
                     .ok()
@@ -4433,17 +4551,14 @@ impl TranscriptView {
                 // The run's row already speaks for this step.
                 self.seen_steps.insert(at);
             } else if job.is_some() {
-                if !folded
-                    && phase_open
-                    && !bot_job_hidden
+                // Every job keeps its own result card in the chat, in threads
+                // and Bot chats alike; replaced progress reports fold away.
+                if !activity.superseded.contains(&at)
                     && let Ok(note) = serde_json::from_str(&text)
                 {
                     self.rows.push(UiRow {
                         key: (0, 0),
-                        body: Body::Job {
-                            note,
-                            superseded: activity.superseded.contains(&at),
-                        },
+                        body: Body::Job { note },
                         message,
                         first: false,
                         last: false,
@@ -4871,18 +4986,20 @@ impl TranscriptView {
                             thought_phase: None,
                         });
                     }
-                    for (k, id) in self.run_launches(turn, turn_end).into_iter().enumerate() {
-                        self.rows.push(UiRow {
-                            key: (at, usize::MAX - 64 + k.min(60)),
-                            body: Body::Launch(id),
-                            message,
-                            first: false,
-                            last: false,
-                            work: false,
-                            work_tail: false,
-                            thought_phase: None,
-                        });
-                    }
+                }
+                // A thread the Bot opened appears at once, even while the Bot
+                // is still working, so the user can follow it live.
+                for (k, id) in self.run_launches(turn, turn_end).into_iter().enumerate() {
+                    self.rows.push(UiRow {
+                        key: (at, usize::MAX - 64 + k.min(60)),
+                        body: Body::Launch(id),
+                        message,
+                        first: false,
+                        last: false,
+                        work: false,
+                        work_tail: false,
+                        thought_phase: None,
+                    });
                 }
             }
             if !self.bot && !is_prompt && end == turn_end && !self.document {
@@ -4951,6 +5068,7 @@ impl TranscriptView {
             at = end;
         }
         self.push_live_step();
+        self.push_running_jobs();
         self.prepared_parsers.clear();
         if self.bot && !self.rows.iter().any(|r| matches!(r.body, Body::Pending(_))) {
             self.push_pending(self.source.len());
@@ -4992,10 +5110,9 @@ impl TranscriptView {
             let mut ordered = Vec::new();
             for row in self.rows.drain(display_start..) {
                 let answer = self
-                    .fold_targets
-                    .get(&self.messages[row.message].turn)
-                    .copied()
-                    .flatten();
+                    .messages
+                    .get(row.message)
+                    .and_then(|message| self.fold_targets.get(&message.turn).copied().flatten());
                 if activity.pinned.contains(&row.key.0)
                     && matches!(row.body, Body::Tool { .. })
                     && let Some(answer) = answer.filter(|answer| row.key.0 < *answer)
@@ -5343,6 +5460,7 @@ impl TranscriptView {
                     | Body::Pending(_)
                     | Body::Launch(_)
                     | Body::SavedDraft
+                    | Body::RunningJob(_)
                     | Body::LiveStep { .. }
             ) {
                 return false;
@@ -5452,10 +5570,12 @@ impl TranscriptView {
         }
         merged
     }
-    /// Delegation cards whose entrance or status transition is still running.
+    /// Delegation and launch cards whose entrance or status transition is
+    /// still running.
     fn motions_have_delegation(&self, now: Instant) -> bool {
         self.delegation_motions
             .values()
+            .chain(self.launch_motions.values())
             .any(|state| state.animating_at(now))
     }
     fn schedule_frame(&mut self, resized: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -5828,6 +5948,7 @@ impl TranscriptView {
             Body::SavedDraft => return self.saved_draft_row(cx),
             Body::Pending(i) => return self.pending_row(i, cx),
             Body::Launch(id) => return self.launch_row(ix, id, cx),
+            Body::RunningJob(i) => return self.running_job_row(i, cx),
             _ => {}
         }
         let group = self.motions.get(&self.rows[ix].key).and_then(|m| m.group);
@@ -5904,25 +6025,6 @@ impl TranscriptView {
         if source_start >= self.source.len() {
             return;
         }
-        let turn = self.source[..source_start]
-            .iter()
-            .rposition(Row::is_prompt)
-            .map_or(0, |prompt| prompt + 1);
-        if self.job_row_ix(source_start).is_none() {
-            if self.bot {
-                self.open_bot_job(turn, source_start, cx);
-                return;
-            }
-            let end = (turn..self.source.len())
-                .find(|&at| self.source[at].is_prompt())
-                .unwrap_or(self.source.len());
-            self.work_folds.insert(turn, true);
-            if let Some(group) = phases::collect(&self.source[..end], turn, false).at(source_start)
-            {
-                self.phases.insert(group.start, true);
-            }
-            self.rebuild(turn, cx);
-        }
         let Some(ix) = self.job_row_ix(source_start) else {
             return;
         };
@@ -5931,31 +6033,6 @@ impl TranscriptView {
             self.toggle_agent_part(key, true, source_start, cx);
         }
         self.scroll_to_row(ix, cx);
-    }
-    /// A Bot's routine jobs are steps of its activity panel.
-    fn open_bot_job(&mut self, turn: usize, source_start: usize, cx: &mut Context<Self>) {
-        let group = self.bot_group_start(turn);
-        if !self.show_activity {
-            return;
-        }
-        if !self.activity_open.contains(&group) {
-            self.toggle_activity(group, cx);
-        }
-        let text = self.source[source_start].text.clone();
-        if let Some(panel) = self.activity_panels.get(&group).cloned() {
-            panel.update(cx, |panel, cx| {
-                if let Some(at) = panel.source.iter().position(|row| row.text == text) {
-                    panel.open_notice_detail(at, cx);
-                }
-            });
-        }
-        if let Some(ix) = self
-            .rows
-            .iter()
-            .position(|row| matches!(row.body, Body::Activity { turn } if turn == group))
-        {
-            self.scroll_to_row(ix, cx);
-        }
     }
     fn scroll_to_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.list.pause_following_tail();
@@ -6039,6 +6116,9 @@ impl TranscriptView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let row = self.rows[ix].clone();
+        if row.message >= self.messages.len() {
+            return div().into_any_element();
+        }
         let prompt_width = self.split_prompt_width(ix, window);
         let message = &self.messages[row.message];
         let message_role = message.role.clone();
@@ -6085,7 +6165,7 @@ impl TranscriptView {
                 | Body::Job { .. }
         );
         // A row on a surface sets its own distance to what is around it.
-        let seat = matches!(row.body, Body::Connector(_) | Body::Job { .. })
+        let seat = matches!(row.body, Body::Connector(_))
             .then(|| activity_row::seat(&self.rows, ix, self.inline_activity));
         // The assistant's prose reads as one rounded graphite bubble in the
         // chat layout (Bot chats included): each contiguous run of markdown
@@ -6119,10 +6199,7 @@ impl TranscriptView {
                 let seat = seat.expect("seated above");
                 self.connector_row(&run, seat, cx)
             }
-            Body::Job { note, superseded } => {
-                let seat = seat.expect("seated above");
-                self.job_row(&note, message_start, seat, superseded, !nested_phase, cx)
-            }
+            Body::Job { note, .. } => self.job_row(&note, message_start, cx),
             Body::BotCard(ref value) => {
                 let chosen = self.reply_after(row.message);
                 let delegation = matches!(
@@ -6140,7 +6217,9 @@ impl TranscriptView {
                 crate::bots::cards::render(value, chosen.as_deref(), motion, expanded, cx)
             }
             Body::BotDivider => bot_divider::render(),
-            Body::Pending(_) | Body::Launch(_) | Body::SavedDraft => div().into_any_element(),
+            Body::Pending(_) | Body::Launch(_) | Body::SavedDraft | Body::RunningJob(_) => {
+                div().into_any_element()
+            }
             Body::Actions { turn, complete } => {
                 // stacked user messages keep their existing spacing.
                 let before_user = self.bot

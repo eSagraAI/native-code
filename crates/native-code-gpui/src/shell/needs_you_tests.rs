@@ -331,3 +331,19 @@ fn an_ask_user_request_is_answered_from_outside_its_chat(cx: &mut TestAppContext
         "the agent receives the answer: {decision:?}"
     );
 }
+
+#[gpui::test]
+fn an_empty_inbox_shows_its_quiet_placeholder(cx: &mut TestAppContext) {
+    bind(cx);
+    let (window, _session, _) = window(cx);
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    visual.simulate_keystrokes("secondary-shift-i");
+    visual.run_until_parked();
+    visual.refresh().unwrap();
+    assert!(visual.debug_bounds("needs-you").is_some());
+    assert!(visual.debug_bounds("needs-you-empty").is_some());
+    assert!(visual.debug_bounds("needs-you-list").is_none());
+    let empty = visual.debug_bounds("needs-you-empty").unwrap();
+    assert!(empty.size.width > px(0.) && empty.size.height > px(100.));
+}

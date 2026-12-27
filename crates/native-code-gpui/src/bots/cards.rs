@@ -161,6 +161,7 @@ fn elapsed_text(ms: u64, running: bool) -> String {
 pub(crate) fn launch(
     id: i64,
     view: Option<&crate::transcript::LaunchView>,
+    motion: DelegationMotion,
     cx: &mut Context<crate::transcript::TranscriptView>,
 ) -> AnyElement {
     let title = view.map_or("Agent session".to_string(), |v| v.title.clone());
@@ -221,6 +222,8 @@ pub(crate) fn launch(
         .filter(|error| !error.is_empty())
         .map(str::to_owned);
     let reduced = cx.reduce_motion();
+    let entered = motion.entered.clamp(0., 1.);
+    let status_flash = motion.status.map_or(0., |t| (1. - t).clamp(0., 1.));
     let status_chip = crate::status::chip_labeled(
         SharedString::from(format!("launch-status-dot-{id}")),
         semantic,
@@ -242,28 +245,78 @@ pub(crate) fn launch(
     aria.push_str("Open thread");
     let card = json!({"type":"session","sessionId":id});
     let key_card = card.clone();
+    let border_color = if status_flash > 0.01 {
+        semantic.tone().opacity(0.24 + 0.4 * status_flash)
+    } else if running {
+        semantic.tone().opacity(0.22)
+    } else {
+        content(if crate::theme::is_light() { 0.1 } else { 0.09 })
+    };
+    let shadow = vec![gpui::BoxShadow {
+        color: black((if crate::theme::is_light() { 0.07 } else { 0.22 }) * entered),
+        offset: gpui::point(px(0.), px(1. + 3. * entered)),
+        blur_radius: px(4. + 10. * entered),
+        spread_radius: px(-4.),
+        inset: false,
+    }];
+    let progress: Option<AnyElement> = if running && !reduced {
+        Some(
+            crate::pulse::looping(
+                SharedString::from(format!("launch-sweep-{id}")),
+                std::time::Duration::from_millis(1_800),
+                crate::pulse::Rate::Half,
+                move |phase| {
+                    let position = (phase.fract() * 1.4 - 0.2) * 100.;
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(gpui::relative(position / 100.))
+                        .h_full()
+                        .w(px(140.))
+                        .bg(gpui::linear_gradient(
+                            90.,
+                            gpui::linear_color_stop(semantic.tone().opacity(0.), 0.),
+                            gpui::linear_color_stop(semantic.tone().opacity(0.6), 1.),
+                        ))
+                },
+            )
+            .into_any_element(),
+        )
+    } else {
+        None
+    };
     div()
         .id(SharedString::from(format!("bot-launch-card-{id}")))
         .debug_selector(move || format!("bot-launch-card-{id}"))
         .role(Role::Button)
         .aria_label(aria)
+        .group("bot-launch")
         .focusable()
         .tab_stop(true)
+        .focus_visible(|style| style.shadow(vec![crate::primitives::focus_ring_shadow()]))
         .cursor_pointer()
+        .opacity(0.35 + 0.65 * entered)
+        .overflow_hidden()
         .w_full()
         .max_w(px(384.))
-        .min_w_0()
-        .rounded_xl()
+        .min_w(px(0.))
+        .rounded(px(15.))
         .border_1()
-        .border_color(content(0.1))
-        .bg(content(0.03))
-        .px_3()
-        .pt(px(10.))
-        .pb(px(9.))
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .hover(|s| s.border_color(content(0.22)).bg(content(0.05)))
+        .border_color(border_color)
+        .bg(content(if crate::theme::is_light() {
+            0.024
+        } else {
+            0.03
+        }))
+        .shadow(shadow)
+        .hover(|s| {
+            s.border_color(if running {
+                semantic.tone().opacity(0.4)
+            } else {
+                content(0.22)
+            })
+            .bg(content(0.05))
+        })
         .on_key_down(cx.listener(move |_, event: &gpui::KeyDownEvent, _, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                 cx.emit(CardAction(key_card.clone()));
@@ -271,133 +324,205 @@ pub(crate) fn launch(
             }
         }))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(CardAction(card.clone()))))
+        .when_some(progress, |d, progress| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(2.))
+                    .overflow_hidden()
+                    .bg(content(0.04))
+                    .child(progress),
+            )
+        })
         .child(
             div()
                 .flex()
-                .min_w_0()
-                .items_center()
+                .flex_col()
                 .gap(px(8.))
-                .child(match view.and_then(|v| v.bot_mascot.as_deref()) {
-                    Some(mascot) => avatar::avatar(
-                        mascot,
-                        view.and_then(|v| v.bot_color).unwrap_or(0x8b63e9),
-                        "idle",
-                        20.,
-                        true,
-                    ),
-                    None => crate::tab_tile::mark_tile(
-                        &crate::tab_tile::ACTIVITY_TILE,
-                        crate::tab_tile::Face::Neutral,
-                        icon("chatting", 13.).text_color(content(0.6)),
-                    )
-                    .into_any_element(),
-                })
+                .min_w(px(0.))
+                .px(px(12.))
+                .pt(px(10.))
+                .pb(px(9.))
                 .child(
                     div()
-                        .debug_selector(move || format!("bot-launch-header-{id}"))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .line_height(px(17.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(content(0.62))
-                        .child(header),
-                )
-                .child(icon("chevron-right", 12.).text_color(content(0.28))),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("bot-launch-title-{id}"))
-                .truncate()
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(content(0.96))
-                .child(title),
-        )
-        .when(!project.is_empty() || !runtime.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_x(px(10.))
-                    .gap_y(px(2.))
-                    .text_size(px(11.))
-                    .line_height(px(16.))
-                    .text_color(content(0.45))
-                    .when(!project.is_empty(), |d| {
-                        d.child(
+                        .flex()
+                        .min_w(px(0.))
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
                             div()
-                                .debug_selector(move || format!("bot-launch-project-{id}"))
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .child(icon("folder", 11.).text_color(content(0.4)))
-                                .child(div().max_w(px(170.)).truncate().child(project.clone())),
-                        )
-                    })
-                    .when(!runtime.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .debug_selector(move || format!("bot-launch-model-{id}"))
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .min_w(px(0.))
-                                .when(!harness.is_empty(), |d| {
-                                    d.child(provider_icon(&harness, 12.0))
-                                })
-                                .child(div().min_w(px(0.)).truncate().child(runtime.clone())),
-                        )
-                    }),
-            )
-        })
-        .when(!state_label.is_empty(), |d| {
-            d.child(
-                div()
-                    .debug_selector(move || format!("bot-launch-status-{id}"))
-                    .flex()
-                    .min_w(px(0.))
-                    .items_center()
-                    .gap(px(6.))
-                    .pt(px(6.))
-                    .border_t_1()
-                    .border_color(content(0.06))
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .child(status_chip)
-                    .when_some(elapsed, |d, elapsed| {
-                        d.child(
-                            div()
-                                .debug_selector(move || format!("bot-launch-elapsed-{id}"))
+                                .relative()
                                 .flex_shrink_0()
-                                .text_size(px(11.))
-                                .line_height(px(16.))
-                                .text_color(content(0.42))
-                                .font_features(crate::status::tabular())
-                                .child(format!("· {elapsed}")),
+                                .child(match view.and_then(|v| v.bot_mascot.as_deref()) {
+                                    Some(mascot) => avatar::avatar(
+                                        mascot,
+                                        view.and_then(|v| v.bot_color).unwrap_or(0x8b63e9),
+                                        "idle",
+                                        22.,
+                                        true,
+                                    ),
+                                    None => crate::tab_tile::mark_tile(
+                                        &crate::tab_tile::ACTIVITY_TILE,
+                                        crate::tab_tile::Face::Neutral,
+                                        icon("git-branch", 12.).text_color(content(0.65)),
+                                    )
+                                    .into_any_element(),
+                                })
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(-1.))
+                                        .right(px(-1.))
+                                        .size(px(8.))
+                                        .rounded_full()
+                                        .bg(semantic.tone())
+                                        .border_2()
+                                        .border_color(pane_fill()),
+                                ),
                         )
-                    })
-                    .when_some(error, |d, error| {
-                        d.child(
+                        .child(
                             div()
-                                .debug_selector(move || format!("bot-launch-error-{id}"))
+                                .debug_selector(move || format!("bot-launch-header-{id}"))
                                 .flex_1()
                                 .min_w(px(0.))
                                 .truncate()
-                                .text_size(px(11.))
-                                .text_color(if state == "failed" {
-                                    status_fail()
-                                } else {
-                                    content(0.45)
-                                })
-                                .child(error),
+                                .text_size(px(11.5))
+                                .line_height(px(16.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(content(0.58))
+                                .child(header),
                         )
-                    }),
-            )
-        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .size(px(22.))
+                                .rounded(px(7.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(content(0.05))
+                                .text_color(content(0.45))
+                                .group_hover("bot-launch", |s| s.text_color(content(0.9)))
+                                .child(icon("chevron-right", 12.)),
+                        ),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("bot-launch-title-{id}"))
+                        .truncate()
+                        .text_size(px(14.5))
+                        .line_height(px(20.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(content(0.96))
+                        .child(title),
+                )
+                .when(!project.is_empty() || !runtime.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_x(px(8.))
+                            .gap_y(px(2.))
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(content(0.45))
+                            .when(!project.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("bot-launch-project-{id}"))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .h(px(20.))
+                                        .px(px(6.))
+                                        .rounded(px(6.))
+                                        .bg(content(0.045))
+                                        .text_color(content(0.62))
+                                        .child(icon("folder", 11.).text_color(content(0.42)))
+                                        .child(
+                                            div().max_w(px(160.)).truncate().child(project.clone()),
+                                        ),
+                                )
+                            })
+                            .when(!runtime.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("bot-launch-model-{id}"))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .min_w(px(0.))
+                                        .when(!harness.is_empty(), |d| {
+                                            d.child(provider_icon(&harness, 12.0))
+                                        })
+                                        .child(
+                                            div().min_w(px(0.)).truncate().child(runtime.clone()),
+                                        ),
+                                )
+                            }),
+                    )
+                })
+                .when(!state_label.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("bot-launch-status-{id}"))
+                            .flex()
+                            .min_w(px(0.))
+                            .items_center()
+                            .gap(px(6.))
+                            .pt(px(7.))
+                            .border_t_1()
+                            .border_color(content(0.06))
+                            .text_size(px(11.5))
+                            .line_height(px(16.))
+                            .child(status_chip)
+                            .when_some(elapsed, |d, elapsed| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("bot-launch-elapsed-{id}"))
+                                        .flex_shrink_0()
+                                        .text_size(px(11.))
+                                        .line_height(px(16.))
+                                        .text_color(content(0.42))
+                                        .font_features(crate::status::tabular())
+                                        .child(format!("· {elapsed}")),
+                                )
+                            })
+                            .when_some(error, |d, error| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("bot-launch-error-{id}"))
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(if state == "failed" {
+                                            status_fail()
+                                        } else {
+                                            content(0.45)
+                                        })
+                                        .child(error),
+                                )
+                            })
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.))
+                                    .text_size(px(11.))
+                                    .text_color(content(0.38))
+                                    .child("Open")
+                                    .child(icon("external-link", 10.)),
+                            ),
+                    )
+                }),
+        )
         .into_any_element()
 }
 /// Smooth entrance and status-transition progress for a delegation card.
@@ -1533,7 +1658,7 @@ pub(crate) fn render(
                     cwd: value["cwd"].as_str().unwrap_or_default().into(),
                     ..Default::default()
                 });
-            return launch(id, view.as_ref(), cx);
+            return launch(id, view.as_ref(), motion, cx);
         }
         _ => {}
     }
@@ -1732,7 +1857,37 @@ pub(crate) fn launch_view_for(
             bot_color,
         });
     }
-    let launch = launch?;
+    let Some(launch) = launch else {
+        // Caller transcripts outside a Bot roster still know their launched
+        // thread from the session summaries, so the card names the real thread.
+        let summary = summaries.iter().find(|summary| summary.id == id)?;
+        let state = if summary.needs_input {
+            "input"
+        } else if summary.busy {
+            "working"
+        } else if !summary.has_messages {
+            "draft"
+        } else {
+            "done"
+        };
+        return Some(crate::transcript::LaunchView {
+            title: if summary.title.trim().is_empty() {
+                "Agent session".to_owned()
+            } else {
+                summary.title.clone()
+            },
+            state,
+            harness: summary.provider.clone(),
+            cwd: summary.cwd.clone(),
+            model: summary.model.to_string(),
+            started_at: None,
+            duration_ms: None,
+            error: None,
+            bot_name,
+            bot_mascot,
+            bot_color,
+        });
+    };
     let persisted_start = (launch.started_at > 0).then_some(launch.started_at);
     let duration_ms = launch
         .completed_at
