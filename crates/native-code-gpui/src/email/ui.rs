@@ -114,14 +114,13 @@ fn avatar_element(avatar: Option<&Avatar>, name: &str, address: &str, size: f32)
     }
 }
 
-/// A small secondary/primary pill button used in toolbars and banners.
-pub(super) fn small_button(
+/// The shape shared by the pill buttons; each caller sets its own colors and
+/// hover once, since GPUI accepts a single hover style per element.
+fn pill_shell(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
     glyph: Option<&'static str>,
-    primary: bool,
 ) -> Stateful<Div> {
-    let (bg, ink) = primary_action(true);
     div()
         .id(id)
         .role(Role::Button)
@@ -137,29 +136,48 @@ pub(super) fn small_button(
         .gap(px(6.))
         .rounded(px(8.))
         .border_1()
-        .border_color(if primary {
-            gpui::transparent_black()
-        } else {
-            content(0.09)
-        })
-        .when(primary, |d| {
-            d.bg(bg)
-                .text_color(ink)
-                .cursor_pointer()
-                .hover(move |s| s.bg(bg.opacity(0.88)))
-        })
-        .when(!primary, |d| {
-            d.bg(content(0.05))
-                .text_color(content(0.78))
-                .cursor_pointer()
-                .hover(|s| s.bg(content(0.09)).text_color(content(1.)))
-        })
+        .border_color(gpui::transparent_black())
+        .cursor_pointer()
         .text_size(px(12.))
         .line_height(px(16.))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .when_some(glyph, |d, glyph| d.child(icon(glyph, 13.)))
         .child(label)
+}
+
+/// A small secondary/primary pill button used in toolbars and banners.
+pub(super) fn small_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    glyph: Option<&'static str>,
+    primary: bool,
+) -> Stateful<Div> {
+    let (bg, ink) = primary_action(true);
+    pill_shell(id, label, glyph)
+        .when(primary, |d| {
+            d.bg(bg)
+                .text_color(ink)
+                .hover(move |s| s.bg(bg.opacity(0.88)))
+        })
+        .when(!primary, |d| {
+            d.border_color(content(0.09))
+                .bg(content(0.05))
+                .text_color(content(0.78))
+                .hover(|s| s.bg(content(0.09)).text_color(content(1.)))
+        })
+}
+
+/// A borderless pill for the secondary choices beside a banner's main action.
+fn quiet_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    glyph: &'static str,
+) -> Stateful<Div> {
+    pill_shell(id, label, Some(glyph))
+        .h(px(28.))
+        .text_color(content(0.48))
+        .hover(|s| s.bg(content(0.06)).text_color(content(0.85)))
 }
 
 /// A small toolbar button with an icon and a label.
@@ -1510,18 +1528,9 @@ impl Email {
                         .on_click(cx.listener(|this, _, _, cx| this.show_remote_images(cx))),
                     )
                     .child(
-                        small_button(
-                            "email-trust-sender",
-                            "Always for this sender",
-                            Some("shield"),
-                            false,
-                        )
-                        .h(px(28.))
-                        .border_color(gpui::transparent_black())
-                        .bg(gpui::transparent_black())
-                        .text_color(content(0.48))
-                        .hover(|s| s.bg(content(0.06)).text_color(content(0.85)))
-                        .on_click(cx.listener(|this, _, _, cx| this.trust_sender_images(cx))),
+                        quiet_button("email-trust-sender", "Always for this sender", "shield")
+                            .debug_selector(|| "email-trust-sender".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.trust_sender_images(cx))),
                     )
                     .into_any_element(),
             )
@@ -1532,12 +1541,8 @@ impl Email {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        small_button("email-hide-images", "Hide images", Some("bell-off"), false)
-                            .h(px(28.))
-                            .border_color(gpui::transparent_black())
-                            .bg(gpui::transparent_black())
-                            .text_color(content(0.48))
-                            .hover(|s| s.bg(content(0.06)).text_color(content(0.85)))
+                        quiet_button("email-hide-images", "Hide images", "bell-off")
+                            .debug_selector(|| "email-hide-images".into())
                             .on_click(cx.listener(|this, _, _, cx| this.hide_remote_images(cx))),
                     )
                     .into_any_element(),
@@ -2298,4 +2303,67 @@ fn render_doc(doc: &RenderDoc, show_images: bool, message_id: i64) -> Vec<AnyEle
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use native_code_core::email::{MessageDetail, MessageSummary};
+
+    fn message_with_remote_images() -> MessageDetail {
+        MessageDetail {
+            summary: MessageSummary {
+                id: 7,
+                account_id: "account".into(),
+                folder_id: 1,
+                folder_name: "INBOX".into(),
+                uid: 7,
+                thread_id: "thread".into(),
+                subject: "Newsletter".into(),
+                from_name: "Sender".into(),
+                from_addr: "sender@example.com".into(),
+                to_addrs: vec!["me@example.com".into()],
+                date_ms: 1_700_000_000_000,
+                preview: "Hello".into(),
+                flags: 0,
+                has_attachments: false,
+                size: 10,
+                labels: Vec::new(),
+            },
+            cc_addrs: Vec::new(),
+            message_id: "<7@example.com>".into(),
+            in_reply_to: None,
+            references: Vec::new(),
+            body_text: Some("Hello".into()),
+            body_html: None,
+            body_doc: None,
+            body_pending: false,
+            has_remote_images: true,
+            attachments: Vec::new(),
+        }
+    }
+
+    #[gpui::test]
+    fn a_message_with_remote_images_draws_its_banner_blocked_and_shown(cx: &mut TestAppContext) {
+        let (view, visual) = cx.add_window_view(|window, cx| {
+            window.activate_a11y();
+            Email::new(cx)
+        });
+        for shown in [false, true] {
+            view.update(visual, |view, cx| {
+                view.detail = Some(message_with_remote_images());
+                if shown {
+                    view.show_images.insert(7);
+                }
+                cx.notify();
+            });
+            visual.run_until_parked();
+            visual.refresh().unwrap();
+            assert_eq!(visual.debug_bounds("email-trust-sender").is_some(), !shown);
+            assert_eq!(visual.debug_bounds("email-hide-images").is_some(), shown);
+            let repeated = visual.update(|window, _| window.repeated_element_ids());
+            assert!(repeated.is_empty(), "{repeated:?}");
+        }
+    }
 }

@@ -876,6 +876,11 @@ impl Shell {
         self.open_new_thread_dialog(context, window, cx);
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_thread_open(&self) -> bool {
+        self.new_thread.is_some()
+    }
+
     /// Called from a Bot's own top bar: preloads that Bot in the chooser.
     pub(crate) fn request_new_thread_for_bot(
         &mut self,
@@ -883,7 +888,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_new_thread_dialog(NewThreadContext::Bot(bot), window, cx);
+        // A click inside the Bots view holds it, and the dialog lists its Bots.
+        let shell = cx.entity();
+        window.defer(cx, move |window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_new_thread_dialog(NewThreadContext::Bot(bot), window, cx);
+            });
+        });
     }
 
     pub(super) fn open_new_thread_dialog(

@@ -36,6 +36,8 @@ pub(super) struct Shared {
     account_source: RefCell<Option<crate::accounts::Book>>,
     preferences: std::sync::Arc<crate::desktop_preferences::DesktopPreferences>,
     read_only: bool,
+    /// Whether [`METADATA_INDEX`] serves the scalar columns of `sessions`.
+    metadata_index: bool,
 }
 
 /// A revision guard, rather than another owned copy of every rich source block.
@@ -107,6 +109,84 @@ impl HistoryRevision {
     fn matches(&self, blocks: &[Value]) -> bool {
         *self == Self::of(blocks)
     }
+}
+
+/// Every scalar column of `sessions`, without the transcript. SQLite stores
+/// `blocks_json` in the middle of the row, so reading any later column walks
+/// every overflow page of the conversation; this index answers from its own
+/// small pages instead.
+const METADATA_INDEX: &str = "sessions_metadata_idx";
+
+/// `id` first, so lookups by session can seek; the rest in table order.
+fn metadata_columns(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut query =
+        sql(conn.prepare("SELECT name FROM pragma_table_info('sessions') ORDER BY cid"))?;
+    let names = sql(query.query_map([], |row| row.get::<_, String>(0)))?
+        .collect::<rusqlite::Result<Vec<_>>>();
+    let mut columns = vec!["id".to_string()];
+    columns.extend(
+        sql(names)?
+            .into_iter()
+            .filter(|name| name != "id" && name != "blocks_json"),
+    );
+    Ok(columns)
+}
+
+fn indexed_metadata_columns(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut query = sql(conn.prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno"))?;
+    let names = sql(query.query_map([METADATA_INDEX], |row| row.get::<_, String>(0)))?
+        .collect::<rusqlite::Result<Vec<_>>>();
+    sql(names)
+}
+
+/// Adds the index, or rebuilds it when the table gained columns. A database
+/// that refuses it still works through the table itself.
+fn ensure_metadata_index(conn: &Connection) -> Result<bool, String> {
+    let columns = metadata_columns(conn)?;
+    if indexed_metadata_columns(conn)? == columns {
+        return Ok(true);
+    }
+    let list = columns
+        .iter()
+        .map(|name| format!("\"{}\"", name.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let created = conn.execute_batch(&format!(
+        "SAVEPOINT metadata_index;
+         DROP INDEX IF EXISTS {METADATA_INDEX};
+         CREATE INDEX {METADATA_INDEX} ON sessions({list});
+         RELEASE metadata_index;"
+    ));
+    if let Err(error) = created {
+        let _ = conn.execute_batch("ROLLBACK TO metadata_index; RELEASE metadata_index;");
+        eprintln!("Session metadata index unavailable: {error}");
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+const BLOCK_KEYS_MIGRATION: &str = "bot-block-keys";
+
+fn migration_applied(conn: &Connection, name: &str) -> Result<bool, String> {
+    if !has_main_table(conn, "native_migrations")? {
+        return Ok(false);
+    }
+    sql(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_migrations WHERE name=?1)",
+        [name],
+        |row| row.get(0),
+    ))
+}
+
+fn record_migration(conn: &Connection, name: &str) -> Result<(), String> {
+    sql(conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS native_migrations(name TEXT PRIMARY KEY, applied_at INTEGER NOT NULL);",
+    ))?;
+    sql(conn.execute(
+        "INSERT OR IGNORE INTO native_migrations(name,applied_at) VALUES(?1,?2)",
+        params![name, crate::time::now_ms() as i64],
+    ))?;
+    Ok(())
 }
 
 fn sql<T>(result: rusqlite::Result<T>) -> Result<T, String> {
@@ -181,9 +261,10 @@ fn rename_block_keys(value: &mut Value) -> bool {
 }
 
 /// Renames the legacy SQLite transcript tables (and the JSON keys inside their
-/// blocks) to their current names. Idempotent: already-migrated databases are
-/// left unchanged on every later open.
+/// blocks) to their current names. The keys are looked for once per database:
+/// the search reads every saved conversation in full.
 fn migrate_transcript_tables(conn: &Connection) -> Result<(), String> {
+    let mut renamed = false;
     for (old, new) in [
         ("mono_transcripts", "bot_transcripts"),
         ("mono_turns", "bot_turns"),
@@ -191,6 +272,7 @@ fn migrate_transcript_tables(conn: &Connection) -> Result<(), String> {
     ] {
         if has_main_table(conn, old)? && !has_main_table(conn, new)? {
             sql(conn.execute_batch(&format!("ALTER TABLE {old} RENAME TO {new};")))?;
+            renamed = true;
         }
     }
     let old_index = sql(conn.query_row(
@@ -203,6 +285,9 @@ fn migrate_transcript_tables(conn: &Connection) -> Result<(), String> {
             "DROP INDEX IF EXISTS mono_blocks_user;
              CREATE INDEX IF NOT EXISTS bot_blocks_user ON bot_blocks(session_id, is_user, is_draft);",
         ))?;
+    }
+    if !renamed && migration_applied(conn, BLOCK_KEYS_MIGRATION)? {
+        return Ok(());
     }
     if has_main_table(conn, "bot_blocks")? {
         let rows: Vec<(i64, String)> = {
@@ -250,7 +335,7 @@ fn migrate_transcript_tables(conn: &Connection) -> Result<(), String> {
             ))?;
         }
     }
-    Ok(())
+    record_migration(conn, BLOCK_KEYS_MIGRATION)
 }
 
 /// Read-only connections cannot rename tables. Expose legacy transcript tables
@@ -593,6 +678,11 @@ impl Store {
                 ));
             }
         }
+        let metadata_index = if read_only {
+            indexed_metadata_columns(&conn)? == metadata_columns(&conn)?
+        } else {
+            ensure_metadata_index(&conn)?
+        };
         if !read_only {
             migrate_transcript_tables(&conn)?;
             if !memory {
@@ -627,11 +717,14 @@ impl Store {
                     )
                 }),
                 read_only,
+                metadata_index,
             }),
             todo_listeners: std::sync::Mutex::new(Vec::new()),
         };
         // Register only identities here. No blocks_json is read at startup.
-        let mut query = sql(store.conn.prepare("SELECT id FROM sessions"))?;
+        let mut query = sql(store
+            .conn
+            .prepare(&format!("SELECT id FROM {}", store.shared_metadata())))?;
         for id in sql(query.query_map([], |r| r.get::<_, String>(0)))? {
             store.shared_register(&sql(id)?)?;
         }
@@ -759,6 +852,15 @@ impl Store {
             fallback.into()
         }
     }
+    /// The `FROM` source for queries that need no transcript. The planner
+    /// prefers the primary key for lookups by id, so the index is named.
+    pub(super) fn shared_metadata(&self) -> &'static str {
+        if self.shared.as_ref().unwrap().metadata_index {
+            "sessions INDEXED BY sessions_metadata_idx"
+        } else {
+            "sessions"
+        }
+    }
     pub(super) fn shared_patch(&self, id: i64, fields: &[(&str, Value)]) -> Result<(), String> {
         self.shared_writable()?;
         let id = self.persisted_session_id(id)?;
@@ -775,13 +877,14 @@ impl Store {
             .map(|(ix, (name, _))| format!("{name}=?{}", ix + 2))
             .collect::<Vec<_>>()
             .join(",");
-        let mut values = vec![rusqlite::types::Value::Text(id)];
+        use rusqlite::types::{ToSqlOutput, Value as Owned, ValueRef};
+        let mut values = vec![ToSqlOutput::Owned(Owned::Text(id))];
         values.extend(fields.iter().map(|(_, v)| match v {
-            Value::Null => rusqlite::types::Value::Null,
-            Value::Bool(v) => rusqlite::types::Value::Integer(i64::from(*v)),
-            Value::Number(v) => rusqlite::types::Value::Integer(v.as_i64().unwrap_or(i64::MAX)),
-            Value::String(v) => rusqlite::types::Value::Text(v.clone()),
-            v => rusqlite::types::Value::Text(v.to_string()),
+            Value::Null => ToSqlOutput::Owned(Owned::Null),
+            Value::Bool(v) => ToSqlOutput::Owned(Owned::Integer(i64::from(*v))),
+            Value::Number(v) => ToSqlOutput::Owned(Owned::Integer(v.as_i64().unwrap_or(i64::MAX))),
+            Value::String(v) => ToSqlOutput::Borrowed(ValueRef::Text(v.as_bytes())),
+            v => ToSqlOutput::Owned(Owned::Text(v.to_string())),
         }));
         sql(self.conn.execute(
             &format!("UPDATE sessions SET {updates} WHERE id=?1"),
@@ -857,18 +960,16 @@ impl Store {
         )
         .collect::<Vec<_>>()
         .join(",");
-        let index = if sql(self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='sessions_cwd_cover_idx')",[],|r|r.get::<_,bool>(0)))? {
-            " INDEXED BY sessions_cwd_cover_idx"
-        } else { "" };
+        let source = self.shared_metadata();
         let mut filters = vec!["1=1".to_string()];
         if self.shared.as_ref().unwrap().columns.contains("inbox_ask") {
-            filters.push("id NOT IN (SELECT id FROM sessions WHERE inbox_ask IS NOT NULL)".into());
+            filters.push("inbox_ask IS NULL".into());
         }
         if has_table(&self.conn, "orchestration_workers")? {
             filters.push("id NOT IN (SELECT session_id FROM orchestration_workers)".into());
         }
         let mut query = sql(self.conn.prepare(&format!(
-            "SELECT {columns} FROM sessions{index} WHERE {} ORDER BY updated_at DESC,id",
+            "SELECT {columns} FROM {source} WHERE {} ORDER BY updated_at DESC,id",
             filters.join(" AND ")
         )))?;
         let mut rows = sql(query.query([]))?;
@@ -987,7 +1088,10 @@ impl Store {
         let raw = sql(self
             .conn
             .query_row(
-                &format!("SELECT {fields} FROM sessions WHERE id=?1"),
+                &format!(
+                    "SELECT {fields} FROM {} WHERE id=?1",
+                    self.shared_metadata()
+                ),
                 [self.persisted_session_id(id)?],
                 |r| {
                     Ok((
@@ -1289,7 +1393,7 @@ impl Store {
             }
         }
         if changed {
-            self.shared_store_blocks(id, &blocks)?;
+            self.shared_store_blocks(id, &blocks, &[])?;
         }
         sql(tx.commit())?;
         if changed {
@@ -1309,7 +1413,10 @@ impl Store {
             self.shared_field("context_window", "NULL")
         );
         let (used, window) = sql(self.conn.query_row(
-            &format!("SELECT {fields} FROM sessions WHERE id=?1"),
+            &format!(
+                "SELECT {fields} FROM {} WHERE id=?1",
+                self.shared_metadata()
+            ),
             [self.persisted_session_id(id)?],
             |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
         ))?;
@@ -1375,8 +1482,16 @@ impl Store {
             .insert(id, HistoryRevision::of(&blocks));
         Ok(Transcript { rows })
     }
-    pub(super) fn shared_store_blocks(&self, id: i64, blocks: &[Value]) -> Result<(), String> {
+    /// Saves the blocks, the flags derived from them and `also` in one
+    /// statement: each separate update rewrites the whole conversation.
+    pub(super) fn shared_store_blocks(
+        &self,
+        id: i64,
+        blocks: &[Value],
+        also: &[(&str, Value)],
+    ) -> Result<(), String> {
         let original = self.persisted_session_id(id)?;
+        let mut fields = Vec::with_capacity(also.len() + 3);
         let (has_user, draft) = if let Some(from) = self.shared_window(id, &original)? {
             self.shared_store_indexed_blocks(&original, from, blocks)?;
             // Blocks before the window count too, and were never read.
@@ -1387,7 +1502,7 @@ impl Store {
                 |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
             ))?
         } else {
-            self.shared_patch(id, &[("blocks_json", json!(encode(&blocks)?))])?;
+            fields.push(("blocks_json", Value::String(encode(&blocks)?)));
             (
                 blocks.iter().any(|b| b["role"] == "user"),
                 blocks
@@ -1395,13 +1510,10 @@ impl Store {
                     .any(|b| b["role"] == "user" && b["draft"] == true),
             )
         };
-        self.shared_patch(
-            id,
-            &[
-                ("has_user_message", json!(has_user)),
-                ("is_draft", json!(draft)),
-            ],
-        )
+        fields.push(("has_user_message", json!(has_user)));
+        fields.push(("is_draft", json!(draft)));
+        fields.extend(also.iter().cloned());
+        self.shared_patch(id, &fields)
     }
     /// Replace the window's blocks, from sequence `from` on. Earlier blocks are
     /// outside every row index this store handed out, so they stay untouched.
@@ -1555,25 +1667,25 @@ impl Store {
             }
             next.retain(|b| !(b["draft"] == true && b["id"].as_str() == Some(message)));
         }
-        self.shared_store_blocks(id, &next)?;
+        let mut also = Vec::new();
+        if !rows.is_empty() {
+            also.push(("updated_at", json!(crate::time::now_ms())));
+        }
         let mut next_queue = None;
         if let Some(message) = message_id {
             let field = self.shared_field("queued_messages_json", "'[]'");
             let raw: String = sql(self.conn.query_row(
-                &format!("SELECT {field} FROM sessions WHERE id=?1"),
+                &format!("SELECT {field} FROM {} WHERE id=?1", self.shared_metadata()),
                 [self.persisted_session_id(id)?],
                 |r| r.get(0),
             ))?;
             let mut queued: Vec<Value> = parse(&raw)?;
             queued.retain(|m| m["id"].as_str() != Some(message));
             let encoded = encode(&queued)?;
-            self.shared_patch(id, &[("queued_messages_json", json!(encoded))])?;
+            also.push(("queued_messages_json", json!(encoded)));
             next_queue = Some(encoded);
         }
-
-        if !rows.is_empty() {
-            self.shared_patch(id, &[("updated_at", json!(crate::time::now_ms()))])?;
-        }
+        self.shared_store_blocks(id, &next, &also)?;
         sql(tx.commit())?;
         if let Some(queue) = next_queue {
             self.shared
@@ -1625,8 +1737,9 @@ impl Store {
     }
     pub(super) fn shared_worktrees(&self) -> Result<HashMap<i64, Option<String>>, String> {
         let mut query = sql(self.conn.prepare(&format!(
-            "SELECT id,{} FROM sessions",
-            self.shared_field("worktree_cwd", "NULL")
+            "SELECT id,{} FROM {}",
+            self.shared_field("worktree_cwd", "NULL"),
+            self.shared_metadata()
         )))?;
         let mut out = HashMap::new();
         for row in sql(query.query_map([], |r| {
@@ -1639,7 +1752,8 @@ impl Store {
     }
     pub(super) fn shared_sidebar_hidden(&self) -> Result<HashSet<i64>, String> {
         let mut query = sql(self.conn.prepare(&format!(
-            "SELECT id FROM sessions WHERE {}!=0",
+            "SELECT id FROM {} WHERE {}!=0",
+            self.shared_metadata(),
             self.shared_field("sidebar_hidden", "0")
         )))?;
         let mut out = HashSet::new();
@@ -1650,8 +1764,9 @@ impl Store {
     }
     pub(super) fn shared_started_links(&self) -> Result<HashMap<i64, i64>, String> {
         let mut query = sql(self.conn.prepare(&format!(
-            "SELECT id,{} FROM sessions",
-            self.shared_field("sidebar_hidden", "0")
+            "SELECT id,{} FROM {}",
+            self.shared_field("sidebar_hidden", "0"),
+            self.shared_metadata()
         )))?;
         let rows: Vec<(String, bool)> = sql(query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?
             .collect::<rusqlite::Result<_>>()
@@ -1694,7 +1809,8 @@ impl Store {
     }
     pub(super) fn shared_drafts(&self) -> Result<HashSet<i64>, String> {
         let mut query = sql(self.conn.prepare(&format!(
-            "SELECT id FROM sessions WHERE {}!=0",
+            "SELECT id FROM {} WHERE {}!=0",
+            self.shared_metadata(),
             self.shared_field("is_draft", "0")
         )))?;
         let mut out = HashSet::new();
@@ -1999,7 +2115,10 @@ impl Store {
             self.shared_field("queue_status", "NULL")
         );
         let (raw, status) = sql(self.conn.query_row(
-            &format!("SELECT {fields} FROM sessions WHERE id=?1"),
+            &format!(
+                "SELECT {fields} FROM {} WHERE id=?1",
+                self.shared_metadata()
+            ),
             [self.persisted_session_id(id)?],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
         ))?;
@@ -2042,7 +2161,10 @@ impl Store {
         let tx = sql(self.conn.unchecked_transaction())?;
         let fields = self.shared_field("queued_messages_json", "'[]'");
         let raw: String = sql(self.conn.query_row(
-            &format!("SELECT {fields} FROM sessions WHERE id=?1"),
+            &format!(
+                "SELECT {fields} FROM {} WHERE id=?1",
+                self.shared_metadata()
+            ),
             [self.persisted_session_id(id)?],
             |r| r.get(0),
         ))?;
@@ -2112,7 +2234,7 @@ impl Store {
             }
             blocks.insert(at, value);
         }
-        self.shared_store_blocks(id, &blocks)?;
+        self.shared_store_blocks(id, &blocks, &[])?;
         sql(tx.commit())?;
         self.shared
             .as_ref()

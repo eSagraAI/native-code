@@ -1,8 +1,12 @@
-//! Sample the process while a UI stall is happening, before a restart erases
-//! the blocked stacks. A dedicated thread works even if GPUI's workers stall.
+//! Notices a UI stall while it is happening, before a restart erases it: macOS
+//! samples the blocked stacks, and every platform records in the app log when
+//! the interface stopped answering and for how long. A dedicated thread works
+//! even if GPUI's workers stall.
 use gpui::App;
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -14,12 +18,15 @@ use std::{
 const PERIOD: Duration = Duration::from_secs(1);
 const STALL: Duration = Duration::from_secs(5);
 const COOLDOWN: Duration = Duration::from_secs(60);
+#[cfg(target_os = "macos")]
 const MAX_REPORTS: usize = 5;
 
 pub(crate) fn start(directory: PathBuf, cx: &mut App) {
     if cx.is_test() {
         return;
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = directory;
     let epoch = Instant::now();
     let heartbeat = Arc::new(AtomicU64::new(0));
     let beat = heartbeat.clone();
@@ -43,7 +50,19 @@ pub(crate) fn start(directory: PathBuf, cx: &mut App) {
             while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(PERIOD) {
                 let now = epoch.elapsed();
                 let beat = Duration::from_secs(heartbeat.load(Ordering::Relaxed));
-                if watch.poll(now, beat) {
+                let stalled = watch.poll(now, beat);
+                if let Some(pause) = watch.recovered.take() {
+                    log::warn!(
+                        target: "native_code_gpui::app_log",
+                        "The interface answers again after about {}s", pause.as_secs()
+                    );
+                }
+                if stalled {
+                    log::warn!(
+                        target: "native_code_gpui::app_log",
+                        "The interface has not answered for {}s", STALL.as_secs()
+                    );
+                    #[cfg(target_os = "macos")]
                     capture(&directory);
                 }
             }
@@ -60,12 +79,18 @@ struct Watch {
     heartbeat: Option<Duration>,
     /// One report per stall; a resumed heartbeat arms the watchdog again.
     reported: bool,
+    stalled: bool,
+    /// How long the stall that just ended lasted.
+    recovered: Option<Duration>,
 }
 impl Watch {
     fn poll(&mut self, now: Duration, heartbeat: Duration) -> bool {
         let paused = now.saturating_sub(self.polled) > PERIOD * 3;
         self.polled = now;
         if self.heartbeat != Some(heartbeat) {
+            if std::mem::take(&mut self.stalled) {
+                self.recovered = self.heartbeat.map(|last| heartbeat.saturating_sub(last));
+            }
             self.heartbeat = Some(heartbeat);
             self.reported = false;
         }
@@ -81,12 +106,14 @@ impl Watch {
         {
             self.captured = Some(now);
             self.reported = true;
+            self.stalled = true;
             return true;
         }
         false
     }
 }
 
+#[cfg(target_os = "macos")]
 fn capture(directory: &Path) {
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(directory)?;
@@ -164,7 +191,9 @@ mod tests {
         for time in 15..100 {
             assert!(!watch.poll(seconds(time), seconds(9)));
         }
+        assert_eq!(watch.recovered, None);
         assert!(!watch.poll(seconds(100), seconds(100)));
+        assert_eq!(watch.recovered.take(), Some(seconds(91)));
         for time in 101..105 {
             assert!(!watch.poll(seconds(time), seconds(100)));
         }
@@ -188,6 +217,7 @@ mod tests {
         assert!(watch.poll(seconds(666), seconds(607)));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn captures_private_stack_reports_and_keeps_only_five() {
         let directory = std::env::temp_dir().join(format!(

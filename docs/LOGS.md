@@ -90,6 +90,12 @@ cambia.
 - Errores graves de UI: guardado de workspace, apertura de carpeta, creación
   de sesión/pane, archivado, actualizaciones, recordatorios, atajo/captura de
   Ask the screen, email y browser.
+- Interfaz bloqueada: `The interface has not answered for 5s` al detectarlo y
+  `The interface answers again after about Ns` al recuperarse
+  (`hang_watchdog.rs`; en macOS además guarda una muestra de pilas en
+  `gpui-hangs/`).
+- Esperas de más de 250 ms por la base compartida: `Waited N ms for the session
+  store at archivo:línea (hilo)`. El hilo `main` es la interfaz.
 
 Los errores que solo devuelve el motor a una tool o a un formulario sin pasar
 por estos puntos no se registran por separado; el límite es deliberado para no

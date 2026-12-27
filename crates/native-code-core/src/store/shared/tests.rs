@@ -49,7 +49,7 @@ fn saved_turn_metrics_reload_with_the_same_revision() {
             "turnMetrics":{"cacheHitPercent":percent}})
         })
         .to_vec();
-    store.shared_store_blocks(id, &blocks).unwrap();
+    store.shared_store_blocks(id, &blocks, &[]).unwrap();
     assert!(HistoryRevision::of(&blocks).matches(&store.shared_blocks(id).unwrap()));
 }
 
@@ -76,7 +76,7 @@ fn streamed_indexed_bot_load_preserves_projection_and_revision_guards() {
             .conn
             .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
             .unwrap();
-        store.shared_store_blocks(id, &blocks).unwrap();
+        store.shared_store_blocks(id, &blocks, &[]).unwrap();
         let mut loaded = store.load(id).unwrap();
         assert_eq!(loaded.rows, blocks::project(&blocks).unwrap());
         assert_eq!(
@@ -116,7 +116,7 @@ fn indexed_bot(store: &mut Store, turns: usize) -> (i64, String, Vec<Value>) {
         .conn
         .execute("INSERT INTO bot_transcripts VALUES(?1)", [&original])
         .unwrap();
-    store.shared_store_blocks(id, &blocks).unwrap();
+    store.shared_store_blocks(id, &blocks, &[]).unwrap();
     // As a newly opened store would: no window or revision chosen yet.
     store.shared.as_ref().unwrap().windows.borrow_mut().clear();
     store
@@ -203,7 +203,7 @@ fn window_saves_never_rewrite_or_drop_turns_before_it() {
         1,
         json!({"id":"inserted","role":"assistant","text":"Inserted"}),
     );
-    store.shared_store_blocks(id, &inserted).unwrap();
+    store.shared_store_blocks(id, &inserted, &[]).unwrap();
 
     assert_eq!(older(&store), before);
     assert_eq!(store.shared_all_blocks(id).unwrap()[..30], blocks[..30]);
@@ -409,7 +409,7 @@ fn indexed_bot_history_stays_in_its_desktop_tables_with_block_ids_intact() {
         json!({"id":"bot-draft","role":"user","text":"Draft","draft":true}),
     ];
     let tx = store.conn.unchecked_transaction().unwrap();
-    store.shared_store_blocks(id, &blocks).unwrap();
+    store.shared_store_blocks(id, &blocks, &[]).unwrap();
     tx.commit().unwrap();
     let first_raw: String = store
         .conn
@@ -1112,7 +1112,7 @@ fn indexed_bot_turn_receipts_restore_and_save_in_the_original_block_table() {
           "turnModel":{"harness":"codex","id":"codex:model","name":"Saved Model"},"future":{"keep":true}}),
         json!({"id":"bot-answer","role":"assistant","text":"Done"}),
     ];
-    store.shared_store_blocks(id, &source).unwrap();
+    store.shared_store_blocks(id, &source, &[]).unwrap();
     let mut transcript = store.load(id).unwrap();
     assert_eq!(
         store.agent_settings(id).unwrap().unwrap().turns[&1].model,
@@ -1275,7 +1275,7 @@ fn legacy_indexed_transcript_tables_blocks_paths_and_automations_migrate_idempot
         let session = store.create("codex", "/project").unwrap().id;
         let original = store.persisted_session_id(session).unwrap();
         store
-            .shared_store_blocks(session, &[legacy_block()])
+            .shared_store_blocks(session, &[legacy_block()], &[])
             .unwrap();
         (session, original)
     };
@@ -1490,7 +1490,7 @@ fn read_only_legacy_database_opens_through_temp_views_without_rewriting_main() {
         let session = store.create("codex", "/project").unwrap().id;
         let original = store.persisted_session_id(session).unwrap();
         store
-            .shared_store_blocks(session, &[legacy_block()])
+            .shared_store_blocks(session, &[legacy_block()], &[])
             .unwrap();
         (session, original)
     };
@@ -1567,4 +1567,100 @@ fn legacy_workspace_json_keys_migrate_before_native_preferences_apply() {
     for legacy_key in ["mono_panes", "project_rail_monos_pinned"] {
         assert!(migrated.get(legacy_key).is_none(), "{legacy_key}");
     }
+}
+
+fn query_plan(store: &Store, query: &str) -> String {
+    let mut plan = store
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+        .unwrap();
+    let steps = plan
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    steps.join("; ")
+}
+
+#[test]
+fn session_metadata_is_read_without_touching_the_transcript_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let store = Store::open_desktop(&path).unwrap();
+    let session = store.create("codex", "/project").unwrap().id;
+    for query in [
+        "SELECT id,title,cwd,updated_at,archived,pinned,sidebar_hidden FROM {} ORDER BY updated_at DESC,id",
+        "SELECT id,worktree_cwd FROM {}",
+        "SELECT context_used,context_window FROM {} WHERE id='x'",
+        "SELECT queued_messages_json,queue_status FROM {} WHERE id='x'",
+    ] {
+        let query = query.replace("{}", store.shared_metadata());
+        let plan = query_plan(&store, &query);
+        assert!(plan.contains("COVERING INDEX sessions_metadata_idx"), "{plan}");
+    }
+    assert_eq!(store.sessions().unwrap().len(), 1);
+    drop(store);
+
+    // A column added later by another build is picked up on the next open.
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("ALTER TABLE sessions ADD COLUMN later TEXT")
+        .unwrap();
+    let reader = Store::read_desktop(&path).unwrap();
+    assert_eq!(reader.shared_metadata(), "sessions");
+    assert_eq!(reader.sessions().unwrap()[0].id, session);
+    drop(reader);
+    let store = Store::open_desktop(&path).unwrap();
+    let plan = query_plan(
+        &store,
+        &format!("SELECT later FROM {} WHERE id='x'", store.shared_metadata()),
+    );
+    assert!(plan.contains("COVERING INDEX"), "{plan}");
+}
+
+#[test]
+fn a_save_rewrites_the_conversation_row_once() {
+    let mut store = Store::open_desktop(Path::new(":memory:")).unwrap();
+    let id = store.create("codex", "/project").unwrap().id;
+    let mut transcript = Transcript::default();
+    transcript.begin("user");
+    transcript.append("Prompt");
+    transcript.begin("assistant");
+    transcript.append("Answer");
+    let before = store.conn.total_changes();
+    store.write_rows(id, 0, &transcript.rows).unwrap();
+    assert_eq!(store.conn.total_changes() - before, 1);
+    let session = store.sessions().unwrap().pop().unwrap();
+    assert!(session.has_messages);
+    assert!(session.updated_at > 0);
+    assert_eq!(store.load(id).unwrap().rows, transcript.rows);
+}
+
+#[test]
+fn legacy_block_keys_are_searched_once_per_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native-code.db");
+    let id = {
+        let store = Store::open_desktop(&path).unwrap();
+        let id = store.create("codex", "/project").unwrap().id;
+        store.persisted_session_id(id).unwrap()
+    };
+    let legacy = json!([legacy_block()]).to_string();
+    let conn = Connection::open(&path).unwrap();
+    let reset = |marked: bool| {
+        if !marked {
+            conn.execute_batch("DROP TABLE native_migrations").unwrap();
+        }
+        conn.execute(
+            "UPDATE sessions SET blocks_json=?2 WHERE id=?1",
+            params![id, legacy],
+        )
+        .unwrap();
+        drop(Store::open_desktop(&path).unwrap());
+        conn.query_row("SELECT blocks_json FROM sessions WHERE id=?1", [&id], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert!(!reset(false).contains("monoCard"));
+    assert_eq!(reset(true), legacy);
 }

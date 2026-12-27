@@ -175,7 +175,7 @@ mod tests {
                 json!({"id":"a","role":"assistant","text":"THE ANSWER"}),
                 trailing,
             ];
-            store.shared_store_blocks(session.id, &blocks).unwrap();
+            store.shared_store_blocks(session.id, &blocks, &[]).unwrap();
             let rows = store.load(session.id).unwrap().rows;
             let call = read_call(session.id, Some("/work/repo")).unwrap();
             let report = completion_report(&rows, TurnEnd::Unknown, Some(&call), 12000);

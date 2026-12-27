@@ -42,11 +42,12 @@ impl Store {
                    nullif(json_extract(model_settings,'$.reasoning_effort'),''),
                    nullif(json_extract(model_settings,'$.variant'),'')
                  ) END
-                 FROM sessions",
+                 FROM {}",
                 self.shared_field("branch", "NULL"),
                 self.shared_field("worktree_cwd", "NULL"),
                 self.shared_field("worktree_removed", "0"),
                 self.shared_field("runtime_mode", "'supervised'"),
+                self.shared_metadata(),
             )
         } else {
             "SELECT cast(n.id AS TEXT),n.provider,

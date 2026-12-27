@@ -1600,3 +1600,27 @@ fn backup_page_creates_previews_stages_and_clears_passphrases(cx: &mut TestAppCo
     let _ = std::fs::remove_dir_all(&target);
     let _ = std::fs::remove_dir_all(&destination);
 }
+
+#[gpui::test]
+fn pages_never_repeat_an_element_id_for_screen_readers(cx: &mut TestAppContext) {
+    let mut repeated = Vec::new();
+    for section in Section::ALL {
+        let window = tall_window(section, cx);
+        window
+            .update(cx, |_, window, cx| {
+                window.activate_a11y();
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| {
+                for id in window.repeated_element_ids() {
+                    repeated.push(format!("{section:?}: {id}"));
+                }
+            })
+            .unwrap();
+    }
+    assert!(repeated.is_empty(), "{repeated:#?}");
+}
